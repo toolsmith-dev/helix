@@ -25,7 +25,7 @@ use crate::worker_nodes::{
     WORKER_KIND_SSH_REMOTE,
 };
 
-use super::engine::{build_worker_prompt, mark_task_failed};
+use super::engine::{build_worker_prompt_checked, mark_task_failed};
 use super::{
     add_teamwork_note, emit_stats_updated, emit_task_updated, emit_worker_stream,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, TeamRoleConfig, TeamworkRun,
@@ -400,7 +400,33 @@ impl WorkerExecutor for LocalWorkerExecutor {
             }
         }
 
-        let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
+        super::mcp::clear_output_validation_error(&task.id);
+        let prompt = match build_worker_prompt_checked(&db, &run, &task, role_cfg).await {
+            Ok(p) => p,
+            Err(err) => {
+                acp_manager
+                    .teamwork_session_bindings
+                    .lock()
+                    .await
+                    .remove(&child_session.id);
+                acp_manager
+                    .session_working_dir_overrides
+                    .lock()
+                    .await
+                    .remove(&child_session.id);
+                acp_manager
+                    .browser_pool
+                    .close_session(&child_session.id)
+                    .await;
+                let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err.clone()).await;
+                acp_manager.close_session_acp(&child_session.id).await;
+                return WorkerExecOutcome {
+                    task_id: task.id,
+                    status: "failed".to_string(),
+                    error: Some(err),
+                };
+            }
+        };
         let mut prompt_res = service::send_prompt(
             sink.clone(),
             &db,
@@ -424,7 +450,16 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 if current.status != "in_progress" {
                     break;
                 }
-                let nudge = "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or wait for any running command/build/test to finish), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string();
+                let nudge = if let Some(val_err) =
+                    super::mcp::take_output_validation_error(&task.id)
+                {
+                    format!(
+                        "[Helix Orchestrator] Your previous `teamwork_report_task_result` call was rejected due to structured output validation errors:\n{}\n\nFix these missing or invalid fields (ensuring any declared `file_path` / `file_path_array` paths exist on disk) and call `teamwork_report_task_result` again with valid `outputs`.",
+                        val_err
+                    )
+                } else {
+                    "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or wait for any running command/build/test to finish), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string()
+                };
                 prompt_res = service::send_prompt(
                     sink.clone(),
                     &db,
@@ -458,15 +493,22 @@ impl WorkerExecutor for LocalWorkerExecutor {
             .await;
 
         // Check if worker reported outcome via MCP
+        let remaining_validation_err = super::mcp::take_output_validation_error(&task.id);
         let mut final_status = "failed".to_string();
         let mut final_error = None;
         if let Ok(current) = get_teamwork_task(&db, &task.id).await {
             if current.status == "in_progress" {
                 match prompt_res {
                     Ok(()) => {
-                        let msg =
+                        let msg = if let Some(val_err) = remaining_validation_err {
+                            format!(
+                                "Worker finished without satisfying structured output contract: {}",
+                                val_err
+                            )
+                        } else {
                             "Worker finished without calling teamwork_report_task_result."
-                                .to_string();
+                                .to_string()
+                        };
                         let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
                         final_error = Some(msg);
                     }
@@ -1415,7 +1457,18 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
 
         // 8. Build RemoteTaskSpec and dispatch POST /api/worker/tasks
         let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
-        let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
+        let prompt = match build_worker_prompt_checked(&db, &run, &task, role_cfg).await {
+            Ok(p) => p,
+            Err(err) => {
+                cleanup_guard.cleanup_now().await;
+                let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err.clone()).await;
+                return WorkerExecOutcome {
+                    task_id: task.id,
+                    status: "failed".to_string(),
+                    error: Some(err),
+                };
+            }
+        };
         let effective_config_options = resolve_effective_config_options(&task, role_cfg);
         let remote_agent_id = resolve_remote_agent_connection_id(
             &task,

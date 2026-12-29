@@ -48,4 +48,5 @@ mod worker_capabilities_tests;
 mod worker_security_identity_server_tests;
 mod worker_settings_sync_server_tests;
 mod workflows_rpc_tests;
+mod workflows_runtime_rpc_tests;
 mod workspace_media_stream_tests;

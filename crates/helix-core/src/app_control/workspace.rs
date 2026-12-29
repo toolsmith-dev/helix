@@ -7296,6 +7296,397 @@ pub async fn handle_manage_workflow(
     }
 }
 
+pub async fn handle_start_workflow(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let workflow_id = opt_str(args, "workflowId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?
+        .to_string();
+
+    let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(raw_inputs) = args.get("inputs").and_then(|v| v.as_object()) {
+        for (k, v) in raw_inputs {
+            inputs.insert(k.clone(), v.clone());
+        }
+    }
+
+    let existing_session_id = opt_str(args, "sessionId");
+    let project_id_arg = opt_str(args, "projectId");
+    let project_name_arg = opt_str(args, "projectName");
+    let preset_id = opt_str(args, "presetId").map(String::from);
+    let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
+    let goal_override = opt_str(args, "goalOverride").map(String::from);
+    let agent_id_arg = opt_str(args, "agentConnectionId").or_else(|| opt_str(args, "agentId"));
+    let agent_name_arg = opt_str(args, "agentName");
+    let model_arg = opt_str(args, "model");
+    let mode_arg = opt_str(args, "mode");
+    let thought_level_arg = opt_str(args, "thoughtLevel");
+    let effort_level_arg = opt_str(args, "effortLevel");
+    if let (Some(thought), Some(effort)) = (thought_level_arg, effort_level_arg) {
+        if !thought.eq_ignore_ascii_case(effort) {
+            return Err(AppControlError::invalid_params(
+                "'thoughtLevel' and 'effortLevel' cannot be set to different values.",
+            ));
+        }
+    }
+    let reasoning_arg = thought_level_arg.or(effort_level_arg);
+    let title_arg = opt_str(args, "title");
+    let parent_session_id_arg = opt_str(args, "parentSessionId");
+    let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let mut extra_config_options: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(raw_opts) = args.get("configOptions").and_then(|v| v.as_object()) {
+        for (k, v) in raw_opts {
+            if let Some(s) = v.as_str() {
+                let ck = k.trim();
+                let cv = s.trim();
+                if !ck.is_empty() && !cv.is_empty() {
+                    extra_config_options.insert(ck.to_string(), cv.to_string());
+                }
+            }
+        }
+    }
+
+    let calling_session: Option<Session> = match ctx
+        .calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(cid) => service::get_session(ctx.db, cid.to_string()).await.ok(),
+        None => None,
+    };
+    let caller_is_captain = calling_session
+        .as_ref()
+        .map(|s| {
+            s.session_kind
+                .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        })
+        .unwrap_or(false);
+
+    let (worker_node_override, create_worker_opts) = if let Some(raw_node) = worker_node_ref {
+        if raw_node.eq_ignore_ascii_case("local") {
+            (Some("local".to_string()), None)
+        } else {
+            let resolved_node_id =
+                crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
+                    .await
+                    .ok_or_else(|| {
+                        AppControlError::not_found(format!(
+                            "Remote worker node '{}' not found or disabled.",
+                            raw_node
+                        ))
+                    })?;
+            let opts = crate::worker::CreateSessionWorkerOptions {
+                worker_node_id: Some(resolved_node_id.clone()),
+                remote_working_dir: None,
+                remote_sync_mode: None,
+                save_project_mapping: Some(false),
+            };
+            (Some(resolved_node_id), Some(opts))
+        }
+    } else {
+        (None, None)
+    };
+
+    let (session, effective_project_id, effective_agent_id, mut merged_config_options) =
+        if let Some(sid) = existing_session_id {
+            let existing = service::get_session(ctx.db, sid.to_string())
+                .await
+                .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
+
+            let explicit_project_id = if project_id_arg.is_some() || project_name_arg.is_some() {
+                resolve_optional_workflow_project_id(ctx, args).await?
+            } else {
+                existing.project_id.clone()
+            };
+
+            let is_remote = worker_node_override
+                .as_deref()
+                .map(|w| !w.eq_ignore_ascii_case("local"))
+                .unwrap_or_else(|| {
+                    existing
+                        .worker_node_id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|w| !w.is_empty())
+                });
+
+            let explicit_agent_id = if let Some(aid) = agent_id_arg {
+                if is_remote {
+                    match resolve_agent_connection(ctx.db, aid).await {
+                        Ok(agent) => Some(agent.id),
+                        Err(_) => Some(aid.to_string()),
+                    }
+                } else {
+                    Some(resolve_agent_connection(ctx.db, aid).await?.id)
+                }
+            } else if let Some(aname) = agent_name_arg {
+                if is_remote {
+                    match resolve_agent_connection(ctx.db, aname).await {
+                        Ok(agent) => Some(agent.id),
+                        Err(_) => Some(aname.to_string()),
+                    }
+                } else {
+                    Some(resolve_agent_connection(ctx.db, aname).await?.id)
+                }
+            } else {
+                None
+            };
+
+            let mut opts: BTreeMap<String, String> = extra_config_options.clone();
+            if model_arg.is_some()
+                || mode_arg.is_some()
+                || reasoning_arg.is_some()
+                || !extra_config_options.is_empty()
+            {
+                if is_remote {
+                    if let Some(m) = model_arg {
+                        opts.insert("model".to_string(), m.to_string());
+                    }
+                    if let Some(mode) = mode_arg {
+                        opts.insert("mode".to_string(), mode.to_string());
+                    }
+                    if let Some(reasoning) = reasoning_arg {
+                        opts.insert("thought_level".to_string(), reasoning.to_string());
+                    }
+                } else {
+                    let existing_project = match explicit_project_id.as_deref() {
+                        Some(pid) => resolve_project(ctx.db, pid).await.ok(),
+                        None => None,
+                    };
+                    let target_agent_for_cfg = explicit_agent_id
+                        .as_deref()
+                        .or(existing.agent_connection_id.as_deref());
+                    if target_agent_for_cfg.is_some()
+                        || existing_project
+                            .as_ref()
+                            .and_then(|p| p.default_agent_connection_id.as_ref())
+                            .is_some()
+                    {
+                        let resolved_cfg = resolve_child_spawn_agent_and_config(
+                            ctx,
+                            false,
+                            None,
+                            existing_project.as_ref(),
+                            None,
+                            target_agent_for_cfg,
+                            None,
+                            model_arg,
+                            mode_arg,
+                            reasoning_arg,
+                            &extra_config_options,
+                        )
+                        .await?;
+                        for (k, v) in resolved_cfg.config_overrides {
+                            opts.insert(k, v);
+                        }
+                    } else {
+                        if let Some(m) = model_arg {
+                            opts.insert("model".to_string(), m.to_string());
+                        }
+                        if let Some(mode) = mode_arg {
+                            opts.insert("mode".to_string(), mode.to_string());
+                        }
+                        if let Some(reasoning) = reasoning_arg {
+                            opts.insert("thought_level".to_string(), reasoning.to_string());
+                        }
+                    }
+                }
+            }
+
+            (existing, explicit_project_id, explicit_agent_id, opts)
+        } else {
+            let resolved_project: Option<Project> = if let Some(pid) = project_id_arg {
+                Some(resolve_project(ctx.db, pid).await?)
+            } else if let Some(pname) = project_name_arg {
+                match resolve_project_or_standalone(ctx.db, pname).await? {
+                    ProjectTarget::Standalone => None,
+                    ProjectTarget::Project(p) => Some(p),
+                }
+            } else if caller_is_captain {
+                if let Some(ref captain_pid) =
+                    calling_session.as_ref().and_then(|s| s.project_id.clone())
+                {
+                    resolve_project(ctx.db, captain_pid).await.ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // Verify workflow exists before auto-creating a child session so invalid IDs do not
+            // leave orphan sessions behind, and reuse its name for the default session title.
+            let workflow_record = crate::workflows::get_workflow(
+                ctx.db,
+                &workflow_id,
+                resolved_project.as_ref().map(|p| p.id.as_str()),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            let resolved_spawn = resolve_child_spawn_agent_and_config(
+                ctx,
+                caller_is_captain,
+                calling_session.as_ref(),
+                resolved_project.as_ref(),
+                create_worker_opts
+                    .as_ref()
+                    .and_then(|o| o.worker_node_id.as_deref()),
+                agent_id_arg,
+                agent_name_arg,
+                model_arg,
+                mode_arg,
+                reasoning_arg,
+                &extra_config_options,
+            )
+            .await?;
+
+            let title = title_arg
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "Workflow: {}",
+                        truncate_chars(&workflow_record.summary.name, 60)
+                    )
+                });
+
+            let mut created = service::create_session_with_worker(
+                ctx.db,
+                resolved_project.as_ref().map(|p| p.id.clone()),
+                title,
+                resolved_spawn.agent_id.clone(),
+                create_worker_opts,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            if !resolved_spawn.config_overrides.is_empty() {
+                service::merge_session_config_overrides(
+                    ctx.db,
+                    &ctx.acp_manager,
+                    &created.id,
+                    &resolved_spawn.config_overrides,
+                )
+                .await;
+            }
+            if let Some(options) = &resolved_spawn.resolved_options {
+                let resolved = service::resolved_config_from_options(options);
+                service::persist_session_resolved_config(ctx.db, &created.id, &resolved).await;
+                created.resolved_model = resolved.model;
+                created.resolved_mode = resolved.mode;
+                created.resolved_thought_level = resolved.thought_level;
+                created.resolved_effort_level = resolved.effort_level;
+            }
+
+            let effective_parent = if let Some(pid) = parent_session_id_arg {
+                Some(pid.to_string())
+            } else if caller_is_captain {
+                calling_session.as_ref().map(|s| s.id.clone())
+            } else {
+                None
+            };
+            if let Some(parent_id) = &effective_parent {
+                sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+                    .bind(parent_id)
+                    .bind(&created.id)
+                    .execute(ctx.db)
+                    .await
+                    .map_err(|e| AppControlError::internal(e.to_string()))?;
+                created.parent_session_id = Some(parent_id.clone());
+                if crate::captain::is_captain_session(ctx.db, parent_id).await {
+                    crate::captain::emit_captain_child_event(
+                        ctx.sink,
+                        crate::captain::CaptainChildEventPayload {
+                            captain_session_id: parent_id.clone(),
+                            child_session_id: created.id.clone(),
+                            child_title: created.title.clone(),
+                            project_id: created.project_id.clone(),
+                            project_name: resolved_project.as_ref().map(|p| p.name.clone()),
+                            worktree_branch: created.worktree_branch.clone(),
+                            event_kind: "created".to_string(),
+                            summary: None,
+                            timestamp: Utc::now().to_rfc3339(),
+                        },
+                    );
+                }
+            }
+            emit_app_control_changed(ctx.sink, "sessions");
+
+            let mut inherited: BTreeMap<String, String> = extra_config_options;
+            for (k, v) in resolved_spawn.config_overrides {
+                inherited.insert(k, v);
+            }
+            let effective_pid = resolved_project.map(|p| p.id);
+            (created, effective_pid, resolved_spawn.agent_id, inherited)
+        };
+
+    if let Some(m) = model_arg {
+        merged_config_options
+            .entry("model".to_string())
+            .or_insert_with(|| m.to_string());
+    }
+
+    let input = crate::workflows::StartWorkflowRunInput {
+        session_id: session.id.clone(),
+        workflow_id: workflow_id.clone(),
+        inputs,
+        project_id: effective_project_id,
+        preset_id,
+        worker_node_id: worker_node_override,
+        goal_override,
+        agent_connection_id: effective_agent_id,
+        config_options: if merged_config_options.is_empty() {
+            None
+        } else {
+            Some(merged_config_options)
+        },
+    };
+
+    let run = crate::workflows::start_workflow_run(
+        ctx.sink.cloned(),
+        ctx.db.clone(),
+        Arc::clone(&ctx.acp_manager),
+        input,
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    let task_count = crate::teamwork::list_teamwork_tasks(ctx.db, &run.id)
+        .await
+        .map(|tasks| tasks.len())
+        .unwrap_or(0);
+
+    if focus {
+        if let Some(sink) = ctx.sink {
+            let _ = ctx
+                .app_control
+                .dispatch(
+                    sink,
+                    ctx.calling_session_id.map(str::to_string),
+                    "app_navigate",
+                    json!({ "action": "focus_session", "sessionId": session.id }),
+                )
+                .await;
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "runId": run.id,
+        "sessionId": run.session_id,
+        "title": session.title,
+        "workflowId": run.workflow_id.as_deref().unwrap_or(&workflow_id),
+        "workflowSlug": run.workflow_slug,
+        "workflowVersion": run.workflow_version,
+        "status": run.status,
+        "executionMode": run.execution_mode,
+        "taskCount": task_count,
+        "workerNodeId": run.worker_node_id,
+    }))
+}
+
 pub async fn handle_list_team_presets(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7600,6 +7991,7 @@ pub fn call_workspace_tool<'a>(
             "app_get_workflow" => handle_get_workflow(ctx, args).await,
             "app_validate_workflow" => handle_validate_workflow(ctx, args).await,
             "app_manage_workflow" => handle_manage_workflow(ctx, args).await,
+            "app_start_workflow" => handle_start_workflow(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
             "app_schedule_wakeup" => {
                 let sid = ctx

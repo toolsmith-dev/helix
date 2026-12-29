@@ -1,12 +1,15 @@
-use std::collections::{HashMap, HashSet};
-use std::process::Command;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::{query, query_as};
+use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -16,6 +19,11 @@ use crate::events::EventSink;
 use crate::models::Message;
 use crate::service::{
     self, AcpSessionManager,
+};
+use crate::workflows::{
+    evaluate_when_expr, interpolate_template, parse_output_schema_json,
+    parse_workflow_node_config, CheckExpectation, TemplateContext, WorkflowOutputType,
+    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 
 pub use super::executor::{
@@ -218,14 +226,16 @@ pub async fn handle_worker_rework_or_failure(
                 }
 
                 // Reset downstream verification tasks (including reporting task) back to pending,
-                // but never clear the target task itself (self-target retries keep rework state).
+                // but never clear the target task itself (self-target retries keep rework state)
+                // and never reset `loop_iteration` so Shell Check `onFail.maxIterations` caps
+                // remain strictly enforced across rework cycles.
                 let downstream = collect_downstream_keys(&target_task.task_key, &all_tasks);
                 for dt in &all_tasks {
                     if dt.id != target_task.id
                         && (downstream.contains(&dt.task_key) || dt.id == reporting.id)
                     {
                         query(
-                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, outputs_json = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&now)
                         .bind(&dt.id)
@@ -288,6 +298,11 @@ pub async fn handle_worker_rework_or_failure(
 
     // Worker failed directly
     if reporting.status == "failed" {
+        if reporting.node_kind != "agent" {
+            // Deterministic Shell Checks and non-agent nodes enforce their own routing/iteration
+            // policy (e.g. `onFail.routeTo` + `onFail.maxIterations`) and remain cleanly `failed`.
+            return Ok(false);
+        }
         let can_retry =
             reporting.max_retries < 0 || reporting.retry_count < reporting.max_retries;
         if can_retry {
@@ -1986,7 +2001,7 @@ pub async fn resume_teamwork_run(
                     && is_worktree_merge_block_feedback(task.rework_feedback.as_deref());
                 let res = if clear_merge_block {
                     query(
-                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, remote_task_id = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                     )
                     .bind(&now)
                     .bind(&task.id)
@@ -1994,7 +2009,7 @@ pub async fn resume_teamwork_run(
                     .await
                 } else {
                     query(
-                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                     )
                     .bind(&now)
                     .bind(&task.id)
@@ -2340,13 +2355,1551 @@ pub(super) async fn mark_task_failed(
     Ok(())
 }
 
-pub(super) async fn build_worker_prompt(
+// ---------------------------------------------------------------------------
+// Deterministic Shell Check execution & zero-dependency pattern matching
+// ---------------------------------------------------------------------------
+
+pub const DEFAULT_CHECK_TIMEOUT_SECONDS: u64 = 300;
+const MAX_CHECK_STREAM_CAPTURE_BYTES: usize = 256 * 1024;
+const MAX_CHECK_TAIL_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellCheckExecResult {
+    pub exit_code: Option<i32>,
+    pub stdout_full: String,
+    pub stderr_full: String,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+    pub spawn_error: Option<String>,
+}
+
+fn capture_tail_utf8(raw: &str, max_bytes: usize) -> String {
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut start = trimmed.len().saturating_sub(max_bytes);
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("… (truncated)\n{}", &trimmed[start..])
+}
+
+async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Vec<u8> {
+    let mut buf: VecDeque<u8> = VecDeque::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if n >= max_bytes {
+                    buf.clear();
+                    buf.extend(&chunk[n - max_bytes..n]);
+                } else {
+                    let overflow = buf.len().saturating_add(n).saturating_sub(max_bytes);
+                    if overflow > 0 {
+                        buf.drain(..overflow);
+                    }
+                    buf.extend(&chunk[..n]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    buf.into_iter().collect()
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_shell_check_process_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(unix)]
+fn terminate_shell_check_process_tree(pid: u32) {
+    const SIGKILL: i32 = 9;
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 0 {
+            // Negative PGID kills the entire process group created via `process_group(0)`.
+            unsafe {
+                kill(-pgid, SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", unix)))]
+fn terminate_shell_check_process_tree(_pid: u32) {}
+
+/// RAII guard that tears down the full shell check process tree and pipe reader tasks if the
+/// `run_shell_check_command` future is dropped/aborted (e.g. via `cancel_teamwork_run` or
+/// `retry_teamwork_task`) before the child exits cleanly.
+struct ShellCheckProcessGuard {
+    pid: Option<u32>,
+    stdout_abort: Option<tokio::task::AbortHandle>,
+    stderr_abort: Option<tokio::task::AbortHandle>,
+}
+
+impl ShellCheckProcessGuard {
+    fn new(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            stdout_abort: None,
+            stderr_abort: None,
+        }
+    }
+
+    fn attach_stream_aborts(
+        &mut self,
+        stdout_abort: tokio::task::AbortHandle,
+        stderr_abort: tokio::task::AbortHandle,
+    ) {
+        self.stdout_abort = Some(stdout_abort);
+        self.stderr_abort = Some(stderr_abort);
+    }
+
+    fn disarm(&mut self) {
+        self.pid = None;
+        self.stdout_abort = None;
+        self.stderr_abort = None;
+    }
+}
+
+impl Drop for ShellCheckProcessGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            terminate_shell_check_process_tree(pid);
+        }
+        if let Some(handle) = self.stdout_abort.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.stderr_abort.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Executes a Deterministic Shell Check command natively via the platform shell
+/// (`powershell.exe -NoProfile -NonInteractive -Command` with `CREATE_NO_WINDOW` on Windows,
+/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout/abort, and
+/// bounded stdout/stderr capture.
+pub async fn run_shell_check_command(
+    command: &str,
+    cwd: Option<&str>,
+    timeout_secs: u64,
+) -> ShellCheckExecResult {
+    let effective_timeout = timeout_secs.max(1);
+    let started = Instant::now();
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = tokio::process::Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", command]);
+        #[cfg(unix)]
+        c.process_group(0);
+        c
+    };
+
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        cmd.env("PATH", enriched_path);
+    }
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!("Failed to launch shell check process: {}", err);
+            return ShellCheckExecResult {
+                exit_code: None,
+                stdout_full: String::new(),
+                stderr_full: msg.clone(),
+                stdout_tail: String::new(),
+                stderr_tail: capture_tail_utf8(&msg, MAX_CHECK_TAIL_BYTES),
+                duration_ms: started.elapsed().as_millis() as u64,
+                timed_out: false,
+                spawn_error: Some(msg),
+            };
+        }
+    };
+
+    // IMPORTANT: `proc_guard` MUST be declared after `child` so Rust drops `proc_guard` BEFORE
+    // `child` on future cancellation/abort — terminating grandchildren via `taskkill /T` (or
+    // Unix `-pgid`) while the parent shell PID is still alive.
+    let mut proc_guard = ShellCheckProcessGuard::new(child.id());
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        match stdout_pipe {
+            Some(out) => read_bounded_stream(out, MAX_CHECK_STREAM_CAPTURE_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    let stderr_task = tokio::spawn(async move {
+        match stderr_pipe {
+            Some(err) => read_bounded_stream(err, MAX_CHECK_STREAM_CAPTURE_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    proc_guard.attach_stream_aborts(stdout_task.abort_handle(), stderr_task.abort_handle());
+
+    match tokio::time::timeout(Duration::from_secs(effective_timeout), child.wait()).await {
+        Ok(Ok(status)) => {
+            proc_guard.disarm();
+            let raw_stdout = stdout_task.await.unwrap_or_default();
+            let raw_stderr = stderr_task.await.unwrap_or_default();
+            let stdout_full = String::from_utf8_lossy(&raw_stdout).to_string();
+            let stderr_full = String::from_utf8_lossy(&raw_stderr).to_string();
+            let stdout_tail = capture_tail_utf8(&stdout_full, MAX_CHECK_TAIL_BYTES);
+            let stderr_tail = capture_tail_utf8(&stderr_full, MAX_CHECK_TAIL_BYTES);
+            ShellCheckExecResult {
+                exit_code: status.code(),
+                stdout_full,
+                stderr_full,
+                stdout_tail,
+                stderr_tail,
+                duration_ms: started.elapsed().as_millis() as u64,
+                timed_out: false,
+                spawn_error: None,
+            }
+        }
+        Ok(Err(err)) => {
+            if let Some(pid) = proc_guard.pid {
+                let _ =
+                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
+                        .await;
+            }
+            proc_guard.disarm();
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            stdout_task.abort();
+            stderr_task.abort();
+            let msg = format!("Shell check I/O error: {}", err);
+            ShellCheckExecResult {
+                exit_code: None,
+                stdout_full: String::new(),
+                stderr_full: msg.clone(),
+                stdout_tail: String::new(),
+                stderr_tail: capture_tail_utf8(&msg, MAX_CHECK_TAIL_BYTES),
+                duration_ms: started.elapsed().as_millis() as u64,
+                timed_out: false,
+                spawn_error: Some(msg),
+            }
+        }
+        Err(_) => {
+            if let Some(pid) = proc_guard.pid {
+                let _ =
+                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
+                        .await;
+            }
+            proc_guard.disarm();
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            stdout_task.abort();
+            stderr_task.abort();
+            let msg = format!("Shell Check timed out after {}s", effective_timeout);
+            ShellCheckExecResult {
+                exit_code: None,
+                stdout_full: String::new(),
+                stderr_full: msg.clone(),
+                stdout_tail: String::new(),
+                stderr_tail: capture_tail_utf8(&msg, MAX_CHECK_TAIL_BYTES),
+                duration_ms: started.elapsed().as_millis() as u64,
+                timed_out: true,
+                spawn_error: None,
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SimpleRegexFlags {
+    case_insensitive: bool,
+    multiline: bool,
+    dot_all: bool,
+}
+
+#[derive(Debug, Clone)]
+enum CharClassItem {
+    Single(char),
+    Range(char, char),
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+}
+
+impl CharClassItem {
+    fn matches(&self, ch: char, case_insensitive: bool) -> bool {
+        match *self {
+            CharClassItem::Single(c) => chars_eq(ch, c, case_insensitive),
+            CharClassItem::Range(a, b) => {
+                if case_insensitive {
+                    let lc = ch.to_ascii_lowercase();
+                    let la = a.to_ascii_lowercase();
+                    let lb = b.to_ascii_lowercase();
+                    lc >= la && lc <= lb
+                } else {
+                    ch >= a && ch <= b
+                }
+            }
+            CharClassItem::Digit(neg) => ch.is_ascii_digit() ^ neg,
+            CharClassItem::Word(neg) => (ch.is_ascii_alphanumeric() || ch == '_') ^ neg,
+            CharClassItem::Space(neg) => ch.is_whitespace() ^ neg,
+        }
+    }
+}
+
+fn chars_eq(a: char, b: char, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        a.to_ascii_lowercase() == b.to_ascii_lowercase()
+    } else {
+        a == b
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RegexAst {
+    Empty,
+    Seq(Vec<RegexAst>),
+    Alt(Vec<RegexAst>),
+    Repeat {
+        inner: Box<RegexAst>,
+        min: usize,
+        max: Option<usize>,
+    },
+    Char(char),
+    Dot,
+    Class {
+        negated: bool,
+        items: Vec<CharClassItem>,
+    },
+    StartAnchor,
+    EndAnchor,
+    WordBoundary(bool),
+}
+
+struct SimpleRegexParser<'a> {
+    chars: &'a [char],
+    pos: usize,
+    flags: SimpleRegexFlags,
+}
+
+impl<'a> SimpleRegexParser<'a> {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.chars.get(self.pos).copied();
+        if ch.is_some() {
+            self.pos += 1;
+        }
+        ch
+    }
+
+    fn parse_inline_flags(&mut self) {
+        while self.pos + 2 < self.chars.len()
+            && self.chars[self.pos] == '('
+            && self.chars[self.pos + 1] == '?'
+        {
+            let mut scan = self.pos + 2;
+            let mut saw_flag = false;
+            let mut next_flags = self.flags;
+            while scan < self.chars.len() {
+                match self.chars[scan] {
+                    'i' => {
+                        next_flags.case_insensitive = true;
+                        saw_flag = true;
+                        scan += 1;
+                    }
+                    'm' => {
+                        next_flags.multiline = true;
+                        saw_flag = true;
+                        scan += 1;
+                    }
+                    's' => {
+                        next_flags.dot_all = true;
+                        saw_flag = true;
+                        scan += 1;
+                    }
+                    ')' if saw_flag => {
+                        self.flags = next_flags;
+                        self.pos = scan + 1;
+                        break;
+                    }
+                    _ => return,
+                }
+            }
+            if !saw_flag {
+                break;
+            }
+        }
+    }
+
+    fn parse_alt(&mut self) -> Result<RegexAst, ()> {
+        let mut branches = vec![self.parse_seq()?];
+        while self.peek() == Some('|') {
+            self.next();
+            branches.push(self.parse_seq()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            Ok(RegexAst::Alt(branches))
+        }
+    }
+
+    fn parse_seq(&mut self) -> Result<RegexAst, ()> {
+        let mut nodes = Vec::new();
+        while let Some(ch) = self.peek() {
+            if ch == ')' || ch == '|' {
+                break;
+            }
+            nodes.push(self.parse_quantified()?);
+        }
+        match nodes.len() {
+            0 => Ok(RegexAst::Empty),
+            1 => Ok(nodes.pop().unwrap()),
+            _ => Ok(RegexAst::Seq(nodes)),
+        }
+    }
+
+    fn parse_quantified(&mut self) -> Result<RegexAst, ()> {
+        let mut atom = self.parse_atom()?;
+        loop {
+            let Some(ch) = self.peek() else { break };
+            let bounds = match ch {
+                '*' => {
+                    self.next();
+                    Some((0, None))
+                }
+                '+' => {
+                    self.next();
+                    Some((1, None))
+                }
+                '?' => {
+                    self.next();
+                    Some((0, Some(1)))
+                }
+                '{' => self.try_parse_brace_quantifier(),
+                _ => None,
+            };
+            let Some((min, max)) = bounds else {
+                break;
+            };
+            if self.peek() == Some('?') {
+                self.next();
+            }
+            atom = RegexAst::Repeat {
+                inner: Box::new(atom),
+                min,
+                max,
+            };
+        }
+        Ok(atom)
+    }
+
+    fn try_parse_brace_quantifier(&mut self) -> Option<(usize, Option<usize>)> {
+        let saved = self.pos;
+        if self.next() != Some('{') {
+            return None;
+        }
+        let mut min_str = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                min_str.push(c);
+                self.next();
+            } else {
+                break;
+            }
+        }
+        if min_str.is_empty() {
+            self.pos = saved;
+            return None;
+        }
+        let Ok(min) = min_str.parse::<usize>() else {
+            self.pos = saved;
+            return None;
+        };
+        if min > 64 {
+            self.pos = saved;
+            return None;
+        }
+        match self.peek() {
+            Some('}') => {
+                self.next();
+                Some((min, Some(min)))
+            }
+            Some(',') => {
+                self.next();
+                let mut max_str = String::new();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        max_str.push(c);
+                        self.next();
+                    } else {
+                        break;
+                    }
+                }
+                if self.next() != Some('}') {
+                    self.pos = saved;
+                    return None;
+                }
+                if max_str.is_empty() {
+                    Some((min, None))
+                } else if let Ok(max) = max_str.parse::<usize>() {
+                    if max >= min && max <= 64 {
+                        Some((min, Some(max)))
+                    } else {
+                        self.pos = saved;
+                        None
+                    }
+                } else {
+                    self.pos = saved;
+                    None
+                }
+            }
+            _ => {
+                self.pos = saved;
+                None
+            }
+        }
+    }
+
+    fn parse_atom(&mut self) -> Result<RegexAst, ()> {
+        match self.next() {
+            Some('(') => {
+                if self.peek() == Some('?') && self.chars.get(self.pos + 1) == Some(&':') {
+                    self.pos += 2;
+                }
+                let inner = self.parse_alt()?;
+                if self.next() != Some(')') {
+                    return Err(());
+                }
+                Ok(inner)
+            }
+            Some('[') => self.parse_char_class(),
+            Some('.') => Ok(RegexAst::Dot),
+            Some('^') => Ok(RegexAst::StartAnchor),
+            Some('$') => Ok(RegexAst::EndAnchor),
+            Some('\\') => self.parse_escape(),
+            Some('*') | Some('+') | Some('?') => Err(()),
+            Some(c) => Ok(RegexAst::Char(c)),
+            None => Err(()),
+        }
+    }
+
+    fn parse_escape(&mut self) -> Result<RegexAst, ()> {
+        match self.next() {
+            Some('d') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Digit(false)],
+            }),
+            Some('D') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Digit(true)],
+            }),
+            Some('w') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Word(false)],
+            }),
+            Some('W') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Word(true)],
+            }),
+            Some('s') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Space(false)],
+            }),
+            Some('S') => Ok(RegexAst::Class {
+                negated: false,
+                items: vec![CharClassItem::Space(true)],
+            }),
+            Some('b') => Ok(RegexAst::WordBoundary(true)),
+            Some('B') => Ok(RegexAst::WordBoundary(false)),
+            Some('n') => Ok(RegexAst::Char('\n')),
+            Some('r') => Ok(RegexAst::Char('\r')),
+            Some('t') => Ok(RegexAst::Char('\t')),
+            Some(other) => Ok(RegexAst::Char(other)),
+            None => Err(()),
+        }
+    }
+
+    fn parse_char_class(&mut self) -> Result<RegexAst, ()> {
+        let negated = if self.peek() == Some('^') {
+            self.next();
+            true
+        } else {
+            false
+        };
+        let mut items = Vec::new();
+        let mut first = true;
+        while let Some(c) = self.next() {
+            if c == ']' && !first {
+                return Ok(RegexAst::Class { negated, items });
+            }
+            first = false;
+            let item = if c == '\\' {
+                match self.next() {
+                    Some('d') => CharClassItem::Digit(false),
+                    Some('D') => CharClassItem::Digit(true),
+                    Some('w') => CharClassItem::Word(false),
+                    Some('W') => CharClassItem::Word(true),
+                    Some('s') => CharClassItem::Space(false),
+                    Some('S') => CharClassItem::Space(true),
+                    Some('n') => CharClassItem::Single('\n'),
+                    Some('r') => CharClassItem::Single('\r'),
+                    Some('t') => CharClassItem::Single('\t'),
+                    Some(other) => CharClassItem::Single(other),
+                    None => return Err(()),
+                }
+            } else {
+                CharClassItem::Single(c)
+            };
+            if let CharClassItem::Single(start) = item {
+                if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
+                    self.next();
+                    let end = match self.next() {
+                        Some('\\') => match self.next() {
+                            Some('n') => '\n',
+                            Some('r') => '\r',
+                            Some('t') => '\t',
+                            Some(other) => other,
+                            None => return Err(()),
+                        },
+                        Some(other) => other,
+                        None => return Err(()),
+                    };
+                    items.push(CharClassItem::Range(start, end));
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+        Err(())
+    }
+}
+
+#[derive(Debug, Clone)]
+enum NfaInst {
+    Match,
+    Char(char),
+    Dot,
+    Class {
+        negated: bool,
+        items: Vec<CharClassItem>,
+    },
+    StartAnchor,
+    EndAnchor,
+    WordBoundary(bool),
+    Jmp(usize),
+    Split(usize, usize),
+}
+
+const MAX_REGEX_NFA_INSTS: usize = 4096;
+
+fn push_nfa_inst(prog: &mut Vec<NfaInst>, inst: NfaInst, max_insts: usize) -> Result<usize, ()> {
+    if prog.len() >= max_insts {
+        return Err(());
+    }
+    let pc = prog.len();
+    prog.push(inst);
+    Ok(pc)
+}
+
+fn compile_ast(ast: &RegexAst, prog: &mut Vec<NfaInst>, max_insts: usize) -> Result<(), ()> {
+    if prog.len() >= max_insts {
+        return Err(());
+    }
+    match ast {
+        RegexAst::Empty => Ok(()),
+        RegexAst::Char(c) => {
+            push_nfa_inst(prog, NfaInst::Char(*c), max_insts)?;
+            Ok(())
+        }
+        RegexAst::Dot => {
+            push_nfa_inst(prog, NfaInst::Dot, max_insts)?;
+            Ok(())
+        }
+        RegexAst::Class { negated, items } => {
+            push_nfa_inst(
+                prog,
+                NfaInst::Class {
+                    negated: *negated,
+                    items: items.clone(),
+                },
+                max_insts,
+            )?;
+            Ok(())
+        }
+        RegexAst::StartAnchor => {
+            push_nfa_inst(prog, NfaInst::StartAnchor, max_insts)?;
+            Ok(())
+        }
+        RegexAst::EndAnchor => {
+            push_nfa_inst(prog, NfaInst::EndAnchor, max_insts)?;
+            Ok(())
+        }
+        RegexAst::WordBoundary(is_wb) => {
+            push_nfa_inst(prog, NfaInst::WordBoundary(*is_wb), max_insts)?;
+            Ok(())
+        }
+        RegexAst::Seq(nodes) => {
+            for n in nodes {
+                compile_ast(n, prog, max_insts)?;
+            }
+            Ok(())
+        }
+        RegexAst::Alt(branches) => {
+            if branches.is_empty() {
+                return Ok(());
+            }
+            let mut jmp_patches = Vec::new();
+            for (idx, branch) in branches.iter().enumerate() {
+                let is_last = idx + 1 == branches.len();
+                if !is_last {
+                    let split_pc = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                    compile_ast(branch, prog, max_insts)?;
+                    let jmp_pc = push_nfa_inst(prog, NfaInst::Jmp(0), max_insts)?;
+                    jmp_patches.push(jmp_pc);
+                    let next_branch_pc = prog.len();
+                    prog[split_pc] = NfaInst::Split(split_pc + 1, next_branch_pc);
+                } else {
+                    compile_ast(branch, prog, max_insts)?;
+                }
+            }
+            let end_pc = prog.len();
+            for jp in jmp_patches {
+                prog[jp] = NfaInst::Jmp(end_pc);
+            }
+            Ok(())
+        }
+        RegexAst::Repeat { inner, min, max } => {
+            for _ in 0..*min {
+                compile_ast(inner, prog, max_insts)?;
+            }
+            match max {
+                Some(max_count) => {
+                    let optional = max_count.saturating_sub(*min);
+                    for _ in 0..optional {
+                        let split_pc = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                        compile_ast(inner, prog, max_insts)?;
+                        let after = prog.len();
+                        prog[split_pc] = NfaInst::Split(split_pc + 1, after);
+                    }
+                }
+                None => {
+                    let loop_start = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                    compile_ast(inner, prog, max_insts)?;
+                    push_nfa_inst(prog, NfaInst::Jmp(loop_start), max_insts)?;
+                    let after = prog.len();
+                    prog[loop_start] = NfaInst::Split(loop_start + 1, after);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_nfa_state(
+    pc: usize,
+    prog: &[NfaInst],
+    chars: &[char],
+    pos: usize,
+    flags: SimpleRegexFlags,
+    list: &mut Vec<usize>,
+    seen: &mut [u64],
+    epoch: u64,
+) -> bool {
+    let mut stack = vec![pc];
+    while let Some(cur) = stack.pop() {
+        if cur >= prog.len() || seen[cur] == epoch {
+            continue;
+        }
+        seen[cur] = epoch;
+        match prog[cur] {
+            NfaInst::Match => return true,
+            NfaInst::Jmp(target) => stack.push(target),
+            NfaInst::Split(a, b) => {
+                stack.push(b);
+                stack.push(a);
+            }
+            NfaInst::StartAnchor => {
+                let ok = pos == 0 || (flags.multiline && chars.get(pos - 1) == Some(&'\n'));
+                if ok {
+                    stack.push(cur + 1);
+                }
+            }
+            NfaInst::EndAnchor => {
+                let ok = pos == chars.len() || (flags.multiline && chars.get(pos) == Some(&'\n'));
+                if ok {
+                    stack.push(cur + 1);
+                }
+            }
+            NfaInst::WordBoundary(expect_boundary) => {
+                let left_word = pos > 0 && is_word_char(chars[pos - 1]);
+                let right_word = pos < chars.len() && is_word_char(chars[pos]);
+                let is_boundary = left_word != right_word;
+                if is_boundary == expect_boundary {
+                    stack.push(cur + 1);
+                }
+            }
+            _ => list.push(cur),
+        }
+    }
+    false
+}
+
+/// Matches a `check` step's `output_matches` pattern against combined stdout/stderr using a
+/// linear-time Thompson NFA regex engine, falling back to literal substring matching if the
+/// pattern is not valid regex syntax.
+pub fn match_output_pattern(pattern: &str, text: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    let pat_chars: Vec<char> = pattern.chars().collect();
+    let mut parser = SimpleRegexParser {
+        chars: &pat_chars,
+        pos: 0,
+        flags: SimpleRegexFlags::default(),
+    };
+    parser.parse_inline_flags();
+    let Ok(ast) = parser.parse_alt() else {
+        return text.contains(pattern);
+    };
+    if parser.pos != pat_chars.len() {
+        return text.contains(pattern);
+    }
+
+    let mut prog = Vec::new();
+    if compile_ast(&ast, &mut prog, MAX_REGEX_NFA_INSTS).is_err()
+        || push_nfa_inst(&mut prog, NfaInst::Match, MAX_REGEX_NFA_INSTS).is_err()
+    {
+        return text.contains(pattern);
+    }
+
+    let flags = parser.flags;
+    let text_chars: Vec<char> = text.chars().collect();
+    let mut seen = vec![0u64; prog.len()];
+    let mut epoch: u64 = 1;
+    let mut current: Vec<usize> = Vec::new();
+    let mut next: Vec<usize> = Vec::new();
+
+    if add_nfa_state(0, &prog, &text_chars, 0, flags, &mut current, &mut seen, epoch) {
+        return true;
+    }
+
+    for (idx, &ch) in text_chars.iter().enumerate() {
+        epoch = epoch.wrapping_add(1);
+        next.clear();
+        let next_pos = idx + 1;
+
+        for &pc in &current {
+            let matched = match &prog[pc] {
+                NfaInst::Char(c) => chars_eq(ch, *c, flags.case_insensitive),
+                NfaInst::Dot => flags.dot_all || ch != '\n',
+                NfaInst::Class { negated, items } => {
+                    let any_match = items.iter().any(|it| it.matches(ch, flags.case_insensitive));
+                    any_match ^ *negated
+                }
+                _ => false,
+            };
+            if matched
+                && add_nfa_state(
+                    pc + 1,
+                    &prog,
+                    &text_chars,
+                    next_pos,
+                    flags,
+                    &mut next,
+                    &mut seen,
+                    epoch,
+                )
+            {
+                return true;
+            }
+        }
+
+        // Unanchored search: allow a fresh match to start at `next_pos`.
+        if add_nfa_state(0, &prog, &text_chars, next_pos, flags, &mut next, &mut seen, epoch) {
+            return true;
+        }
+
+        std::mem::swap(&mut current, &mut next);
+    }
+
+    false
+}
+
+/// Evaluates a Shell Check execution result against `exit_0`, `exit_nonzero`, or `output_matches`.
+pub fn evaluate_shell_check_expectation(
+    expect: CheckExpectation,
+    pattern: Option<&str>,
+    exec: &ShellCheckExecResult,
+) -> (bool, String) {
+    if exec.timed_out {
+        return (
+            false,
+            format!("timed out after {}ms", exec.duration_ms),
+        );
+    }
+    if let Some(ref err) = exec.spawn_error {
+        return (false, format!("failed to launch shell check: {}", err));
+    }
+
+    match expect {
+        CheckExpectation::Exit0 => match exec.exit_code {
+            Some(0) => (true, "exit code 0".to_string()),
+            Some(code) => (false, format!("expected exit_0, got exit code {}", code)),
+            None => (false, "expected exit_0, process terminated without exit code".to_string()),
+        },
+        CheckExpectation::ExitNonzero => match exec.exit_code {
+            Some(0) => (false, "expected exit_nonzero, got exit code 0".to_string()),
+            Some(code) => (true, format!("exit code {} (matched exit_nonzero)", code)),
+            None => (false, "expected exit_nonzero, process terminated without exit code".to_string()),
+        },
+        CheckExpectation::OutputMatches => {
+            if exec.exit_code != Some(0) {
+                let code_desc = exec
+                    .exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "none".to_string());
+                return (
+                    false,
+                    format!(
+                        "expected exit code 0 with matching output, got exit code {}",
+                        code_desc
+                    ),
+                );
+            }
+            let Some(pat) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
+                return (
+                    false,
+                    "output_matches expectation is missing a non-empty pattern".to_string(),
+                );
+            };
+            let combined = match (exec.stdout_full.is_empty(), exec.stderr_full.is_empty()) {
+                (false, false) => format!("{}\n{}", exec.stdout_full, exec.stderr_full),
+                (false, true) => exec.stdout_full.clone(),
+                (true, false) => exec.stderr_full.clone(),
+                (true, true) => String::new(),
+            };
+            if match_output_pattern(pat, &combined) {
+                (true, format!("exit code 0 and output matched `{}`", pat))
+            } else {
+                (
+                    false,
+                    format!("exit code 0, but output did not match `{}`", pat),
+                )
+            }
+        }
+    }
+}
+
+async fn resolve_check_working_dir(db: &Db, run: &TeamworkRun) -> Option<String> {
+    if let Some(wt) = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Path::new(s).exists())
+    {
+        return Some(wt.to_string());
+    }
+    resolve_run_working_dir(db, run)
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && Path::new(s).exists())
+}
+
+fn build_check_failure_details(
+    task: &TeamworkTask,
+    command: &str,
+    expect: CheckExpectation,
+    detail: &str,
+    exec: &ShellCheckExecResult,
+) -> String {
+    let exit_str = exec
+        .exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "none".to_string());
+    let mut lines = vec![
+        format!("Shell Check `{}` ({}) failed.", task.task_key, task.title),
+        format!("Command: `{}`", command),
+        format!("Expectation: `{}` ({})", expect.as_str(), detail),
+        format!("Exit code: {} | Duration: {}ms", exit_str, exec.duration_ms),
+    ];
+    if !exec.stderr_tail.trim().is_empty() {
+        lines.push(format!("stderr:\n{}", exec.stderr_tail));
+    }
+    if !exec.stdout_tail.trim().is_empty()
+        && (exec.stderr_tail.trim().is_empty() || expect == CheckExpectation::OutputMatches)
+    {
+        lines.push(format!("stdout:\n{}", exec.stdout_tail));
+    }
+    lines.join("\n")
+}
+
+async fn run_single_check_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    run: TeamworkRun,
+    initial_task: TeamworkTask,
+) -> String {
+    let task_id = initial_task.id.clone();
+    let task = get_teamwork_task(&db, &task_id).await.unwrap_or(initial_task);
+    let all_tasks = list_teamwork_tasks(&db, &run.id).await.unwrap_or_default();
+    let working_dir = resolve_check_working_dir(&db, &run).await;
+    let template_ctx = TemplateContext::from_run_and_tasks(&run, &all_tasks, working_dir.as_deref());
+
+    let node_cfg = match parse_workflow_node_config(task.node_config_json.as_deref()) {
+        Some(cfg) => cfg,
+        None => {
+            let msg = format!(
+                "Shell Check '{}' is missing valid workflow node configuration.",
+                task.task_key
+            );
+            let _ = mark_task_failed(&db, sink.as_ref(), &task_id, msg.clone()).await;
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "check".to_string(),
+                format!("Shell Check ({})", task.task_key),
+                "status".to_string(),
+                msg,
+            )
+            .await;
+            return task_id;
+        }
+    };
+
+    let raw_command = node_cfg
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw_command) = raw_command else {
+        let msg = format!(
+            "Shell Check '{}' does not define a command to execute.",
+            task.task_key
+        );
+        let _ = mark_task_failed(&db, sink.as_ref(), &task_id, msg.clone()).await;
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run.id.clone(),
+            Some(task_id.clone()),
+            "check".to_string(),
+            format!("Shell Check ({})", task.task_key),
+            "status".to_string(),
+            msg,
+        )
+        .await;
+        return task_id;
+    };
+
+    let interpolated_cmd = match interpolate_template(raw_command, &template_ctx) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let msg = format!(
+                "Shell Check '{}' command interpolation failed: {}",
+                task.task_key, err
+            );
+            let outputs_json = json!({
+                "exit_code": -1,
+                "exitCode": -1,
+                "stdout_tail": "",
+                "stdout": "",
+                "stderr_tail": msg,
+                "stderr": msg,
+                "duration_ms": 0,
+                "durationMs": 0,
+                "passed": false,
+                "timed_out": false,
+            })
+            .to_string();
+            let now = Utc::now();
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&outputs_json)
+            .bind(&msg)
+            .bind(&msg)
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(&db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "check".to_string(),
+                format!("Shell Check ({})", task.task_key),
+                "status".to_string(),
+                msg,
+            )
+            .await;
+            return task_id;
+        }
+    };
+
+    let interpolated_pattern = match node_cfg.pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_pat) => match interpolate_template(raw_pat, &template_ctx) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                let msg = format!(
+                    "Shell Check '{}' pattern interpolation failed: {}",
+                    task.task_key, err
+                );
+                let _ = mark_task_failed(&db, sink.as_ref(), &task_id, msg.clone()).await;
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task_id.clone()),
+                    "check".to_string(),
+                    format!("Shell Check ({})", task.task_key),
+                    "status".to_string(),
+                    msg,
+                )
+                .await;
+                return task_id;
+            }
+        },
+        None => None,
+    };
+
+    let timeout_secs = node_cfg
+        .timeout_seconds
+        .unwrap_or(DEFAULT_CHECK_TIMEOUT_SECONDS)
+        .max(1);
+    let expect = node_cfg.expect.unwrap_or(CheckExpectation::Exit0);
+
+    let exec = run_shell_check_command(&interpolated_cmd, working_dir.as_deref(), timeout_secs).await;
+    let (passed, detail) =
+        evaluate_shell_check_expectation(expect, interpolated_pattern.as_deref(), &exec);
+
+    let exit_code_num = exec.exit_code.unwrap_or(-1);
+    let outputs_json = json!({
+        "exit_code": exit_code_num,
+        "exitCode": exit_code_num,
+        "stdout_tail": exec.stdout_tail,
+        "stdout": exec.stdout_tail,
+        "stderr_tail": exec.stderr_tail,
+        "stderr": exec.stderr_tail,
+        "duration_ms": exec.duration_ms,
+        "durationMs": exec.duration_ms,
+        "passed": passed,
+        "timed_out": exec.timed_out,
+        "expect": expect.as_str(),
+        "command": interpolated_cmd,
+    })
+    .to_string();
+
+    let now = Utc::now();
+    if passed {
+        let summary = format!("Shell Check passed ({}, {}ms)", detail, exec.duration_ms);
+        let _ = query(
+            "UPDATE teamwork_tasks SET status = 'completed', outputs_json = ?, result_summary = ?, rework_feedback = NULL, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&outputs_json)
+        .bind(&summary)
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .bind(&task_id)
+        .execute(&db)
+        .await;
+        if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+            emit_task_updated(sink.as_ref(), &updated);
+        }
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run.id.clone(),
+            Some(task_id.clone()),
+            "check".to_string(),
+            format!("Shell Check ({})", task.task_key),
+            "status".to_string(),
+            format!(
+                "Deterministic Check `{}` passed ({}, {}ms): `{}`",
+                task.task_key, detail, exec.duration_ms, interpolated_cmd
+            ),
+        )
+        .await;
+        return task_id;
+    }
+
+    let failure_details =
+        build_check_failure_details(&task, &interpolated_cmd, expect, &detail, &exec);
+    let summary = format!("Shell Check failed ({}, {}ms)", detail, exec.duration_ms);
+
+    if let Some(ref on_fail) = node_cfg.on_fail {
+        if let Some(target_key) = on_fail
+            .route_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let max_iters = on_fail
+                .max_iterations
+                .map(|v| v as i64)
+                .or(task.loop_max_iterations)
+                .unwrap_or(1)
+                .max(1);
+            if task.loop_iteration < max_iters {
+                let next_iter = task.loop_iteration + 1;
+                let feedback = format!(
+                    "{}\n\nRouting back to `{}` (rework iteration {}/{}).",
+                    failure_details, target_key, next_iter, max_iters
+                );
+                let encoded_rework = json!({
+                    "targetTaskKey": target_key,
+                    "feedback": feedback,
+                })
+                .to_string();
+                let _ = query(
+                    "UPDATE teamwork_tasks SET status = 'needs_rework', loop_iteration = ?, outputs_json = ?, result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(next_iter)
+                .bind(&outputs_json)
+                .bind(&summary)
+                .bind(&encoded_rework)
+                .bind(&now)
+                .bind(&task_id)
+                .execute(&db)
+                .await;
+                if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task_id.clone()),
+                    "check".to_string(),
+                    format!("Shell Check ({})", task.task_key),
+                    "finding".to_string(),
+                    feedback,
+                )
+                .await;
+                return task_id;
+            } else {
+                let exhausted_msg = format!(
+                    "{}\n\nMaximum Shell Check rework iterations ({}/{}) exhausted.",
+                    failure_details, task.loop_iteration, max_iters
+                );
+                let exhausted_summary = format!(
+                    "Shell Check failed ({}, {}ms; rework cap {}/{} reached)",
+                    detail, exec.duration_ms, task.loop_iteration, max_iters
+                );
+                let _ = query(
+                    "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&outputs_json)
+                .bind(&exhausted_summary)
+                .bind(&exhausted_msg)
+                .bind(&now)
+                .bind(&now)
+                .bind(&now)
+                .bind(&task_id)
+                .execute(&db)
+                .await;
+                if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task_id.clone()),
+                    "check".to_string(),
+                    format!("Shell Check ({})", task.task_key),
+                    "status".to_string(),
+                    exhausted_msg,
+                )
+                .await;
+                return task_id;
+            }
+        } else if on_fail.action.as_deref() == Some("continue") {
+            let cont_summary = format!(
+                "Shell Check did not pass ({}, {}ms; continuing per onFail.action=continue)",
+                detail, exec.duration_ms
+            );
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'completed', outputs_json = ?, result_summary = ?, rework_feedback = NULL, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&outputs_json)
+            .bind(&cont_summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(&db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "check".to_string(),
+                format!("Shell Check ({})", task.task_key),
+                "status".to_string(),
+                format!("{}\n\nContinuing per onFail.action=continue.", failure_details),
+            )
+            .await;
+            return task_id;
+        }
+    }
+
+    let _ = query(
+        "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&outputs_json)
+    .bind(&summary)
+    .bind(&failure_details)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(&task_id)
+    .execute(&db)
+    .await;
+    if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+        emit_task_updated(sink.as_ref(), &updated);
+    }
+    let _ = add_teamwork_note(
+        &db,
+        sink.as_ref(),
+        run.id.clone(),
+        Some(task_id.clone()),
+        "check".to_string(),
+        format!("Shell Check ({})", task.task_key),
+        "status".to_string(),
+        failure_details,
+    )
+    .await;
+
+    task_id
+}
+
+fn output_type_display(ty: WorkflowOutputType) -> &'static str {
+    match ty {
+        WorkflowOutputType::String => "string",
+        WorkflowOutputType::Number => "number",
+        WorkflowOutputType::Boolean => "boolean",
+        WorkflowOutputType::Enum => "enum",
+        WorkflowOutputType::Url => "url",
+        WorkflowOutputType::FilePath => "file_path",
+        WorkflowOutputType::StringArray => "string_array",
+        WorkflowOutputType::FilePathArray => "file_path_array",
+        WorkflowOutputType::Json => "json",
+    }
+}
+
+async fn render_attached_skills_section(
+    db: &Db,
+    run: &TeamworkRun,
+    skill_names: &[String],
+    working_dir: Option<&str>,
+) -> String {
+    if skill_names.is_empty() {
+        return String::new();
+    }
+
+    let project_id = service::get_session(db, run.session_id.clone())
+        .await
+        .ok()
+        .and_then(|s| s.project_id);
+    let wd_path = working_dir.map(Path::new);
+    let discovered = crate::skills::list_agent_skills_for_dir(
+        db,
+        project_id.as_deref(),
+        wd_path,
+        None,
+    )
+    .await
+    .unwrap_or_default();
+
+    let mut blocks = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_name in skill_names {
+        let needle = raw_name.trim().trim_start_matches('$').trim();
+        if needle.is_empty() || !seen.insert(needle.to_ascii_lowercase()) {
+            continue;
+        }
+        let matched = discovered
+            .iter()
+            .find(|s| {
+                s.shadowed_by.is_none()
+                    && (s.name.eq_ignore_ascii_case(needle)
+                        || s.skill_key.eq_ignore_ascii_case(needle))
+            })
+            .or_else(|| {
+                discovered.iter().find(|s| {
+                    s.name.eq_ignore_ascii_case(needle) || s.skill_key.eq_ignore_ascii_case(needle)
+                })
+            });
+
+        match matched {
+            Some(skill) => match crate::skills::load_skill_body(&skill.file_path) {
+                Ok(body) => {
+                    blocks.push(format!(
+                        "<attached_skill name=\"{}\" location=\"{}\" base_dir=\"{}\">\n{}\n</attached_skill>",
+                        skill.name,
+                        skill.file_path,
+                        skill.base_dir,
+                        body.trim_end()
+                    ));
+                }
+                Err(err) => {
+                    blocks.push(format!(
+                        "- Skill `{}` ({}) could not be loaded: {}",
+                        skill.name, skill.file_path, err
+                    ));
+                }
+            },
+            None => {
+                blocks.push(format!(
+                    "- Requested skill `{}` was not found in project or global skill roots.",
+                    needle
+                ));
+            }
+        }
+    }
+
+    if blocks.is_empty() {
+        String::new()
+    } else {
+        format!("\nAttached Skills:\n{}\n", blocks.join("\n\n"))
+    }
+}
+
+fn render_output_schema_contract(output_schema_json: Option<&str>) -> String {
+    let Some(raw) = output_schema_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let Ok(schema) = parse_output_schema_json(raw) else {
+        return String::new();
+    };
+    if schema.is_empty() {
+        return String::new();
+    }
+
+    let mut lines = Vec::with_capacity(schema.len());
+    for (field_name, spec) in &schema {
+        let req_label = if spec.required { "required" } else { "optional" };
+        let mut type_desc = output_type_display(spec.output_type).to_string();
+        if spec.output_type == WorkflowOutputType::Enum && !spec.values.is_empty() {
+            type_desc = format!("enum [{}]", spec.values.join(" | "));
+        }
+        let extra_desc = spec
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!(" — {}", d))
+            .unwrap_or_default();
+        lines.push(format!(
+            "- `{}` ({}, {}){}",
+            field_name, type_desc, req_label, extra_desc
+        ));
+    }
+
+    format!(
+        "\nStructured Output Contract (REQUIRED when reporting outcome `completed`):\nPass an `outputs` JSON object (and optional `artifacts` array of `{{\"name\", \"path\", \"kind\"}}`) to `teamwork_report_task_result` matching these fields (note: any `file_path` / `file_path_array` paths MUST exist on disk):\n{}\n",
+        lines.join("\n")
+    )
+}
+
+pub async fn build_worker_prompt_checked(
     db: &Db,
     run: &TeamworkRun,
     task: &TeamworkTask,
     role_cfg: Option<&TeamRoleConfig>,
-) -> String {
+) -> Result<String, String> {
     let all_tasks = list_teamwork_tasks(db, &run.id).await.unwrap_or_default();
+    let working_dir = resolve_run_working_dir(db, run).await.ok();
+    let is_workflow = matches!(
+        run.execution_mode.as_str(),
+        EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
+    ) || task.node_config_json.is_some();
+
+    let template_ctx = TemplateContext::from_run_and_tasks(run, &all_tasks, working_dir.as_deref());
+
+    let effective_title = if is_workflow && task.title.contains("${{") {
+        interpolate_template(&task.title, &template_ctx)?
+    } else {
+        task.title.clone()
+    };
+    let effective_desc = if is_workflow {
+        interpolate_template(&task.description, &template_ctx)?
+    } else {
+        task.description.clone()
+    };
+    let effective_criteria = if is_workflow && !task.acceptance_criteria.trim().is_empty() {
+        interpolate_template(&task.acceptance_criteria, &template_ctx)?
+    } else {
+        task.acceptance_criteria.clone()
+    };
+
+    let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
+    let skills_section = match node_cfg.as_ref() {
+        Some(cfg) if !cfg.skills.is_empty() => {
+            render_attached_skills_section(db, run, &cfg.skills, working_dir.as_deref()).await
+        }
+        _ => String::new(),
+    };
+
+    let output_contract_section =
+        render_output_schema_contract(task.output_schema_json.as_deref());
+
     let deps: Vec<String> = serde_json::from_str(&task.depends_on_json).unwrap_or_default();
     let dep_context = deps
         .iter()
@@ -2364,7 +3917,12 @@ pub(super) async fn build_worker_prompt(
                 .chars()
                 .take(800)
                 .collect::<String>();
-            format!("- {} ({}){}: {}", t.task_key, t.title, wt, summary)
+            let mut line = format!("- {} ({}){}: {}", t.task_key, t.title, wt, summary);
+            if let Some(raw_out) = t.outputs_json.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let bounded_out: String = raw_out.chars().take(4000).collect();
+                line.push_str(&format!("\n  Structured Outputs: {}", bounded_out));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -2416,7 +3974,13 @@ pub(super) async fn build_worker_prompt(
         _ => String::new(),
     };
 
-    format!(
+    let report_instruction = if output_contract_section.is_empty() {
+        "- You MUST call `teamwork_report_task_result` once all deliverables and checks are finished (outcome `completed`, `needs_rework` with `targetTaskKey` and `feedback`, or `failed`)."
+    } else {
+        "- You MUST call `teamwork_report_task_result` once all deliverables and checks are finished (outcome `completed` WITH validated `outputs` matching the Structured Output Contract above, `needs_rework` with `targetTaskKey` and `feedback`, or `failed`)."
+    };
+
+    Ok(format!(
         r#"[Helix Agent Teamwork — Worker Assignment]
 Role: {role}
 Role Instructions: {role_instr}
@@ -2428,7 +3992,7 @@ Description:
 
 Acceptance Criteria:
 {criteria}
-{rework_section}
+{skills_section}{output_contract_section}{rework_section}
 Dependency Outputs:
 {deps_block}
 
@@ -2442,18 +4006,20 @@ Coordination Instructions:
 - Worker sessions are non-interactive and do NOT receive automatic wakeups after you end your turn. Never background a long-running command/build/test and end your turn waiting for it — run commands synchronously or poll until they finish before responding.
 - Do NOT write long-term memory from worker sessions (memory tools are read-only for workers; the planner records run-level memory).
 - Use `teamwork_post_note` to share important handoffs or findings.
-- You MUST call `teamwork_report_task_result` once all deliverables and checks are finished (outcome `completed`, `needs_rework` with `targetTaskKey` and `feedback`, or `failed`)."#,
+{report_instruction}"#,
         role = task.assigned_role,
         role_instr = role_instr,
         goal = run.goal_prompt,
         key = task.task_key,
-        title = task.title,
-        desc = task.description,
-        criteria = if task.acceptance_criteria.trim().is_empty() {
+        title = effective_title,
+        desc = effective_desc,
+        criteria = if effective_criteria.trim().is_empty() {
             "None specified"
         } else {
-            task.acceptance_criteria.trim()
+            effective_criteria.trim()
         },
+        skills_section = skills_section,
+        output_contract_section = output_contract_section,
         rework_section = rework_section,
         deps_block = if dep_context.is_empty() {
             "(none)"
@@ -2466,7 +4032,23 @@ Coordination Instructions:
             &recent_notes
         },
         artifacts_dir = artifacts_dir_str,
-    )
+        report_instruction = report_instruction,
+    ))
+}
+
+pub async fn build_worker_prompt(
+    db: &Db,
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    role_cfg: Option<&TeamRoleConfig>,
+) -> String {
+    match build_worker_prompt_checked(db, run, task, role_cfg).await {
+        Ok(prompt) => prompt,
+        Err(err) => format!(
+            "[Template Interpolation Error for {}]: {}\n\nRaw description:\n{}",
+            task.task_key, err, task.description
+        ),
+    }
 }
 
 pub async fn execute_teamwork_dag(
@@ -2590,10 +4172,126 @@ async fn execute_teamwork_dag_inner(
         }
 
         let ready = select_ready_tasks(&tasks, cfg.max_parallel_workers.max(1) as usize);
+        let run_working_dir = resolve_run_working_dir(&db, &run).await.ok();
+        let mut rescan_dag = false;
         for task in ready {
             if active_task_runs.contains_key(&task.id) {
                 continue;
             }
+
+            // Evaluate optional runtime `when:` guard before allocating a worker slot or merging worktrees.
+            if let Some(node_cfg) = parse_workflow_node_config(task.node_config_json.as_deref()) {
+                if let Some(when_expr) = node_cfg
+                    .when
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let template_ctx = TemplateContext::from_run_and_tasks(
+                        &run,
+                        &tasks,
+                        run_working_dir.as_deref(),
+                    );
+                    match evaluate_when_expr(when_expr, &template_ctx) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let now = Utc::now();
+                            let summary = format!(
+                                "Skipped (condition `{}` evaluated to false)",
+                                when_expr
+                            );
+                            let _ = query(
+                                "UPDATE teamwork_tasks SET status = 'skipped', result_summary = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                            )
+                            .bind(&summary)
+                            .bind(&now)
+                            .bind(&now)
+                            .bind(&task.id)
+                            .execute(&db)
+                            .await;
+                            if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                                emit_task_updated(sink.as_ref(), &updated);
+                            }
+                            let _ = add_teamwork_note(
+                                &db,
+                                sink.as_ref(),
+                                run_id.clone(),
+                                Some(task.id.clone()),
+                                "system".to_string(),
+                                "Orchestrator".to_string(),
+                                "status".to_string(),
+                                format!(
+                                    "Skipped {} ({}): condition `{}` evaluated to false.",
+                                    task.task_key, task.title, when_expr
+                                ),
+                            )
+                            .await;
+                            rescan_dag = true;
+                            break;
+                        }
+                        Err(err) => {
+                            let msg = format!(
+                                "Failed to evaluate `when` guard `{}` for {}: {}",
+                                when_expr, task.task_key, err
+                            );
+                            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
+                            let _ = add_teamwork_note(
+                                &db,
+                                sink.as_ref(),
+                                run_id.clone(),
+                                Some(task.id.clone()),
+                                "system".to_string(),
+                                "Orchestrator".to_string(),
+                                "status".to_string(),
+                                msg,
+                            )
+                            .await;
+                            rescan_dag = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Gracefully handle Wave 3 node kinds (`human_gate`, `loop`) instead of running them as blank agent tasks.
+            if !matches!(task.node_kind.as_str(), "agent" | "check" | "") {
+                let now = Utc::now();
+                let kind_label = match task.node_kind.as_str() {
+                    "human_gate" => "Human approval gate",
+                    "loop" => "Bounded review-fix loop",
+                    other => other,
+                };
+                let block_msg = format!(
+                    "{} step '{}' ({}) is not yet executable in this runtime stage. Use Skip or Cancel to proceed.",
+                    kind_label, task.task_key, task.title
+                );
+                let _ = query(
+                    "UPDATE teamwork_tasks SET status = 'blocked', result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&block_msg)
+                .bind(&block_msg)
+                .bind(&now)
+                .bind(&task.id)
+                .execute(&db)
+                .await;
+                if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run_id.clone(),
+                    Some(task.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    block_msg,
+                )
+                .await;
+                rescan_dag = true;
+                break;
+            }
+
             if cfg.auto_merge_worktrees {
                 match auto_merge_upstream_worktrees_for_task_with_acp(
                     &db,
@@ -2667,18 +4365,29 @@ async fn execute_teamwork_dag_inner(
             active_task_runs.insert(tid.clone(), seq);
             let s = sink.clone();
             let d = db.clone();
-            let m = acp_manager.clone();
             let r = run.clone();
-            let c = cfg.clone();
-            let handle = join_set.spawn(async move {
-                let id = run_single_worker_task(s, d, m, r, c, task).await;
-                (id, seq)
-            });
+            let handle = if task.node_kind == "check" {
+                join_set.spawn(async move {
+                    let id = run_single_check_task(s, d, r, task).await;
+                    (id, seq)
+                })
+            } else {
+                let m = acp_manager.clone();
+                let c = cfg.clone();
+                join_set.spawn(async move {
+                    let id = run_single_worker_task(s, d, m, r, c, task).await;
+                    (id, seq)
+                })
+            };
             acp_manager
                 .teamwork_task_abort_handles
                 .lock()
                 .await
                 .insert(tid, handle);
+        }
+
+        if rescan_dag {
+            continue;
         }
 
         if join_set.is_empty() {
@@ -2734,7 +4443,19 @@ async fn execute_teamwork_dag_inner(
                     .map(|t| t.task_key.clone())
                     .collect();
                 let pause_err = if conflict_keys.is_empty() {
-                    None
+                    let failed_checks: Vec<String> = tasks_after
+                        .iter()
+                        .filter(|t| t.status == "failed" && t.node_kind == "check")
+                        .map(|t| t.task_key.clone())
+                        .collect();
+                    if failed_checks.is_empty() {
+                        None
+                    } else {
+                        Some(format!(
+                            "Paused: Shell Check failed on {}. Inspect check output and click Retry or Skip.",
+                            failed_checks.join(", ")
+                        ))
+                    }
                 } else {
                     Some(format!(
                         "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
@@ -2942,15 +4663,91 @@ Please provide a concise, clear final summary for the user covering what was imp
         run.goal_prompt, task_lines, integration_summary_section, artifacts_section
     );
 
-    let _ = service::send_local_prompt(
-        sink.cloned(),
-        db,
-        acp_manager,
-        run.session_id.clone(),
-        synth_prompt,
-        None,
-    )
-    .await;
+    let is_workflow_run = matches!(
+        run.execution_mode.as_str(),
+        EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
+    );
+    let has_executed_agent_task = tasks
+        .iter()
+        .any(|t| matches!(t.node_kind.as_str(), "agent" | "loop") && t.status != "skipped");
+
+    let write_deterministic_workflow_summary = async |reason_note: Option<&str>| {
+        let completed_count = tasks.iter().filter(|t| t.status == "completed").count();
+        let skipped_count = tasks.iter().filter(|t| t.status == "skipped").count();
+        let label = run
+            .workflow_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&run.goal_prompt);
+        let mut summary = format!(
+            "Workflow `{}` completed ({} completed, {} skipped).\n\nStep Results:\n{}{}{}",
+            label,
+            completed_count,
+            skipped_count,
+            task_lines,
+            integration_summary_section,
+            artifacts_section
+        );
+        if let Some(extra) = reason_note {
+            summary.push_str(&format!("\n\n_{}_", extra));
+        }
+        let _ = add_teamwork_note(
+            db,
+            sink,
+            run.id.clone(),
+            None,
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            summary.clone(),
+        )
+        .await;
+        let now = Utc::now();
+        let msg_id = Uuid::new_v4().to_string();
+        let _ = query(
+            "INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, 'assistant', ?, '[]', ?)",
+        )
+        .bind(&msg_id)
+        .bind(&run.session_id)
+        .bind(&summary)
+        .bind(&now)
+        .execute(db)
+        .await;
+    };
+
+    if is_workflow_run && !has_executed_agent_task {
+        // Pure deterministic Shell Check / skipped workflow: synthesize summary deterministically
+        // without spawning an ACP session or consuming LLM tokens.
+        write_deterministic_workflow_summary(None).await;
+    } else if is_workflow_run {
+        if service::send_local_prompt(
+            sink.cloned(),
+            db,
+            acp_manager,
+            run.session_id.clone(),
+            synth_prompt,
+            None,
+        )
+        .await
+        .is_err()
+        {
+            write_deterministic_workflow_summary(Some(
+                "Deterministic completion summary generated because no host ACP agent session was available.",
+            ))
+            .await;
+        }
+    } else {
+        let _ = service::send_local_prompt(
+            sink.cloned(),
+            db,
+            acp_manager,
+            run.session_id.clone(),
+            synth_prompt,
+            None,
+        )
+        .await;
+    }
 
     acp_manager
         .teamwork_session_bindings
@@ -3127,7 +4924,7 @@ pub async fn retry_teamwork_task(
     // Update DB to `pending` BEFORE aborting the running worker so `execute_teamwork_dag`
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     query(
-        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&role)
     .bind(&agent)

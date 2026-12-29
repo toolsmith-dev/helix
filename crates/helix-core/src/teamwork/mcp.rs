@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -10,12 +11,158 @@ use crate::db::Db;
 use crate::events::EventSink;
 use crate::internal_mcp_http::{BoxedMcpFuture, InternalMcpHttpServer};
 use crate::service::AcpSessionManager;
+use crate::workflows::{parse_output_schema_json, validate_step_outputs};
 
 use super::{
     add_teamwork_note, apply_auto_generated_roles, dependency_would_cycle, get_teamwork_run,
     get_teamwork_task, list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks,
     TeamworkTask, UpsertTeamworkTaskInput,
 };
+
+fn output_validation_errors_store() -> &'static StdMutex<HashMap<String, String>> {
+    static STORE: OnceLock<StdMutex<HashMap<String, String>>> = OnceLock::new();
+    STORE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+pub fn record_output_validation_error(task_id: &str, message: String) {
+    if let Ok(mut guard) = output_validation_errors_store().lock() {
+        guard.insert(task_id.to_string(), message);
+    }
+}
+
+pub fn peek_output_validation_error(task_id: &str) -> Option<String> {
+    output_validation_errors_store()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(task_id).cloned())
+}
+
+pub fn take_output_validation_error(task_id: &str) -> Option<String> {
+    output_validation_errors_store()
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.remove(task_id))
+}
+
+pub fn clear_output_validation_error(task_id: &str) {
+    if let Ok(mut guard) = output_validation_errors_store().lock() {
+        guard.remove(task_id);
+    }
+}
+
+fn parse_and_validate_artifacts_arg(raw: Option<&Value>) -> Result<Option<Vec<Value>>, String> {
+    let Some(val) = raw.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(arr) = val.as_array() else {
+        return Err(
+            "Invalid 'artifacts': expected an array of objects with 'name', 'path', and optional 'kind'"
+                .to_string(),
+        );
+    };
+    let mut normalized = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(format!(
+                "Invalid 'artifacts'[{}]: expected an object with 'name', 'path', and optional 'kind'",
+                idx
+            ));
+        };
+        let name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Invalid 'artifacts'[{}]: missing non-empty string 'name'", idx))?;
+        let path = obj
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Invalid 'artifacts'[{}]: missing non-empty string 'path'", idx))?;
+        let kind = match obj.get("kind") {
+            None | Some(Value::Null) => "file".to_string(),
+            Some(v) => v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "Invalid 'artifacts'[{}]: 'kind' must be a non-empty string when provided",
+                        idx
+                    )
+                })?
+                .to_string(),
+        };
+        normalized.push(json!({
+            "name": name,
+            "path": path,
+            "kind": kind,
+        }));
+    }
+    Ok(Some(normalized))
+}
+
+async fn collect_output_validation_search_roots(
+    db: &Db,
+    acp_manager: Option<&Arc<AcpSessionManager>>,
+    run_id: &str,
+    task: &TeamworkTask,
+) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    };
+
+    if let Some(ref wsid) = task.worker_session_id {
+        if let Some(mgr) = acp_manager {
+            if let Some(override_dir) = mgr
+                .session_working_dir_overrides
+                .lock()
+                .await
+                .get(wsid)
+                .cloned()
+            {
+                let trimmed = override_dir.trim();
+                if !trimmed.is_empty() {
+                    push_unique(PathBuf::from(trimmed));
+                }
+            }
+        }
+        if let Ok(sess) = crate::service::get_session(db, wsid.clone()).await {
+            if let Some(wt) = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                push_unique(PathBuf::from(wt));
+            }
+        }
+    }
+
+    if let Ok(run) = get_teamwork_run(db, run_id).await {
+        if let Some(int_wt) = run
+            .integration_worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            push_unique(PathBuf::from(int_wt));
+        }
+        if let Ok(wd) = super::engine::resolve_run_working_dir(db, &run).await {
+            let trimmed = wd.trim();
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed));
+            }
+        }
+    }
+
+    push_unique(super::engine::teamwork_run_artifacts_dir(run_id));
+    roots
+}
 
 #[derive(Debug, Clone)]
 enum McpCaller {
@@ -323,14 +470,28 @@ async fn handle_jsonrpc(
                 }));
                 tools.push(json!({
                     "name": "teamwork_report_task_result",
-                    "description": "Report the final outcome of your assigned task: completed, needs_rework (with targetTaskKey and feedback), or failed.",
+                    "description": "Report the final outcome of your assigned task: completed (with validated structured outputs when declared), needs_rework (with targetTaskKey and feedback), or failed.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "outcome": { "type": "string", "enum": ["completed", "needs_rework", "failed"] },
                             "summary": { "type": "string" },
                             "targetTaskKey": { "type": "string", "description": "Upstream task key (e.g. T1) or this task's own key to send back for rework when outcome is needs_rework; must not be a downstream dependent" },
-                            "feedback": { "type": "string", "description": "Actionable rework instructions or failure reason" }
+                            "feedback": { "type": "string", "description": "Actionable rework instructions or failure reason" },
+                            "outputs": { "type": "object", "description": "Structured key-value outputs matching this step's declared output schema (required when outcome is completed and an output contract is declared)" },
+                            "artifacts": {
+                                "type": "array",
+                                "description": "Optional list of deliverable artifacts produced by this step",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": { "type": "string" },
+                                        "path": { "type": "string" },
+                                        "kind": { "type": "string" }
+                                    },
+                                    "required": ["name", "path"]
+                                }
+                            }
                         },
                         "required": ["outcome", "summary"]
                     }
@@ -825,9 +986,18 @@ async fn handle_tool_call(
                 }
             };
 
+            let task = get_teamwork_task(db, task_id).await?;
+            let raw_outputs = args.get("outputs").filter(|v| !v.is_null());
+            let artifacts = match parse_and_validate_artifacts_arg(args.get("artifacts")) {
+                Ok(a) => a,
+                Err(err) => {
+                    record_output_validation_error(task_id, err.clone());
+                    return Err(err);
+                }
+            };
+
             if status == "needs_rework" {
                 if let Some(target) = &target_key {
-                    let task = get_teamwork_task(db, task_id).await?;
                     if target != &task.task_key {
                         let tasks = list_teamwork_tasks(db, run_id).await?;
                         if !tasks.iter().any(|t| t.task_key == *target) {
@@ -845,6 +1015,98 @@ async fn handle_tool_call(
                     }
                 }
             }
+
+            let mut persisted_outputs_json: Option<String> = None;
+            if status == "completed" {
+                let validated_outputs: Option<Value> = if let Some(schema_raw) = task
+                    .output_schema_json
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let schema = parse_output_schema_json(schema_raw)?;
+                    if schema.is_empty() {
+                        raw_outputs.cloned()
+                    } else {
+                        let candidate = raw_outputs
+                            .cloned()
+                            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                        let search_roots = collect_output_validation_search_roots(
+                            db,
+                            acp_manager.as_ref(),
+                            run_id,
+                            &task,
+                        )
+                        .await;
+                        match validate_step_outputs(&candidate, &schema, &search_roots) {
+                            Ok(valid) => Some(valid),
+                            Err(violations) => {
+                                let violation_lines = violations
+                                    .iter()
+                                    .map(|v| format!("- {}", v))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                let err_msg = format!(
+                                    "Structured output validation failed for step '{}'. Fix the following violation(s) and call `teamwork_report_task_result` again:\n{}",
+                                    task.task_key, violation_lines
+                                );
+                                record_output_validation_error(task_id, err_msg.clone());
+                                return Err(err_msg);
+                            }
+                        }
+                    }
+                } else if let Some(out) = raw_outputs {
+                    if !out.is_object() {
+                        let err_msg =
+                            "Invalid 'outputs': expected a JSON object mapping output names to values"
+                                .to_string();
+                        record_output_validation_error(task_id, err_msg.clone());
+                        return Err(err_msg);
+                    }
+                    Some(out.clone())
+                } else {
+                    None
+                };
+
+                let combined_outputs = match (validated_outputs, artifacts) {
+                    (Some(Value::Object(mut map)), Some(arts)) if !arts.is_empty() => {
+                        map.entry("artifacts".to_string())
+                            .or_insert_with(|| Value::Array(arts));
+                        Some(Value::Object(map))
+                    }
+                    (Some(val), _) => Some(val),
+                    (None, Some(arts)) if !arts.is_empty() => {
+                        Some(json!({ "artifacts": arts }))
+                    }
+                    (None, _) => None,
+                };
+                if let Some(val) = combined_outputs {
+                    persisted_outputs_json = Some(
+                        serde_json::to_string(&val)
+                            .map_err(|e| format!("Failed to serialize outputs: {}", e))?,
+                    );
+                }
+            } else if raw_outputs.is_some() || artifacts.is_some() {
+                // Preserve any partial structured outputs/artifacts reported on rework or failure.
+                let mut map = raw_outputs
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(arts) = artifacts {
+                    if !arts.is_empty() {
+                        map.entry("artifacts".to_string())
+                            .or_insert_with(|| Value::Array(arts));
+                    }
+                }
+                if !map.is_empty() {
+                    persisted_outputs_json = Some(
+                        serde_json::to_string(&Value::Object(map))
+                            .map_err(|e| format!("Failed to serialize outputs: {}", e))?,
+                    );
+                }
+            }
+
+            clear_output_validation_error(task_id);
 
             let encoded_feedback = if status == "needs_rework" {
                 Some(
@@ -865,10 +1127,6 @@ async fn handle_tool_call(
                 if let Err(err) =
                     super::engine::auto_commit_task_worktree(db, sink, task_id).await
                 {
-                    let task_label = get_teamwork_task(db, task_id)
-                        .await
-                        .map(|t| t.task_key)
-                        .unwrap_or_else(|_| task_id.to_string());
                     let _ = add_teamwork_note(
                         db,
                         sink,
@@ -879,7 +1137,7 @@ async fn handle_tool_call(
                         "status".to_string(),
                         format!(
                             "Warning: failed to auto-commit worktree changes for {}: {}",
-                            task_label, err
+                            task.task_key, err
                         ),
                     )
                     .await;
@@ -889,11 +1147,12 @@ async fn handle_tool_call(
             let now = Utc::now();
             if matches!(status, "completed" | "failed") {
                 query(
-                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, outputs_json = COALESCE(?, outputs_json), started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(status)
                 .bind(&summary)
                 .bind(&encoded_feedback)
+                .bind(&persisted_outputs_json)
                 .bind(&now)
                 .bind(&now)
                 .bind(&now)
@@ -903,11 +1162,12 @@ async fn handle_tool_call(
                 .map_err(|e| e.to_string())?;
             } else {
                 query(
-                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = ?, result_summary = ?, rework_feedback = ?, outputs_json = COALESCE(?, outputs_json), completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(status)
                 .bind(&summary)
                 .bind(&encoded_feedback)
+                .bind(&persisted_outputs_json)
                 .bind(&now)
                 .bind(task_id)
                 .execute(db)
