@@ -18,8 +18,13 @@ npm run produce:preview
 # 3. Target specific cut(s)
 node scripts/pipeline.mjs --target captain-16x9
 node scripts/pipeline.mjs --target captain-16x9,captain-9x16
+npm run produce:captain-workflow
 node scripts/pipeline.mjs --target simple-vs-advanced --preview
 node scripts/pipeline.mjs --target promo-16x9 --skip-audio
+
+# 3b. Captain Workflow (40s 6-Act) UI capture & audio only
+npm run capture-ui:captain-workflow
+npm run audio:captain-workflow
 
 # 4. Run automated QA verification only on existing renders
 npm run qa
@@ -66,13 +71,16 @@ promo/src/design/cues.json  (Single Source of Truth)
 
 | Target Key | Composition ID | Resolution | Duration | Audio Track | Output File | Hero Thumb |
 | --- | --- | --- | --- | --- | --- | --- |
-| `captain-16x9` | `HelixCaptainBlissLandscape` | `1920x1080` | `30.0s` (900f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-16x9.mp4` | `19.6s` |
-| `captain-9x16` | `HelixCaptainBlissVertical` | `1080x1920` | `30.0s` (900f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-9x16.mp4` | `19.6s` |
+| `captain-16x9` | `HelixCaptainBlissLandscape` | `1920x1080` | `18.0s` (540f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-16x9.mp4` | `13.5s` |
+| `captain-9x16` | `HelixCaptainBlissVertical` | `1080x1920` | `18.0s` (540f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-9x16.mp4` | `13.5s` |
+| `captain-workflow-16x9` | `HelixCaptainWorkflowLandscape` | `1920x1080` | `40.0s` (1200f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-16x9.mp4` | `29.5s` |
+| `captain-workflow-9x16` | `HelixCaptainWorkflowVertical` | `1080x1920` | `40.0s` (1200f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-9x16.mp4` | `29.5s` |
 | `simple-vs-advanced` | `HelixSimpleVsAdvanced` | `1920x1080` | `24.0s` (720f) | `audio/simple-vs-advanced.wav` | `out/helix-simple-vs-advanced-16x9.mp4` | `14.5s` |
+| `simple-vs-advanced-9x16` | `HelixSimpleVsAdvancedVertical` | `1080x1920` | `24.0s` (720f) | `audio/simple-vs-advanced.wav` | `out/helix-simple-vs-advanced-9x16.mp4` | `14.5s` |
 | `promo-16x9` | `HelixPromoLandscape` | `1920x1080` | `78.0s` (2340f) | `audio/soundtrack.wav` | `out/helix-promo-16x9.mp4` | `65.5s` |
 | `promo-9x16` *(optional)* | `HelixPromoVertical` | `1080x1920` | `78.0s` (2340f) | `audio/soundtrack.wav` | `out/helix-promo-9x16.mp4` | `65.5s` |
 
-`--target all` produces the 4 primary cuts (`captain-16x9`, `captain-9x16`, `simple-vs-advanced`, `promo-16x9`). Pass `--target promo-9x16` explicitly if you also want the vertical cut of the full 78s promo.
+`--target all` produces the primary cuts (`captain-16x9`, `captain-9x16`, `simple-vs-advanced`, `simple-vs-advanced-9x16`, `promo-16x9`). Pass `--target captain-workflow-16x9,captain-workflow-9x16` (or `npm run produce:captain-workflow`) for the 40s 6-act Captain Workflow promo, or `--target promo-9x16` for the vertical cut of the full 78s promo.
 
 ## CLI Options (`scripts/pipeline.mjs`)
 
@@ -116,8 +124,8 @@ Every 9:16 pipeline run automatically generates `out/qa/<slug>-safe-zones.png` w
 By default, `npm run audio` synthesizes all three 48 kHz soundtracks procedurally with zero external assets. To swap in studio-produced or AI-generated music while keeping all frame-accurate UI foley/SFX, Chaos -> Exhale silence gates, dynamic SFX ducking, and EBU R128 mastering:
 
 1. Drop `.wav`, `.flac`, `.aiff`, `.mp3`, `.m4a`, or `.ogg` stems into `promo/assets/stems/`:
-   - Full-track stems: `captain-bliss.wav`, `simple-vs-advanced.wav`, `soundtrack.wav`
-   - Split Chaos + Bliss stems: `captain-bliss.chaos.wav` + `captain-bliss.bliss.wav` (or `simple-vs-advanced.chaos.wav` + `simple-vs-advanced.bliss.wav`)
+   - Full-track stems: `captain-bliss.wav`, `captain-workflow.wav`, `simple-vs-advanced.wav`, `soundtrack.wav`
+   - Split Chaos + Bliss stems: `captain-bliss.chaos.wav` + `captain-bliss.bliss.wav` (or `captain-workflow.chaos.wav` + `captain-workflow.bliss.wav`, `simple-vs-advanced.chaos.wav` + `simple-vs-advanced.bliss.wav`)
 2. Run `npm run produce` (or `npm run audio`).
 3. The audio engine automatically resamples to 48 kHz stereo, aligns to `cues.json`, ducks music under cue-locked SFX, masters to `-14.0 LUFS / <= -1.0 dBTP`, and records `"musicSource": "external-stem"` in `promo/public/audio/cue-sheet.json`.
 

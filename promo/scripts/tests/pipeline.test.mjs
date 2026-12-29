@@ -267,3 +267,113 @@ test("validateMediaSpecs passes compliant social delivery and fails on spec regr
   assert.ok(fail.failures.some((f) => f.includes("true peak")));
   assert.ok(fail.failures.some((f) => f.includes("black screen")));
 });
+
+test("captainWorkflow contract defines 40.0s 6-act structure and strictly monotonic cues", () => {
+  const contract = loadCuesContract();
+  const cw = contract.compositions.captainWorkflow;
+
+  assert.ok(cw, "compositions.captainWorkflow must exist");
+  assert.equal(cw.idLandscape, "HelixCaptainWorkflowLandscape");
+  assert.equal(cw.idVertical, "HelixCaptainWorkflowVertical");
+  assert.equal(cw.audioFile, "audio/captain-workflow.wav");
+  assert.equal(cw.durationSeconds, 40.0);
+  assert.equal(cw.durationFrames, 1200);
+
+  assert.equal(cw.sections.length, 6);
+  assert.deepEqual(
+    cw.sections.map((s) => [s.startFrame, s.endFrame]),
+    [
+      [0, 120],
+      [120, 285],
+      [285, 525],
+      [525, 765],
+      [765, 1035],
+      [1035, 1200],
+    ]
+  );
+
+  // Key locked cues
+  assert.equal(cw.cues.breathMute.sec, 3.2);
+  assert.equal(cw.cues.breathMute.frame, 96);
+  assert.equal(cw.cues.simpleToggleClick.sec, 3.7);
+  assert.equal(cw.cues.simpleToggleClick.frame, 111);
+  assert.ok(cw.cues.promptTypeStart);
+  assert.ok(cw.cues.promptDispatch);
+  assert.ok(cw.cues.workstreamsClick);
+  assert.ok(cw.cues.wakeupsClick);
+  assert.ok(cw.cues.needsAttentionClick);
+  assert.ok(cw.cues.inboxJumpClick);
+  assert.ok(cw.cues.alertDecisionClick);
+  assert.ok(cw.cues.milestoneCtaClick);
+  assert.ok(cw.cues.diffViewerOpen);
+  assert.equal(cw.cues.outroScaleOut.sec, 34.5);
+  assert.equal(cw.cues.outroScaleOut.frame, 1035);
+
+  // Strict monotonicity across all cues in declaration order
+  let prevSec = -1;
+  let prevFrame = -1;
+  for (const [cueKey, cue] of Object.entries(cw.cues)) {
+    assert.ok(
+      cue.sec > prevSec,
+      `captainWorkflow.cues.${cueKey} (${cue.sec}s) must be strictly after previous cue (${prevSec}s)`
+    );
+    assert.ok(
+      cue.frame > prevFrame,
+      `captainWorkflow.cues.${cueKey} (${cue.frame}f) must be strictly after previous cue (${prevFrame}f)`
+    );
+    assert.equal(cue.frame, Math.round(cue.sec * contract.fps));
+    prevSec = cue.sec;
+    prevFrame = cue.frame;
+  }
+});
+
+test("pipeline targets register captain-workflow-16x9 and captain-workflow-9x16 cleanly", () => {
+  const contract = loadCuesContract();
+  const targets = getTargets(contract);
+
+  const landscape = targets["captain-workflow-16x9"];
+  const vertical = targets["captain-workflow-9x16"];
+
+  assert.ok(landscape, "captain-workflow-16x9 target must be registered");
+  assert.equal(landscape.compositionId, "HelixCaptainWorkflowLandscape");
+  assert.equal(landscape.width, 1920);
+  assert.equal(landscape.height, 1080);
+  assert.equal(landscape.durationSeconds, 40.0);
+  assert.equal(landscape.durationFrames, 1200);
+  assert.equal(landscape.audioRelPath, "audio/captain-workflow.wav");
+  assert.equal(landscape.audioScript, "scripts/generate-captain-workflow-audio.mjs");
+  assert.equal(landscape.outputFile, "helix-captain-workflow-16x9.mp4");
+  assert.equal(landscape.heroThumbSec, 29.5);
+  assert.equal(landscape.isVertical, false);
+
+  assert.ok(vertical, "captain-workflow-9x16 target must be registered");
+  assert.equal(vertical.compositionId, "HelixCaptainWorkflowVertical");
+  assert.equal(vertical.width, 1080);
+  assert.equal(vertical.height, 1920);
+  assert.equal(vertical.durationSeconds, 40.0);
+  assert.equal(vertical.durationFrames, 1200);
+  assert.equal(vertical.audioRelPath, "audio/captain-workflow.wav");
+  assert.equal(vertical.audioScript, "scripts/generate-captain-workflow-audio.mjs");
+  assert.equal(vertical.outputFile, "helix-captain-workflow-9x16.mp4");
+  assert.equal(vertical.heroThumbSec, 29.5);
+  assert.equal(vertical.isVertical, true);
+
+  const parsed = parseCliArgs(
+    ["--target", "captain-workflow-16x9,captain-workflow-9x16"],
+    Object.keys(targets)
+  );
+  assert.deepEqual(parsed.targets, ["captain-workflow-16x9", "captain-workflow-9x16"]);
+
+  for (const target of [landscape, vertical]) {
+    const res = validateMediaSpecs({
+      probeData: buildPassingProbe(target),
+      faststartInfo: { faststart: true },
+      loudness: { integratedLufs: -14.1, lraLu: 5.4, truePeakDbtp: -1.2 },
+      blackInfo: { intervals: [], maxBlackSec: 0, totalBlackSec: 0 },
+      target,
+      contract,
+      preview: false,
+    });
+    assert.equal(res.passed, true, `Expected ${target.key} to pass QA: ${res.failures.join("; ")}`);
+  }
+});
