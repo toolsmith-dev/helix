@@ -56,6 +56,7 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_get_workflow",
     "app_validate_workflow",
     "app_manage_workflow",
+    "app_start_workflow",
     "app_sync_project_worker",
     "app_schedule_wakeup",
     "app_list_wakeups",
@@ -1292,6 +1293,36 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "rawContent": { "type": "string" }
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "app_start_workflow",
+            "description": "Start a declarative Helix Workflow run directly on top of the Teamwork DAG runtime (compiling stages and deterministic shell checks without a planner turn) on a new or existing child session (automatically linked to the calling Captain session).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflowId": { "type": "string", "description": "Workflow ID (e.g. 'repo:feature-ship', 'workspace:<uuid>', 'builtin:feature-ship') or bare slug." },
+                    "inputs": { "type": "object", "description": "Optional workflow launch input values keyed by input name." },
+                    "sessionId": { "type": "string", "description": "Optional existing session ID to start the workflow on. Omit to create a new child session." },
+                    "projectId": { "type": "string", "description": "Optional target project ID (also used to resolve repo-scoped workflows)." },
+                    "projectName": { "type": "string", "description": "Optional target project name when creating a new session or resolving repo-scoped workflows." },
+                    "presetId": { "type": "string", "description": "Optional Team Preset ID, name, or slug override for agent role bindings." },
+                    "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name override (use 'local' to force local execution)." },
+                    "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
+                    "goalOverride": { "type": "string", "description": "Optional goal override applied to the workflow's primary input or synthesized goal prompt." },
+                    "agentConnectionId": { "type": "string", "description": "Optional agent connection ID (or name) override for agent steps." },
+                    "agentId": { "type": "string", "description": "Alias for agentConnectionId." },
+                    "agentName": { "type": "string", "description": "Optional agent connection name override." },
+                    "model": { "type": "string", "description": "Optional model override merged into configOptions." },
+                    "mode": { "type": "string", "description": "Optional ACP permission/approval mode override merged into configOptions." },
+                    "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override merged into configOptions." },
+                    "effortLevel": { "type": "string", "description": "Alias for thoughtLevel." },
+                    "configOptions": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional map of ACP config option overrides." },
+                    "title": { "type": "string", "description": "Optional title for the new workflow session when sessionId is omitted." },
+                    "parentSessionId": { "type": "string", "description": "Optional parent session ID when creating a new child session." },
+                    "focus": { "type": "boolean", "description": "When true, focus the workflow session in the UI." }
+                },
+                "required": ["workflowId"]
             }
         },
         {
@@ -3699,6 +3730,83 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 }
                 _ => {}
             }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_start_workflow" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "workflowId",
+                    "inputs",
+                    "sessionId",
+                    "projectId",
+                    "projectName",
+                    "presetId",
+                    "workerNodeId",
+                    "workerNodeName",
+                    "goalOverride",
+                    "agentConnectionId",
+                    "agentId",
+                    "agentName",
+                    "model",
+                    "mode",
+                    "thoughtLevel",
+                    "effortLevel",
+                    "configOptions",
+                    "title",
+                    "parentSessionId",
+                    "focus",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "workflowId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?;
+            if let Some(inputs_val) = obj.get("inputs") {
+                if !inputs_val.is_null() && !inputs_val.is_object() {
+                    return Err(AppControlError::invalid_params(
+                        "'inputs' must be an object.",
+                    ));
+                }
+            }
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "presetId")?;
+            let _ = opt_non_empty_str(obj, "workerNodeId")?;
+            let _ = opt_non_empty_str(obj, "workerNodeName")?;
+            let _ = opt_non_empty_str(obj, "goalOverride")?;
+            let _ = opt_non_empty_str(obj, "agentConnectionId")?;
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_non_empty_str(obj, "mode")?;
+            let _ = opt_non_empty_str(obj, "thoughtLevel")?;
+            let _ = opt_non_empty_str(obj, "effortLevel")?;
+            if let Some(cfg_val) = obj.get("configOptions") {
+                if !cfg_val.is_null() {
+                    let Some(cfg_obj) = cfg_val.as_object() else {
+                        return Err(AppControlError::invalid_params(
+                            "'configOptions' must be an object mapping strings to strings.",
+                        ));
+                    };
+                    for (k, v) in cfg_obj {
+                        if !v.is_string() {
+                            return Err(AppControlError::invalid_params(format!(
+                                "'configOptions.{}' must be a string.",
+                                k
+                            )));
+                        }
+                    }
+                }
+            }
+            if let Some(ref t) = opt_non_empty_str(obj, "title")? {
+                if t.chars().count() > 200 {
+                    return Err(AppControlError::invalid_params(
+                        "'title' must be at most 200 characters.",
+                    ));
+                }
+            }
+            let _ = opt_non_empty_str(obj, "parentSessionId")?;
+            let _ = opt_bool(obj, "focus")?;
             Ok(Value::Object(obj.clone()))
         }
         "app_sync_project_worker" => {
