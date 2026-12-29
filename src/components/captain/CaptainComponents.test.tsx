@@ -363,6 +363,7 @@ describe("CaptainMessageCard", () => {
     expect(onTriggerSuggestedAction).toHaveBeenCalledTimes(1);
     expect(onTriggerSuggestedAction).toHaveBeenCalledWith(
       "Please **approve** and merge PR #163.",
+      "Approve & merge",
     );
     expect(approveBtn).toBeDisabled();
     expect(holdBtn).toBeDisabled();
@@ -375,7 +376,7 @@ describe("CaptainMessageCard", () => {
       expect(holdBtn).not.toBeDisabled();
     });
 
-    // Disabled while Captain is actively running
+    // Remains clickable while Captain is running so SessionView can queue the action cleanly
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
@@ -385,10 +386,10 @@ describe("CaptainMessageCard", () => {
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
-    expect(screen.getByTestId("captain-suggested-action-0")).toBeDisabled();
-    expect(screen.getByTestId("captain-suggested-action-1")).toBeDisabled();
+    expect(screen.getByTestId("captain-suggested-action-0")).not.toBeDisabled();
+    expect(screen.getByTestId("captain-suggested-action-1")).not.toBeDisabled();
 
-    // Hidden once this specific card has been acted on
+    // Hidden once this specific card has been acted on; displays chosen option footer when selectedActionLabel is set
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
@@ -396,6 +397,7 @@ describe("CaptainMessageCard", () => {
         notificationStatus="active"
         isCaptainRunning={false}
         isActed={true}
+        selectedActionLabel="Approve & merge"
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
@@ -403,8 +405,11 @@ describe("CaptainMessageCard", () => {
     expect(
       screen.getByTestId("captain-message-acknowledged-badge"),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("captain-selected-action")).toHaveTextContent(
+      "Selected: Approve & merge",
+    );
 
-    // Hidden once the linked notification is acknowledged
+    // Manual acknowledge (no selectedActionLabel) hides suggestedActions and omits the Selected footer
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
@@ -412,10 +417,15 @@ describe("CaptainMessageCard", () => {
         notificationStatus="acknowledged"
         isCaptainRunning={false}
         isActed={false}
+        selectedActionLabel={null}
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
     expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+    expect(screen.queryByTestId("captain-selected-action")).toBeNull();
+    expect(
+      screen.getByTestId("captain-message-acknowledged-badge"),
+    ).toBeInTheDocument();
   });
 
   it("renders local Acknowledge button on milestone cards with suggestedActions but no notificationId", () => {

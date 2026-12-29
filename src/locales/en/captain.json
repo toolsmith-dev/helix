@@ -169,6 +169,9 @@
     "workstreamsLabel": "Workstreams:",
     "sessionFallback": "Session {{id}}",
     "suggestedQuickReplies": "Suggested quick replies",
+    "selectedAction": "Selected: {{label}}",
+    "replyToCardLabel": "Re: {{title}}",
+    "jumpToCardTooltip": "Jump to {{title}}",
     "referenceWorkstreamAria": "Reference workstream {{title}} in Captain composer",
     "referenceWorkstreamTitle": "Reference in Captain composer"
   },
