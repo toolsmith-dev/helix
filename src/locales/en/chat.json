@@ -38,6 +38,7 @@
     "expandComposer": "Expand composer",
     "collapseComposer": "Collapse composer",
     "clearDraftToCollapse": "Clear draft to collapse composer",
+    "clearModifiersToCollapse": "Clear active target or Teamwork to collapse composer",
     "askBtw": "Ask BTW",
     "askSideQuestion": "Ask side question",
     "captainTeamworkTooltip": "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset).",

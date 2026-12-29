@@ -2050,7 +2050,7 @@ export default function CaptainPlanDrawer({
                   isConnectingAgent: isProbingConfigOptions,
                   configOptions: effectiveConfigOptions,
                   disabled: creating,
-                  align: "right",
+                  align: "left",
                   open: modelPickerOpen,
                   onOpenChange: (nextOpen) => {
                     setModelPickerOpen(nextOpen);

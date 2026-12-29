@@ -38,6 +38,7 @@
     "expandComposer": "展开输入框",
     "collapseComposer": "收起输入框",
     "clearDraftToCollapse": "清空草稿后可收起输入框",
+    "clearModifiersToCollapse": "清除当前目标或团队协作后可收起输入框",
     "askBtw": "旁白提问",
     "askSideQuestion": "发起旁白提问",
     "captainTeamworkTooltip": "让 Captain 使用智能体团队协作来编排此消息（可选团队预设）。",

@@ -1,7 +1,10 @@
+import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
+import SessionComposer from "./SessionComposer";
 import SessionView from "./SessionView";
+import type { VoiceInputHandle } from "./VoiceInputButton";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import type {
@@ -36,6 +39,9 @@ vi.mock("../api", async () => {
     probeWorkerNode: vi.fn(),
     probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
     probeWorkerAgentConfigOptions: vi.fn().mockResolvedValue([]),
+    getVoiceStatus: vi.fn(),
+    downloadVoiceModel: vi.fn(),
+    cancelVoiceDownload: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -46,6 +52,17 @@ const captainSession: Session = {
   agent_connection_id: "agent-claude",
   acp_session_id: null,
   session_kind: "captain",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+const standardSession: Session = {
+  id: "std-hybrid-1",
+  project_id: "proj-helix",
+  title: "Regular Session",
+  agent_connection_id: "agent-claude",
+  acp_session_id: null,
+  session_kind: "standard",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
@@ -471,6 +488,251 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
         "data-composer-compact",
         "true",
       );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("keeps mobile composer expanded and disables collapse while active modifiers (Pinned target or Teamwork) are set, including after blur and send", async () => {
+    mockMobileViewport(true);
+    try {
+      vi.mocked(api.createMessage).mockResolvedValue({
+        id: "msg-pinned-1",
+        session_id: captainSession.id,
+        role: "user",
+        content: "Run tests on Linux",
+        created_at: "2026-01-01T00:00:00Z",
+      });
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(
+        <SessionView
+          session={captainSession}
+          projects={sampleProjects}
+          settings={DEFAULT_SETTINGS}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const textarea = await screen.findByRole("textbox");
+      const form = textarea.closest("form")!;
+      fireEvent.focus(textarea);
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+
+      // Activate Remote Linux worker with Pinned scope
+      fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+      fireEvent.click(screen.getByTestId("captain-dispatch-tab-remote"));
+      fireEvent.click(screen.getByTestId("captain-dispatch-scope-pinned"));
+      fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+
+      // Blur while empty: composer MUST stay expanded so Pinned chip stays visible
+      fireEvent.blur(textarea, { relatedTarget: document.body });
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      expect(
+        screen.getByTestId("captain-dispatch-target-active-chip"),
+      ).toHaveTextContent("Linux · Pinned");
+
+      // Collapse button must be disabled with clear modifier tooltip
+      const collapseBtn = screen.getByTestId("composer-collapse-btn");
+      expect(collapseBtn).toBeDisabled();
+      expect(collapseBtn).toHaveAttribute(
+        "title",
+        "Clear active target or Teamwork to collapse composer",
+      );
+
+      // Sending a message with a Pinned target clears text but keeps mobile composer expanded + chip visible
+      fireEvent.change(textarea, { target: { value: "Run tests on Linux" } });
+      fireEvent.submit(form);
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+      });
+      await waitFor(() => {
+        expect(textarea).toHaveValue("");
+      });
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      expect(
+        screen.getByTestId("captain-dispatch-target-active-chip"),
+      ).toHaveTextContent("Linux · Pinned");
+
+      // Clearing the Pinned target after send lets the composer collapse cleanly since no draft/modifier remains
+      fireEvent.click(screen.getByTestId("captain-dispatch-target-clear"));
+      expect(form).toHaveAttribute("data-composer-compact", "true");
+
+      // Re-expanding and enabling Teamwork keeps mobile composer expanded on blur and disables collapse
+      fireEvent.focus(textarea);
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.blur(textarea, { relatedTarget: document.body });
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      expect(
+        screen.getByTestId("composer-teamwork-active-chip"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("composer-collapse-btn")).toBeDisabled();
+
+      // Clearing Teamwork re-enables collapse and clicking it collapses cleanly
+      fireEvent.click(screen.getByTestId("composer-teamwork-clear"));
+      const enabledCollapse = screen.getByTestId("composer-collapse-btn");
+      expect(enabledCollapse).toBeEnabled();
+      fireEvent.click(enabledCollapse);
+      expect(form).toHaveAttribute("data-composer-compact", "true");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("preserves w-auto on VoiceInputButton downloading progress pill inside SessionComposer", async () => {
+    let voiceProgressHandler:
+      | ((event: { payload: { status: string; percent: number } }) => void)
+      | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "voice-model-progress") {
+        voiceProgressHandler = cb as (event: {
+          payload: { status: string; percent: number };
+        }) => void;
+      }
+      return () => {};
+    });
+    vi.mocked(api.getVoiceStatus).mockResolvedValue({
+      modelId: "parakeet-tdt",
+      modelName: "Parakeet",
+      installed: false,
+      loaded: false,
+      downloading: false,
+      downloadedBytes: 0,
+      totalBytes: 1000,
+      sizeOnDiskBytes: 0,
+      modelDir: "/tmp/parakeet",
+    });
+    vi.mocked(api.downloadVoiceModel).mockImplementation(
+      () => new Promise(() => {}),
+    );
+
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    const voiceInputRef = createRef<VoiceInputHandle>();
+
+    render(
+      <SessionComposer
+        textareaRef={textareaRef}
+        input=""
+        placeholder="Type a message..."
+        onInputChange={vi.fn()}
+        onCursorChange={vi.fn()}
+        onKeyDown={vi.fn()}
+        onClearInput={vi.fn()}
+        onSubmit={vi.fn()}
+        attachments={[]}
+        onAttachFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        voiceSupported={true}
+        voiceSessionId="s-voice"
+        voiceInputRef={voiceInputRef}
+        voiceState={{
+          phase: "idle",
+          levels: [],
+          durationMs: 0,
+          downloadPercent: 0,
+          committedText: "",
+          tentativeText: "",
+          streaming: false,
+        }}
+        onVoiceTranscript={vi.fn()}
+        onVoiceNotice={vi.fn()}
+        onVoiceStateChange={vi.fn()}
+        modelPickerProps={{
+          agents: sampleAgents,
+          selectedAgentId: "agent-claude",
+          configOptions: [],
+          open: false,
+          onOpenChange: vi.fn(),
+          onSelectAgent: vi.fn(),
+          onChangeConfigOption: vi.fn(),
+          onManageAgents: vi.fn(),
+        }}
+      />,
+    );
+
+    const micBtn = screen.getByRole("button", { name: "Voice input" });
+    expect(micBtn.className).toContain("h-7");
+    expect(micBtn.className).toContain("w-7");
+
+    fireEvent.click(micBtn);
+
+    const pill = await screen.findByTestId("voice-download-pill");
+    act(() => {
+      voiceProgressHandler?.({
+        payload: { status: "downloading", percent: 42 },
+      });
+    });
+
+    expect(pill).toHaveTextContent("Model 42%");
+    expect(pill.className).toContain("h-7");
+    expect(pill.className).toContain("w-auto");
+    expect(pill.className).not.toContain("w-7");
+  });
+
+  it("renders regular non-Captain sessions with Attach, MCP, Teamwork (no Server icon), no phantom desktop corner actions, and floating Teamwork chip", async () => {
+    mockMobileViewport(false);
+    try {
+      render(
+        <SessionView
+          session={standardSession}
+          projects={sampleProjects}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const textarea = await screen.findByRole("textbox");
+
+      // No phantom empty corner-actions wrapper on desktop when input is empty
+      expect(
+        screen.queryByTestId("composer-corner-actions"),
+      ).not.toBeInTheDocument();
+
+      // Single bottom row has Attach, MCP, Teamwork, and NO Captain Server icon
+      const toolbar = screen.getByTestId("composer-bottom-toolbar");
+      expect(toolbar.className).toContain("flex-nowrap");
+      expect(
+        within(toolbar).getByRole("button", { name: "Attach files" }),
+      ).toBeInTheDocument();
+      expect(
+        within(toolbar).getByRole("button", { name: "Session MCP servers" }),
+      ).toBeInTheDocument();
+      const teamworkBtn = within(toolbar).getByTestId(
+        "teamwork-composer-trigger",
+      );
+      expect(teamworkBtn).toHaveAttribute("data-active", "false");
+      expect(
+        within(toolbar).queryByTestId("captain-dispatch-target-trigger"),
+      ).not.toBeInTheDocument();
+
+      // Toggling Teamwork reveals the floating violet chip above textarea
+      fireEvent.click(teamworkBtn);
+      const strip = screen.getByTestId("composer-active-modifiers-strip");
+      expect(
+        within(strip).getByTestId("composer-teamwork-active-chip"),
+      ).toHaveTextContent("Teamwork · Auto");
+
+      fireEvent.click(screen.getByTestId("composer-teamwork-chip-edit"));
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /Full Review/i }),
+      );
+      expect(
+        screen.getByTestId("composer-teamwork-active-chip"),
+      ).toHaveTextContent("Teamwork · Full Review");
+
+      fireEvent.click(screen.getByTestId("composer-teamwork-clear"));
+      expect(
+        screen.queryByTestId("composer-active-modifiers-strip"),
+      ).not.toBeInTheDocument();
+
+      // Typing on desktop reveals composer-corner-actions with Clear button
+      fireEvent.change(textarea, { target: { value: "Hello regular session" } });
+      expect(screen.getByTestId("composer-corner-actions")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Clear message" }),
+      ).toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

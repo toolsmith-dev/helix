@@ -38,6 +38,7 @@
     "expandComposer": "Eingabefeld erweitern",
     "collapseComposer": "Eingabefeld minimieren",
     "clearDraftToCollapse": "Entwurf leeren, um das Eingabefeld zu minimieren",
+    "clearModifiersToCollapse": "Aktives Ziel oder Teamwork entfernen, um das Eingabefeld zu minimieren",
     "askBtw": "BTW fragen",
     "askSideQuestion": "Nebenfrage stellen",
     "captainTeamworkTooltip": "Captain bitten, diese Nachricht mit Agent-Teamwork zu orchestrieren (optionales Team-Preset).",

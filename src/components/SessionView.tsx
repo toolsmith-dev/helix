@@ -4868,6 +4868,7 @@ export default function SessionView({
     !isInactiveTile &&
     !isMobileComposerExpanded &&
     !hasComposerDraft &&
+    !hasActiveComposerModifier &&
     !isVoiceActive &&
     openMenu === null;
   const [pendingParentContext, setPendingParentContext] = useState<{
@@ -16093,66 +16094,71 @@ export default function SessionView({
               )}
             </>
           }
-          inputRowRightSlot={
-            <>
-              {isMobileCompactComposer &&
-                (isLoading ? (
-                  <Button
-                    type="submit"
-                    size="icon"
-                    data-testid="composer-queue-submit-btn"
-                    className="h-8 w-8 rounded-full shrink-0"
-                    aria-label={
-                      hasComposerContent
-                        ? t("composer.queueMessage")
-                        : t("composer.queueNextMessage")
-                    }
-                    title={
-                      isConnectingAgent
-                        ? t("composer.connectingToAgent")
-                        : isCaptainReviewingWakeup
-                          ? t("composer.queueAfterReview")
-                          : hasComposerContent
-                            ? t("composer.queueNonInterrupting")
-                            : t("composer.queueNextTooltip")
-                    }
-                    disabled={isConnectingAgent || !hasComposerContent}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                    }}
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </Button>
-                ) : isLocalSendInFlight ? (
-                  <div
-                    role="status"
-                    aria-label={t("optimistic.sending")}
-                    title={t("optimistic.sending")}
-                    data-testid="composer-mobile-sending-indicator"
-                    className="h-8 w-8 inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground"
-                  >
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  </div>
-                ) : (
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
-                    aria-label={t("composer.expandComposer")}
-                    title={t("composer.expandComposer")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsMobileComposerExpanded(true);
-                      composerInputRef.current?.focus();
-                    }}
-                  >
-                    <ChevronUp className="h-4 w-4" />
-                  </Button>
-                ))}
-              {isMobileViewport &&
-                !isMobileCompactComposer &&
-                !isInactiveTile && (
+          inputRowRightSlot={(() => {
+            const showMobileCollapse =
+              isMobileViewport && !isMobileCompactComposer && !isInactiveTile;
+            const showInactiveSend = isInactiveTile && hasComposerContent;
+            if (!isMobileCompactComposer && !showMobileCollapse && !showInactiveSend) {
+              return undefined;
+            }
+            return (
+              <>
+                {isMobileCompactComposer &&
+                  (isLoading ? (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      data-testid="composer-queue-submit-btn"
+                      className="h-8 w-8 rounded-full shrink-0"
+                      aria-label={
+                        hasComposerContent
+                          ? t("composer.queueMessage")
+                          : t("composer.queueNextMessage")
+                      }
+                      title={
+                        isConnectingAgent
+                          ? t("composer.connectingToAgent")
+                          : isCaptainReviewingWakeup
+                            ? t("composer.queueAfterReview")
+                            : hasComposerContent
+                              ? t("composer.queueNonInterrupting")
+                              : t("composer.queueNextTooltip")
+                      }
+                      disabled={isConnectingAgent || !hasComposerContent}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                      }}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                  ) : isLocalSendInFlight ? (
+                    <div
+                      role="status"
+                      aria-label={t("optimistic.sending")}
+                      title={t("optimistic.sending")}
+                      data-testid="composer-mobile-sending-indicator"
+                      className="h-8 w-8 inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                      aria-label={t("composer.expandComposer")}
+                      title={t("composer.expandComposer")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsMobileComposerExpanded(true);
+                        composerInputRef.current?.focus();
+                      }}
+                    >
+                      <ChevronUp className="h-4 w-4" />
+                    </Button>
+                  ))}
+                {showMobileCollapse && (
                   <button
                     type="button"
                     data-testid="composer-collapse-btn"
@@ -16160,9 +16166,11 @@ export default function SessionView({
                     title={
                       hasComposerDraft
                         ? t("composer.clearDraftToCollapse")
-                        : t("composer.collapseComposer")
+                        : hasActiveComposerModifier
+                          ? t("composer.clearModifiersToCollapse")
+                          : t("composer.collapseComposer")
                     }
-                    disabled={hasComposerDraft}
+                    disabled={hasComposerDraft || hasActiveComposerModifier}
                     onClick={(e) => {
                       e.stopPropagation();
                       setOpenMenu(null);
@@ -16174,24 +16182,25 @@ export default function SessionView({
                     <ChevronDown className="h-3.5 w-3.5" />
                   </button>
                 )}
-              {isInactiveTile && hasComposerContent && (
-                <Button
-                  type="submit"
-                  size="icon"
-                  className="h-7 w-7 rounded-full shrink-0"
-                  aria-label={t("composer.send")}
-                  title={
-                    isConnectingAgent
-                      ? t("composer.connectingToAgent")
-                      : t("composer.send")
-                  }
-                  disabled={isConnectingAgent}
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </>
-          }
+                {showInactiveSend && (
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="h-7 w-7 rounded-full shrink-0"
+                    aria-label={t("composer.send")}
+                    title={
+                      isConnectingAgent
+                        ? t("composer.connectingToAgent")
+                        : t("composer.send")
+                    }
+                    disabled={isConnectingAgent}
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </>
+            );
+          })()}
           mcpControlSlot={(() => {
             const validIds = new Set(mcpServers.map((s) => s.id));
             const effectiveMcpIds =

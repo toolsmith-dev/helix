@@ -38,6 +38,7 @@
     "expandComposer": "Expandir editor",
     "collapseComposer": "Contraer editor",
     "clearDraftToCollapse": "Limpia el borrador para contraer el editor",
+    "clearModifiersToCollapse": "Limpia el destino activo o Teamwork para contraer el editor",
     "askBtw": "Preguntar BTW",
     "askSideQuestion": "Hacer pregunta paralela",
     "captainTeamworkTooltip": "Pide a Captain que orqueste este mensaje usando Teamwork de agentes (con un preset de equipo opcional).",

@@ -887,10 +887,10 @@ export default function SessionComposer({
                     sessionId={voiceSessionId}
                     disabled={disabled || isSubmitting}
                     liveStreaming={voiceLiveStreaming}
+                    compact
                     onTranscript={onVoiceTranscript}
                     onNotice={onVoiceNotice}
                     onVoiceStateChange={onVoiceStateChange}
-                    className="h-7 w-7"
                   />
                 )}
 

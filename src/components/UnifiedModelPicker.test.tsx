@@ -436,4 +436,117 @@ describe("UnifiedModelPicker", () => {
     expect(onChangeConfigOption).toHaveBeenCalledWith("thought_level", "high");
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it("clamps the desktop popover horizontally within the viewport when anchored near the right or left edge and on resize", () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalInnerWidth = window.innerWidth;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      });
+
+      // Trigger near right edge (e.g. right-docked CaptainPlanDrawer) with align="left"
+      // Unclamped left=860, width=640 -> right=1500 (220px off-screen). Clamped left=1280-12-640=628 -> shift=-232px
+      rectSpy.mockReturnValue({
+        x: 860,
+        y: 700,
+        left: 860,
+        top: 700,
+        right: 1020,
+        bottom: 728,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      const { rerender } = render(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          align="left"
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.style.transform).toBe("translateX(-232px)");
+
+      // Narrow desktop resize updates clamp dynamically (1024 - 12 - 640 = 372 -> shift = 372 - 860 = -488px)
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1024,
+      });
+      fireEvent(window, new Event("resize"));
+      expect(dialog.style.transform).toBe("translateX(-488px)");
+
+      // Trigger near left edge with align="right"
+      // Unclamped left = 180 - 640 = -460 -> clamped left = 12 -> shift = +472px
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      });
+      rectSpy.mockReturnValue({
+        x: 20,
+        y: 700,
+        left: 20,
+        top: 700,
+        right: 180,
+        bottom: 728,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      rerender(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          align="right"
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getByRole("dialog", { name: "Agent and model selector" }).style
+          .transform,
+      ).toBe("translateX(472px)");
+    } finally {
+      rectSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
+  });
 });
