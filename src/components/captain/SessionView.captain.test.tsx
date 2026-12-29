@@ -11,7 +11,14 @@ import SessionView from "../SessionView";
 import { listTeamworkRunsForSession } from "../../api";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
-import { encodeChatBadgesForMessage } from "../../utils/chatMessageBadges";
+import {
+  getPendingQueueState,
+  replacePendingQueueState,
+} from "../../utils/pendingMessages";
+import {
+  encodeChatBadgesForMessage,
+  parseChatBadgesFromMessage,
+} from "../../utils/chatMessageBadges";
 import type {
   CaptainLiveState,
   CaptainMessageEvent,
@@ -243,6 +250,7 @@ describe("SessionView Captain Mode integration", () => {
   beforeEach(() => {
     listeners.clear();
     clearAllSessionSidePanelStates();
+    replacePendingQueueState("cap-1", null);
     localStorage.clear();
     vi.clearAllMocks();
     getSessionStatsMock.mockResolvedValue(null);
@@ -3091,7 +3099,7 @@ describe("SessionView Captain Mode integration", () => {
     expect(onConsumePlanPrefill).toHaveBeenCalledTimes(1);
   });
 
-  it("renders suggestedActions quick-reply buttons on unacted Captain cards, hides acknowledged cards, disables while running, and sends action.prompt on click", async () => {
+  it("renders suggestedActions quick-reply buttons on unacted Captain cards, hides acknowledged cards, stays enabled while running, and sends action.prompt on click", async () => {
     const threadMessages: Message[] = [
       {
         id: "m-cap-old",
@@ -3216,7 +3224,7 @@ describe("SessionView Captain Mode integration", () => {
       screen.queryByRole("button", { name: "Old Option" }),
     ).not.toBeInTheDocument();
 
-    // While Captain is actively running a turn, quick-reply buttons remain clickable (they queue cleanly)
+    // While Captain is actively running a turn, quick-reply buttons remain enabled and indicate queueing
     act(() => {
       emitEvent("captain-status", {
         sessionId: "cap-1",
@@ -3229,9 +3237,13 @@ describe("SessionView Captain Mode integration", () => {
         updatedAt: "2026-12-25T00:00:03.5Z",
       } satisfies CaptainStatusEvent);
     });
-    expect(approveBtn).not.toBeDisabled();
+    expect(approveBtn).toBeEnabled();
+    expect(approveBtn).toHaveAttribute(
+      "title",
+      "Queue follow-up: Approve and merge PR #163 into main.",
+    );
 
-    // Return Captain to idle before clicking to test immediate send
+    // Once Captain returns to idle, quick-reply buttons revert to immediate-send tooltip
     act(() => {
       emitEvent("captain-status", {
         sessionId: "cap-1",
@@ -3244,7 +3256,11 @@ describe("SessionView Captain Mode integration", () => {
         updatedAt: "2026-12-25T00:00:03.8Z",
       } satisfies CaptainStatusEvent);
     });
-    expect(approveBtn).not.toBeDisabled();
+    expect(approveBtn).toBeEnabled();
+    expect(approveBtn).toHaveAttribute(
+      "title",
+      "Approve and merge PR #163 into main.",
+    );
 
     // Clicking sends action.prompt to Captain and hides the buttons on that card
     fireEvent.click(approveBtn);
@@ -3444,6 +3460,312 @@ describe("SessionView Captain Mode integration", () => {
       expect(
         screen.queryByRole("button", { name: "Merge PR #261" }),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  it("enqueues suggestedActions into the pending message queue when Captain is mid-turn (isLoading) without interrupting, acknowledging only the clicked card", async () => {
+    const threadMessages: Message[] = [
+      {
+        id: "m-busy-card-a",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #301 is ready to merge.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #301 Ready",
+          notificationId: "notif-301",
+          suggestedActions: [
+            { label: "Merge PR #301", prompt: "Please merge PR #301 now." },
+            { label: "Hold PR #301", prompt: "Hold off on PR #301." },
+          ],
+        }),
+        created_at: "2026-12-28T00:10:01Z",
+      },
+      {
+        id: "m-busy-card-b",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #302 is also ready.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #302 Ready",
+          notificationId: "notif-302",
+          suggestedActions: [
+            { label: "Merge PR #302", prompt: "Please merge PR #302 now." },
+            { label: "Hold PR #302", prompt: "Hold off on PR #302." },
+          ],
+        }),
+        created_at: "2026-12-28T00:10:02Z",
+      },
+    ];
+    const notifs = [
+      {
+        id: "notif-301",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #301 Ready",
+        body: "PR #301 is ready to merge.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-busy-card-a",
+        }),
+        readAt: null as string | null,
+        dismissedAt: null as string | null,
+        createdAt: "2026-12-28T00:10:01Z",
+      },
+      {
+        id: "notif-302",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #302 Ready",
+        body: "PR #302 is also ready.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-busy-card-b",
+        }),
+        readAt: null as string | null,
+        dismissedAt: null as string | null,
+        createdAt: "2026-12-28T00:10:02Z",
+      },
+    ];
+    listMessagesMock.mockImplementation(async () => [...threadMessages]);
+    listNotificationsMock.mockImplementation(async () =>
+      notifs.map((n) => ({ ...n })),
+    );
+    dismissNotificationMock.mockImplementation(async (id: string) => {
+      const target = notifs.find((n) => n.id === id);
+      if (target) {
+        target.readAt = "2026-12-28T00:10:05Z";
+        target.dismissedAt = "2026-12-28T00:10:05Z";
+      }
+      return target;
+    });
+
+    // Keep an active user turn in flight so SessionView has isLoading === true
+    const inFlightTurn = deferred<void>();
+    sendPromptMock.mockImplementationOnce(() => inFlightTurn.promise);
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const merge301Btn = await screen.findByRole("button", {
+      name: "Merge PR #301",
+    });
+    const merge302Btn = await screen.findByRole("button", {
+      name: "Merge PR #302",
+    });
+
+    // Start a regular Captain turn so isLoading becomes true
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, {
+      target: { value: "Check CI status across all PRs" },
+    });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledTimes(1);
+    });
+
+    // While Captain is mid-turn (isLoading === true), milestone suggestedActions remain enabled
+    await waitFor(() => {
+      expect(merge301Btn).toHaveAttribute(
+        "title",
+        "Queue follow-up: Please merge PR #301 now.",
+      );
+    });
+    expect(merge301Btn).toBeEnabled();
+    expect(merge302Btn).toBeEnabled();
+
+    // Clicking Card A's suggested action enqueues its prompt without interrupting Captain
+    fireEvent.click(merge301Btn);
+
+    const pendingBar = await screen.findByTestId("pending-messages-bar");
+    expect(within(pendingBar).getByText("1 pending message")).toBeInTheDocument();
+    expect(
+      within(pendingBar).getByText("Please merge PR #301 now."),
+    ).toBeInTheDocument();
+    expect(sendPromptMock).toHaveBeenCalledTimes(1);
+    expect(cancelPromptMock).not.toHaveBeenCalled();
+
+    // Only Card A is marked acknowledged and its linked notification dismissed
+    expect(dismissNotificationMock).toHaveBeenCalledTimes(1);
+    expect(dismissNotificationMock).toHaveBeenCalledWith("notif-301");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Merge PR #301" }),
+      ).not.toBeInTheDocument();
+    });
+    const cards = screen.getAllByTestId("captain-message-card");
+    expect(
+      within(cards[0]).getByTestId("captain-message-acknowledged-badge"),
+    ).toHaveTextContent("Acknowledged");
+    expect(
+      within(cards[0]).getByTestId("captain-selected-action"),
+    ).toHaveTextContent("Selected: Merge PR #301");
+    const queuedCardABadges = parseChatBadgesFromMessage(
+      getPendingQueueState("cap-1").items[0]?.persistedUserContent ?? "",
+    );
+    expect(queuedCardABadges.badges?.replyToCard).toEqual({
+      messageId: "m-busy-card-a",
+      title: "PR #301 Ready",
+      kind: "milestone",
+      selectedLabel: "Merge PR #301",
+    });
+
+    // Card B's buttons remain enabled and clickable while Captain is still busy
+    expect(
+      within(cards[1]).queryByTestId("captain-message-acknowledged-badge"),
+    ).toBeNull();
+    const cardBMergeBtn = within(cards[1]).getByRole("button", {
+      name: "Merge PR #302",
+    });
+    expect(cardBMergeBtn).toBeEnabled();
+    expect(
+      within(cards[1]).getByRole("button", { name: "Hold PR #302" }),
+    ).toBeEnabled();
+
+    // Clicking Card B's suggested action while still busy enqueues a 2nd pending message
+    fireEvent.click(cardBMergeBtn);
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId("pending-messages-bar")).getByText(
+          "2 pending messages",
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(screen.getByTestId("pending-messages-bar")).getByText(
+        "Please merge PR #302 now.",
+      ),
+    ).toBeInTheDocument();
+    expect(sendPromptMock).toHaveBeenCalledTimes(1);
+    expect(cancelPromptMock).not.toHaveBeenCalled();
+    expect(dismissNotificationMock).toHaveBeenCalledWith("notif-302");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Merge PR #302" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(cards[1]).getByTestId("captain-selected-action"),
+    ).toHaveTextContent("Selected: Merge PR #302");
+    const queuedCardBBadges = parseChatBadgesFromMessage(
+      getPendingQueueState("cap-1").items[1]?.persistedUserContent ?? "",
+    );
+    expect(queuedCardBBadges.badges?.replyToCard).toEqual({
+      messageId: "m-busy-card-b",
+      title: "PR #302 Ready",
+      kind: "milestone",
+      selectedLabel: "Merge PR #302",
+    });
+
+    // Cleanly resolve the in-flight turn
+    inFlightTurn.resolve();
+  });
+
+  it("keeps the Captain working indicator visible when a queued message is drained, even if the previous turn resolves after dispatch or before dispatch", async () => {
+    const turn1 = deferred<void>();
+    sendPromptMock.mockImplementationOnce(() => turn1.promise);
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const composer = await screen.findByRole("textbox");
+    fireEvent.change(composer, { target: { value: "First Captain turn" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+    });
+
+    // Ordering A: Turn 1 finishes on backend and drains queued Turn 2 BEFORE Turn 1's sendPrompt RPC resolves
+    act(() => {
+      emitEvent("prompt-update", { session_id: "cap-1", type: "done" });
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "idle",
+        summary: "Ready",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 0,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-28T00:20:01Z",
+      } satisfies CaptainStatusEvent);
+      emitEvent("pending-messages-updated", {
+        sessionId: "cap-1",
+        items: [],
+        paused: false,
+        priorityId: null,
+        dispatched: true,
+        dispatchedMessageId: "pending-queued-1",
+      });
+    });
+
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // Now Turn 1's sendPrompt RPC resolves and runs its finally block — MUST NOT clear the busy indicator!
+    await act(async () => {
+      turn1.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // When the drained Turn 2 finishes, the busy indicator clears cleanly
+    act(() => {
+      emitEvent("prompt-update", { session_id: "cap-1", type: "done" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-working-indicator")).toBeNull();
+    });
+
+    // Ordering B: pending-messages-updated { dispatched: true } arrives when Captain was already idle
+    act(() => {
+      emitEvent("pending-messages-updated", {
+        sessionId: "cap-1",
+        items: [],
+        paused: false,
+        priorityId: null,
+        dispatched: true,
+        dispatchedMessageId: "pending-queued-2",
+      });
+    });
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // Clears once the drained turn completes via captain-status idle or prompt-update done
+    act(() => {
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "idle",
+        summary: "Ready",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 0,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-28T00:20:10Z",
+      } satisfies CaptainStatusEvent);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-working-indicator")).toBeNull();
     });
   });
 

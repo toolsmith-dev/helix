@@ -172,6 +172,7 @@
     "selectedAction": "Sélectionné : {{label}}",
     "replyToCardLabel": "Réf. : {{title}}",
     "jumpToCardTooltip": "Aller à {{title}}",
+    "queueActionTooltip": "Mettre en file d'attente : {{prompt}}",
     "referenceWorkstreamAria": "Référencer le flux de travail {{title}} dans l'éditeur de Captain",
     "referenceWorkstreamTitle": "Référencer dans l'éditeur de Captain"
   },

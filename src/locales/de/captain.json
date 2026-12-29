@@ -172,6 +172,7 @@
     "selectedAction": "Ausgewählt: {{label}}",
     "replyToCardLabel": "Antw.: {{title}}",
     "jumpToCardTooltip": "Zu {{title}} springen",
+    "queueActionTooltip": "Nachricht einreihen: {{prompt}}",
     "referenceWorkstreamAria": "Workstream {{title}} im Captain-Eingabefeld referenzieren",
     "referenceWorkstreamTitle": "Im Captain-Eingabefeld referenzieren"
   },

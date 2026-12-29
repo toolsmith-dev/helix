@@ -2598,6 +2598,26 @@ pub async fn get_session_live_state(
         }));
     }
 
+    if acp_manager.pending_messages.is_dispatching(&session_id) {
+        return Some(normalize_live_state_payload(SessionLiveState {
+            session_id,
+            is_running: true,
+            started_at_ms: 0,
+            streaming_text: String::new(),
+            streaming_thought: String::new(),
+            tool_calls: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            compactions: Vec::new(),
+            pending_permissions,
+            console_entries,
+            acp_logs,
+            completion_state: Some("running".to_string()),
+            completion_error: None,
+            failure_category: None,
+        }));
+    }
+
     if !pending_permissions.is_empty()
         || !console_entries.is_empty()
         || !acp_logs.is_empty()

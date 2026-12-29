@@ -172,6 +172,7 @@
     "selectedAction": "Seleccionado: {{label}}",
     "replyToCardLabel": "Re: {{title}}",
     "jumpToCardTooltip": "Ir a {{title}}",
+    "queueActionTooltip": "Encolar seguimiento: {{prompt}}",
     "referenceWorkstreamAria": "Referenciar flujo de trabajo {{title}} en el editor de Captain",
     "referenceWorkstreamTitle": "Referenciar en el editor de Captain"
   },

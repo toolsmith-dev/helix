@@ -853,3 +853,42 @@ async fn non_cancelled_empty_turn_still_emits_prompt_error() {
         errors[0]
     );
 }
+
+#[tokio::test]
+async fn get_session_live_state_reports_running_while_pending_message_is_dispatching() {
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let session_id = "sess-dispatching-live-state".to_string();
+
+    assert!(
+        helix_core::service::get_session_live_state(&acp_manager, session_id.clone())
+            .await
+            .is_none()
+    );
+
+    acp_manager.pending_messages.enqueue(
+        &session_id,
+        PendingMessageInput {
+            text: "queued follow-up".to_string(),
+            ..Default::default()
+        },
+    );
+    let (dequeued, _, _) = acp_manager
+        .pending_messages
+        .post_turn_transition(&session_id, true, false);
+    assert!(dequeued.is_some());
+    assert!(acp_manager.pending_messages.is_dispatching(&session_id));
+
+    // Even before active_turns has inserted the turn, get_session_live_state reports is_running: true
+    let live = helix_core::service::get_session_live_state(&acp_manager, session_id.clone())
+        .await
+        .expect("live state should be present while dispatching pending message");
+    assert!(live.is_running);
+    assert_eq!(live.completion_state.as_deref(), Some("running"));
+
+    acp_manager.pending_messages.release_dispatching(&session_id);
+    assert!(
+        helix_core::service::get_session_live_state(&acp_manager, session_id)
+            .await
+            .is_none()
+    );
+}

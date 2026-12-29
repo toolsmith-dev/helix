@@ -172,6 +172,7 @@
     "selectedAction": "Selected: {{label}}",
     "replyToCardLabel": "Re: {{title}}",
     "jumpToCardTooltip": "Jump to {{title}}",
+    "queueActionTooltip": "Queue follow-up: {{prompt}}",
     "referenceWorkstreamAria": "Reference workstream {{title}} in Captain composer",
     "referenceWorkstreamTitle": "Reference in Captain composer"
   },

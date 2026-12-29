@@ -298,7 +298,7 @@ describe("CaptainMessageCard", () => {
     expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
   });
 
-  it("renders suggestedActions pill buttons with tooltips, dispatches prompt once, disables while sending/running, and hides after reply or ack", async () => {
+  it("renders suggestedActions pill buttons with tooltips, dispatches prompt once, stays clickable while running to queue, and hides after reply or ack", async () => {
     let resolveSend = () => {};
     const onTriggerSuggestedAction = vi.fn(
       () =>
@@ -376,7 +376,7 @@ describe("CaptainMessageCard", () => {
       expect(holdBtn).not.toBeDisabled();
     });
 
-    // Remains clickable while Captain is running so SessionView can queue the action cleanly
+    // Remains enabled while Captain is actively running (so users can queue follow-ups)
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
@@ -386,8 +386,33 @@ describe("CaptainMessageCard", () => {
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
-    expect(screen.getByTestId("captain-suggested-action-0")).not.toBeDisabled();
-    expect(screen.getByTestId("captain-suggested-action-1")).not.toBeDisabled();
+    const runningApproveBtn = screen.getByTestId("captain-suggested-action-0");
+    const runningHoldBtn = screen.getByTestId("captain-suggested-action-1");
+    expect(runningApproveBtn).toBeEnabled();
+    expect(runningHoldBtn).toBeEnabled();
+    expect(runningApproveBtn).toHaveAttribute(
+      "title",
+      "Queue follow-up: Please approve and merge PR #163.",
+    );
+    expect(runningHoldBtn).toHaveAttribute(
+      "title",
+      "Queue follow-up: Hold off on merging PR #163 for now.",
+    );
+
+    // Clicking while Captain is running still dispatches once and guards against double-click while in-flight
+    fireEvent.click(runningHoldBtn);
+    fireEvent.click(runningHoldBtn);
+    expect(onTriggerSuggestedAction).toHaveBeenCalledTimes(2);
+    expect(onTriggerSuggestedAction).toHaveBeenLastCalledWith(
+      "Hold off on merging PR #163 for now.",
+      "Hold off",
+    );
+    expect(runningHoldBtn).toBeDisabled();
+    expect(runningApproveBtn).toBeDisabled();
+    resolveSend();
+    await waitFor(() => {
+      expect(runningHoldBtn).toBeEnabled();
+    });
 
     // Hidden once this specific card has been acted on; displays chosen option footer when selectedActionLabel is set
     rerender(
