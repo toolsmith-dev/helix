@@ -211,6 +211,9 @@ import type { CaptainPlanPrefill } from "./utils/plannerHandoff";
 import { stripMarkdown } from "./utils/stripMarkdown";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
 import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
+import { clearSessionTeamworkCanvasTab } from "./utils/sessionTeamworkViewState";
+import { clearPendingMessages } from "./utils/pendingMessages";
+import { evictInlineImageCacheForSession } from "./components/MarkdownMessage";
 import { pruneWorkerStreamSession } from "./components/teamwork/workerStreamStore";
 import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
 import { showSessionNotification } from "./utils/desktopNotifications";
@@ -3742,10 +3745,36 @@ function App() {
     for (const id of deletedIds) {
       clearSessionDraft(id);
       clearSessionScrollState(id);
+      clearSessionSidePanelState(id);
+      clearSessionTeamworkCanvasTab(id);
+      clearPendingMessages(id);
+      evictInlineImageCacheForSession(id);
       clearSessionCompletion(id);
       cleanupSessionNativeBrowser(id);
       pruneWorkerStreamSession(id);
     }
+    setCaptainInitialSavedMemories((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of deletedIds) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setBtwDrafts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of deletedIds) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     setSessionActivity((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -3944,6 +3973,8 @@ function App() {
       discardEphemeralQuickChats(ids);
       clearSessionCompletion(ids);
       for (const sid of ids) {
+        evictInlineImageCacheForSession(sid);
+        pruneWorkerStreamSession(sid);
         if (isSessionBusyForBrowser(sid)) {
           pendingIdleCloseNativeBrowserIdsRef.current.add(sid);
           if (typeof nativeBrowserHide === "function") {

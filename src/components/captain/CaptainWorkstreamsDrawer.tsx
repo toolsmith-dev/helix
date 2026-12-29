@@ -707,6 +707,16 @@ export default function CaptainWorkstreamsDrawer({
     });
   }
 
+  const previewTextBySessionId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ws of workstreams) {
+      if (ws.lastMessagePreview) {
+        map.set(ws.sessionId, stripMarkdown(ws.lastMessagePreview));
+      }
+    }
+    return map;
+  }, [workstreams]);
+
   const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
     const status = getWorkstreamStatusMeta(ws, t);
     const teamworkBadge = getTeamworkBadgeMeta(ws, t);
@@ -725,9 +735,7 @@ export default function CaptainWorkstreamsDrawer({
       (!isDismissed && !ws.isQueued && isRunning && Boolean(onCancelWorkstream)) ||
       (!isDismissed && !ws.isQueued && !isRunning && Boolean(onDismissWorkstream)) ||
       (isDismissed && Boolean(onRestoreWorkstream));
-    const previewText = ws.lastMessagePreview
-      ? stripMarkdown(ws.lastMessagePreview)
-      : "";
+    const previewText = previewTextBySessionId.get(ws.sessionId) ?? "";
 
     return (
       <div

@@ -418,6 +418,18 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [showCheckpointsList, setShowCheckpointsList] = useState(false);
   const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const parsedDiffCacheRef = useRef<
+    Map<
+      string,
+      {
+        raw: string;
+        lines: string[];
+        hadMarker: boolean;
+        hunks: ReturnType<typeof parseUnifiedDiff>["hunks"];
+        parsedLines: ParsedDiffLine[];
+      }
+    >
+  >(new Map());
   const [showFileJumpList, setShowFileJumpList] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
@@ -1411,7 +1423,39 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   : t("diffReview.fileRow.uncommitted")
               : null;
           const omissionReason = getDiffOmissionReason(entry);
-          const { lines, hadMarker } = stripDiffTruncationMarker(entry.diff);
+          let lines: string[] = [];
+          let hadMarker = false;
+          let hunks: ReturnType<typeof parseUnifiedDiff>["hunks"] = [];
+          let parsedLines: ParsedDiffLine[] = [];
+          if (!isCollapsed) {
+            const cached = parsedDiffCacheRef.current.get(entry.path);
+            if (cached && cached.raw === entry.diff) {
+              lines = cached.lines;
+              hadMarker = cached.hadMarker;
+              hunks = cached.hunks;
+              parsedLines = cached.parsedLines;
+            } else {
+              const stripped = stripDiffTruncationMarker(entry.diff);
+              const parsed = parseUnifiedDiff(stripped.lines);
+              lines = stripped.lines;
+              hadMarker = stripped.hadMarker;
+              hunks = parsed.hunks;
+              parsedLines = parsed.parsedLines;
+              if (parsedDiffCacheRef.current.size >= 200) {
+                const oldestKey = parsedDiffCacheRef.current.keys().next().value;
+                if (oldestKey !== undefined) {
+                  parsedDiffCacheRef.current.delete(oldestKey);
+                }
+              }
+              parsedDiffCacheRef.current.set(entry.path, {
+                raw: entry.diff,
+                lines,
+                hadMarker,
+                hunks,
+                parsedLines,
+              });
+            }
+          }
           const isTruncated = omissionReason === "truncated" || hadMarker;
           const emptyDiffMessage =
             entry.status === "renamed"
@@ -1428,7 +1472,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           const fileDraftNotes = draftComments.filter(
             (n) => normalizeDiffFilePath(n.filePath) === normalizeDiffFilePath(entry.path),
           );
-          const { hunks, parsedLines } = parseUnifiedDiff(lines);
 
           const extractSnippet = (
             side: DiffLineSide,

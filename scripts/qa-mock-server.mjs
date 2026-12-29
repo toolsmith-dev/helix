@@ -1614,9 +1614,126 @@ function handleRpc(cmd, args) {
         activeTurnKind: null,
         consecutiveWakeups: 0,
         loopGuardPaused: false,
-        recentTraces: [],
+        recentTraces: [
+          {
+            sessionId: args?.sessionId ?? "cap-ws-active",
+            turnId: "turn-live-1",
+            turnKind: "wakeup",
+            traceType: "wakeup",
+            summary: "Workstream ws-1 reached ready state (PR #59)",
+            payload: { workstreamId: "ws-1", status: "ready", prNumber: 59 },
+            timestamp: nowIso,
+          },
+        ],
         updatedAt: nowIso,
       };
+    case "list_captain_internal_messages": {
+      const sid = args?.sessionId ?? "cap-ws-active";
+      const limit = Math.max(1, Math.min(500, Number(args?.limit ?? 100)));
+      const total = 140;
+      const allInternal = Array.from({ length: total }, (_, idx) => {
+        const i = idx + 1;
+        const createdAt = new Date(
+          Date.now() - (total - i) * 15_000,
+        ).toISOString();
+        const isTool = i % 3 !== 0;
+        const isThought = i % 3 === 0 && i % 6 !== 0;
+        const isHeavy = i === total || i === total - 10;
+        if (isTool) {
+          const toolName =
+            i % 2 === 0 ? "app_list_sessions" : "app_inspect_workstream";
+          const content = JSON.stringify({
+            name: toolName,
+            status: "completed",
+            iteration: i,
+            output: isHeavy
+              ? "Heavy tool output preview… " + "x".repeat(240)
+              : `Checked ${i} items cleanly.`,
+          });
+          return {
+            id: `cap-int-${i}`,
+            sessionId: sid,
+            role: "tool",
+            content,
+            attachments: "[]",
+            visibility: "internal",
+            metadataJson: null,
+            createdAt,
+            summary: `${toolName} (completed)`,
+            contentTruncated: isHeavy,
+            contentBytes: isHeavy ? 48_120 : content.length,
+          };
+        }
+        if (isThought) {
+          return {
+            id: `cap-int-${i}`,
+            sessionId: sid,
+            role: "thought",
+            content: `Reviewing workstream progress checkpoint #${i} and verifying PR status before reporting to user.`,
+            attachments: "[]",
+            visibility: "internal",
+            metadataJson: null,
+            createdAt,
+            summary: `Reviewing workstream progress checkpoint #${i}`,
+            contentTruncated: false,
+            contentBytes: 96,
+          };
+        }
+        return {
+          id: `cap-int-${i}`,
+          sessionId: sid,
+          role: "system",
+          content: `[Captain Wakeup #${i}] Child session reported milestone update.`,
+          attachments: "[]",
+          visibility: "internal",
+          metadataJson: null,
+          createdAt,
+          summary: `[Captain Wakeup #${i}] Child session reported milestone update.`,
+          contentTruncated: false,
+          contentBytes: 70,
+        };
+      });
+      let endIdx = allInternal.length;
+      if (args?.beforeId) {
+        const idx = allInternal.findIndex((m) => m.id === args.beforeId);
+        if (idx >= 0) endIdx = idx;
+      }
+      const startIdx = Math.max(0, endIdx - limit);
+      const items = allInternal.slice(startIdx, endIdx);
+      const hasMore = startIdx > 0;
+      return {
+        items,
+        hasMore,
+        totalCount: total,
+        nextBeforeCreatedAt: hasMore && items[0] ? items[0].createdAt : null,
+        nextBeforeId: hasMore && items[0] ? items[0].id : null,
+      };
+    }
+    case "get_captain_internal_message": {
+      const sid = args?.sessionId ?? "cap-ws-active";
+      const mid = args?.messageId ?? "cap-int-140";
+      return {
+        id: mid,
+        session_id: sid,
+        role: "tool",
+        content: JSON.stringify(
+          {
+            name: "app_inspect_workstream",
+            status: "completed",
+            messageId: mid,
+            fullPayloadLoadedLazily: true,
+            files: ["src/components/captain/CaptainInternalLogPanel.tsx"],
+            metrics: { entriesRendered: 50, totalPersisted: 140 },
+          },
+          null,
+          2,
+        ),
+        attachments: "[]",
+        visibility: "internal",
+        metadata_json: null,
+        created_at: nowIso,
+      };
+    }
     case "get_session_live_state":
       return {
         sessionId: args?.sessionId,

@@ -32,6 +32,8 @@ import type {
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
+  CaptainInternalMessageItem,
+  CaptainInternalMessagesPage,
   CaptainLiveState,
   CaptainRolloverResult,
   CaptainWakeup,
@@ -508,8 +510,39 @@ export const listMessagesForSession = (
       : { sessionId },
   );
 
+export const listCaptainInternalMessages = (
+  sessionId: string,
+  opts?: {
+    limit?: number;
+    beforeCreatedAt?: string | null;
+    beforeId?: string | null;
+    maxContentBytes?: number;
+  },
+): Promise<CaptainInternalMessagesPage> =>
+  invoke("list_captain_internal_messages", {
+    sessionId,
+    ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+    ...(opts?.beforeCreatedAt !== undefined && opts.beforeCreatedAt !== null
+      ? { beforeCreatedAt: opts.beforeCreatedAt }
+      : {}),
+    ...(opts?.beforeId !== undefined && opts.beforeId !== null
+      ? { beforeId: opts.beforeId }
+      : {}),
+    ...(opts?.maxContentBytes !== undefined
+      ? { maxContentBytes: opts.maxContentBytes }
+      : {}),
+  });
+
+export const getCaptainInternalMessage = (
+  sessionId: string,
+  messageId: string,
+): Promise<Message | null> =>
+  invoke("get_captain_internal_message", { sessionId, messageId });
+
 // Captain Mode
 export type {
+  CaptainInternalMessageItem,
+  CaptainInternalMessagesPage,
   CaptainWorkstream,
   CaptainWorkstreamState,
   CaptainWorkstreamStatus,
