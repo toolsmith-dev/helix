@@ -894,6 +894,14 @@ pub fn validate_definition_with_lines(
                     &ctx,
                     &mut diags,
                 );
+                if let Some(ref pat) = pfc.pattern {
+                    validate_template_string(
+                        pat,
+                        &format!("{}.postFixCheck.pattern", step_path),
+                        &ctx,
+                        &mut diags,
+                    );
+                }
             }
         }
     }

@@ -4003,12 +4003,29 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
         sub_task.node_config_json = sub_node_cfg_json;
         sub_task.rework_feedback = None;
 
+        let run_cancelled = get_teamwork_run(&self.db, &req.run.id)
+            .await
+            .is_ok_and(|r| r.status == "cancelled");
+        if run_cancelled || before_task.status == "cancelled" {
+            return Ok(LoopSubstepResult {
+                status: "cancelled".to_string(),
+                summary: format!("{} cancelled before execution", req.phase.label()),
+                outputs: None,
+                error: None,
+                worker_session_id: None,
+                worktree_branch: None,
+                worktree_path: None,
+                duration_ms: started.elapsed().as_millis() as u64,
+                telemetry: LoopSubstepTelemetry::default(),
+            });
+        }
+
         // Prepare DB row for the substep so `teamwork_report_task_result` validates against
         // this substep's schema and worktree settings while preserving `node_kind = 'loop'`,
         // `loop_iteration`, `loop_max_iterations`, and `outputs_json`.
         let now = Utc::now();
         query(
-            "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = ?, output_schema_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = ?, output_schema_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ? AND status NOT IN ('cancelled', 'failed')",
         )
         .bind(&sub_role)
         .bind(&sub_agent)
@@ -4082,25 +4099,56 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             }
         });
 
-        // Restore parent loop task metadata immediately so SQLite stays consistent.
+        let run_cancelled = get_teamwork_run(&self.db, &req.run.id)
+            .await
+            .is_ok_and(|r| r.status == "cancelled");
+        let task_stopped = run_cancelled
+            || matches!(after_task.status.as_str(), "cancelled" | "failed")
+            || matches!(outcome.status.as_str(), "cancelled" | "failed");
+
+        // Restore parent loop task metadata immediately so SQLite stays consistent,
+        // without clobbering a cancelled or failed task back to `in_progress`.
         let restore_now = Utc::now();
-        let _ = query(
-            "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = NULL, output_schema_json = ?, outputs_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(&before_task.assigned_role)
-        .bind(&before_task.agent_connection_id)
-        .bind(&before_task.config_options_json)
-        .bind(&before_task.target_node_id)
-        .bind(before_task.use_worktree)
-        .bind(&before_task.output_schema_json)
-        .bind(&before_task.outputs_json)
-        .bind(&restore_now)
-        .bind(&before_task.id)
-        .execute(&self.db)
-        .await;
+        if task_stopped {
+            let _ = query(
+                "UPDATE teamwork_tasks SET assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = NULL, output_schema_json = ?, outputs_json = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&before_task.assigned_role)
+            .bind(&before_task.agent_connection_id)
+            .bind(&before_task.config_options_json)
+            .bind(&before_task.target_node_id)
+            .bind(before_task.use_worktree)
+            .bind(&before_task.output_schema_json)
+            .bind(&before_task.outputs_json)
+            .bind(&restore_now)
+            .bind(&before_task.id)
+            .execute(&self.db)
+            .await;
+        } else {
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = NULL, output_schema_json = ?, outputs_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ? AND status NOT IN ('cancelled', 'failed')",
+            )
+            .bind(&before_task.assigned_role)
+            .bind(&before_task.agent_connection_id)
+            .bind(&before_task.config_options_json)
+            .bind(&before_task.target_node_id)
+            .bind(before_task.use_worktree)
+            .bind(&before_task.output_schema_json)
+            .bind(&before_task.outputs_json)
+            .bind(&restore_now)
+            .bind(&before_task.id)
+            .execute(&self.db)
+            .await;
+        }
+
+        let effective_status = if run_cancelled || after_task.status == "cancelled" {
+            "cancelled".to_string()
+        } else {
+            outcome.status
+        };
 
         Ok(LoopSubstepResult {
-            status: outcome.status,
+            status: effective_status,
             summary,
             outputs: reported_outputs,
             error,
@@ -4290,13 +4338,32 @@ fn build_loop_outputs_value(
     Value::Object(map)
 }
 
+fn humanize_loop_workflow_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_loop_exhausted_gate_payload(
+    run: &TeamworkRun,
     task: &TeamworkTask,
+    node_cfg: &WorkflowNodeConfig,
     iterations_used: u32,
     max_iterations: u32,
     last_verdict: &str,
     remaining_findings: &[String],
+    latest_evaluator_outputs: &BTreeMap<String, Value>,
     history: &[LoopIterationRecord],
+    created_at: chrono::DateTime<Utc>,
 ) -> Value {
     let last_post_fix_check = history
         .iter()
@@ -4307,17 +4374,116 @@ fn build_loop_exhausted_gate_payload(
         "Review ⇄ Fix Loop reached maximum iterations ({}/{}) with last verdict '{}'.",
         iterations_used, max_iterations, last_verdict
     );
+    let summary = format!(
+        "Review ⇄ Fix Loop exhausted ({}/{} iterations; last verdict: {})",
+        iterations_used, max_iterations, last_verdict
+    );
     let prompt = format!(
-        "Review ⇄ Fix Loop '{}' ({}) exhausted {}/{} iteration(s) (last verdict: '{}'). Inspect the remaining findings and iteration history, then choose Approve Anyway or Abort Run.",
+        "Review ⇄ Fix Loop '{}' ({}) exhausted {}/{} iteration(s) (last verdict: '{}'). Inspect the remaining findings and iteration history, then choose Approve & Continue or Abort.",
         task.task_key, task.title, iterations_used, max_iterations, last_verdict
     );
+    let workflow_name = task
+        .node_config_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| {
+            v.get("workflowName")
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            run.workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(humanize_loop_workflow_slug)
+        })
+        .or_else(|| {
+            let trimmed = run.goal_prompt.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(80).collect())
+            }
+        });
+    let stage_id = (!node_cfg.stage_id.trim().is_empty()).then(|| node_cfg.stage_id.clone());
+    let stage_name = (!node_cfg.stage_name.trim().is_empty()).then(|| node_cfg.stage_name.clone());
+
+    let mut upstream_outputs = serde_json::Map::new();
+    for (k, v) in latest_evaluator_outputs {
+        upstream_outputs.insert(k.clone(), v.clone());
+    }
+    upstream_outputs.insert("verdict".to_string(), json!(last_verdict));
+    upstream_outputs.insert("findings".to_string(), json!(remaining_findings));
+    upstream_outputs.insert("iterationsUsed".to_string(), json!(iterations_used));
+    upstream_outputs.insert("maxIterations".to_string(), json!(max_iterations));
+    if let Some(ref check) = last_post_fix_check {
+        upstream_outputs.insert("lastPostFixCheck".to_string(), json!(check));
+    }
+
+    let mut summary_pills = vec![json!({
+        "stepId": task.task_key,
+        "kind": "loop",
+        "label": format!("Review ⇄ Fix Loop ({}/{})", iterations_used, max_iterations),
+        "tone": "warning",
+        "detail": reason,
+        "verdict": last_verdict,
+        "iteration": iterations_used as i64,
+        "maxIterations": max_iterations as i64,
+    })];
+    if let Some(ref check) = last_post_fix_check {
+        summary_pills.push(json!({
+            "stepId": format!("{}:postFixCheck", task.task_key),
+            "kind": "check",
+            "label": if check.passed {
+                format!("Post-Fix Shell Check · Exit {}", check.exit_code)
+            } else {
+                format!("Post-Fix Shell Check failed · Exit {}", check.exit_code)
+            },
+            "tone": if check.passed { "passed" } else { "failed" },
+            "detail": check.detail,
+            "exitCode": check.exit_code,
+        }));
+    }
+
     json!({
+        // #368 / WorkflowGatePayload contract fields (camelCase)
+        "runId": run.id,
+        "taskId": task.id,
+        "taskKey": task.task_key,
+        "sessionId": run.session_id,
+        "workflowId": run.workflow_id,
+        "workflowSlug": run.workflow_slug,
+        "workflowName": workflow_name,
+        "stageId": stage_id,
+        "stageName": stage_name,
+        "title": format!("Human Gate: {} (Loop Exhausted)", task.title),
+        "prompt": prompt,
+        "summary": summary,
+        "previewArtifacts": [],
+        "upstreamOutputs": Value::Object(upstream_outputs),
+        "summaryPills": summary_pills,
+        "availableActions": {
+            "approve": {
+                "enabled": true,
+                "label": "Approve & Continue"
+            },
+            "requestChanges": {
+                "enabled": false,
+                "label": "Request Changes"
+            },
+            "abort": {
+                "enabled": true,
+                "label": "Abort"
+            }
+        },
+        "createdAt": created_at.to_rfc3339(),
+        // Additive loop-specific metadata for Wave 4 Loop Inspector & telemetry
         "kind": "loop_exhausted",
         "stepId": task.task_key,
-        "taskId": task.id,
-        "title": format!("Human Gate: {} (Loop Exhausted)", task.title),
         "reason": reason,
-        "prompt": prompt,
         "iteration": iterations_used,
         "maxIterations": max_iterations,
         "lastVerdict": last_verdict,
@@ -4327,28 +4493,28 @@ fn build_loop_exhausted_gate_payload(
         "options": [
             {
                 "id": "approve",
-                "label": "Approve Anyway",
+                "label": "Approve & Continue",
                 "next": "continue",
                 "description": "Accept the current integration worktree state and unblock downstream stages."
             },
             {
                 "id": "abort",
-                "label": "Abort Run",
+                "label": "Abort",
                 "next": "cancel",
                 "description": "Stop this workflow run without continuing downstream stages."
             }
         ],
         "actions": {
             "approve": {
-                "label": "Approve Anyway",
+                "label": "Approve & Continue",
                 "next": "continue"
             },
             "reject": {
-                "label": "Abort Run",
+                "label": "Abort",
                 "next": "cancel"
             },
             "abort": {
-                "label": "Abort Run",
+                "label": "Abort",
                 "next": "cancel"
             }
         }
@@ -4575,6 +4741,7 @@ async fn trigger_loop_exhausted(
     sink: Option<&Arc<dyn EventSink>>,
     run: &TeamworkRun,
     task: &TeamworkTask,
+    node_cfg: &WorkflowNodeConfig,
     policy: LoopExhaustedPolicy,
     iterations_used: u32,
     max_iterations: u32,
@@ -4599,12 +4766,16 @@ async fn trigger_loop_exhausted(
     match policy {
         LoopExhaustedPolicy::HumanGate => {
             let gate_payload = build_loop_exhausted_gate_payload(
+                run,
                 task,
+                node_cfg,
                 iterations_used,
                 max_iterations,
                 last_verdict,
                 remaining_findings,
+                latest_evaluator_outputs,
                 history,
+                now,
             );
             let gate_payload_json = serde_json::to_string(&gate_payload).ok();
             let summary = format!(
@@ -4704,10 +4875,64 @@ fn collect_loop_output_search_roots(
     roots
 }
 
+async fn wait_for_cancel_signal(cancel_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel_rx.borrow() {
+            return;
+        }
+        if cancel_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn is_loop_cancelled(
+    db: &Db,
+    run_id: &str,
+    task_id: &str,
+    cancel_rx: Option<&watch::Receiver<bool>>,
+) -> bool {
+    if cancel_rx.is_some_and(|rx| *rx.borrow()) {
+        return true;
+    }
+    if get_teamwork_run(db, run_id)
+        .await
+        .is_ok_and(|r| r.status == "cancelled")
+    {
+        return true;
+    }
+    get_teamwork_task(db, task_id)
+        .await
+        .is_ok_and(|t| t.status == "cancelled")
+}
+
+async fn await_or_cancel<T, F>(
+    fut: F,
+    cancel_rx: Option<&mut watch::Receiver<bool>>,
+) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel_signal(rx) => None,
+                res = fut => Some(res),
+            }
+        }
+        None => Some(fut.await),
+    }
+}
+
 /// Executes a bounded Evaluator-Optimizer (`Review ⇄ Fix`) loop task using an injectable
 /// `LoopSubstepRunner`. Uses real SQLite persistence, real template interpolation, real
 /// `postFixCheck` execution via `run_shell_check_command`, and real git worktree auto-commit
 /// and auto-merge.
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_loop_task_with_runner(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -4716,8 +4941,12 @@ pub async fn execute_loop_task_with_runner(
     cfg: TeamworkRunConfig,
     initial_task: TeamworkTask,
     runner: Arc<dyn LoopSubstepRunner>,
+    mut cancel_rx: Option<watch::Receiver<bool>>,
 ) -> String {
     let task_id = initial_task.id.clone();
+    if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+        return task_id;
+    }
     let task = get_teamwork_task(&db, &task_id)
         .await
         .unwrap_or(initial_task);
@@ -4767,10 +4996,14 @@ pub async fn execute_loop_task_with_runner(
         .await;
     };
 
+    if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+        return task_id;
+    }
+
     // Persist clamped `loop_max_iterations` and `in_progress` status immediately.
     let start_now = Utc::now();
     let _ = query(
-        "UPDATE teamwork_tasks SET status = 'in_progress', loop_max_iterations = ?, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'in_progress', loop_max_iterations = ?, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ? AND status != 'cancelled'",
     )
     .bind(max_iterations as i64)
     .bind(&start_now)
@@ -4797,11 +5030,15 @@ pub async fn execute_loop_task_with_runner(
                 BTreeMap::new(),
             ),
         };
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
         return trigger_loop_exhausted(
             &db,
             sink.as_ref(),
             &run,
             &task,
+            &node_cfg,
             on_exhausted,
             persisted_iter.min(max_iterations),
             max_iterations,
@@ -4817,6 +5054,10 @@ pub async fn execute_loop_task_with_runner(
     let mut loop_ctx = build_loop_context_from_history(start_iter, max_iterations, &history);
 
     for iter in start_iter..=max_iterations {
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
         let iter_started_at = Utc::now();
         let iter_started_instant = Instant::now();
         loop_ctx.iteration = iter;
@@ -4824,7 +5065,7 @@ pub async fn execute_loop_task_with_runner(
 
         // Persist `loop_iteration` BEFORE running the evaluator so crashes never lose progress.
         let _ = query(
-            "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = ?, loop_max_iterations = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = ?, loop_max_iterations = ?, updated_at = ? WHERE id = ? AND status != 'cancelled'",
         )
         .bind(iter as i64)
         .bind(max_iterations as i64)
@@ -4895,8 +5136,12 @@ pub async fn execute_loop_task_with_runner(
             None
         };
 
-        let eval_res = match runner
-            .run_substep(LoopSubstepRequest {
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
+        let Some(eval_substep_outcome) = await_or_cancel(
+            runner.run_substep(LoopSubstepRequest {
                 run: run.clone(),
                 cfg: cfg.clone(),
                 parent_task: task.clone(),
@@ -4910,9 +5155,19 @@ pub async fn execute_loop_task_with_runner(
                 output_schema_json: eval_schema_json,
                 use_worktree: eval_use_worktree,
                 worktree_branch: eval_branch,
-            })
-            .await
-        {
+            }),
+            cancel_rx.as_mut(),
+        )
+        .await
+        else {
+            return task_id;
+        };
+
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
+        let eval_res = match eval_substep_outcome {
             Ok(r) => r,
             Err(err) => {
                 let msg = format!(
@@ -4945,6 +5200,45 @@ pub async fn execute_loop_task_with_runner(
                 .await;
             }
         };
+
+        if eval_res.status == "cancelled" {
+            if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+                return task_id;
+            }
+            let detail = eval_res
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&eval_res.summary);
+            let msg = format!(
+                "Review ⇄ Fix Loop '{}' evaluator cancelled (iteration {}/{}): {}",
+                task.task_key, iter, max_iterations, detail
+            );
+            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                "cancelled",
+                false,
+                false,
+                iter,
+                max_iterations,
+                &loop_ctx.previous_findings,
+                &loop_ctx.last_evaluator_outputs,
+                &history,
+            ))
+            .ok();
+            return fail_loop_task(
+                &db,
+                sink.as_ref(),
+                &run.id,
+                &task_id,
+                &task.task_key,
+                iter,
+                max_iterations,
+                out_json,
+                msg.clone(),
+                msg,
+            )
+            .await;
+        }
 
         if eval_res.status == "failed" {
             let detail = eval_res
@@ -5233,6 +5527,10 @@ pub async fn execute_loop_task_with_runner(
             total_tokens: eval_res.telemetry.total_tokens,
         };
 
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
         // Pass -> finalize loop cleanly and unblock downstream DAG stages!
         if passed {
             history.push(iter_record);
@@ -5288,12 +5586,16 @@ pub async fn execute_loop_task_with_runner(
 
         // Needs fix AND iteration cap reached -> DO NOT run fixer; escalate deterministically.
         if iter >= max_iterations {
+            if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+                return task_id;
+            }
             history.push(iter_record);
             return trigger_loop_exhausted(
                 &db,
                 sink.as_ref(),
                 &run,
                 &task,
+                &node_cfg,
                 on_exhausted,
                 iter,
                 max_iterations,
@@ -5437,8 +5739,12 @@ pub async fn execute_loop_task_with_runner(
             None
         };
 
-        let opt_res = match runner
-            .run_substep(LoopSubstepRequest {
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
+        let Some(opt_substep_outcome) = await_or_cancel(
+            runner.run_substep(LoopSubstepRequest {
                 run: run.clone(),
                 cfg: cfg.clone(),
                 parent_task: task.clone(),
@@ -5452,9 +5758,19 @@ pub async fn execute_loop_task_with_runner(
                 output_schema_json: opt_schema_json,
                 use_worktree: opt_use_worktree,
                 worktree_branch: opt_branch.clone(),
-            })
-            .await
-        {
+            }),
+            cancel_rx.as_mut(),
+        )
+        .await
+        else {
+            return task_id;
+        };
+
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
+        let opt_res = match opt_substep_outcome {
             Ok(r) => r,
             Err(err) => {
                 history.push(iter_record);
@@ -5495,6 +5811,48 @@ pub async fn execute_loop_task_with_runner(
         iter_record.optimizer_duration_ms = Some(opt_res.duration_ms);
         iter_record.optimizer_telemetry = Some(opt_res.telemetry.clone());
         iter_record.total_tokens += opt_res.telemetry.total_tokens;
+
+        if opt_res.status == "cancelled" {
+            if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+                return task_id;
+            }
+            iter_record.completed_at = Utc::now().to_rfc3339();
+            iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+            history.push(iter_record);
+            let detail = opt_res
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&opt_res.summary);
+            let msg = format!(
+                "Review ⇄ Fix Loop '{}' fixer cancelled (iteration {}/{}): {}",
+                task.task_key, iter, max_iterations, detail
+            );
+            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                &verdict_label,
+                false,
+                false,
+                iter,
+                max_iterations,
+                &findings,
+                &eval_outputs_map,
+                &history,
+            ))
+            .ok();
+            return fail_loop_task(
+                &db,
+                sink.as_ref(),
+                &run.id,
+                &task_id,
+                &task.task_key,
+                iter,
+                max_iterations,
+                out_json,
+                msg.clone(),
+                msg,
+            )
+            .await;
+        }
 
         if opt_res.status == "failed" {
             iter_record.completed_at = Utc::now().to_rfc3339();
@@ -5585,6 +5943,10 @@ pub async fn execute_loop_task_with_runner(
             }
         }
 
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
         // Auto-commit and auto-merge fixer worktree edits into the integration worktree
         if opt_use_worktree {
             if let Some(ref merge_branch) = opt_res.worktree_branch {
@@ -5651,6 +6013,10 @@ pub async fn execute_loop_task_with_runner(
                     return task_id;
                 }
             }
+        }
+
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
         }
 
         // Optional deterministic `postFixCheck` Shell Check in integration worktree
@@ -5748,7 +6114,17 @@ pub async fn execute_loop_task_with_runner(
                 let check_expect = check_spec.expect.unwrap_or(CheckExpectation::Exit0);
                 let check_cwd = resolve_check_working_dir(&db, &run).await;
 
-                let exec = run_shell_check_command(&check_cmd, check_cwd.as_deref(), check_timeout).await;
+                let Some(exec) = await_or_cancel(
+                    run_shell_check_command(&check_cmd, check_cwd.as_deref(), check_timeout),
+                    cancel_rx.as_mut(),
+                )
+                .await
+                else {
+                    return task_id;
+                };
+                if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+                    return task_id;
+                }
                 let (check_passed, check_detail) = evaluate_shell_check_expectation(
                     check_expect,
                     check_pattern.as_deref(),
@@ -5815,6 +6191,10 @@ pub async fn execute_loop_task_with_runner(
             }
         }
 
+        if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
+            return task_id;
+        }
+
         // Persist completed iteration record into SQLite `outputs_json` before next iteration.
         iter_record.completed_at = Utc::now().to_rfc3339();
         iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
@@ -5832,7 +6212,7 @@ pub async fn execute_loop_task_with_runner(
         ))
         .ok();
         let _ = query(
-            "UPDATE teamwork_tasks SET loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, updated_at = ? WHERE id = ? AND status NOT IN ('cancelled', 'failed')",
         )
         .bind(iter as i64)
         .bind(max_iterations as i64)
@@ -5849,6 +6229,7 @@ pub async fn execute_loop_task_with_runner(
     task_id
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_single_loop_task(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -5857,6 +6238,7 @@ async fn run_single_loop_task(
     cfg: TeamworkRunConfig,
     initial_task: TeamworkTask,
     custom_runner: Option<Arc<dyn LoopSubstepRunner>>,
+    cancel_rx: Option<watch::Receiver<bool>>,
 ) -> String {
     let runner = custom_runner.unwrap_or_else(|| {
         Arc::new(WorkerExecutorLoopSubstepRunner::new(
@@ -5873,6 +6255,7 @@ async fn run_single_loop_task(
         cfg,
         initial_task,
         runner,
+        cancel_rx,
     )
     .await
 }
@@ -6283,7 +6666,7 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
     run_notify: Arc<tokio::sync::Notify>,
-    cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<bool>,
     loop_runner: Option<Arc<dyn LoopSubstepRunner>>,
 ) {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
@@ -6297,13 +6680,24 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
     loop {
         if *cancel_rx.borrow() {
             join_set.abort_all();
-            let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+            while join_set.join_next().await.is_some() {}
+            if get_teamwork_run(&db, &run_id)
+                .await
+                .is_ok_and(|r| r.status != "cancelled")
+            {
+                let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+            }
             break;
         }
 
         let Ok(run) = get_teamwork_run(&db, &run_id).await else {
             break;
         };
+        if run.status == "cancelled" {
+            join_set.abort_all();
+            while join_set.join_next().await.is_some() {}
+            break;
+        }
         let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
         let mut tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
         let _ = reconcile_run_worktree_merge_status(&db, sink.as_ref(), &run, &mut tasks).await;
@@ -6584,8 +6978,9 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                 let m = acp_manager.clone();
                 let c = cfg.clone();
                 let lr = loop_runner.clone();
+                let crx = cancel_rx.clone();
                 join_set.spawn(async move {
-                    let id = run_single_loop_task(s, d, m, r, c, task, lr).await;
+                    let id = run_single_loop_task(s, d, m, r, c, task, lr, Some(crx)).await;
                     (id, seq)
                 })
             } else {
@@ -6765,6 +7160,24 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
         }
 
         tokio::select! {
+            biased;
+            _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                join_set.abort_all();
+                while join_set.join_next().await.is_some() {}
+                let mut handles = acp_manager.teamwork_task_abort_handles.lock().await;
+                for tid in active_task_runs.keys() {
+                    handles.remove(tid);
+                }
+                drop(handles);
+                active_task_runs.clear();
+                if get_teamwork_run(&db, &run_id)
+                    .await
+                    .is_ok_and(|r| r.status != "cancelled")
+                {
+                    let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+                }
+                break;
+            }
             res = join_set.join_next() => {
                 if let Some(join_res) = res {
                     match join_res {

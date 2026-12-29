@@ -4,17 +4,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
-    execute_loop_task_with_runner, execute_teamwork_dag_with_loop_runner,
+    cancel_teamwork_run, execute_loop_task_with_runner, execute_teamwork_dag_with_loop_runner,
     handle_worker_rework_or_failure, parse_loop_verdict_pass,
     reconcile_interrupted_teamwork_runs, resolve_effective_loop_max_iterations,
     LoopIterationRecord, LoopPostFixCheckRecord, LoopSubstepPhase, LoopSubstepRequest,
@@ -25,9 +27,9 @@ use helix_core::teamwork::{
     TeamworkRunConfig,
 };
 use helix_core::workflows::{
-    compile_and_persist_workflow_run, parse_workflow_node_config, save_workflow, CheckExpectation,
-    LoopExhaustedPolicy, SaveWorkflowInput, StartWorkflowRunInput, WorkflowFormat,
-    WorkflowTargetScope,
+    compile_and_persist_workflow_run, parse_workflow_node_config, save_workflow, validate_workflow,
+    CheckExpectation, LoopExhaustedPolicy, SaveWorkflowInput, StartWorkflowRunInput,
+    WorkflowFormat, WorkflowTargetScope,
 };
 
 // ---------------------------------------------------------------------------
@@ -70,6 +72,16 @@ fn cmd_echo_stdout(text: &str) -> String {
 #[cfg(not(windows))]
 fn cmd_echo_stdout(text: &str) -> String {
     format!("printf '%s\\n' '{}'", text.replace('\'', "'\\''"))
+}
+
+#[cfg(windows)]
+fn cmd_sleep_secs(secs: u64) -> String {
+    format!("Start-Sleep -Seconds {}", secs)
+}
+
+#[cfg(not(windows))]
+fn cmd_sleep_secs(secs: u64) -> String {
+    format!("sleep {}", secs)
 }
 
 /// Checks that `marker_file` exists in cwd (and optionally contains `expected_content`).
@@ -1266,6 +1278,70 @@ stages:
     assert_eq!(gate_payload["remainingFindings"], json!(["finding-iter-2"]));
     assert_eq!(gate_payload["history"].as_array().unwrap().len(), 2);
 
+    // Verify full #368 / PR #380 WorkflowGatePayload compatibility
+    assert_eq!(gate_payload["runId"], gate_run.id);
+    assert_eq!(gate_payload["taskId"], gate_loop_task.id);
+    assert_eq!(gate_payload["taskKey"], "review_gate_loop");
+    assert_eq!(gate_payload["sessionId"], session_id);
+    assert_eq!(
+        gate_payload["workflowId"].as_str(),
+        gate_run.workflow_id.as_deref()
+    );
+    assert_eq!(gate_payload["workflowSlug"], "loop-exhaust-human-gate");
+    assert!(gate_payload["workflowName"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty()));
+    assert_eq!(gate_payload["stageId"], "quality");
+    assert_eq!(gate_payload["stageName"], "Review Loop");
+    assert!(gate_payload["title"]
+        .as_str()
+        .is_some_and(|s| s.contains("Human Gate")));
+    assert!(gate_payload["prompt"]
+        .as_str()
+        .is_some_and(|s| s.contains("review_gate_loop")));
+    assert!(gate_payload["summary"]
+        .as_str()
+        .is_some_and(|s| s.contains("2/2")));
+    assert_eq!(gate_payload["previewArtifacts"], json!([]));
+    assert!(gate_payload["upstreamOutputs"].is_object());
+    assert_eq!(gate_payload["upstreamOutputs"]["verdict"], "NEEDS_FIX");
+    assert_eq!(gate_payload["upstreamOutputs"]["iterationsUsed"], 2);
+    let summary_pills = gate_payload["summaryPills"]
+        .as_array()
+        .expect("summaryPills array");
+    let loop_pill = summary_pills
+        .iter()
+        .find(|p| p["kind"] == "loop")
+        .expect("loop summary pill");
+    assert_eq!(loop_pill["stepId"], "review_gate_loop");
+    assert_eq!(loop_pill["verdict"], "NEEDS_FIX");
+    assert_eq!(loop_pill["iteration"], 2);
+    assert_eq!(loop_pill["maxIterations"], 2);
+    assert_eq!(loop_pill["tone"], "warning");
+    assert_eq!(gate_payload["availableActions"]["approve"]["enabled"], true);
+    assert_eq!(
+        gate_payload["availableActions"]["approve"]["label"],
+        "Approve & Continue"
+    );
+    assert_eq!(
+        gate_payload["availableActions"]["requestChanges"]["enabled"],
+        false
+    );
+    assert_eq!(
+        gate_payload["availableActions"]["requestChanges"]["label"],
+        "Request Changes"
+    );
+    assert_eq!(gate_payload["availableActions"]["abort"]["enabled"], true);
+    assert_eq!(gate_payload["availableActions"]["abort"]["label"], "Abort");
+    let created_at_str = gate_payload["createdAt"]
+        .as_str()
+        .expect("createdAt RFC3339 string");
+    assert!(
+        DateTime::parse_from_rfc3339(created_at_str).is_ok(),
+        "createdAt must be valid RFC3339 UTC timestamp, got: {}",
+        created_at_str
+    );
+
     let options = gate_payload["options"].as_array().expect("gate options");
     assert!(options.iter().any(|o| o["id"] == "approve" && o["next"] == "continue"));
     assert!(options.iter().any(|o| o["id"] == "abort" && o["next"] == "cancel"));
@@ -1539,6 +1615,7 @@ stages:
         TeamworkRunConfig::default(),
         tampered_hi,
         runner_hi.clone(),
+        None,
     )
     .await;
 
@@ -1602,6 +1679,7 @@ stages:
             TeamworkRunConfig::default(),
             tampered_lo,
             runner_lo.clone(),
+            None,
         )
         .await;
 
@@ -2047,4 +2125,308 @@ async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
     }
     assert_eq!(parse_loop_verdict_pass("maybe"), None);
     assert_eq!(parse_loop_verdict_pass(""), None);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Mid-Loop Cancellation (`cancel_teamwork_run`) & `postFixCheck.pattern` Validation
+// ---------------------------------------------------------------------------
+
+struct BlockingCancelLoopRunner {
+    started_notify: Arc<Notify>,
+    eval_count: Arc<AtomicU64>,
+    opt_count: Arc<AtomicU64>,
+    block_on_phase: LoopSubstepPhase,
+}
+
+#[async_trait]
+impl LoopSubstepRunner for BlockingCancelLoopRunner {
+    async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
+        match req.phase {
+            LoopSubstepPhase::Evaluator => {
+                self.eval_count.fetch_add(1, Ordering::SeqCst);
+            }
+            LoopSubstepPhase::Optimizer => {
+                self.opt_count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        if req.phase == self.block_on_phase {
+            self.started_notify.notify_waiters();
+            // Simulate a slow in-flight agent turn that must be interrupted promptly on cancel.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+
+        match req.phase {
+            LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+                "Needs fix before postFixCheck",
+                Some(json!({
+                    "verdict": "NEEDS_FIX",
+                    "findings": ["trigger postFixCheck"]
+                })),
+                LoopSubstepTelemetry::default(),
+                5,
+            )),
+            LoopSubstepPhase::Optimizer => {
+                self.started_notify.notify_waiters();
+                Ok(ok_substep_result(
+                    "Applied fix before long postFixCheck",
+                    None,
+                    LoopSubstepTelemetry::default(),
+                    5,
+                ))
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn loop_stage_mid_loop_cancellation_exits_promptly_and_preserves_cancelled_state() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_proj = TempDir::new("helix-wf-loop-cancel");
+    let (project_id, session_id, _agent_id) =
+        setup_project_and_session(&db, &temp_proj.path, "loop-cancel").await;
+
+    // 8A. Cancel mid-loop while evaluator substep is running
+    let yaml_substep = r#"apiVersion: helix.workflow/v1
+id: loop-cancel-substep
+name: Loop Cancel Substep Test
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review and Fix
+        maxIterations: 5
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          prompt: "Eval iter ${{ loop.iteration }}"
+          outputs:
+            verdict: { type: enum, values: [APPROVE, NEEDS_FIX], required: true }
+            findings: { type: string_array, required: false }
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{ loop.previousFindings }}"
+"#;
+
+    let (run_a, tasks_a) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        yaml_substep,
+        BTreeMap::new(),
+    )
+    .await;
+    let task_a_id = tasks_a[0].id.clone();
+
+    let started_a = Arc::new(Notify::new());
+    let eval_count_a = Arc::new(AtomicU64::new(0));
+    let opt_count_a = Arc::new(AtomicU64::new(0));
+    let runner_a: Arc<dyn LoopSubstepRunner> = Arc::new(BlockingCancelLoopRunner {
+        started_notify: started_a.clone(),
+        eval_count: eval_count_a.clone(),
+        opt_count: opt_count_a.clone(),
+        block_on_phase: LoopSubstepPhase::Evaluator,
+    });
+
+    let acp_a = new_ephemeral_acp_manager();
+    let db_bg = db.clone();
+    let acp_bg = acp_a.clone();
+    let run_a_id = run_a.id.clone();
+    let dag_handle = tokio::spawn(async move {
+        execute_teamwork_dag_with_loop_runner(None, db_bg, acp_bg, run_a_id, runner_a).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), started_a.notified())
+        .await
+        .expect("evaluator substep should start promptly");
+
+    let cancel_started = Instant::now();
+    let cancelled_run = cancel_teamwork_run(None, db.clone(), acp_a.clone(), run_a.id.clone())
+        .await
+        .expect("cancel_teamwork_run");
+    assert_eq!(cancelled_run.status, "cancelled");
+
+    tokio::time::timeout(Duration::from_secs(5), dag_handle)
+        .await
+        .expect("DAG must exit promptly on cancel_teamwork_run")
+        .expect("DAG join");
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(5),
+        "cancellation must not wait for 30s substep sleep"
+    );
+
+    assert_eq!(eval_count_a.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        opt_count_a.load(Ordering::SeqCst),
+        0,
+        "fixer must not run after cancellation"
+    );
+    let final_run_a = get_teamwork_run(&db, &run_a.id).await.unwrap();
+    let final_task_a = get_teamwork_task(&db, &task_a_id).await.unwrap();
+    assert_eq!(final_run_a.status, "cancelled");
+    assert_ne!(final_task_a.status, "in_progress");
+    assert_ne!(final_task_a.status, "completed");
+    assert_ne!(final_task_a.status, "awaiting_gate");
+    assert_eq!(final_task_a.loop_iteration, 1);
+
+    // 8B. Cancel mid-loop while a slow `postFixCheck` shell command is executing
+    let sleep_cmd = cmd_sleep_secs(30);
+    let yaml_pfc = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-cancel-pfc
+name: Loop Cancel PostFixCheck Test
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review and Fix With Slow Check
+        maxIterations: 4
+        onExhausted: fail
+        evaluator:
+          role: reviewer
+          prompt: "Eval iter ${{{{ loop.iteration }}}}"
+          outputs:
+            verdict: {{ type: enum, values: [APPROVE, NEEDS_FIX], required: true }}
+            findings: {{ type: string_array, required: false }}
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+        postFixCheck:
+          command: "{}"
+          expect: exit_0
+          timeoutSeconds: 60
+"#,
+        sleep_cmd
+    );
+
+    let (run_b, tasks_b) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &yaml_pfc, BTreeMap::new()).await;
+    let task_b_id = tasks_b[0].id.clone();
+
+    let opt_done_b = Arc::new(Notify::new());
+    let eval_count_b = Arc::new(AtomicU64::new(0));
+    let opt_count_b = Arc::new(AtomicU64::new(0));
+    let opt_done_b_clone = opt_done_b.clone();
+    let eval_count_b_clone = eval_count_b.clone();
+    let opt_count_b_clone = opt_count_b.clone();
+    let runner_b = ScriptedLoopRunner::new(move |req| match req.phase {
+        LoopSubstepPhase::Evaluator => {
+            eval_count_b_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(ok_substep_result(
+                "Needs fix",
+                Some(json!({ "verdict": "NEEDS_FIX", "findings": ["check slow"] })),
+                LoopSubstepTelemetry::default(),
+                2,
+            ))
+        }
+        LoopSubstepPhase::Optimizer => {
+            opt_count_b_clone.fetch_add(1, Ordering::SeqCst);
+            opt_done_b_clone.notify_waiters();
+            Ok(ok_substep_result(
+                "Applied fix",
+                None,
+                LoopSubstepTelemetry::default(),
+                2,
+            ))
+        }
+    });
+
+    let acp_b = new_ephemeral_acp_manager();
+    let db_bg = db.clone();
+    let acp_bg = acp_b.clone();
+    let run_b_id = run_b.id.clone();
+    let dag_handle_b = tokio::spawn(async move {
+        execute_teamwork_dag_with_loop_runner(None, db_bg, acp_bg, run_b_id, runner_b).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), opt_done_b.notified())
+        .await
+        .expect("optimizer should finish and enter postFixCheck");
+    // Give postFixCheck a brief moment to spawn the shell process before cancelling.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let pfc_cancel_started = Instant::now();
+    let cancelled_b = cancel_teamwork_run(None, db.clone(), acp_b.clone(), run_b.id.clone())
+        .await
+        .expect("cancel_teamwork_run during postFixCheck");
+    assert_eq!(cancelled_b.status, "cancelled");
+
+    tokio::time::timeout(Duration::from_secs(5), dag_handle_b)
+        .await
+        .expect("DAG must abort running postFixCheck promptly on cancel")
+        .expect("DAG join b");
+    assert!(
+        pfc_cancel_started.elapsed() < Duration::from_secs(5),
+        "cancellation must abort slow postFixCheck without waiting 30s"
+    );
+
+    assert_eq!(
+        eval_count_b.load(Ordering::SeqCst),
+        1,
+        "must not start iteration 2 evaluator after cancellation"
+    );
+    assert_eq!(opt_count_b.load(Ordering::SeqCst), 1);
+    let final_run_b = get_teamwork_run(&db, &run_b.id).await.unwrap();
+    let final_task_b = get_teamwork_task(&db, &task_b_id).await.unwrap();
+    assert_eq!(final_run_b.status, "cancelled");
+    assert_ne!(final_task_b.status, "in_progress");
+    assert_ne!(final_task_b.status, "completed");
+    assert_ne!(final_task_b.status, "awaiting_gate");
+
+    // 8C. Validator checks template references inside `postFixCheck.pattern`
+    let bad_pattern_yaml = r#"apiVersion: helix.workflow/v1
+id: bad-pfc-pattern
+name: Bad PostFixCheck Pattern
+mode: strict
+inputs:
+  expected_token:
+    type: string
+    default: OK
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Loop
+        maxIterations: 2
+        evaluator:
+          prompt: "Review"
+          outputs:
+            verdict: { type: enum, values: [APPROVE, NEEDS_FIX], required: true }
+        fixer:
+          prompt: "Fix"
+        postFixCheck:
+          command: "echo OK"
+          expect: output_matches
+          pattern: "${{ inputs.nonexistent_pattern_var }}"
+"#;
+    let bad_res = validate_workflow(bad_pattern_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!bad_res.valid);
+    assert!(
+        bad_res
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "UNKNOWN_INPUT_REFERENCE"
+                && d.path.contains("postFixCheck.pattern")),
+        "expected UNKNOWN_INPUT_REFERENCE on postFixCheck.pattern, got: {:?}",
+        bad_res.diagnostics
+    );
+
+    let good_pattern_yaml =
+        bad_pattern_yaml.replace("inputs.nonexistent_pattern_var", "inputs.expected_token");
+    let good_res = validate_workflow(&good_pattern_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        good_res.valid,
+        "expected valid workflow with inputs.expected_token in postFixCheck.pattern, got: {:?}",
+        good_res.diagnostics
+    );
 }
