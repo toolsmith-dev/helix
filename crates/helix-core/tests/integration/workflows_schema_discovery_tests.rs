@@ -2779,3 +2779,138 @@ async fn save_repo_md_alongside_existing_yaml_returns_exact_saved_md_record() {
     );
     assert_eq!(saved_md.summary.shadowed_by.as_deref(), Some("repo:dual"));
 }
+
+#[test]
+fn loop_fixer_alias_pass_when_and_loop_template_references_validate_cleanly() {
+    let valid_fixer_yaml = r#"apiVersion: helix.workflow/v1
+id: review-fixer-loop
+name: Review and Fix Loop
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review and Fix Loop
+    steps:
+      - id: review_cycle
+        kind: loop
+        title: Review & Fix Cycle
+        maxIterations: 4
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'APPROVE' }}"
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          prompt: |
+            Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}.
+            Previous findings: ${{ loop.previousFindings }}
+            Previous check stderr: ${{ loop.previousCheckStderr }}
+            Last check exit code: ${{ loop.lastCheckExitCode }}
+            Post-fix stderr: ${{ loop.lastPostFixCheck.stderrTail }}
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          prompt: |
+            Fix findings (${{ loop.iteration }}/${{ loop.max_iterations }}):
+            ${{ loop.lastEvaluatorOutputs.findings }}
+            Stderr: ${{ loop.lastCheckStderr }}
+            Exit: ${{ loop.lastPostFixCheck.exitCode }}
+        postFixCheck:
+          command: "cargo check"
+          expect: exit_0
+  - id: report
+    name: Report
+    steps:
+      - id: summarize
+        kind: agent
+        title: Summarize Loop
+        prompt: |
+          Verdict: ${{ steps.review_cycle.outputs.verdict }}
+          Iterations used: ${{ steps.review_cycle.outputs.iterationsUsed }}
+          Iterations snake: ${{ steps.review_cycle.outputs.iterations_used }}
+          History: ${{ steps.review_cycle.outputs.history }}
+"#;
+
+    let res = validate_workflow(valid_fixer_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        res.valid,
+        "Expected valid loop workflow with fixer alias and passWhen, got: {:?}",
+        res.diagnostics
+    );
+    assert!(res.diagnostics.is_empty());
+    let def = res.definition.expect("parsed definition");
+    let loop_step = &def.stages[0].steps[0];
+    assert_eq!(loop_step.kind, WorkflowStepKind::Loop);
+    assert!(loop_step.optimizer.is_some(), "fixer alias must populate optimizer");
+    assert_eq!(
+        loop_step.pass_when.as_deref(),
+        Some("${{ loop.lastEvaluatorOutputs.verdict == 'APPROVE' }}")
+    );
+
+    // Snake_case pass_when bare expression (without ${{ ... }}) and invalid field detection
+    let bad_pass_when_yaml = r#"apiVersion: helix.workflow/v1
+id: bad-pass-when
+name: Bad Pass When
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: cycle
+        kind: loop
+        title: Cycle
+        maxIterations: 2
+        pass_when: "loop.lastEvaluatorOutputs.unknown_field == 'APPROVE'"
+        evaluator:
+          prompt: "Evaluate"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+        fixer:
+          prompt: "Fix"
+"#;
+    let bad_pw_res = validate_workflow(bad_pass_when_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!bad_pw_res.valid);
+    assert!(
+        bad_pw_res
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "UNKNOWN_OUTPUT_REFERENCE" && d.path.ends_with(".passWhen")),
+        "Expected UNKNOWN_OUTPUT_REFERENCE on passWhen, got: {:?}",
+        bad_pw_res.diagnostics
+    );
+
+    // Missing fixer/optimizer reports clear diagnostic
+    let missing_fixer_yaml = r#"apiVersion: helix.workflow/v1
+id: missing-fixer
+name: Missing Fixer
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: cycle
+        kind: loop
+        title: Cycle
+        maxIterations: 2
+        evaluator:
+          prompt: "Evaluate"
+"#;
+    let missing_res = validate_workflow(missing_fixer_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!missing_res.valid);
+    let missing_diag = missing_res
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "MISSING_LOOP_OPTIMIZER")
+        .expect("expected MISSING_LOOP_OPTIMIZER");
+    assert!(
+        missing_diag.message.contains("fixer"),
+        "expected diagnostic message to mention fixer/optimizer, got: {}",
+        missing_diag.message
+    );
+}

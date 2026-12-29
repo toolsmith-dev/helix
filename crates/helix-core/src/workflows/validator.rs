@@ -643,7 +643,10 @@ pub fn validate_definition_with_lines(
                             line_map,
                             &format!("{}.optimizer", step_path),
                             "MISSING_LOOP_OPTIMIZER",
-                            format!("Loop step '{}' must define an 'optimizer' spec", step_id),
+                            format!(
+                                "Loop step '{}' must define an 'optimizer' (or 'fixer') spec",
+                                step_id
+                            ),
                         ),
                         Some(ref opt) => {
                             if opt.prompt.trim().is_empty() {
@@ -653,7 +656,7 @@ pub fn validate_definition_with_lines(
                                     &format!("{}.optimizer.prompt", step_path),
                                     "MISSING_STEP_PROMPT",
                                     format!(
-                                        "Loop step '{}' optimizer must define a non-empty 'prompt'",
+                                        "Loop step '{}' optimizer/fixer must define a non-empty 'prompt'",
                                         step_id
                                     ),
                                 );
@@ -828,6 +831,14 @@ pub fn validate_definition_with_lines(
                     &mut diags,
                 );
             }
+            if let Some(ref pass_when_expr) = step.pass_when {
+                validate_guard_expression(
+                    pass_when_expr,
+                    &format!("{}.passWhen", step_path),
+                    &ctx,
+                    &mut diags,
+                );
+            }
             if let Some(ref prompt) = step.prompt {
                 validate_template_string(
                     prompt,
@@ -910,7 +921,14 @@ fn compute_allowed_step_outputs(step: &WorkflowStep) -> HashSet<String> {
             }
         }
         WorkflowStepKind::Loop => {
-            for builtin in ["verdict", "findings", "iterations"] {
+            for builtin in [
+                "verdict",
+                "findings",
+                "iterations",
+                "iterationsUsed",
+                "iterations_used",
+                "history",
+            ] {
                 set.insert(builtin.to_string());
             }
             if let Some(ref ev) = step.evaluator {
@@ -1033,6 +1051,30 @@ fn is_transitive_dep(
         }
     }
     false
+}
+
+fn validate_guard_expression(
+    expr_text: &str,
+    field_path: &str,
+    ctx: &TemplateValidationCtx<'_>,
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+) {
+    let trimmed = expr_text.trim();
+    if trimmed.is_empty() {
+        push_err(
+            diags,
+            ctx.line_map,
+            field_path,
+            "EMPTY_TEMPLATE_EXPR",
+            "Empty template expression in 'passWhen'".to_string(),
+        );
+        return;
+    }
+    if trimmed.contains("${{") {
+        validate_template_string(expr_text, field_path, ctx, diags);
+    } else {
+        validate_template_expression(trimmed, field_path, ctx, diags);
+    }
 }
 
 fn validate_template_string(
@@ -1254,10 +1296,28 @@ fn validate_template_expression(
                     );
                     continue;
                 }
-                if parts.len() == 2 && matches!(parts[1], "iteration" | "maxIterations") {
+                if parts.len() == 2
+                    && matches!(
+                        parts[1],
+                        "iteration"
+                            | "maxIterations"
+                            | "max_iterations"
+                            | "previousFindings"
+                            | "previous_findings"
+                            | "previousCheckStderr"
+                            | "previous_check_stderr"
+                            | "lastCheckStderr"
+                            | "last_check_stderr"
+                            | "lastCheckExitCode"
+                            | "last_check_exit_code"
+                    )
+                {
                     continue;
                 }
-                if parts.len() >= 3 && parts[1] == "lastEvaluatorOutputs" && !parts[2].is_empty() {
+                if parts.len() >= 3
+                    && matches!(parts[1], "lastEvaluatorOutputs" | "last_evaluator_outputs")
+                    && !parts[2].is_empty()
+                {
                     if !ctx.loop_evaluator_outputs.is_empty()
                         && !ctx.loop_evaluator_outputs.contains(parts[2])
                     {
@@ -1275,10 +1335,22 @@ fn validate_template_expression(
                     continue;
                 }
                 if parts.len() == 3
-                    && parts[1] == "lastPostFixCheck"
+                    && matches!(parts[1], "lastPostFixCheck" | "last_post_fix_check")
                     && matches!(
                         parts[2],
-                        "exit_code" | "stdout_tail" | "stderr_tail" | "duration_ms" | "passed"
+                        "exit_code"
+                            | "exitCode"
+                            | "stdout_tail"
+                            | "stdoutTail"
+                            | "stdout"
+                            | "stderr_tail"
+                            | "stderrTail"
+                            | "stderr"
+                            | "duration_ms"
+                            | "durationMs"
+                            | "passed"
+                            | "timed_out"
+                            | "timedOut"
                     )
                 {
                     continue;
@@ -1289,7 +1361,7 @@ fn validate_template_expression(
                     field_path,
                     "INVALID_LOOP_REFERENCE",
                     format!(
-                        "Invalid loop reference '{}'; expected loop.iteration, loop.maxIterations, loop.lastEvaluatorOutputs.<field>, or loop.lastPostFixCheck.<field>",
+                        "Invalid loop reference '{}'; expected loop.iteration, loop.maxIterations, loop.previousFindings, loop.previousCheckStderr, loop.lastCheckStderr, loop.lastCheckExitCode, loop.lastEvaluatorOutputs.<field>, or loop.lastPostFixCheck.<field>",
                         token
                     ),
                 );

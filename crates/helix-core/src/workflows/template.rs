@@ -37,6 +37,12 @@ pub struct TemplateLoopContext {
     pub last_evaluator_outputs: BTreeMap<String, Value>,
     #[serde(default)]
     pub last_post_fix_check: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub previous_findings: Vec<String>,
+    #[serde(default)]
+    pub previous_check_stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check_exit_code: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -147,6 +153,17 @@ impl TemplateContext {
                         "duration_ms",
                         "passed",
                         "timed_out",
+                    ] {
+                        seeded.entry(key.to_string()).or_insert(Value::Null);
+                    }
+                } else if task.node_kind == "loop" {
+                    for key in [
+                        "verdict",
+                        "findings",
+                        "iterations",
+                        "iterationsUsed",
+                        "iterations_used",
+                        "history",
                     ] {
                         seeded.entry(key.to_string()).or_insert(Value::Null);
                     }
@@ -1151,6 +1168,9 @@ fn lookup_check_output_with_aliases<'a>(
         "duration_ms" => &["durationMs"],
         "timedOut" => &["timed_out"],
         "timed_out" => &["timedOut"],
+        "iterationsUsed" => &["iterations_used", "iterations"],
+        "iterations_used" => &["iterationsUsed", "iterations"],
+        "iterations" => &["iterationsUsed", "iterations_used"],
         _ => &[],
     };
     for alias in aliases {
@@ -1268,35 +1288,99 @@ fn resolve_reference(path: &str, ctx: &TemplateContext) -> Result<Value, String>
                 return match parts[1] {
                     "iteration" => Ok(json!(loop_ctx.iteration)),
                     "maxIterations" | "max_iterations" => Ok(json!(loop_ctx.max_iterations)),
+                    "previousFindings" | "previous_findings" => {
+                        if !loop_ctx.previous_findings.is_empty() {
+                            Ok(json!(loop_ctx.previous_findings))
+                        } else if let Some(val) = loop_ctx
+                            .last_evaluator_outputs
+                            .get("findings")
+                            .filter(|v| !v.is_null())
+                        {
+                            Ok(val.clone())
+                        } else {
+                            Ok(Value::Array(Vec::new()))
+                        }
+                    }
+                    "previousCheckStderr"
+                    | "previous_check_stderr"
+                    | "lastCheckStderr"
+                    | "last_check_stderr" => {
+                        if !loop_ctx.previous_check_stderr.is_empty() {
+                            Ok(Value::String(loop_ctx.previous_check_stderr.clone()))
+                        } else if let Some(val) = lookup_check_output_with_aliases(
+                            &loop_ctx.last_post_fix_check,
+                            "stderr_tail",
+                        ) {
+                            match val {
+                                Value::Null => Ok(Value::String(String::new())),
+                                Value::String(s) => Ok(Value::String(s.clone())),
+                                other => Ok(Value::String(format_template_value(other))),
+                            }
+                        } else {
+                            Ok(Value::String(String::new()))
+                        }
+                    }
+                    "lastCheckExitCode" | "last_check_exit_code" => {
+                        if let Some(code) = loop_ctx.last_check_exit_code {
+                            Ok(json!(code))
+                        } else if let Some(val) = lookup_check_output_with_aliases(
+                            &loop_ctx.last_post_fix_check,
+                            "exit_code",
+                        ) {
+                            Ok(val.clone())
+                        } else {
+                            Ok(Value::Null)
+                        }
+                    }
                     other => Err(format!(
-                        "Unknown loop reference 'loop.{}'; expected iteration, maxIterations, lastEvaluatorOutputs.<field>, or lastPostFixCheck.<field>",
+                        "Unknown loop reference 'loop.{}'; expected iteration, maxIterations, previousFindings, previousCheckStderr, lastCheckStderr, lastCheckExitCode, lastEvaluatorOutputs.<field>, or lastPostFixCheck.<field>",
                         other
                     )),
                 };
             }
-            if parts.len() >= 3 && parts[1] == "lastEvaluatorOutputs" && !parts[2].is_empty() {
+            if parts.len() >= 3
+                && matches!(parts[1], "lastEvaluatorOutputs" | "last_evaluator_outputs")
+                && !parts[2].is_empty()
+            {
                 let field = parts[2];
-                let val = loop_ctx.last_evaluator_outputs.get(field).ok_or_else(|| {
-                    format!(
-                        "Unresolved template reference '{}': loop evaluator output '{}' is not available",
-                        path, field
-                    )
-                })?;
-                return traverse_nested_value(val, &parts[3..], path);
+                if let Some(val) = loop_ctx.last_evaluator_outputs.get(field) {
+                    return traverse_nested_value(val, &parts[3..], path);
+                }
+                if field == "findings" && parts.len() == 3 {
+                    return Ok(json!(loop_ctx.previous_findings));
+                }
+                return Ok(Value::Null);
             }
-            if parts.len() >= 3 && parts[1] == "lastPostFixCheck" && !parts[2].is_empty() {
+            if parts.len() >= 3
+                && matches!(parts[1], "lastPostFixCheck" | "last_post_fix_check")
+                && !parts[2].is_empty()
+            {
                 let field = parts[2];
-                let val = lookup_check_output_with_aliases(&loop_ctx.last_post_fix_check, field)
-                    .ok_or_else(|| {
-                        format!(
-                            "Unresolved template reference '{}': loop postFixCheck output '{}' is not available",
-                            path, field
-                        )
-                    })?;
-                return traverse_nested_value(val, &parts[3..], path);
+                if let Some(val) =
+                    lookup_check_output_with_aliases(&loop_ctx.last_post_fix_check, field)
+                {
+                    return traverse_nested_value(val, &parts[3..], path);
+                }
+                return match field {
+                    "stderr_tail" | "stderrTail" | "stderr" => {
+                        Ok(Value::String(loop_ctx.previous_check_stderr.clone()))
+                    }
+                    "stdout_tail" | "stdoutTail" | "stdout" => Ok(Value::String(String::new())),
+                    "exit_code" | "exitCode" => Ok(loop_ctx
+                        .last_check_exit_code
+                        .map(|c| json!(c))
+                        .unwrap_or(Value::Null)),
+                    "duration_ms" | "durationMs" | "passed" | "timed_out" | "timedOut" => {
+                        Ok(Value::Null)
+                    }
+                    _ => Err(format!(
+                        "Unresolved template reference '{}': loop postFixCheck output '{}' is not available",
+                        path, field
+                    )),
+                };
             }
             Err(format!(
-                "Invalid loop reference '{}'; expected loop.iteration, loop.maxIterations, loop.lastEvaluatorOutputs.<field>, or loop.lastPostFixCheck.<field>",
+                "Invalid loop reference '{}'; expected loop.iteration, loop.maxIterations, loop.previousFindings, loop.previousCheckStderr, loop.lastCheckStderr, loop.lastCheckExitCode, loop.lastEvaluatorOutputs.<field>, or loop.lastPostFixCheck.<field>",
                 path
             ))
         }
