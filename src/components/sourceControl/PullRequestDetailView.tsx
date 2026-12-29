@@ -799,121 +799,144 @@ export default function PullRequestDetailView({
       ) : detail ? (
         <div className="space-y-4">
           {/* PR Title & Metadata Header Card */}
-          <div className="rounded-xl border border-border bg-card/60 p-4 space-y-3">
-            <div className="space-y-2">
-              <div className="flex items-start gap-2.5">
+          <div
+            data-testid="pr-detail-header-card"
+            className="rounded-xl border border-border bg-card/60 p-3.5 sm:p-4 space-y-2.5 sm:space-y-3"
+          >
+            {/* Top metadata & quick-copy bar */}
+            <div
+              data-testid="pr-detail-meta-bar"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <PrStateIcon
                   state={detail.summary.state}
                   isDraft={detail.summary.isDraft}
-                  className="h-4 w-4 mt-0.5"
+                  className="h-4 w-4 shrink-0"
                 />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-base font-semibold text-foreground leading-snug">
-                      {detail.summary.title}
-                    </h3>
-                    <span className="text-xs font-mono text-muted-foreground">
-                      #{detail.summary.number}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-[10px] py-0 capitalize",
-                        prStateBadgeClass(detail.summary.state, detail.summary.isDraft),
-                      )}
-                    >
-                      {detail.summary.isDraft && detail.summary.state === "open"
-                        ? "Draft"
-                        : detail.summary.state}
-                    </Badge>
-                    <Badge variant="secondary" className="text-[10px] py-0">
-                      {providerDisplayLabel(detail.summary.provider)}
-                    </Badge>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] bg-muted/80 px-1.5 py-0.5 rounded max-w-full">
-                      <span className="truncate max-w-[220px]">
-                        {formatForkBranchLabel(
-                          detail.summary.headBranch,
-                          detail.summary.headRepoFullName,
-                          repoPath,
-                        )}
-                      </span>
-                      <span className="opacity-60">→</span>
-                      <span className="truncate max-w-[140px]">
-                        {detail.summary.baseBranch}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Copy source branch name"
-                        title="Copy source branch name"
-                        onClick={() => handleCopy("branch", detail.summary.headBranch)}
-                        className="ml-0.5 p-0.5 rounded hover:bg-background/80 text-muted-foreground hover:text-foreground"
-                      >
-                        {copiedField === "branch" ? (
-                          <Check className="h-3 w-3 text-emerald-500" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                      </button>
-                    </span>
-                    {detail.summary.url && (
-                      <button
-                        type="button"
-                        aria-label="Copy pull request link"
-                        title="Copy pull request link"
-                        onClick={() => handleCopy("url", detail.summary.url)}
-                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                      >
-                        {copiedField === "url" ? (
-                          <>
-                            <Check className="h-3 w-3 text-emerald-500" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Link2 className="h-3 w-3" />
-                            <span>Copy link</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-muted-foreground">
-                    {detail.summary.author && (
-                      <span>
-                        Opened by{" "}
-                        <strong className="font-medium text-foreground">
-                          {detail.summary.author.displayName || detail.summary.author.login}
-                        </strong>
-                      </span>
-                    )}
-                    {detail.summary.createdAt && (
-                      <span title={new Date(detail.summary.createdAt).toLocaleString()}>
-                        • {formatRelativeTime(detail.summary.createdAt)} ago
-                      </span>
-                    )}
-                    {detail.summary.updatedAt && (
-                      <span title={new Date(detail.summary.updatedAt).toLocaleString()}>
-                        • Updated {formatRelativeTime(detail.summary.updatedAt)}
-                      </span>
-                    )}
-                    <PrDiffStat
-                      additions={detail.summary.additions}
-                      deletions={detail.summary.deletions}
-                      changedFiles={detail.summary.changedFiles}
-                      className="text-[11px]"
-                    />
-                  </div>
-                  {detail.summary.labels.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                      {detail.summary.labels.map((l) => (
-                        <PrLabelPill key={l.name} label={l} />
-                      ))}
-                    </div>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "text-[10px] py-0 capitalize shrink-0",
+                    prStateBadgeClass(detail.summary.state, detail.summary.isDraft),
                   )}
-                </div>
+                >
+                  {detail.summary.isDraft && detail.summary.state === "open"
+                    ? "Draft"
+                    : detail.summary.state}
+                </Badge>
+                <Badge variant="secondary" className="text-[10px] py-0 shrink-0">
+                  {providerDisplayLabel(detail.summary.provider)}
+                </Badge>
+                <span className="text-xs font-mono text-muted-foreground shrink-0">
+                  #{detail.summary.number}
+                </span>
               </div>
+
+              {detail.summary.url && (
+                <button
+                  type="button"
+                  aria-label="Copy pull request link"
+                  title="Copy pull request link"
+                  onClick={() => handleCopy("url", detail.summary.url)}
+                  className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground shrink-0"
+                >
+                  {copiedField === "url" ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-500" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3 w-3" />
+                      <span>Copy link</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Full-width PR title, branch pill, author/timestamps, and labels */}
+            <div className="space-y-2 min-w-0">
+              <h3
+                data-testid="pr-detail-title"
+                className="w-full min-w-0 break-words text-base font-semibold text-foreground leading-snug"
+              >
+                {detail.summary.title}
+              </h3>
+
+              <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground min-w-0">
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] bg-muted/80 px-1.5 py-0.5 rounded max-w-full min-w-0 overflow-hidden">
+                  <span className="min-w-0 truncate max-w-[160px] sm:max-w-[220px]">
+                    {formatForkBranchLabel(
+                      detail.summary.headBranch,
+                      detail.summary.headRepoFullName,
+                      repoPath,
+                    )}
+                  </span>
+                  <span className="opacity-60 shrink-0">→</span>
+                  <span className="min-w-0 truncate max-w-[96px] sm:max-w-[140px]">
+                    {detail.summary.baseBranch}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Copy source branch name"
+                    title="Copy source branch name"
+                    onClick={() => handleCopy("branch", detail.summary.headBranch)}
+                    className="ml-0.5 p-0.5 rounded hover:bg-background/80 text-muted-foreground hover:text-foreground shrink-0"
+                  >
+                    {copiedField === "branch" ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </span>
+              </div>
+
+              <div
+                data-testid="pr-detail-author-row"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground min-w-0"
+              >
+                {detail.summary.author && (
+                  <span className="inline-flex items-center gap-1 max-w-full min-w-0">
+                    <span className="shrink-0">Opened by</span>
+                    <strong className="font-medium text-foreground truncate">
+                      {detail.summary.author.displayName || detail.summary.author.login}
+                    </strong>
+                  </span>
+                )}
+                {detail.summary.createdAt && (
+                  <span
+                    className="whitespace-nowrap"
+                    title={new Date(detail.summary.createdAt).toLocaleString()}
+                  >
+                    • {formatRelativeTime(detail.summary.createdAt)} ago
+                  </span>
+                )}
+                {detail.summary.updatedAt && (
+                  <span
+                    className="whitespace-nowrap"
+                    title={new Date(detail.summary.updatedAt).toLocaleString()}
+                  >
+                    • Updated {formatRelativeTime(detail.summary.updatedAt)}
+                  </span>
+                )}
+                <PrDiffStat
+                  additions={detail.summary.additions}
+                  deletions={detail.summary.deletions}
+                  changedFiles={detail.summary.changedFiles}
+                  className="text-[11px] shrink-0"
+                />
+              </div>
+
+              {detail.summary.labels.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  {detail.summary.labels.map((l) => (
+                    <PrLabelPill key={l.name} label={l} />
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Linked Helix Sessions Bar */}
@@ -939,7 +962,7 @@ export default function PullRequestDetailView({
             )}
 
             {/* Sub-tabs: Overview vs Files */}
-            <div className="flex items-center gap-2 pt-2 border-t border-border/60">
+            <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-border/60">
               <Button
                 type="button"
                 size="sm"
@@ -1899,7 +1922,7 @@ export default function PullRequestDetailView({
                     rows={3}
                     className="text-xs"
                   />
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-muted-foreground">
                       Markdown supported · Also used as review body when clicking Approve / Request Changes
                     </span>
@@ -1928,7 +1951,7 @@ export default function PullRequestDetailView({
 
   if (fullHeight) {
     return (
-      <div className="h-full overflow-y-auto px-5 py-5">
+      <div className="h-full overflow-y-auto px-3 sm:px-5 py-3 sm:py-5">
         <div className="max-w-4xl mx-auto">{content}</div>
       </div>
     );

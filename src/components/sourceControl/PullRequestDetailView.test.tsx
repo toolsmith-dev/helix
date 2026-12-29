@@ -571,4 +571,40 @@ describe("PullRequestDetailView", () => {
       window.removeEventListener("helix:session-prefill-prompt", handler);
     }
   });
+
+  it("renders PR header with a top metadata bar above a full-width title and author row", async () => {
+    vi.mocked(api.getPullRequest).mockResolvedValue(makeDetail());
+
+    render(
+      <PullRequestDetailView
+        fullHeight
+        projectId="proj-1"
+        projectName="Helix"
+        repoPath="toolsmith-dev/helix"
+        prNumber={5}
+      />,
+    );
+
+    const title = await screen.findByTestId("pr-detail-title");
+    const metaBar = screen.getByTestId("pr-detail-meta-bar");
+    const authorRow = screen.getByTestId("pr-detail-author-row");
+
+    expect(metaBar.className).toContain("flex-wrap");
+    expect(metaBar.className).toContain("justify-between");
+    expect(metaBar.textContent).toContain("#5");
+    expect(metaBar.textContent).toContain("GitHub");
+
+    // Title and author row live outside the top metadata bar and span full card width
+    expect(metaBar.contains(title)).toBe(false);
+    expect(metaBar.contains(authorRow)).toBe(false);
+    expect(title.className).toContain("w-full");
+    expect(title.className).toContain("min-w-0");
+    expect(title.className).toContain("break-words");
+
+    expect(authorRow.className).toContain("flex-wrap");
+    expect(authorRow.className).toContain("gap-x-2");
+    expect(authorRow.className).toContain("gap-y-1");
+    expect(authorRow.textContent).toContain("Opened by");
+    expect(authorRow.textContent).toContain("jodendaal");
+  });
 });

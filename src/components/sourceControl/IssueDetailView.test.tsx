@@ -292,4 +292,38 @@ describe("IssueDetailView", () => {
     expect(payload.topic).toContain("acme/helix");
     expect(payload.topic).toContain("Webhook retries do not respect backoff.");
   });
+
+  it("renders a dedicated top metadata/state bar above a full-width title and author row", async () => {
+    render(
+      <IssueDetailView
+        fullHeight
+        projectId="proj-1"
+        projectName="Helix"
+        issueKey="42"
+      />,
+    );
+
+    const title = await screen.findByTestId("issue-detail-title");
+    const metaBar = screen.getByTestId("issue-detail-meta-bar");
+    const stateControl = screen.getByTestId("issue-detail-state-control");
+    const authorRow = screen.getByTestId("issue-detail-author-row");
+
+    // Top metadata bar wraps cleanly and holds the state dropdown
+    expect(metaBar.className).toContain("flex-wrap");
+    expect(metaBar.className).toContain("justify-between");
+    expect(metaBar.contains(stateControl)).toBe(true);
+
+    // Title and author row are outside the horizontal state-control bar and span full width
+    expect(metaBar.contains(title)).toBe(false);
+    expect(metaBar.contains(authorRow)).toBe(false);
+    expect(title.className).toContain("w-full");
+    expect(title.className).toContain("min-w-0");
+    expect(title.className).toContain("break-words");
+
+    expect(authorRow.className).toContain("flex-wrap");
+    expect(authorRow.className).toContain("gap-x-2");
+    expect(authorRow.className).toContain("gap-y-1");
+    expect(authorRow.textContent).toContain("Opened by");
+    expect(authorRow.textContent).toContain("Alice");
+  });
 });
