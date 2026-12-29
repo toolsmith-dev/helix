@@ -337,7 +337,13 @@
       "hideTitle": "Hide changed files sidebar",
       "narrowHint": "Widen the panel to show the file sidebar",
       "ariaLabel": "Changed files sidebar",
-      "filterAriaLabel": "Filter files in sidebar"
+      "filterAriaLabel": "Filter files in sidebar",
+      "resizeAriaLabel": "Resize changed files sidebar",
+      "resizeTitle": "Drag to resize sidebar (double-click or press Home to reset)"
+    },
+    "splitDivider": {
+      "ariaLabel": "Resize split diff panes",
+      "title": "Drag to resize split panes (double-click or press Home to reset)"
     },
     "fileSwitcher": {
       "prevAriaLabel": "Previous file",

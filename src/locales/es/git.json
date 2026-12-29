@@ -337,7 +337,13 @@
       "hideTitle": "Ocultar barra lateral de archivos modificados",
       "narrowHint": "Amplía el panel para mostrar la barra lateral de archivos",
       "ariaLabel": "Barra lateral de archivos modificados",
-      "filterAriaLabel": "Filtrar archivos en la barra lateral"
+      "filterAriaLabel": "Filtrar archivos en la barra lateral",
+      "resizeAriaLabel": "Redimensionar barra lateral de archivos modificados",
+      "resizeTitle": "Arrastra para redimensionar (doble clic o Inicio para restablecer)"
+    },
+    "splitDivider": {
+      "ariaLabel": "Redimensionar paneles del diff dividido",
+      "title": "Arrastra para redimensionar los paneles (doble clic o Inicio para restablecer)"
     },
     "fileSwitcher": {
       "prevAriaLabel": "Archivo anterior",

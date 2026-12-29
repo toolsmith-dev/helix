@@ -2,16 +2,33 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FileChangeEntry } from "../types";
 import { parseUnifiedDiff } from "./diffComments";
 import {
+  DEFAULT_DIFF_SIDEBAR_WIDTH,
+  DEFAULT_DIFF_SPLIT_RATIO,
   DIFF_HIDE_WHITESPACE_STORAGE_KEY,
+  DIFF_SIDEBAR_WIDTH_STORAGE_KEY,
+  DIFF_SPLIT_RATIO_STORAGE_KEY,
   DIFF_VIEW_MODE_STORAGE_KEY,
+  DIFF_WORD_WRAP_STORAGE_KEY,
+  MAX_DIFF_SIDEBAR_WIDTH,
+  MAX_DIFF_SPLIT_RATIO,
+  MIN_DIFF_SIDEBAR_WIDTH,
+  MIN_DIFF_SPLIT_RATIO,
   buildSplitDiffRows,
+  clampDiffSidebarWidth,
+  clampDiffSplitRatio,
   filterChangeForWhitespace,
   filterChangesForWhitespace,
   getDiffLineCode,
   isDiffViewMode,
+  loadDiffSidebarWidth,
+  loadDiffSplitRatio,
   loadDiffViewMode,
+  loadDiffWordWrap,
   loadHideWhitespace,
+  saveDiffSidebarWidth,
+  saveDiffSplitRatio,
   saveDiffViewMode,
+  saveDiffWordWrap,
   saveHideWhitespace,
 } from "./diffView";
 
@@ -23,6 +40,9 @@ describe("diffView", () => {
   afterEach(() => {
     window.localStorage.removeItem(DIFF_VIEW_MODE_STORAGE_KEY);
     window.localStorage.removeItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_WORD_WRAP_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_SPLIT_RATIO_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY);
   });
 
   it("loads unified by default, persists valid modes, and rejects invalid stored values", () => {
@@ -282,6 +302,63 @@ describe("diffView", () => {
     expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
       "true",
     );
+  });
+
+  it("loads word-wrap enabled by default, persists toggles, and treats only 0/false as disabled", () => {
+    expect(loadDiffWordWrap()).toBe(true);
+
+    saveDiffWordWrap(false);
+    expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBe(
+      "false",
+    );
+    expect(loadDiffWordWrap()).toBe(false);
+
+    window.localStorage.setItem(DIFF_WORD_WRAP_STORAGE_KEY, "0");
+    expect(loadDiffWordWrap()).toBe(false);
+    window.localStorage.setItem(DIFF_WORD_WRAP_STORAGE_KEY, "true");
+    expect(loadDiffWordWrap()).toBe(true);
+    window.localStorage.setItem(DIFF_WORD_WRAP_STORAGE_KEY, "1");
+    expect(loadDiffWordWrap()).toBe(true);
+    window.localStorage.setItem(DIFF_WORD_WRAP_STORAGE_KEY, "invalid");
+    expect(loadDiffWordWrap()).toBe(true);
+
+    saveDiffWordWrap(true);
+    expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBe(
+      "true",
+    );
+  });
+
+  it("clamps and persists split diff ratio and sidebar width safely", () => {
+    expect(loadDiffSplitRatio()).toBe(DEFAULT_DIFF_SPLIT_RATIO);
+    expect(clampDiffSplitRatio(5)).toBe(MIN_DIFF_SPLIT_RATIO);
+    expect(clampDiffSplitRatio(95)).toBe(MAX_DIFF_SPLIT_RATIO);
+    expect(clampDiffSplitRatio(Number.NaN)).toBe(DEFAULT_DIFF_SPLIT_RATIO);
+
+    saveDiffSplitRatio(37.46);
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      "37.5",
+    );
+    expect(loadDiffSplitRatio()).toBe(37.5);
+
+    window.localStorage.setItem(DIFF_SPLIT_RATIO_STORAGE_KEY, "not-a-number");
+    expect(loadDiffSplitRatio()).toBe(DEFAULT_DIFF_SPLIT_RATIO);
+
+    expect(loadDiffSidebarWidth()).toBe(DEFAULT_DIFF_SIDEBAR_WIDTH);
+    expect(clampDiffSidebarWidth(50)).toBe(MIN_DIFF_SIDEBAR_WIDTH);
+    expect(clampDiffSidebarWidth(900)).toBe(MAX_DIFF_SIDEBAR_WIDTH);
+    expect(clampDiffSidebarWidth(350, 300)).toBe(300);
+    expect(clampDiffSidebarWidth(Number.POSITIVE_INFINITY)).toBe(
+      DEFAULT_DIFF_SIDEBAR_WIDTH,
+    );
+
+    saveDiffSidebarWidth(284.4);
+    expect(window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY)).toBe(
+      "284",
+    );
+    expect(loadDiffSidebarWidth()).toBe(284);
+
+    window.localStorage.setItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY, "");
+    expect(loadDiffSidebarWidth()).toBe(DEFAULT_DIFF_SIDEBAR_WIDTH);
   });
 
   it("hides whitespace-only modified files, keeps added files, and leaves real diffs unchanged", () => {

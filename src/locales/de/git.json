@@ -337,7 +337,13 @@
       "hideTitle": "Seitenleiste für geänderte Dateien ausblenden",
       "narrowHint": "Bereich verbreitern, um die Datei-Seitenleiste anzuzeigen",
       "ariaLabel": "Seitenleiste geänderter Dateien",
-      "filterAriaLabel": "Dateien in der Seitenleiste filtern"
+      "filterAriaLabel": "Dateien in der Seitenleiste filtern",
+      "resizeAriaLabel": "Breite der Seitenleiste geänderter Dateien anpassen",
+      "resizeTitle": "Ziehen zum Anpassen (Doppelklick oder Pos1 zum Zurücksetzen)"
+    },
+    "splitDivider": {
+      "ariaLabel": "Größe der geteilten Diff-Bereiche anpassen",
+      "title": "Ziehen zum Anpassen der geteilten Ansicht (Doppelklick oder Pos1 zum Zurücksetzen)"
     },
     "fileSwitcher": {
       "prevAriaLabel": "Vorherige Datei",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DiffReviewPanel, parseChangesPayload } from "./DiffReviewPanel";
 import {
@@ -12,6 +12,8 @@ import {
   DIFF_HIDE_WHITESPACE_STORAGE_KEY,
   DIFF_NAV_MODE_STORAGE_KEY,
   DIFF_SIDEBAR_OPEN_STORAGE_KEY,
+  DIFF_SIDEBAR_WIDTH_STORAGE_KEY,
+  DIFF_SPLIT_RATIO_STORAGE_KEY,
   DIFF_VIEW_MODE_STORAGE_KEY,
   DIFF_WORD_WRAP_STORAGE_KEY,
 } from "../utils/diffView";
@@ -22,6 +24,8 @@ describe("DiffReviewPanel", () => {
     window.localStorage.removeItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY);
     window.localStorage.removeItem(DIFF_WORD_WRAP_STORAGE_KEY);
     window.localStorage.removeItem(DIFF_SIDEBAR_OPEN_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_SPLIT_RATIO_STORAGE_KEY);
     window.localStorage.removeItem(DIFF_NAV_MODE_STORAGE_KEY);
   });
   it("renders empty state when there are no changes", () => {
@@ -1755,39 +1759,302 @@ describe("DiffReviewPanel", () => {
     }
   });
 
-  it("persists Word wrap toggle (default OFF), wraps lines cleanly, and removes nested per-row horizontal scrollbars in Split view", async () => {
+  it("defaults Word wrap to ON, persists explicit toggles, and keeps Split view bounded with per-pane horizontal scrollbars when Word wrap is OFF", async () => {
     const user = userEvent.setup();
-    render(
-      <DiffReviewPanel
-        changes={[
-          {
-            path: "src/long.ts",
-            status: "modified",
-            added: 1,
-            removed: 1,
-            diff: "@@ -1 +1 @@\n-const a = 'old';\n+const a = 'a very long line that should wrap when word wrap is enabled';",
-          },
-        ]}
-      />,
-    );
+    const changes = [
+      {
+        path: "src/long.ts",
+        status: "modified" as const,
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const a = 'old line with a lot of content that could overflow left pane';\n+const a = 'a very long line that should wrap when word wrap is enabled and stay bounded when disabled';",
+      },
+    ];
 
+    const first = render(<DiffReviewPanel changes={changes} />);
+
+    // Defaults to Word wrap ON without eagerly writing to localStorage on initial mount.
     const wrapBtn = screen.getByTestId("diff-word-wrap");
-    expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBeNull();
 
     await user.click(screen.getByTestId("diff-view-mode-split"));
-    const splitView = screen.getByTestId("diff-split-view");
-    expect(splitView.className).toContain("overflow-x-auto");
+    const splitContainer = screen.getByTestId("diff-split-container");
+    expect(splitContainer.className).toContain("w-full");
+    expect(splitContainer.className).not.toContain("w-max");
 
-    // Split cells must NOT have nested overflow-x-auto
+    const splitRow = screen.getByTestId("diff-split-row");
+    expect(splitRow.style.gridTemplateColumns).toBe(
+      "minmax(0, 50%) minmax(0, 50%)",
+    );
+
+    const oldCell = screen.getByTestId("diff-split-old-cell");
     const newCell = screen.getByTestId("diff-split-new-cell");
+    expect(oldCell.querySelector(".whitespace-pre-wrap")).not.toBeNull();
+    expect(newCell.querySelector(".whitespace-pre-wrap")).not.toBeNull();
+    expect(screen.queryByTestId("diff-split-scrollbars")).not.toBeInTheDocument();
+
+    // Turn Word wrap OFF: persists "false", keeps both split panes bounded (no w-max, no per-row overflow-x-auto),
+    // and exposes pane-level synchronized horizontal scrollbars.
+    await user.click(wrapBtn);
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+    expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBe("false");
+    expect(splitContainer.className).toContain("w-full");
+    expect(splitContainer.className).not.toContain("w-max");
+    expect(splitRow.style.gridTemplateColumns).toBe(
+      "minmax(0, 50%) minmax(0, 50%)",
+    );
     expect(newCell.querySelector(".overflow-x-auto")).toBeNull();
     expect(newCell.querySelector(".whitespace-pre")).not.toBeNull();
+    expect(newCell.querySelector(".overflow-hidden")).not.toBeNull();
 
-    // Enable Word wrap
-    await user.click(wrapBtn);
-    expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+    const oldScrollbar = screen.getByTestId("diff-split-old-scrollbar");
+    const newScrollbar = screen.getByTestId("diff-split-new-scrollbar");
+    oldScrollbar.scrollLeft = 48;
+    fireEvent.scroll(oldScrollbar);
+    expect(
+      splitContainer.style.getPropertyValue("--diff-split-old-scroll-x"),
+    ).toBe("48px");
+
+    newScrollbar.scrollLeft = 96;
+    fireEvent.scroll(newScrollbar);
+    expect(
+      splitContainer.style.getPropertyValue("--diff-split-new-scroll-x"),
+    ).toBe("96px");
+
+    // Remount preserves the explicit OFF preference; toggling back ON persists "true".
+    first.unmount();
+    render(<DiffReviewPanel changes={changes} />);
+    const wrapBtnAfterRemount = screen.getByTestId("diff-word-wrap");
+    expect(wrapBtnAfterRemount).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(wrapBtnAfterRemount);
+    expect(wrapBtnAfterRemount).toHaveAttribute("aria-pressed", "true");
     expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBe("true");
-    expect(newCell.querySelector(".whitespace-pre-wrap")).not.toBeNull();
+  });
+
+  it("supports dragging, keyboard-adjusting, clamping, persisting, and double-click resetting the Split center divider across All/Single file modes", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, "split");
+
+    const changes = [
+      {
+        path: "src/first.ts",
+        status: "modified" as const,
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const firstOld = 1;\n+const firstNew = 2;",
+      },
+      {
+        path: "src/second.ts",
+        status: "modified" as const,
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const secondOld = 1;\n+const secondNew = 2;",
+      },
+    ];
+
+    render(<DiffReviewPanel changes={changes} />);
+
+    const containers = screen.getAllByTestId("diff-split-container");
+    expect(containers).toHaveLength(2);
+    const dividers = screen.getAllByTestId("diff-split-divider");
+    expect(dividers).toHaveLength(2);
+    const firstDivider = dividers[0];
+
+    expect(firstDivider).toHaveAttribute("role", "separator");
+    expect(firstDivider).toHaveAttribute("aria-orientation", "vertical");
+    expect(firstDivider).toHaveAttribute("aria-valuemin", "20");
+    expect(firstDivider).toHaveAttribute("aria-valuemax", "80");
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "50");
+
+    // Mock container bounds (left=100, width=800) so clientX maps cleanly to ratio%.
+    vi.spyOn(containers[0], "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 0,
+      right: 900,
+      bottom: 200,
+      width: 800,
+      height: 200,
+      x: 100,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    // Pointer drag to 30% (left + 0.30 * 800 = 340) updates BOTH file cards in All files mode
+    fireEvent.pointerDown(firstDivider, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 500,
+    });
+    expect(document.body.style.userSelect).toBe("none");
+
+    fireEvent.pointerMove(window, { clientX: 340 });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "30");
+    const rowsAfterDrag = screen.getAllByTestId("diff-split-row");
+    expect(rowsAfterDrag).toHaveLength(2);
+    for (const row of rowsAfterDrag) {
+      expect(row.style.gridTemplateColumns).toBe(
+        "minmax(0, 30%) minmax(0, 70%)",
+      );
+    }
+
+    // Drag past upper bound -> clamped to 80%
+    fireEvent.pointerMove(window, { clientX: 1200 });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "80");
+
+    // Drag past lower bound -> clamped to 20%
+    fireEvent.pointerMove(window, { clientX: 0 });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "20");
+
+    // Release at 65% (100 + 0.65 * 800 = 620)
+    fireEvent.pointerMove(window, { clientX: 620 });
+    fireEvent.pointerUp(window);
+    expect(document.body.style.userSelect).toBe("");
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("65");
+
+    // Keyboard ArrowLeft / ArrowRight / Home on separator
+    firstDivider.focus();
+    fireEvent.keyDown(firstDivider, { key: "ArrowLeft" });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "60");
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("60");
+
+    fireEvent.keyDown(firstDivider, { key: "ArrowRight", shiftKey: true });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "70");
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("70");
+
+    // Verify ratio holds in Single-file mode AND with Word wrap OFF
+    await user.click(screen.getByTestId("diff-nav-mode-single"));
+    await user.click(screen.getByTestId("diff-word-wrap"));
+    const singleRow = screen.getByTestId("diff-split-row");
+    expect(singleRow.style.gridTemplateColumns).toBe(
+      "minmax(0, 70%) minmax(0, 30%)",
+    );
+    expect(screen.getByTestId("diff-split-scrollbars").style.gridTemplateColumns).toBe(
+      "minmax(0, 70%) minmax(0, 30%)",
+    );
+
+    // Home resets to 50%
+    const singleDivider = screen.getByTestId("diff-split-divider");
+    fireEvent.keyDown(singleDivider, { key: "Home" });
+    expect(singleDivider).toHaveAttribute("aria-valuenow", "50");
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("50");
+
+    // Double-click also resets to 50%
+    fireEvent.keyDown(singleDivider, { key: "ArrowRight", shiftKey: true });
+    expect(singleDivider).toHaveAttribute("aria-valuenow", "60");
+    fireEvent.doubleClick(singleDivider);
+    expect(singleDivider).toHaveAttribute("aria-valuenow", "50");
+    expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("50");
+  });
+
+  it("supports dragging, keyboard-adjusting, clamping, persisting, and double-click resetting the Changed Files sidebar divider", async () => {
+    const originalResizeObserver = window.ResizeObserver;
+    let observerCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      render(
+        <DiffReviewPanel
+          changes={[
+            {
+              path: "src/one.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -1 +1,2 @@\n a\n+b",
+            },
+            {
+              path: "src/two.ts",
+              status: "added",
+              added: 2,
+              removed: 0,
+              diff: "@@ -0,0 +1,2 @@\n+x\n+y",
+            },
+          ]}
+        />,
+      );
+
+      const root = screen.getByTestId("diff-review-root");
+      const { act } = await import("@testing-library/react");
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              target: root,
+              contentRect: { width: 1000 } as DOMRectReadOnly,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+
+      const sidebar = screen.getByTestId("diff-file-sidebar");
+      const divider = screen.getByTestId("diff-sidebar-divider");
+      expect(sidebar.style.width).toBe("220px");
+      expect(divider).toHaveAttribute("role", "separator");
+      expect(divider).toHaveAttribute("aria-orientation", "vertical");
+      expect(divider).toHaveAttribute("aria-valuenow", "220");
+
+      // Drag right by +80px -> 300px
+      fireEvent.pointerDown(divider, {
+        button: 0,
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 220,
+      });
+      fireEvent.pointerMove(window, { clientX: 300 });
+      expect(sidebar.style.width).toBe("300px");
+      expect(divider).toHaveAttribute("aria-valuenow", "300");
+
+      // Clamp to minimum 160px
+      fireEvent.pointerMove(window, { clientX: 0 });
+      expect(sidebar.style.width).toBe("160px");
+
+      // Clamp to max 440px (for 1000px container, 45% = 450 capped at 440)
+      fireEvent.pointerMove(window, { clientX: 900 });
+      expect(sidebar.style.width).toBe("440px");
+
+      // End at 280px
+      fireEvent.pointerMove(window, { clientX: 280 });
+      fireEvent.pointerUp(window);
+      expect(sidebar.style.width).toBe("280px");
+      expect(window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY)).toBe(
+        "280",
+      );
+
+      // Keyboard ArrowLeft / ArrowRight / Home
+      fireEvent.keyDown(divider, { key: "ArrowLeft" });
+      expect(sidebar.style.width).toBe("260px");
+      fireEvent.keyDown(divider, { key: "ArrowRight", shiftKey: true });
+      expect(sidebar.style.width).toBe("300px");
+      fireEvent.keyDown(divider, { key: "Home" });
+      expect(sidebar.style.width).toBe("220px");
+      expect(window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY)).toBe(
+        "220",
+      );
+
+      // Double-click resets to 220px
+      fireEvent.keyDown(divider, { key: "ArrowRight", shiftKey: true });
+      expect(sidebar.style.width).toBe("260px");
+      fireEvent.doubleClick(divider);
+      expect(sidebar.style.width).toBe("220px");
+      expect(window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY)).toBe(
+        "220",
+      );
+    } finally {
+      window.ResizeObserver = originalResizeObserver;
+    }
   });
 
   it("renders Load diff anyway button for large skipped files and invokes onLoadLargeFileDiff", async () => {
