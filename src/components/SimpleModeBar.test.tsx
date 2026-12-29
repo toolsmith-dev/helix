@@ -585,4 +585,51 @@ describe("SimpleModeBar", () => {
       "page",
     );
   });
+
+  it("uses needsAttentionCount independently from inboxBadgeCount on the Needs Attention pill while keeping inboxBadgeCount on the Inbox nav tab", () => {
+    const { rerender } = render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={5}
+        needsAttentionCount={2}
+        showingInbox={false}
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+        onToggleNeedsAttentionDrawer={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("simple-view-inbox")).toHaveTextContent("5");
+    expect(screen.getByTestId("simple-needs-attention-count")).toHaveTextContent(
+      "2",
+    );
+
+    // When needsAttentionCount is 0, the right-side pill badge hides even if inboxBadgeCount > 0
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={5}
+        needsAttentionCount={0}
+        showingInbox={false}
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+        onToggleNeedsAttentionDrawer={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("simple-view-inbox")).toHaveTextContent("5");
+    expect(
+      screen.queryByTestId("simple-needs-attention-count"),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -1,6 +1,11 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ActionNeededItem, PermissionRequestEvent } from "../types";
+import type {
+  ActionNeededItem,
+  AgentNotificationActionPayload,
+  Notification,
+  PermissionRequestEvent,
+} from "../types";
 import {
   buildPendingActions,
   filterPendingActionsByKind,
@@ -384,5 +389,170 @@ describe("usePendingActions", () => {
     expect(filterPendingActionsByKind(items, "permissions")).toHaveLength(1);
     expect(filterPendingActionsByKind(items, "questions")).toHaveLength(1);
     expect(filterPendingActionsByKind(items, "milestones")).toHaveLength(1);
+  });
+
+  it("ingests unread FYI (urgency: info) notifications into Tier 4 allItems and sessionItems, dedupes against actionNeededItems/captainCards, and excludes read/dismissed/acted items", () => {
+    const unreadFyiMilestone: Notification = {
+      id: "n-fyi-1",
+      projectId: "proj-1",
+      sessionId: "worker-1",
+      kind: "captain_milestone",
+      urgency: "info",
+      title: "CI build completed",
+      body: "All checks passed on main.",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-1",
+        messageId: "msg-fyi-1",
+        suggestedActions: [],
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: "2026-12-29T03:00:00Z",
+    };
+
+    const duplicateById: Notification = {
+      ...unreadFyiMilestone,
+      id: "n-dup-id",
+      title: "Duplicate by notificationId",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-1",
+        messageId: "msg-other",
+        suggestedActions: [],
+      }),
+    };
+
+    const duplicateByMessageKey: Notification = {
+      ...unreadFyiMilestone,
+      id: "n-dup-msg",
+      title: "Duplicate by sessionId:messageId",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-1",
+        messageId: "msg-action-1",
+        suggestedActions: [],
+      }),
+    };
+
+    const alreadyRead: Notification = {
+      ...unreadFyiMilestone,
+      id: "n-read",
+      readAt: "2026-12-29T03:01:00Z",
+      actionPayloadJson: null,
+    };
+
+    const alreadyDismissed: Notification = {
+      ...unreadFyiMilestone,
+      id: "n-dismissed",
+      dismissedAt: "2026-12-29T03:02:00Z",
+      actionPayloadJson: null,
+    };
+
+    const locallyDismissed: Notification = {
+      ...unreadFyiMilestone,
+      id: "n-local-dismissed",
+      actionPayloadJson: null,
+    };
+
+    const existingActionItem = makeMilestoneActionItem({
+      id: "notif:n-dup-id",
+      notificationId: "n-dup-id",
+      sessionId: "cap-1",
+      messageId: "msg-action-1",
+      title: "PR #555 ready",
+      createdAt: "2026-12-29T03:05:00Z",
+      suggestedActions: [{ label: "Merge", prompt: "Merge #555" }],
+    });
+
+    const matchingCaptainCard: CaptainThreadCardInput = {
+      messageId: "msg-fyi-1",
+      createdAt: "2026-12-29T03:00:00Z",
+      kind: "milestone",
+      title: "CI build completed",
+      content: "All checks passed on main.",
+      notificationId: "n-fyi-1",
+      notificationStatus: "active",
+      suggestedActions: [],
+    };
+
+    const result = buildPendingActions({
+      actionNeededItems: [existingActionItem],
+      unreadNotifications: [
+        unreadFyiMilestone,
+        duplicateById,
+        duplicateByMessageKey,
+        alreadyRead,
+        alreadyDismissed,
+        locallyDismissed,
+      ],
+      projectMetaById: {
+        "proj-1": { name: "helix-acp", accentColor: "#6366f1" },
+      },
+      sessionTitleById: {
+        "cap-1": "Workspace Captain",
+      },
+      dismissedActionItemIds: new Set(["notif:n-local-dismissed"]),
+      activeSessionId: "cap-1",
+      captainCards: [matchingCaptainCard],
+    });
+
+    expect(result.allItems.map((i) => i.id)).toEqual([
+      "notif:n-dup-id",
+      "notif:n-fyi-1",
+    ]);
+    expect(result.sessionItems.map((i) => i.id)).toEqual([
+      "notif:n-dup-id",
+      "notif:n-fyi-1",
+    ]);
+
+    const fyiItem = result.allItems[1];
+    expect(fyiItem.tier).toBe(4);
+    expect(fyiItem.kind).toBe("fyi");
+    expect(fyiItem.filterBucket).toBe("milestones");
+    expect(fyiItem.sessionId).toBe("cap-1");
+    expect(fyiItem.sessionTitle).toBe("Workspace Captain");
+    expect(fyiItem.projectName).toBe("helix-acp");
+    expect(fyiItem.projectAccentColor).toBe("#6366f1");
+    expect(fyiItem.actionNeededItem?.kind).toBe("agent_notification");
+    expect(
+      (fyiItem.actionNeededItem?.payload as AgentNotificationActionPayload)
+        .urgency,
+    ).toBe("info");
+  });
+
+  it("reactively removes unread FYI notifications in usePendingActions when acted locally or dismissed", () => {
+    const unreadFyi: Notification = {
+      id: "n-fyi-reactive",
+      projectId: "proj-1",
+      sessionId: "cap-1",
+      kind: "captain_milestone",
+      urgency: "info",
+      title: "Release notes drafted",
+      body: "Ready to review.",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-1",
+        messageId: "msg-fyi-reactive",
+        suggestedActions: [],
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: "2026-12-29T04:00:00Z",
+    };
+
+    const { result } = renderHook(() =>
+      usePendingActions({
+        actionNeededItems: [],
+        unreadNotifications: [unreadFyi],
+        activeSessionId: "cap-1",
+      }),
+    );
+
+    expect(result.current.allItems).toHaveLength(1);
+    expect(result.current.sessionItems).toHaveLength(1);
+
+    act(() => {
+      markActedCaptainCard("cap-1", "msg-fyi-reactive", "Mark as read");
+    });
+
+    expect(result.current.allItems).toHaveLength(0);
+    expect(result.current.sessionItems).toHaveLength(0);
   });
 });

@@ -4,6 +4,7 @@ import type {
   AgentNotificationActionPayload,
   CaptainMessageKind,
   CaptainSuggestedAction,
+  Notification,
   PendingPermissionActionPayload,
   PendingQuestionActionPayload,
   PermissionRequestEvent,
@@ -80,8 +81,16 @@ export interface PendingActionItem {
   actionNeededItem?: ActionNeededItem;
 }
 
+export interface PendingActionProjectMeta {
+  name: string;
+  accentColor?: string | null;
+}
+
 export interface BuildPendingActionsInput {
   actionNeededItems?: ActionNeededItem[] | null;
+  unreadNotifications?: Notification[] | null;
+  projectMetaById?: Readonly<Record<string, PendingActionProjectMeta>> | null;
+  sessionTitleById?: Readonly<Record<string, string>> | null;
   dismissedActionItemIds?: ReadonlySet<string>;
   actedCaptainCardsBySession?: Readonly<Record<string, ActedCaptainCardsMap>>;
   activeSessionId?: string | null;
@@ -346,6 +355,9 @@ export function buildPendingActions(
 ): PendingActionsResult {
   const {
     actionNeededItems = [],
+    unreadNotifications = [],
+    projectMetaById = null,
+    sessionTitleById = null,
     dismissedActionItemIds,
     actedCaptainCardsBySession,
     activeSessionId = null,
@@ -405,6 +417,114 @@ export function buildPendingActions(
     }
 
     items.push(converted);
+  }
+
+  // 1b. Ingest active/unread notifications (including urgency: "info" FYI milestones)
+  // that are not already represented in inboxSummary.actionNeeded.
+  for (const notif of unreadNotifications ?? []) {
+    if (notif.readAt || notif.dismissedAt) continue;
+    const itemId = `notif:${notif.id}`;
+    if (dismissedActionItemIds?.has(itemId)) continue;
+    if (seenNotificationIds.has(notif.id)) continue;
+
+    const milestoneMeta = parseCaptainMilestoneActionPayload(
+      notif.actionPayloadJson,
+    );
+    const resolvedSessionId =
+      milestoneMeta.captainSessionId ?? notif.sessionId ?? null;
+    const messageId = milestoneMeta.messageId;
+
+    if (
+      messageId &&
+      resolvedSessionId &&
+      isMessageActed(resolvedSessionId, messageId, actedCaptainCardsBySession)
+    ) {
+      continue;
+    }
+
+    const msgKey = makeMessageKey(resolvedSessionId, messageId);
+    if (msgKey && seenMessageKeys.has(msgKey)) continue;
+
+    seenNotificationIds.add(notif.id);
+    if (msgKey) seenMessageKeys.add(msgKey);
+
+    const suggestedActions = milestoneMeta.suggestedActions;
+    const classified = classifyCaptainItem({
+      notificationKind: notif.kind,
+      suggestedActions,
+    });
+    const captainKind: CaptainMessageKind | null =
+      notif.kind === "captain_milestone"
+        ? "milestone"
+        : notif.kind === "captain_question"
+          ? "question"
+          : notif.kind === "captain_alert"
+            ? "alert"
+            : null;
+
+    const projectMeta =
+      notif.projectId && projectMetaById
+        ? projectMetaById[notif.projectId]
+        : undefined;
+    const projectName =
+      projectMeta?.name ??
+      (notif.projectId && notif.projectId === activeProjectId
+        ? activeProjectName
+        : null);
+    const projectAccentColor =
+      projectMeta?.accentColor ??
+      (notif.projectId && notif.projectId === activeProjectId
+        ? activeProjectAccentColor
+        : null);
+    const sessionTitle =
+      (resolvedSessionId && sessionTitleById
+        ? sessionTitleById[resolvedSessionId]
+        : undefined) ??
+      (resolvedSessionId && resolvedSessionId === activeSessionId
+        ? activeSessionTitle
+        : null);
+
+    const actionNeededItem: ActionNeededItem = {
+      id: itemId,
+      kind: "agent_notification",
+      projectId: notif.projectId ?? null,
+      projectName,
+      projectAccentColor,
+      sessionId: resolvedSessionId,
+      sessionTitle,
+      title: notif.title,
+      subtitle: notif.body || null,
+      createdAt: notif.createdAt,
+      payload: {
+        notificationId: notif.id,
+        kind: notif.kind,
+        urgency: notif.urgency,
+        title: notif.title,
+        body: notif.body,
+        actionPayloadJson: notif.actionPayloadJson,
+        readAt: notif.readAt,
+      } satisfies AgentNotificationActionPayload,
+    };
+
+    items.push({
+      id: itemId,
+      tier: classified.tier,
+      kind: classified.kind,
+      filterBucket: classified.filterBucket,
+      title: stripMarkdownToPlainText(notif.title),
+      summary: stripMarkdownToPlainText(notif.body || ""),
+      createdAt: notif.createdAt,
+      sessionId: resolvedSessionId,
+      sessionTitle,
+      projectId: notif.projectId ?? null,
+      projectName,
+      projectAccentColor,
+      messageId,
+      notificationId: notif.id,
+      suggestedActions,
+      captainMessageKind: captainKind,
+      actionNeededItem,
+    });
   }
 
   // 2. Merge active-session live pending permissions (Tier 0)
@@ -718,6 +838,11 @@ export function usePendingActions(
         if (meta.captainSessionId) sessionIds.add(meta.captainSessionId);
       }
     }
+    for (const notif of options.unreadNotifications ?? []) {
+      if (notif.sessionId) sessionIds.add(notif.sessionId);
+      const meta = parseCaptainMilestoneActionPayload(notif.actionPayloadJson);
+      if (meta.captainSessionId) sessionIds.add(meta.captainSessionId);
+    }
     const map: Record<string, ActedCaptainCardsMap> = {};
     for (const sid of sessionIds) {
       map[sid] = loadActedCaptainCards(sid);
@@ -734,12 +859,16 @@ export function usePendingActions(
     options.activeSessionId,
     options.actedCaptainCards,
     options.actionNeededItems,
+    options.unreadNotifications,
   ]);
 
   return useMemo(
     () =>
       buildPendingActions({
         actionNeededItems: options.actionNeededItems,
+        unreadNotifications: options.unreadNotifications,
+        projectMetaById: options.projectMetaById,
+        sessionTitleById: options.sessionTitleById,
         dismissedActionItemIds: mergedDismissed,
         actedCaptainCardsBySession,
         activeSessionId: options.activeSessionId,
@@ -755,6 +884,9 @@ export function usePendingActions(
       }),
     [
       options.actionNeededItems,
+      options.unreadNotifications,
+      options.projectMetaById,
+      options.sessionTitleById,
       mergedDismissed,
       actedCaptainCardsBySession,
       options.activeSessionId,

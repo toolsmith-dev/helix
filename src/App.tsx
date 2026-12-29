@@ -42,6 +42,7 @@ import {
   listAgentConnections,
   listAllPullRequests,
   listAllSessionTags,
+  listNotifications,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
@@ -99,6 +100,7 @@ import type {
   ForkSessionResult,
   InboxSummary,
   NativeBrowserAgentOpenPayload,
+  Notification as HelixNotification,
   PermissionRequestEvent,
   Project,
   ProjectActivitySummary,
@@ -381,6 +383,10 @@ function App() {
     useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
   const inboxSummarySeqRef = useRef(0);
+  const [unreadNotifications, setUnreadNotifications] = useState<
+    HelixNotification[]
+  >([]);
+  const unreadNotificationsSeqRef = useRef(0);
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(() =>
     loadDismissedActionItemIds(),
   );
@@ -4491,17 +4497,41 @@ function App() {
       .catch(() => {});
   }, [needsWebPairing]);
 
-  const refreshInboxSummary = useCallback(() => {
-    if (needsWebPairing || typeof getInboxSummary !== "function") return;
-    const seq = ++inboxSummarySeqRef.current;
-    void Promise.resolve(getInboxSummary())
+  const refreshUnreadNotifications = useCallback(() => {
+    if (needsWebPairing || typeof listNotifications !== "function") return;
+    const seq = ++unreadNotificationsSeqRef.current;
+    void Promise.resolve(listNotifications({ unreadOnly: true, limit: 100 }))
       .then((next) => {
-        if (seq !== inboxSummarySeqRef.current || !next) return;
-        setInboxSummary(next);
-        syncDismissedActionItemIdsFromSummary(next);
+        if (seq !== unreadNotificationsSeqRef.current || !Array.isArray(next)) {
+          return;
+        }
+        setUnreadNotifications(next);
       })
       .catch(() => {});
   }, [needsWebPairing]);
+
+  const refreshInboxSummary = useCallback(() => {
+    if (needsWebPairing) return;
+    if (typeof getInboxSummary === "function") {
+      const seq = ++inboxSummarySeqRef.current;
+      void Promise.resolve(getInboxSummary())
+        .then((next) => {
+          if (seq !== inboxSummarySeqRef.current || !next) return;
+          setInboxSummary(next);
+          syncDismissedActionItemIdsFromSummary(next);
+        })
+        .catch(() => {});
+    }
+    refreshUnreadNotifications();
+  }, [needsWebPairing, refreshUnreadNotifications]);
+
+  const handleInboxSummaryChange = useCallback(
+    (next: InboxSummary) => {
+      setInboxSummary(next);
+      refreshUnreadNotifications();
+    },
+    [refreshUnreadNotifications],
+  );
 
   const handleMissionControlActionNeededChange = useCallback(
     (_items: ActionNeededItem[]) => {
@@ -4763,19 +4793,37 @@ function App() {
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
     setInboxSummary(null);
+    setUnreadNotifications([]);
     setProjectActivityById({});
 
     const loadSummary = () => {
-      if (typeof getInboxSummary !== "function") return;
-      const seq = ++inboxSummarySeqRef.current;
-      void Promise.resolve(getInboxSummary())
-        .then((next) => {
-          if (active && seq === inboxSummarySeqRef.current && next) {
-            setInboxSummary(next);
-            syncDismissedActionItemIdsFromSummary(next);
-          }
-        })
-        .catch(() => {});
+      if (typeof getInboxSummary === "function") {
+        const seq = ++inboxSummarySeqRef.current;
+        void Promise.resolve(getInboxSummary())
+          .then((next) => {
+            if (active && seq === inboxSummarySeqRef.current && next) {
+              setInboxSummary(next);
+              syncDismissedActionItemIdsFromSummary(next);
+            }
+          })
+          .catch(() => {});
+      }
+      if (typeof listNotifications === "function") {
+        const notifSeq = ++unreadNotificationsSeqRef.current;
+        void Promise.resolve(
+          listNotifications({ unreadOnly: true, limit: 100 }),
+        )
+          .then((next) => {
+            if (
+              active &&
+              notifSeq === unreadNotificationsSeqRef.current &&
+              Array.isArray(next)
+            ) {
+              setUnreadNotifications(next);
+            }
+          })
+          .catch(() => {});
+      }
     };
 
     const scheduleLoadSummary = () => {
@@ -5574,10 +5622,32 @@ function App() {
     return visibleSessions.find((s) => s.id === focusedSessionId) ?? null;
   })();
 
+  const projectMetaByIdForPendingActions = useMemo(() => {
+    const map: Record<string, { name: string; accentColor: string | null }> = {};
+    for (const p of projects) {
+      map[p.id] = { name: p.name, accentColor: p.accent_color ?? null };
+    }
+    return map;
+  }, [projects]);
+
+  const sessionTitleByIdForPendingActions = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of allSessions) {
+      if (s.title) map[s.id] = s.title;
+    }
+    for (const s of openSessions) {
+      if (s.title) map[s.id] = s.title;
+    }
+    return map;
+  }, [allSessions, openSessions]);
+
   const globalPendingActions = usePendingActions({
     actionNeededItems: needsWebPairing
       ? null
       : (inboxSummary?.actionNeeded ?? null),
+    unreadNotifications: needsWebPairing ? null : unreadNotifications,
+    projectMetaById: projectMetaByIdForPendingActions,
+    sessionTitleById: sessionTitleByIdForPendingActions,
     dismissedActionItemIds: dismissedActionIds,
     activeSessionId: activeFocusedSessionForDrawer?.id ?? null,
     activeSessionTitle: activeFocusedSessionForDrawer?.title ?? null,
@@ -6191,7 +6261,7 @@ function App() {
         onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
         toggleSidebarShortcut={settings.workspaceShortcuts.toggleSidebar}
-        needsAttentionCount={inboxBadgeCount}
+        needsAttentionCount={globalPendingActions.allItems.length}
         needsAttentionDrawerOpen={needsAttentionDrawerOpen}
         onToggleNeedsAttentionDrawer={() =>
           setNeedsAttentionDrawerOpen((v) => !v)
@@ -6491,6 +6561,7 @@ function App() {
             }
             unreadCaptainSessions={unreadCaptainSessions}
             inboxBadgeCount={inboxBadgeCount}
+            needsAttentionCount={globalPendingActions.allItems.length}
             showingInbox={simpleShowInbox}
             needsAttentionDrawerOpen={needsAttentionDrawerOpen}
             onToggleNeedsAttentionDrawer={() =>
@@ -6701,7 +6772,7 @@ function App() {
                     void handleOpenSessionInSimpleOverlay(sid, pid, opts)
                   }
                   onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
-                  onInboxSummaryChange={setInboxSummary}
+                  onInboxSummaryChange={handleInboxSummaryChange}
                 />
               </div>
             </div>
@@ -6715,7 +6786,7 @@ function App() {
                 void handleOpenSessionById(sid, pid, opts)
               }
               onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
-              onInboxSummaryChange={setInboxSummary}
+              onInboxSummaryChange={handleInboxSummaryChange}
             />
           ) : showMissionControl ? (
             <MissionControlView
@@ -7073,7 +7144,7 @@ function App() {
                     }
                     onScrollToMessageHandled={handleScrollToMessageHandled}
                     inboxActionNeededItems={inboxSummary?.actionNeeded ?? null}
-                    totalPendingAttentionCount={inboxBadgeCount}
+                    totalPendingAttentionCount={globalPendingActions.allItems.length}
                     onOpenNeedsAttentionDrawer={() =>
                       setNeedsAttentionDrawerOpen(true)
                     }
@@ -7644,7 +7715,7 @@ function App() {
                       }
                       onScrollToMessageHandled={handleScrollToMessageHandled}
                       inboxActionNeededItems={inboxSummary?.actionNeeded ?? null}
-                      totalPendingAttentionCount={inboxBadgeCount}
+                      totalPendingAttentionCount={globalPendingActions.allItems.length}
                       onOpenNeedsAttentionDrawer={() =>
                         setNeedsAttentionDrawerOpen(true)
                       }

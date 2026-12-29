@@ -86,7 +86,7 @@ function toActionNeededItem(item: PendingActionItem): ActionNeededItem | null {
             : item.captainMessageKind === "alert"
               ? "captain_alert"
               : "captain_milestone",
-        urgency: "action_needed",
+        urgency: item.kind === "fyi" ? "info" : "action_needed",
         title: item.title,
         body: item.summary,
         actionPayloadJson: JSON.stringify({

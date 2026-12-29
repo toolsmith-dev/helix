@@ -28,6 +28,7 @@ import {
   cancelQueuedTask,
   dismissInboxActionItem,
   dismissNotification,
+  markNotificationRead,
   replyToNotification,
   resolvePermissionAction,
   respondPermission,
@@ -950,6 +951,16 @@ export default function ActionNeededCard({
             cardBorder: "border-emerald-500/35",
           };
         }
+        if (notifPayload?.urgency === "info") {
+          return {
+            label: t("notifications.badges.info"),
+            icon: BellRing,
+            iconClass: "text-sky-500 dark:text-sky-400",
+            badgeClass:
+              "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+            cardBorder: "border-sky-500/30",
+          };
+        }
         return {
           label: t("card.kinds.agentAlert"),
           icon: BellRing,
@@ -1075,6 +1086,11 @@ export default function ActionNeededCard({
   const handleDismissCard = () => {
     if (notifPayload) {
       void runAction("dismiss", async () => {
+        const targetSessionId =
+          notifMeta?.captainSessionId ?? item.sessionId;
+        if (targetSessionId && notifMeta?.messageId) {
+          markActedCaptainCard(targetSessionId, notifMeta.messageId);
+        }
         await dismissNotification(notifPayload.notificationId);
       });
       return;
@@ -1379,6 +1395,46 @@ export default function ActionNeededCard({
               )}
             </>
           )}
+
+          {notifPayload &&
+            notifPayload.urgency === "info" &&
+            !notifPayload.readAt &&
+            typeof markNotificationRead === "function" && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={isBusy}
+                aria-label={t("notifications.markAsReadAriaLabel", {
+                  title: stripMarkdownToPlainText(
+                    notifPayload.title || item.title,
+                  ),
+                })}
+                title={t("notifications.markAsReadTitle")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runAction("mark_read", async () => {
+                    const targetSessionId =
+                      notifMeta?.captainSessionId ?? item.sessionId;
+                    if (targetSessionId && notifMeta?.messageId) {
+                      markActedCaptainCard(
+                        targetSessionId,
+                        notifMeta.messageId,
+                        t("notifications.markAsReadTitle"),
+                      );
+                    }
+                    await markNotificationRead(notifPayload.notificationId);
+                  });
+                }}
+              >
+                {busyAction === "mark_read" ? (
+                  <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                ) : (
+                  <Check className="h-3 w-3 mr-1" />
+                )}
+                {t("notifications.markAsReadTitle")}
+              </Button>
+            )}
 
           {snoozeSessionId && typeof snoozeSession === "function" && (
             <div ref={snoozeRef} className="relative">
