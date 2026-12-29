@@ -380,6 +380,8 @@
   "dispatchTarget": {
     "autoRoute": "Auto route",
     "triggerAria": "Configure workstream dispatch target",
+    "triggerAriaAuto": "Dispatch worker target: Auto route",
+    "triggerAriaActive": "Dispatch worker target: {{summary}}",
     "clearAria": "Reset dispatch target to Auto",
     "clearTitle": "Reset to Auto routing",
     "dialogAria": "Workstream dispatch target override",
@@ -434,7 +436,7 @@
       "groupAria": "Override persistence scope",
       "nextMessageOnly": "Next message only",
       "pinUntilCleared": "Pin until cleared",
-      "nextBadge": "Next msg",
+      "nextBadge": "Next only",
       "pinnedBadge": "Pinned"
     },
     "actions": {

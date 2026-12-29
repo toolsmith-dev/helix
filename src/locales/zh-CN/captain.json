@@ -380,6 +380,8 @@
   "dispatchTarget": {
     "autoRoute": "自动路由",
     "triggerAria": "配置工作流派发目标",
+    "triggerAriaAuto": "工作节点派发目标：自动路由",
+    "triggerAriaActive": "工作节点派发目标：{{summary}}",
     "clearAria": "重置派发目标为自动",
     "clearTitle": "重置为自动路由",
     "dialogAria": "工作流派发目标覆盖",

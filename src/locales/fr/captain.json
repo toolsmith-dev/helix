@@ -380,6 +380,8 @@
   "dispatchTarget": {
     "autoRoute": "Routage auto",
     "triggerAria": "Configurer la cible de dispatch des workstreams",
+    "triggerAriaAuto": "Cible de dispatch des workers : Routage auto",
+    "triggerAriaActive": "Cible de dispatch des workers : {{summary}}",
     "clearAria": "Réinitialiser la cible de dispatch sur Auto",
     "clearTitle": "Réinitialiser sur le routage automatique",
     "dialogAria": "Remplacement de cible de dispatch",
@@ -434,7 +436,7 @@
       "groupAria": "Portée de persistance du remplacement",
       "nextMessageOnly": "Prochain message seul.",
       "pinUntilCleared": "Épingler jusqu’à effacement",
-      "nextBadge": "Prochain",
+      "nextBadge": "Suivant seul",
       "pinnedBadge": "Épinglé"
     },
     "actions": {

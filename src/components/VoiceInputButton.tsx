@@ -59,6 +59,7 @@ interface VoiceInputButtonProps {
   sessionId?: string;
   disabled?: boolean;
   liveStreaming?: boolean;
+  compact?: boolean;
   onTranscript: (text: string) => void;
   onNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
   onVoiceStateChange?: (state: VoiceInputState) => void;
@@ -73,6 +74,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       sessionId = "default",
       disabled = false,
       liveStreaming = false,
+      compact = false,
       onTranscript,
       onNotice,
       onVoiceStateChange,
@@ -482,9 +484,12 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     if (phase === "downloading") {
       return (
         <div
+          data-testid="voice-download-pill"
           className={cn(
-            "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-muted/70 text-xs text-foreground shrink-0",
+            "inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-border bg-muted/70 text-xs text-foreground shrink-0",
+            compact ? "h-7" : "h-8",
             className,
+            "w-auto",
           )}
           title="Downloading Parakeet voice model…"
         >
@@ -519,7 +524,8 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
             void stopAndTranscribe();
           }}
           className={cn(
-            "h-8 w-8 rounded-lg inline-flex items-center justify-center border border-border/70 bg-muted/80 hover:bg-muted transition-colors shrink-0",
+            "rounded-lg inline-flex items-center justify-center border border-border/70 bg-muted/80 hover:bg-muted transition-colors shrink-0",
+            compact ? "h-7 w-7" : "h-8 w-8",
             className,
           )}
         >
@@ -536,7 +542,8 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
           aria-label="Transcribing voice input"
           title="Transcribing…"
           className={cn(
-            "h-8 w-8 rounded-lg inline-flex items-center justify-center border border-border/60 bg-muted/60 text-muted-foreground shrink-0",
+            "rounded-lg inline-flex items-center justify-center border border-border/60 bg-muted/60 text-muted-foreground shrink-0",
+            compact ? "h-7 w-7" : "h-8 w-8",
             className,
           )}
         >
@@ -561,7 +568,8 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
             void openMicMenu(e);
           }}
           className={cn(
-            "h-8 w-8 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0",
+            "rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0",
+            compact ? "h-7 w-7" : "h-8 w-8",
             className,
           )}
         >

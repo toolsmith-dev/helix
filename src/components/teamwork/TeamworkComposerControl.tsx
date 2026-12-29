@@ -2,14 +2,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Pencil,
   Plus,
   Settings2,
   Sparkles,
   Users,
+  X,
 } from "lucide-react";
 import type { TeamPreset, TeamRoleConfig } from "../../types";
 import { cn } from "../../lib/utils";
@@ -98,6 +97,83 @@ function countPresetRoles(preset: TeamPreset): number {
   return 0;
 }
 
+export interface TeamworkActiveChipProps {
+  config: TeamworkDraftConfig;
+  presets: TeamPreset[];
+  setupOpen?: boolean;
+  menuOpen?: boolean;
+  onConfigure: () => void;
+  onDisable: () => void;
+  disabled?: boolean;
+}
+
+export function TeamworkActiveChip({
+  config,
+  presets,
+  setupOpen = false,
+  menuOpen,
+  onConfigure,
+  onDisable,
+  disabled = false,
+}: TeamworkActiveChipProps) {
+  const { t } = useTranslation("teamwork");
+  const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
+  const isAutoRoles = Boolean(config.autoRoles) && !activePreset;
+  const enabledRolesCount = config.roles.filter(
+    (r) => r.enabled !== false,
+  ).length;
+  const detailLabel = activePreset
+    ? activePreset.name
+    : isAutoRoles
+      ? t("composer.auto")
+      : t("composer.rolesCount", { count: enabledRolesCount });
+
+  return (
+    <div
+      data-testid="composer-teamwork-active-chip"
+      data-teamwork-chip="true"
+      className={cn(
+        "inline-flex items-center h-6 rounded-lg border border-violet-500/40 bg-violet-500/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        disabled && "opacity-50",
+      )}
+    >
+      <button
+        type="button"
+        data-testid="composer-teamwork-chip-edit"
+        aria-label={t("composer.configureAria")}
+        aria-expanded={menuOpen !== undefined ? menuOpen : setupOpen}
+        disabled={disabled}
+        title={`${t("composer.label")} · ${detailLabel}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onConfigure();
+        }}
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-violet-500/15 dark:hover:bg-violet-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
+      >
+        <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate min-w-0">
+          <span className="font-semibold">{t("composer.label")}</span>
+          <span className="font-normal opacity-80"> · {detailLabel}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        data-testid="composer-teamwork-clear"
+        aria-label={t("composer.disableAria")}
+        title={t("composer.disableTitle")}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDisable();
+        }}
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-violet-500/25 text-current opacity-80 hover:opacity-100 hover:bg-violet-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
+      >
+        <X className="h-2.5 w-2.5" />
+      </button>
+    </div>
+  );
+}
+
 export default function TeamworkComposerControl({
   enabled,
   onToggleEnabled,
@@ -139,110 +215,59 @@ export default function TeamworkComposerControl({
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
   const isAutoRoles = Boolean(config.autoRoles) && !activePreset;
-  const enabledRolesCount = config.roles.filter(
-    (r) => r.enabled !== false,
-  ).length;
 
   return (
     <div
-      className="relative inline-flex items-center"
+      className="relative inline-flex items-center shrink-0"
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
     >
-      {!enabled ? (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={false}
-          aria-label={t("composer.enableAria")}
-          aria-disabled={disabled}
-          disabled={disabled}
-          title={resolvedTooltipText}
-          onFocus={() => setShowTooltip(true)}
-          onBlur={() => setShowTooltip(false)}
-          onClick={() => {
-            if (disabled) return;
-            setShowTooltip(false);
+      <button
+        type="button"
+        role="switch"
+        data-testid="teamwork-composer-trigger"
+        data-active={enabled ? "true" : "false"}
+        aria-checked={enabled}
+        aria-label={t("composer.enableAria")}
+        aria-disabled={disabled}
+        disabled={disabled}
+        title={resolvedTooltipText}
+        onFocus={() => setShowTooltip(true)}
+        onBlur={() => setShowTooltip(false)}
+        onClick={() => {
+          if (disabled) return;
+          setShowTooltip(false);
+          if (enabled) {
+            setMenuOpen(false);
+            onToggleEnabled(false);
+          } else {
             onToggleEnabled(true);
-          }}
-          className={cn(
-            "inline-flex items-center justify-center p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
-            disabled && "opacity-45 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground",
-          )}
-        >
-          <Users className="h-3.5 w-3.5 shrink-0" />
-        </button>
-      ) : (
-        <div className="inline-flex items-center rounded-md border border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 overflow-hidden">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={true}
-            aria-label={t("composer.enableAria")}
-            aria-disabled={disabled}
-            disabled={disabled}
-            title={resolvedTooltipText}
-            onBlur={() => setShowTooltip(false)}
-            onClick={() => {
-              if (disabled) return;
-              setShowTooltip(false);
-              setMenuOpen(false);
-              onToggleEnabled(false);
-            }}
-            className={cn(
-              "inline-flex items-center gap-1 px-2 py-1 hover:bg-violet-500/20 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
-              disabled && "opacity-50 cursor-not-allowed",
-            )}
-          >
-            <Users className="h-3 w-3 shrink-0" />
-            <span>{t("composer.label")}</span>
-          </button>
-          {(onSelectPreset || onEditTeam || onCreateNewTeam || onToggleSetup) && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowTooltip(false);
-                if (onSelectPreset || onEditTeam || onCreateNewTeam) {
-                  setMenuOpen(!isMenuOpen);
-                } else {
-                  onToggleSetup?.();
-                }
-              }}
-              aria-expanded={
-                onSelectPreset || onEditTeam || onCreateNewTeam
-                  ? isMenuOpen
-                  : setupOpen
-              }
-              aria-label={t("composer.configureAria")}
-              className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-violet-500/30 hover:bg-violet-500/20 transition-colors text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
-            >
-              <span className="truncate max-w-[110px] whitespace-nowrap inline-flex items-center gap-1">
-                {activePreset ? (
-                  activePreset.name
-                ) : isAutoRoles ? (
-                  <>
-                    <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                    <span>{t("composer.auto")}</span>
-                  </>
-                ) : (
-                  t("composer.rolesCount", { count: enabledRolesCount })
-                )}
-              </span>
-              {isMenuOpen ? (
-                <ChevronUp className="h-3 w-3" />
-              ) : (
-                <ChevronDown className="h-3 w-3" />
-              )}
-            </button>
-          )}
-        </div>
-      )}
+          }
+        }}
+        className={cn(
+          "relative h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+          enabled
+            ? "border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 hover:bg-violet-500/20"
+            : "border-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
+          disabled &&
+            "opacity-45 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground",
+        )}
+      >
+        <Users className="h-3.5 w-3.5 shrink-0" />
+        {enabled && (
+          <span
+            data-testid="teamwork-active-dot"
+            aria-hidden="true"
+            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-400 ring-[1.5px] ring-card pointer-events-none"
+          />
+        )}
+      </button>
 
       {enabled && isMenuOpen && (
         <div
           role="menu"
           aria-label={t("composer.menuAria")}
-          className="absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 p-1.5 space-y-1 text-xs"
+          className="absolute bottom-full left-0 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 p-1.5 space-y-1 text-xs"
         >
           {onSelectAuto && (
             <>

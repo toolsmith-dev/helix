@@ -38,13 +38,15 @@
     "expandComposer": "Expand composer",
     "collapseComposer": "Collapse composer",
     "clearDraftToCollapse": "Clear draft to collapse composer",
+    "clearModifiersToCollapse": "Clear active target or Teamwork to collapse composer",
     "askBtw": "Ask BTW",
     "askSideQuestion": "Ask side question",
     "captainTeamworkTooltip": "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset).",
     "voiceDictation": "Voice dictation",
     "modeSwitched": "Mode: {{mode}}",
     "effortSwitched": "Thinking: {{level}}",
-    "pressEscAgainToStop": "Press Esc again to stop generation"
+    "pressEscAgainToStop": "Press Esc again to stop generation",
+    "activeModifiersAria": "Active dispatch modifiers"
   },
   "workingStatus": {
     "thinking": "Thinking…",

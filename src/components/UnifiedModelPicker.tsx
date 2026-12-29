@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -148,12 +148,67 @@ export default function UnifiedModelPicker({
   hideEmptyAgentOption = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() =>
     loadFavoriteModels(),
   );
+  const [desktopShiftX, setDesktopShiftX] = useState<number>(0);
+
+  useLayoutEffect(() => {
+    if (embedded || !open) {
+      setDesktopShiftX(0);
+      return;
+    }
+    const VIEWPORT_MARGIN = 12;
+    const DEFAULT_DESKTOP_WIDTH = 640;
+
+    const updateHorizontalClamp = () => {
+      if (typeof window === "undefined") {
+        setDesktopShiftX(0);
+        return;
+      }
+      const isMobileViewport =
+        (typeof window.matchMedia === "function" &&
+          window.matchMedia("(max-width: 767px)").matches) ||
+        window.innerWidth < 768;
+      if (isMobileViewport) {
+        setDesktopShiftX(0);
+        return;
+      }
+      const containerEl = containerRef.current;
+      if (!containerEl) return;
+
+      const viewportWidth = window.innerWidth;
+      const maxAvailableWidth = Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2);
+      const measuredWidth = popoverRef.current?.offsetWidth ?? 0;
+      const popoverWidth = Math.min(
+        measuredWidth > 0 ? measuredWidth : DEFAULT_DESKTOP_WIDTH,
+        maxAvailableWidth,
+      );
+      const triggerRect = containerEl.getBoundingClientRect();
+      const unclampedLeft =
+        align === "right" ? triggerRect.right - popoverWidth : triggerRect.left;
+      const maxLeft = Math.max(
+        VIEWPORT_MARGIN,
+        viewportWidth - VIEWPORT_MARGIN - popoverWidth,
+      );
+      const clampedLeft = Math.min(
+        Math.max(unclampedLeft, VIEWPORT_MARGIN),
+        maxLeft,
+      );
+      const nextShift = Math.round(clampedLeft - unclampedLeft);
+      setDesktopShiftX((prev) => (prev === nextShift ? prev : nextShift));
+    };
+
+    updateHorizontalClamp();
+    window.addEventListener("resize", updateHorizontalClamp);
+    return () => {
+      window.removeEventListener("resize", updateHorizontalClamp);
+    };
+  }, [open, align, embedded]);
 
   useEffect(() => {
     if (embedded) return;
@@ -906,7 +961,7 @@ export default function UnifiedModelPicker({
     <div
       ref={containerRef}
       className={cn(
-        "relative min-w-0",
+        "relative min-w-0 max-w-full",
         dimmed && "opacity-65 hover:opacity-100 transition-opacity",
       )}
     >
@@ -916,7 +971,7 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[195px] sm:max-w-[340px]"
+        className="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border border-border/70 bg-muted/40 hover:border-primary/40 hover:bg-accent/70 text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0"
         data-telemetry-tooltip={telemetryTooltip || undefined}
         title={(() => {
           const base = isRemoteWorkerMode
@@ -945,12 +1000,12 @@ export default function UnifiedModelPicker({
         {roleBadge && (
           <span
             data-testid="captain-brain-role-tag"
-            className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-primary/12 text-primary border border-primary/25 shrink-0 leading-none"
+            className="hidden sm:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-primary/12 text-primary border border-primary/25 shrink-0 leading-none"
           >
             {roleBadge}
           </span>
         )}
-        <span className="h-4 w-4 flex items-center justify-center shrink-0">
+        <span className="h-3.5 w-3.5 flex items-center justify-center shrink-0">
           {isBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           ) : isRemoteWorkerMode && !activeAgent ? (
@@ -959,7 +1014,7 @@ export default function UnifiedModelPicker({
             <AgentIcon agent={activeAgent} className="h-3.5 w-3.5" />
           )}
         </span>
-        <span className="font-medium text-foreground truncate">
+        <span className="font-medium text-foreground truncate min-w-0">
           {isBusy
             ? isLoadingRemoteAgents
               ? "Probing…"
@@ -990,11 +1045,17 @@ export default function UnifiedModelPicker({
             className="fixed inset-0 z-50 bg-black/50 md:hidden"
           />
           <div
+            ref={popoverRef}
             role="dialog"
             aria-label="Agent and model selector"
+            style={
+              desktopShiftX !== 0
+                ? { transform: `translateX(${desktopShiftX}px)` }
+                : undefined
+            }
             className={cn(
               "fixed inset-x-2 bottom-2 z-[51] max-h-[82dvh] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
-              "md:absolute md:inset-x-auto md:bottom-full md:mb-2 md:z-50 md:rounded-xl md:w-[640px] md:max-w-[calc(100vw-1.5rem)] md:max-h-[min(560px,calc(100dvh-6rem))]",
+              "md:absolute md:inset-x-auto md:bottom-full md:mb-2 md:z-50 md:rounded-xl md:w-[640px] md:max-w-[calc(100vw-24px)] md:max-h-[min(560px,calc(100dvh-6rem))]",
               align === "right" ? "md:right-0" : "md:left-0",
             )}
           >

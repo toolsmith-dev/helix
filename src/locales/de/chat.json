@@ -38,13 +38,15 @@
     "expandComposer": "Eingabefeld erweitern",
     "collapseComposer": "Eingabefeld minimieren",
     "clearDraftToCollapse": "Entwurf leeren, um das Eingabefeld zu minimieren",
+    "clearModifiersToCollapse": "Aktives Ziel oder Teamwork entfernen, um das Eingabefeld zu minimieren",
     "askBtw": "BTW fragen",
     "askSideQuestion": "Nebenfrage stellen",
     "captainTeamworkTooltip": "Captain bitten, diese Nachricht mit Agent-Teamwork zu orchestrieren (optionales Team-Preset).",
     "voiceDictation": "Sprachdiktat",
     "modeSwitched": "Modus: {{mode}}",
     "effortSwitched": "Denktiefe: {{level}}",
-    "pressEscAgainToStop": "Esc erneut drücken, um die Generierung zu stoppen"
+    "pressEscAgainToStop": "Esc erneut drücken, um die Generierung zu stoppen",
+    "activeModifiersAria": "Aktive Dispatch-Modifikatoren"
   },
   "workingStatus": {
     "thinking": "Denkt nach…",

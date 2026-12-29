@@ -380,6 +380,8 @@
   "dispatchTarget": {
     "autoRoute": "Auto-Routing",
     "triggerAria": "Workstream-Dispatch-Ziel konfigurieren",
+    "triggerAriaAuto": "Worker-Dispatch-Ziel: Auto-Routing",
+    "triggerAriaActive": "Worker-Dispatch-Ziel: {{summary}}",
     "clearAria": "Dispatch-Ziel auf Auto zurücksetzen",
     "clearTitle": "Auf Auto-Routing zurücksetzen",
     "dialogAria": "Workstream-Dispatch-Ziel überschreiben",
@@ -434,7 +436,7 @@
       "groupAria": "Geltungsdauer der Überschreibung",
       "nextMessageOnly": "Nur nächste Nachricht",
       "pinUntilCleared": "Fixieren bis gelöscht",
-      "nextBadge": "Nächste",
+      "nextBadge": "Nur nächste",
       "pinnedBadge": "Fixiert"
     },
     "actions": {

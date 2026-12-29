@@ -38,13 +38,15 @@
     "expandComposer": "Agrandir l'éditeur",
     "collapseComposer": "Réduire l'éditeur",
     "clearDraftToCollapse": "Effacez le brouillon pour réduire l'éditeur",
+    "clearModifiersToCollapse": "Effacez la cible active ou Teamwork pour réduire l'éditeur",
     "askBtw": "Demander BTW",
     "askSideQuestion": "Poser une question parallèle",
     "captainTeamworkTooltip": "Demander à Captain d'orchestrer ce message avec Teamwork d'agents (préréglage d'équipe facultatif).",
     "voiceDictation": "Dictée vocale",
     "modeSwitched": "Mode : {{mode}}",
     "effortSwitched": "Réflexion : {{level}}",
-    "pressEscAgainToStop": "Appuyez encore sur Échap pour arrêter la génération"
+    "pressEscAgainToStop": "Appuyez encore sur Échap pour arrêter la génération",
+    "activeModifiersAria": "Modificateurs de dispatch actifs"
   },
   "workingStatus": {
     "thinking": "Réflexion…",
