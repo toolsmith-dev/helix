@@ -5377,6 +5377,19 @@ async fn dispatch_command_extended(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "resolve_workflow_gate" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::teamwork::ResolveWorkflowGateInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = Box::pin(helix_core::teamwork::engine::resolve_workflow_gate(
+                sink,
+                db.clone(),
+                acp.clone(),
+                input,
+            ))
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         _ => Err(DispatchError::Unhandled),
     }
 }

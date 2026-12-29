@@ -57,6 +57,7 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_validate_workflow",
     "app_manage_workflow",
     "app_start_workflow",
+    "app_resolve_workflow_gate",
     "app_sync_project_worker",
     "app_schedule_wakeup",
     "app_list_wakeups",
@@ -1323,6 +1324,21 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "focus": { "type": "boolean", "description": "When true, focus the workflow session in the UI." }
                 },
                 "required": ["workflowId"]
+            }
+        },
+        {
+            "name": "app_resolve_workflow_gate",
+            "description": "Resolve a paused durable workflow human_gate step atomically and idempotently (approve to continue, request_changes/rework with optional steering note and routeTo target, or abort to cancel the run).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "runId": { "type": "string", "description": "Teamwork/workflow run ID containing the paused human_gate task." },
+                    "taskId": { "type": "string", "description": "Task ID of the paused human_gate step." },
+                    "decision": { "type": "string", "enum": ["approve", "request_changes", "rework", "abort"], "description": "Human gate resolution decision." },
+                    "note": { "type": "string", "description": "Optional steering note or approval/abort comment." },
+                    "routeTo": { "type": "string", "description": "Optional upstream step ID (taskKey) override when decision is request_changes/rework." }
+                },
+                "required": ["runId", "taskId", "decision"]
             }
         },
         {
@@ -3807,6 +3823,38 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             let _ = opt_non_empty_str(obj, "parentSessionId")?;
             let _ = opt_bool(obj, "focus")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_resolve_workflow_gate" => {
+            reject_unknown_keys(obj, &["runId", "taskId", "decision", "note", "routeTo"])?;
+            let _ = opt_non_empty_str(obj, "runId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'runId'."))?;
+            let _ = opt_non_empty_str(obj, "taskId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?;
+            let decision = opt_non_empty_str(obj, "decision")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'decision'."))?;
+            if !matches!(
+                decision.to_ascii_lowercase().as_str(),
+                "approve" | "approved" | "request_changes" | "request-changes" | "rework" | "steer" | "abort" | "reject" | "cancel"
+            ) {
+                return Err(AppControlError::invalid_params(format!(
+                    "Invalid 'decision' '{}'. Expected 'approve', 'request_changes', 'rework', or 'abort'.",
+                    decision
+                )));
+            }
+            if let Some(note_val) = obj.get("note") {
+                if !note_val.is_null() {
+                    let Some(s) = note_val.as_str() else {
+                        return Err(AppControlError::invalid_params("'note' must be a string."));
+                    };
+                    if s.chars().count() > 8000 {
+                        return Err(AppControlError::invalid_params(
+                            "'note' must be at most 8000 characters.",
+                        ));
+                    }
+                }
+            }
+            let _ = opt_non_empty_str(obj, "routeTo")?;
             Ok(Value::Object(obj.clone()))
         }
         "app_sync_project_worker" => {
