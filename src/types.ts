@@ -1626,7 +1626,19 @@ export interface TeamworkRun {
   remote_session_id?: string | null;
   integration_worktree_path?: string | null;
   integration_branch?: string | null;
-  execution_mode?: "local" | "remote_native" | "remote_fallback" | string | null;
+  workflow_id?: string | null;
+  workflow_slug?: string | null;
+  workflow_version?: number | null;
+  workflow_inputs_json?: string | null;
+  execution_mode?:
+    | "auto_dag"
+    | "guided_workflow"
+    | "strict_workflow"
+    | "local"
+    | "remote_native"
+    | "remote_fallback"
+    | string
+    | null;
   started_at?: string | null;
   completed_at?: string | null;
   created_at: string;
@@ -1668,6 +1680,14 @@ export interface TeamworkTask {
   target_node_id?: string | null;
   remote_task_id?: string | null;
   resolved_os?: string | null;
+  node_kind?: WorkflowStepKind | string;
+  node_config_json?: string | null;
+  outputs_json?: string | null;
+  output_schema_json?: string | null;
+  loop_group_id?: string | null;
+  loop_iteration?: number;
+  loop_max_iterations?: number | null;
+  gate_payload_json?: string | null;
   started_at?: string | null;
   completed_at?: string | null;
   created_at: string;
@@ -3780,3 +3800,251 @@ export interface ScreenWsConnectionInfo {
   /** Current status snapshot. */
   status: ScreenStatus;
 }
+
+// Helix Workflows (Phase 1 MVP — #366)
+export type WorkflowMode = "strict" | "guided";
+export type WorkflowSourceKind = "repo" | "workspace" | "builtin";
+export type WorkflowTargetScope = "repo" | "workspace";
+export type WorkflowFormat = "yaml" | "markdown";
+export type WorkflowInputType =
+  | "string"
+  | "text"
+  | "boolean"
+  | "number"
+  | "enum";
+export type WorkflowOutputType =
+  | "string"
+  | "number"
+  | "boolean"
+  | "enum"
+  | "url"
+  | "file_path"
+  | "string_array"
+  | "file_path_array"
+  | "json";
+export type WorkflowStepKind = "agent" | "check" | "human_gate" | "loop";
+export type CheckExpectation = "exit_0" | "exit_nonzero" | "output_matches";
+export type LoopExhaustedPolicy = "human_gate" | "fail";
+export type WorkflowDiagnosticSeverity = "error" | "warning";
+
+export interface WorkflowTeamDefaults {
+  preset?: string | null;
+  maxParallelWorkers?: number | null;
+  autoMergeWorktrees?: boolean | null;
+  autoApproveWorkers?: boolean | null;
+  maxRetries?: number | null;
+}
+
+export interface WorkflowInputSpec {
+  type: WorkflowInputType;
+  label?: string | null;
+  placeholder?: string | null;
+  description?: string | null;
+  default?: unknown;
+  required?: boolean;
+  primary?: boolean;
+  values?: string[];
+}
+
+export interface WorkflowOutputField {
+  type: WorkflowOutputType;
+  required?: boolean;
+  values?: string[];
+  description?: string | null;
+}
+
+export interface WorkflowTrigger {
+  type: string;
+  label?: string | null;
+  cron?: string | null;
+  inputsMap?: Record<string, string>;
+}
+
+export interface CheckOnFail {
+  routeTo?: string | null;
+  maxIterations?: number | null;
+  action?: string | null;
+}
+
+export interface HumanGateAction {
+  label?: string | null;
+  next?: string | null;
+  routeTo?: string | null;
+}
+
+export interface HumanGateActions {
+  approve?: HumanGateAction | null;
+  rework?: HumanGateAction | null;
+  reject?: HumanGateAction | null;
+}
+
+export interface LoopAgentSpec {
+  kind?: WorkflowStepKind;
+  title?: string | null;
+  role?: string | null;
+  skills?: string[];
+  useWorktree?: boolean | null;
+  agentConnectionId?: string | null;
+  targetNodeId?: string | null;
+  configOptions?: Record<string, string>;
+  prompt: string;
+  outputs?: Record<string, WorkflowOutputField>;
+}
+
+export interface LoopCheckSpec {
+  kind?: WorkflowStepKind;
+  title?: string | null;
+  command: string;
+  expect?: CheckExpectation | null;
+  pattern?: string | null;
+  timeoutSeconds?: number | null;
+  targetNodeId?: string | null;
+}
+
+export interface WorkflowStep {
+  id: string;
+  kind: WorkflowStepKind;
+  title: string;
+  when?: string | null;
+  dependsOn?: string[];
+  role?: string | null;
+  skills?: string[];
+  useWorktree?: boolean | null;
+  agentConnectionId?: string | null;
+  targetNodeId?: string | null;
+  configOptions?: Record<string, string>;
+  prompt?: string | null;
+  acceptanceCriteria?: string | null;
+  outputs?: Record<string, WorkflowOutputField>;
+  command?: string | null;
+  expect?: CheckExpectation | null;
+  pattern?: string | null;
+  timeoutSeconds?: number | null;
+  onFail?: CheckOnFail | null;
+  previewArtifacts?: string[];
+  actions?: HumanGateActions | null;
+  timeoutHours?: number | null;
+  maxIterations?: number | null;
+  onExhausted?: LoopExhaustedPolicy | null;
+  evaluator?: LoopAgentSpec | null;
+  optimizer?: LoopAgentSpec | null;
+  postFixCheck?: LoopCheckSpec | null;
+}
+
+export interface WorkflowStage {
+  id: string;
+  name: string;
+  description?: string | null;
+  steps: WorkflowStep[];
+}
+
+export interface WorkflowDefinition {
+  apiVersion: string;
+  id: string;
+  name: string;
+  description: string;
+  version: number;
+  category: string;
+  mode: WorkflowMode;
+  team?: WorkflowTeamDefaults | null;
+  inputs?: Record<string, WorkflowInputSpec>;
+  triggers?: WorkflowTrigger[];
+  stages: WorkflowStage[];
+}
+
+export interface WorkflowCounts {
+  stageCount: number;
+  stepCount: number;
+  agentCount: number;
+  checkCount: number;
+  gateCount: number;
+  loopCount: number;
+}
+
+export interface WorkflowStagePreview {
+  id: string;
+  name: string;
+  stepCount: number;
+  stepKinds: WorkflowStepKind[];
+}
+
+export interface WorkflowValidationDiagnostic {
+  path: string;
+  line?: number | null;
+  severity: WorkflowDiagnosticSeverity;
+  code: string;
+  message: string;
+}
+
+export interface WorkflowValidationResult {
+  valid: boolean;
+  diagnostics: WorkflowValidationDiagnostic[];
+  definition?: WorkflowDefinition | null;
+}
+
+export interface WorkflowSummary {
+  workflowId: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  version: number;
+  mode: WorkflowMode;
+  sourceKind: WorkflowSourceKind;
+  format: WorkflowFormat;
+  isReadOnly: boolean;
+  projectId?: string | null;
+  filePath?: string | null;
+  relativePath?: string | null;
+  shadowedBy?: string | null;
+  hasUncommittedChanges: boolean;
+  stageCount: number;
+  stepCount: number;
+  agentCount: number;
+  checkCount: number;
+  gateCount: number;
+  loopCount: number;
+  valid: boolean;
+  diagnostics?: WorkflowValidationDiagnostic[];
+  inputs?: Record<string, WorkflowInputSpec>;
+  team?: WorkflowTeamDefaults | null;
+  stages?: WorkflowStagePreview[];
+  updatedAt?: string | null;
+}
+
+export interface WorkflowRecord {
+  summary: WorkflowSummary;
+  rawContent: string;
+  definition?: WorkflowDefinition | null;
+}
+
+export interface SaveWorkflowInput {
+  targetScope: WorkflowTargetScope;
+  projectId?: string | null;
+  slug?: string | null;
+  workflowId?: string | null;
+  format?: WorkflowFormat | null;
+  rawContent: string;
+}
+
+export interface ForkWorkflowInput {
+  sourceWorkflowId: string;
+  targetScope: WorkflowTargetScope;
+  slug?: string | null;
+  projectId?: string | null;
+}
+
+/** Shared launch contract for Wave 2 (#367 runtime compiler and #370 composer UX). */
+export interface StartWorkflowRunInput {
+  sessionId: string;
+  workflowId: string;
+  inputs: Record<string, unknown>;
+  projectId?: string | null;
+  presetId?: string | null;
+  workerNodeId?: string | null;
+  goalOverride?: string | null;
+  agentConnectionId?: string | null;
+  configOptions?: Record<string, string> | null;
+}
+
+export type StartWorkflowRunResponse = TeamworkRun;

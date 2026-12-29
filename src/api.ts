@@ -187,6 +187,14 @@ import type {
   SourceControlConfig,
   SshWorkerConfig,
   StartTeamworkRunInput,
+  StartWorkflowRunInput,
+  StartWorkflowRunResponse,
+  SaveWorkflowInput,
+  ForkWorkflowInput,
+  WorkflowFormat,
+  WorkflowRecord,
+  WorkflowSummary,
+  WorkflowValidationResult,
   StorageCleanupPreview,
   StorageCleanupRequest,
   StorageCleanupResult,
@@ -1896,6 +1904,43 @@ export const updateTeamPreset = (
 
 export const deleteTeamPreset = (id: string): Promise<void> =>
   invoke("delete_team_preset", { id });
+
+// Helix Workflows
+export const listWorkflows = (
+  projectId?: string | null,
+): Promise<WorkflowSummary[]> =>
+  invoke("list_workflows", { projectId: projectId ?? null });
+
+export const getWorkflow = (
+  workflowId: string,
+  projectId?: string | null,
+): Promise<WorkflowRecord> =>
+  invoke("get_workflow", { workflowId, projectId: projectId ?? null });
+
+export const validateWorkflow = (
+  rawContent: string,
+  format?: WorkflowFormat | null,
+): Promise<WorkflowValidationResult> =>
+  invoke("validate_workflow", { rawContent, format: format ?? null });
+
+export const saveWorkflow = (
+  input: SaveWorkflowInput,
+): Promise<WorkflowRecord> => invoke("save_workflow", { input });
+
+export const deleteWorkflow = (
+  workflowId: string,
+  projectId?: string | null,
+): Promise<void> =>
+  invoke("delete_workflow", { workflowId, projectId: projectId ?? null });
+
+export const forkWorkflow = (
+  input: ForkWorkflowInput,
+): Promise<WorkflowRecord> => invoke("fork_workflow", { input });
+
+export const startWorkflowRun = (
+  input: StartWorkflowRunInput,
+): Promise<StartWorkflowRunResponse> =>
+  invoke("start_workflow_run", { input });
 
 export const generateTeamPreset = (
   input: GenerateTeamPresetInput,

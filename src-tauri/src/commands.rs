@@ -3442,6 +3442,60 @@ pub async fn delete_team_preset(db: State<'_, Db>, id: String) -> Result<(), Str
     helix_core::teamwork::delete_team_preset(&db, id).await
 }
 
+// Helix Workflows
+#[tauri::command]
+pub async fn list_workflows(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::workflows::WorkflowSummary>, String> {
+    helix_core::workflows::list_workflows(&db, project_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn get_workflow(
+    db: State<'_, Db>,
+    workflow_id: String,
+    project_id: Option<String>,
+) -> Result<helix_core::workflows::WorkflowRecord, String> {
+    helix_core::workflows::get_workflow(&db, &workflow_id, project_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn validate_workflow(
+    raw_content: String,
+    format: Option<helix_core::workflows::WorkflowFormat>,
+) -> Result<helix_core::workflows::WorkflowValidationResult, String> {
+    Ok(helix_core::workflows::validate_workflow(
+        &raw_content,
+        format,
+    ))
+}
+
+#[tauri::command]
+pub async fn save_workflow(
+    db: State<'_, Db>,
+    input: helix_core::workflows::SaveWorkflowInput,
+) -> Result<helix_core::workflows::WorkflowRecord, String> {
+    helix_core::workflows::save_workflow(&db, input).await
+}
+
+#[tauri::command]
+pub async fn delete_workflow(
+    db: State<'_, Db>,
+    workflow_id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    helix_core::workflows::delete_workflow(&db, &workflow_id, project_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn fork_workflow(
+    db: State<'_, Db>,
+    input: helix_core::workflows::ForkWorkflowInput,
+) -> Result<helix_core::workflows::WorkflowRecord, String> {
+    helix_core::workflows::fork_workflow(&db, input).await
+}
+
 #[tauri::command]
 pub async fn generate_team_preset(
     db: State<'_, Db>,
