@@ -21,6 +21,8 @@
     "steer": "Steuern",
     "launchTeam": "Team starten",
     "queueMessage": "Nachricht einreihen",
+    "queueNextMessage": "Nächste Nachricht einreihen",
+    "queueNextTooltip": "Nachricht eingeben, um sie als Nächstes einzureihen (unterbricht nicht)",
     "queue": "Einreihen",
     "queueNonInterrupting": "Nachricht einreihen — wird als Nächstes gesendet, ohne zu unterbrechen",
     "queueAfterReview": "Einreihen — wird direkt nach der Prüfung gesendet",

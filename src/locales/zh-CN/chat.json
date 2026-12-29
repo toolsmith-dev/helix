@@ -21,6 +21,8 @@
     "steer": "引导",
     "launchTeam": "启动团队",
     "queueMessage": "加入发送队列",
+    "queueNextMessage": "排入下一条消息",
+    "queueNextTooltip": "输入消息以排入下一条（不会中断当前回合）",
     "queue": "排队",
     "queueNonInterrupting": "加入队列 — 将在当前回合结束后自动发送，不会中断",
     "queueAfterReview": "加入队列 — 审查完成后立即发送",

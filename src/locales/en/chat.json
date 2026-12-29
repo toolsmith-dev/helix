@@ -21,6 +21,8 @@
     "steer": "Steer",
     "launchTeam": "Launch Team",
     "queueMessage": "Queue message",
+    "queueNextMessage": "Queue next message",
+    "queueNextTooltip": "Type a message to queue next (won't interrupt)",
     "queue": "Queue",
     "queueNonInterrupting": "Queue message — sends next without interrupting the active turn",
     "queueAfterReview": "Queue message — sends right after review",

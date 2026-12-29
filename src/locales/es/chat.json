@@ -21,6 +21,8 @@
     "steer": "Dirigir",
     "launchTeam": "Lanzar equipo",
     "queueMessage": "Poner en cola",
+    "queueNextMessage": "Poner siguiente mensaje en cola",
+    "queueNextTooltip": "Escribe un mensaje para ponerlo a continuación (sin interrumpir)",
     "queue": "En cola",
     "queueNonInterrupting": "Poner en cola — se enviará a continuación sin interrumpir el turno actual",
     "queueAfterReview": "Poner en cola — se envía justo tras la revisión",

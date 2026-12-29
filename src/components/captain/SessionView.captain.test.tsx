@@ -4057,13 +4057,31 @@ describe("SessionView Captain Mode integration", () => {
     const textarea = await screen.findByPlaceholderText(
       /Captain is working… send anytime to queue next/i,
     );
+
+    // While busy & empty: secondary Stop button sits to the left of the rightmost disabled Send/Queue button
+    const stopBtn = screen.getByTestId("composer-stop-btn");
+    const emptyQueueBtn = screen.getByTestId("composer-queue-submit-btn");
+    expect(stopBtn).toBeEnabled();
+    expect(stopBtn).toHaveAttribute("aria-label", "Stop generation");
+    expect(emptyQueueBtn).toBeDisabled();
+    expect(emptyQueueBtn).toHaveAttribute("aria-label", "Queue next message");
+    expect(
+      stopBtn.compareDocumentPosition(emptyQueueBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
     fireEvent.change(textarea, {
       target: { value: "Also check PR #42 once you finish" },
     });
 
     const queueBtn = await screen.findByTestId("composer-queue-submit-btn");
+    expect(queueBtn).toBeEnabled();
     expect(queueBtn.textContent).toContain("Queue");
     expect(queueBtn).toHaveAttribute("aria-label", "Queue message");
+    expect(
+      stopBtn.compareDocumentPosition(queueBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     fireEvent.click(queueBtn);
 
@@ -4078,6 +4096,7 @@ describe("SessionView Captain Mode integration", () => {
     ).toBeTruthy();
     expect(cancelPromptMock).not.toHaveBeenCalled();
     expect(sendPromptMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId("composer-stop-btn")).toBeEnabled();
   });
 
   describe("Workstream referencing in Captain Mode", () => {
