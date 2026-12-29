@@ -61,14 +61,12 @@ import {
   MoreHorizontal,
   PanelRight,
   PanelRightClose,
-  Paperclip,
   Pencil,
   Plug,
   Plus,
   Quote,
   RotateCcw,
   ScrollText,
-  Search,
   Send,
   Server,
   SlidersHorizontal,
@@ -124,19 +122,18 @@ import TeamworkComposerControl, {
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./teamwork/TeamworkComposerControl";
-import VoiceInputButton, {
-  type VoiceInputHandle,
-  type VoiceInputState,
+import type {
+  VoiceInputHandle,
+  VoiceInputState,
 } from "./VoiceInputButton";
 import AttachmentThumbnail from "./AttachmentThumbnail";
 import {
-  extractClipboardFiles,
   formatFileSize,
   isImageAttachment,
   processFilesToAttachments,
   resolveAttachmentSrc,
 } from "../utils/attachments";
-import LiveTranscriptPreview from "./LiveTranscriptPreview";
+import SessionComposer from "./SessionComposer";
 import { hasBrowserMicrophoneSupport } from "../utils/voiceRecorder";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import { getCaptainHeaderDisplay } from "../utils/captainTitle";
@@ -159,7 +156,6 @@ import TeamPresetModal from "./teamwork/TeamPresetModal";
 import { getRoleVisualMeta } from "./teamwork/roleVisualMeta";
 import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
-import UnifiedModelPicker from "./UnifiedModelPicker";
 import { ShortcutTooltip } from "./ShortcutKbd";
 import { matchesShortcut, normalizeShortcut } from "../settings";
 import {
@@ -10548,10 +10544,12 @@ export default function SessionView({
           loading={captainPlansLoading}
           projects={projects}
           currentProjectName={projectName}
+          agents={agentConnections}
           defaultAgentId={selectedAgentId}
           configOptions={activeWorkerNode ? remoteConfigOptions : configOptions}
           voiceSupported={voiceSupported}
           voiceLiveStreaming={Boolean(activeSettings.voiceLiveStreaming)}
+          onOpenAgents={onOpenAgents ?? (() => setShowAgents(true))}
           onPlansChange={setCaptainPlans}
           onSendToCaptain={(handoffText) => {
             setShowCaptainPlanDrawer(false);
@@ -13094,122 +13092,6 @@ export default function SessionView({
           </div>
         )}
 
-        {isMacroOpen && (
-          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
-            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                <Zap className="h-3 w-3 text-primary" />
-                Chat Macros
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground">
-                ({matchingMacros.length})
-              </span>
-            </div>
-            <div
-              role="listbox"
-              aria-label="Chat macros"
-              className="max-h-56 overflow-y-auto p-1"
-            >
-              {matchingMacros.map((macro, idx) => {
-                const isSelected = idx === selectedMacroIndex;
-                return (
-                  <button
-                    key={macro.id}
-                    ref={(el) => {
-                      macroItemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={isSelected}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onMouseEnter={() => setSelectedMacroIndex(idx)}
-                    onClick={() => selectMacroItem(macro)}
-                    className={cn(
-                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
-                      isSelected
-                        ? "bg-accent text-accent-foreground"
-                        : "hover:bg-accent/60",
-                    )}
-                  >
-                    <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="font-mono font-semibold text-primary shrink-0">
-                        !{macro.trigger}
-                      </span>
-                      {macro.description && (
-                        <span className="text-muted-foreground truncate">
-                          {macro.description}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-muted-foreground truncate max-w-[45%]">
-                      {macro.template}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {isSkillOpen && (
-          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
-            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                <Sparkles className="h-3 w-3 text-violet-500" />
-                Agent Skills
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground">
-                ({matchingSkills.length})
-              </span>
-            </div>
-            <div
-              role="listbox"
-              aria-label="Agent skills"
-              className="max-h-56 overflow-y-auto p-1"
-            >
-              {matchingSkills.map((skill, idx) => {
-                const isSelected = idx === selectedSkillIndex;
-                return (
-                  <button
-                    key={skill.skillKey}
-                    ref={(el) => {
-                      skillItemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={isSelected}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onMouseEnter={() => setSelectedSkillIndex(idx)}
-                    onClick={() => selectSkillItem(skill)}
-                    className={cn(
-                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
-                      isSelected
-                        ? "bg-accent text-accent-foreground"
-                        : "hover:bg-accent/60",
-                    )}
-                  >
-                    <div className="min-w-0 flex items-center gap-1.5 shrink-0">
-                      <span className="font-mono font-semibold text-violet-600 dark:text-violet-400 whitespace-nowrap">
-                        ${skill.name}
-                      </span>
-                      <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold shrink-0">
-                        {skill.scope === "project" ? "Project" : "Global"}
-                      </span>
-                    </div>
-                    {skill.description && (
-                      <span className="text-[11px] text-muted-foreground truncate">
-                        {skill.description}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {isWorkstreamOpen && activeWorkstreamToken && (
           <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
             <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
@@ -13304,72 +13186,6 @@ export default function SessionView({
                           {wsState.replace("_", " ")}
                         </span>
                       </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        )}
-
-        {isMentionOpen && (
-          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
-            <div className="px-2.5 py-2 border-b border-border/70 flex items-center justify-between gap-2 bg-muted/30">
-              <div className="relative flex-1 max-w-xs">
-                <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  aria-label="Filter workspace files"
-                  placeholder="Filter files..."
-                  value={fileSearchFilter}
-                  onChange={(e) => setFileSearchFilter(e.target.value)}
-                  onKeyDown={handleMentionKeyDown}
-                  className="w-full h-6 pl-6 pr-2 rounded border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Workspace Files
-                </span>
-                <span className="text-[10px] font-mono text-muted-foreground">
-                  ({displayedFiles.length})
-                </span>
-              </div>
-            </div>
-            <div
-              role="listbox"
-              aria-label="Workspace files"
-              className="max-h-56 overflow-y-auto p-1"
-            >
-              {displayedFiles.length === 0 ? (
-                <div className="px-2.5 py-2 text-xs text-muted-foreground">
-                  No matching files
-                </div>
-              ) : (
-                displayedFiles.map((filePath, idx) => {
-                  const isSelected = idx === selectedFileIndex;
-                  return (
-                    <button
-                      key={filePath}
-                      ref={(el) => {
-                        fileItemRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={isSelected}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onMouseEnter={() => setSelectedFileIndex(idx)}
-                      onClick={() => selectMentionFile(filePath)}
-                      className={cn(
-                        "w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-xs font-mono transition-colors",
-                        isSelected
-                          ? "bg-accent text-accent-foreground"
-                          : "hover:bg-accent/60",
-                      )}
-                    >
-                      <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      <span className="truncate">{filePath}</span>
                     </button>
                   );
                 })
@@ -13480,801 +13296,767 @@ export default function SessionView({
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
         />
-        <form
-          data-composer-compact={isMobileCompactComposer ? "true" : "false"}
-          className={cn(
-            "transition-colors",
+        <SessionComposer
+          textareaRef={composerInputRef}
+          fileInputRef={fileInputRef}
+          input={input}
+          placeholder={
             isInactiveTile
-              ? "rounded-lg border border-border/70 bg-card/60 hover:border-border"
-              : isMobileCompactComposer
-                ? "rounded-full border border-input bg-card/90 helix-glass-surface shadow-sm hover:border-border"
-                : "rounded-xl border bg-card helix-glass-surface shadow-sm focus-within:ring-2 focus-within:ring-ring",
-            isDraggingFiles
-              ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
-              : !isInactiveTile && !isMobileCompactComposer && "border-input",
-          )}
-          onSubmit={(e) => {
-            e.preventDefault();
-            send();
+              ? isLoading
+                ? t("composer.placeholderWorking")
+                : t("composer.placeholderReplyTo", { title })
+              : activeTeamworkRun &&
+                  (activeTeamworkRun.status === "running" ||
+                    activeTeamworkRun.status === "paused" ||
+                    activeTeamworkRun.status === "failed")
+                ? t("composer.placeholderTeamworkOrchestrator")
+                : activeTeamworkRun &&
+                    (activeTeamworkRun.status === "planning" ||
+                      activeTeamworkRun.status === "synthesizing")
+                  ? t("composer.placeholderTeamworkNote")
+                : isCaptainReviewingWakeup
+                  ? t("composer.placeholderCaptainReviewing")
+                : isCaptainSession && isLoading
+                  ? t("composer.placeholderCaptainWorkingQueue")
+                : isLoading && onBtwQuestion
+                  ? agentHasBtw
+                    ? t("composer.placeholderWorkingHelixBtw")
+                    : t("composer.placeholderWorkingBtw")
+                  : isLoading
+                    ? t("composer.placeholderWorkingQueue")
+                  : isCaptainSession && attachedWorkstreams.length > 0
+                    ? attachedWorkstreams.length === 1
+                      ? t("composer.placeholderCaptainWorkstreamRef")
+                      : t("composer.placeholderCaptainWorkstreamRefs")
+                  : isCaptainSession && teamworkEnabled
+                    ? t("composer.placeholderCaptainTeamwork")
+                  : teamworkEnabled
+                    ? activeTeamworkRun
+                      ? t("composer.placeholderTeamworkFollowUp")
+                      : t("composer.placeholderTeamworkTask")
+                    : activeTeamworkRun
+                      ? t("composer.placeholderAfterTeamwork")
+                      : t("composer.placeholder")
+          }
+          onInputChange={(next, selStart) => {
+            resetPromptHistoryNavigation();
+            setInput(next);
+            setComposerCursor(selStart);
+            if (next.trim().length > 0) {
+              onDraftActivity?.();
+            }
+            setMentionDismissed(false);
+            setSlashDismissed(false);
+            setMacroDismissed(false);
+            setSkillDismissed(false);
+            setWorkstreamDismissed(false);
           }}
-        >
-          {showLiveTranscriptPreview && (
-            <LiveTranscriptPreview
-              committed={voiceState.committedText}
-              tentative={voiceState.tentativeText}
-              levels={voiceState.levels}
-              durationMs={voiceState.durationMs}
-              phase={
-                voiceState.phase === "transcribing"
-                  ? "transcribing"
-                  : "recording"
+          onCursorChange={setComposerCursor}
+          onKeyDown={handleComposerKeyDown}
+          onFocus={() => {
+            if (isMobileViewport && !isInactiveTile) {
+              setIsMobileComposerExpanded(true);
+            }
+          }}
+          onClearInput={handleClearComposerText}
+          onSubmit={() => {
+            void send();
+          }}
+          disableClear={isConnectingAgent}
+          isInactiveTile={isInactiveTile}
+          isMobileCompactComposer={isMobileCompactComposer}
+          isDraggingFiles={isDraggingFiles}
+          onContainerClick={() => {
+            if (isMobileViewport && !isInactiveTile) {
+              setIsMobileComposerExpanded(true);
+            }
+          }}
+          hideMcp={!showFullControls || isPlanningDrawer || isPlanningSession}
+          hideTeamwork={
+            (!showFullControls && !isCaptainSession) ||
+            isPlanningDrawer ||
+            isPlanningSession
+          }
+          attachments={attachments}
+          supportsImages={supportsImages}
+          onAttachFiles={(files) => {
+            void handleAttachFiles(files);
+          }}
+          onRemoveAttachment={(idx) =>
+            setAttachments((prev) => prev.filter((_, i) => i !== idx))
+          }
+          onPreviewAttachment={(att, label) => {
+            void resolveAttachmentSrc(att, "full").then((fullSrc) => {
+              if (fullSrc) {
+                setPreviewImage({ src: fullSrc, alt: label });
               }
-              onCancel={() => voiceInputRef.current?.discard()}
-            />
-          )}
-          {showFullControls &&
-            effectiveWorkerNodeId &&
-            !isInactiveTile &&
-            !isMobileCompactComposer && (
-              <div
-                data-testid="composer-remote-worker-banner"
-                className={cn(
-                  "flex items-center justify-between gap-2 px-3 py-1.5 border-b text-[11px] rounded-t-xl",
-                  getWorkerKindStyle(activeWorkerNode?.kind).banner,
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => setWorkerPillOpenToken((t) => t + 1)}
-                  className="flex items-center gap-1.5 min-w-0 text-left hover:underline cursor-pointer"
-                  title="View remote worker details or hand off"
-                >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full shrink-0",
-                      workerReachability === "online"
-                        ? "bg-emerald-500"
-                        : workerReachability === "offline"
-                          ? "bg-rose-500"
-                          : "bg-amber-400 animate-pulse",
-                    )}
-                  />
-                  <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="font-medium truncate">
-                    Connected to {activeWorkerNode?.name ?? "Remote worker"}
-                  </span>
-                  {(session.remote_working_dir || pendingRemoteWorkingDir) && (
-                    <span
-                      className="font-mono text-[10px] opacity-85 truncate"
-                      title={
-                        session.remote_working_dir ??
-                        pendingRemoteWorkingDir ??
-                        undefined
-                      }
-                    >
-                      · {session.remote_working_dir ?? pendingRemoteWorkingDir}
-                    </span>
-                  )}
-                </button>
-                <span className="text-[10px] opacity-80 shrink-0 hidden sm:inline">
-                  {getWorkerKindLabel(activeWorkerNode?.kind)}
-                  {(session.remote_sync_mode || pendingRemoteSyncMode) &&
-                    ` · ${formatRemoteSyncModeLabel(session.remote_sync_mode ?? pendingRemoteSyncMode)}`}
-                </span>
-              </div>
-            )}
-          {showFullControls &&
-            messages.length === 0 &&
-            !isInactiveTile &&
-            !isMobileCompactComposer &&
-            onChangeSessionProject &&
-            projects && (
-              <NewChatContextBar
-                projects={projects}
-                selectedProjectId={session.project_id}
-                onSelectProject={handleSelectNewChatProject}
-                onRequestCreateProject={onRequestCreateProject}
-                gitBranches={projectGitBranches}
-                loadingBranches={loadingProjectBranches}
-                useWorktree={pendingWorktree || Boolean(session.worktree_branch)}
-                onSelectBranch={handleSelectNewChatBranch}
-                onSelectWorktree={() => {
-                  setBranchSwitchError(null);
-                  hasManualWorktreeChoiceRef.current = true;
-                  setPendingWorktree(true);
-                }}
-                branchError={branchSwitchError}
-                onClearBranchError={() => setBranchSwitchError(null)}
-                disabled={isLoading || isCreatingWorktree}
-                switchingProject={switchingProject}
-                switchingBranch={switchingBranch}
-                workerNodes={workerNodes}
-                selectedWorkerNodeId={selectedWorkerNodeId}
-                onSelectWorkerNode={(nextNodeId) => {
-                  setSelectedWorkerNodeId(nextNodeId);
-                  setPendingRemoteWorkingDir(null);
-                  setPendingRemoteSyncMode(null);
-                  setSelectedRemoteAgentId("");
-                  setRemoteConfigOptions([]);
-                }}
-                workerLocked={messages.length > 0}
-                projectNodeMappings={projectNodeMappings}
-                remoteWorkingDir={pendingRemoteWorkingDir}
-                remoteSyncMode={pendingRemoteSyncMode}
-                onSelectRemoteExistingPath={(path, saved) => {
-                  setPendingRemoteWorkingDir(path);
-                  setPendingRemoteSyncMode("existing_path");
-                  if (saved) {
-                    setProjectNodeMappings((prev) => [
-                      saved,
-                      ...prev.filter((m) => m.id !== saved.id),
-                    ]);
+            });
+          }}
+          attachedSlashCommand={attachedSlashCommand}
+          onRemoveSlashCommand={() => setAttachedSlashCommand(null)}
+          attachedSkill={attachedSkill}
+          onRemoveSkill={() => setAttachedSkill(null)}
+          attachedMacros={attachedMacros}
+          onRemoveMacro={(macroId) =>
+            setAttachedMacros((prev) => prev.filter((m) => m.id !== macroId))
+          }
+          isMacroOpen={isMacroOpen}
+          matchingMacros={matchingMacros}
+          selectedMacroIndex={selectedMacroIndex}
+          macroItemRefs={macroItemRefs}
+          onSelectMacro={selectMacroItem}
+          onHoverMacroIndex={setSelectedMacroIndex}
+          isSkillOpen={isSkillOpen}
+          matchingSkills={matchingSkills}
+          selectedSkillIndex={selectedSkillIndex}
+          skillItemRefs={skillItemRefs}
+          onSelectSkill={selectSkillItem}
+          onHoverSkillIndex={setSelectedSkillIndex}
+          isMentionOpen={isMentionOpen}
+          displayedFiles={displayedFiles}
+          fileSearchFilter={fileSearchFilter}
+          onFileSearchFilterChange={setFileSearchFilter}
+          onMentionKeyDown={handleMentionKeyDown}
+          selectedFileIndex={selectedFileIndex}
+          fileItemRefs={fileItemRefs}
+          onSelectMentionFile={selectMentionFile}
+          onHoverMentionIndex={setSelectedFileIndex}
+          voiceSupported={voiceSupported}
+          voiceSessionId={session.id}
+          voiceLiveStreaming={Boolean(activeSettings.voiceLiveStreaming)}
+          voiceInputRef={voiceInputRef}
+          voiceState={voiceState}
+          showLiveTranscriptPreview={showLiveTranscriptPreview}
+          onVoiceTranscript={handleVoiceTranscript}
+          onVoiceNotice={handleVoiceNotice}
+          onVoiceStateChange={setVoiceState}
+          modelPickerProps={{
+            agents: agentConnections,
+            isCaptainSession,
+            selectedAgentId: activeWorkerNode
+              ? selectedRemoteAgentId
+              : (selectedAgentId ?? ""),
+            isConnectingAgent: activeWorkerNode
+              ? isLoadingRemoteConfigOptions
+              : isConnectingAgent,
+            configOptions: activeWorkerNode
+              ? remoteConfigOptions
+              : configOptions,
+            workerNodeName: activeWorkerNode?.name ?? null,
+            remoteAgents: activeWorkerNode ? remoteWorkerAgents : undefined,
+            isLoadingRemoteAgents: activeWorkerNode
+              ? isLoadingRemoteAgents
+              : false,
+            disabled: isLoading || isSwitchingContext,
+            dimmed: !isCaptainSession && teamworkEnabled,
+            align: "right",
+            open:
+              openMenu === "model-picker" ||
+              (activeWorkerNode ? remoteConfigOptions : configOptions).some(
+                (o) => o.id === openMenu,
+              ),
+            onOpenChange: (nextOpen) => {
+              setOpenMenu(nextOpen ? "model-picker" : null);
+              if (!nextOpen) {
+                window.requestAnimationFrame(() =>
+                  composerInputRef.current?.focus(),
+                );
+              }
+            },
+            shortcutHint: formatShortcutForDisplay(
+              activeSettings.workspaceShortcuts.openModelPicker,
+            ),
+            effortShortcutHint: (() => {
+              const dec = formatShortcutForDisplay(
+                activeSettings.workspaceShortcuts.decreaseEffort,
+              );
+              const inc = formatShortcutForDisplay(
+                activeSettings.workspaceShortcuts.increaseEffort,
+              );
+              if (dec && inc) return `${dec} / ${inc}`;
+              return dec || inc || null;
+            })(),
+            onSelectAgent: (id) => {
+              if (activeWorkerNode) {
+                setSelectedRemoteAgentId(id);
+              } else {
+                void pickAgent(id);
+              }
+              window.requestAnimationFrame(() =>
+                composerInputRef.current?.focus(),
+              );
+            },
+            onChangeConfigOption: (configId, value) => {
+              const currentOpts = activeWorkerNode
+                ? remoteConfigOptions
+                : configOptions;
+              const matchedOpt = currentOpts.find((o) => o.id === configId);
+              if (
+                configId.toLowerCase() === "model" ||
+                matchedOpt?.category?.toLowerCase() === "model"
+              ) {
+                setLiveFallbackState(null);
+                setFallbackToast(null);
+              }
+              if (activeWorkerNode) {
+                setRemoteConfigOptions((prev) =>
+                  prev.map((opt) =>
+                    opt.id === configId
+                      ? { ...opt, currentValue: value }
+                      : opt,
+                  ),
+                );
+              } else {
+                void changeConfigOption(configId, value);
+              }
+              window.requestAnimationFrame(() =>
+                composerInputRef.current?.focus(),
+              );
+            },
+            onSwitchModelWithHandoff:
+              !activeWorkerNode &&
+              selectedAgentId &&
+              conversationStats.messageCount > 0
+                ? handleSwitchModelWithHandoff
+                : undefined,
+            onManageAgents: () => {
+              setOpenMenu(null);
+              if (onOpenAgents) {
+                onOpenAgents();
+              } else {
+                setShowAgents(true);
+              }
+            },
+            telemetryTooltip: isSimpleMode
+              ? (() => {
+                  const turns =
+                    typeof sessionStats.turns === "number" &&
+                    Number.isFinite(sessionStats.turns)
+                      ? sessionStats.turns
+                      : 0;
+                  const steps =
+                    typeof sessionStats.steps === "number" &&
+                    Number.isFinite(sessionStats.steps)
+                      ? sessionStats.steps
+                      : 0;
+                  const totalTokens =
+                    typeof sessionStats.totalTokens === "number" &&
+                    Number.isFinite(sessionStats.totalTokens)
+                      ? sessionStats.totalTokens
+                      : 0;
+                  const hasStats =
+                    turns > 0 ||
+                    steps > 0 ||
+                    totalTokens > 0 ||
+                    sessionStats.contextSize !== null;
+                  if (!hasStats) return null;
+                  const derived = computeDerivedStats(sessionStats);
+                  const parts: string[] = [];
+                  if (turns > 0 || steps > 0) {
+                    parts.push(
+                      `${t("telemetry.turns", { count: turns })} ${t("telemetry.steps", { count: steps })}`,
+                    );
                   }
-                }}
-                onSelectRemoteSyncMode={(mode) => {
-                  setPendingRemoteSyncMode(mode);
-                  if (mode === "git_bundle") {
-                    setPendingRemoteWorkingDir(null);
+                  if (totalTokens > 0) {
+                    parts.push(
+                      t("telemetry.tokensCompact", {
+                        tokens: formatCompactTokens(totalTokens),
+                      }),
+                    );
                   }
-                }}
-                loadingWorker={isLoadingRemoteAgents}
-              />
-            )}
-          {(browserComments.length > 0 || diffComments.length > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
-              {browserComments.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setViewingComments({
-                        comments: browserComments,
-                        editable: true,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
-                  >
-                    <MessageSquare className="h-3 w-3 shrink-0" />
-                    <span>
-                      {browserComments.length === 1
-                        ? "1 Comment"
-                        : `${browserComments.length} Comments`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Clear browser comments"
-                    onClick={() => setBrowserComments([])}
-                    className="p-0.5 rounded text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </>
-              )}
-              {diffComments.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setViewingDiffComments({
-                        comments: diffComments,
-                        editable: true,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
-                  >
-                    <FileDiff className="h-3 w-3 shrink-0" />
-                    <span>
-                      {diffComments.length === 1
-                        ? "1 Diff Note"
-                        : `${diffComments.length} Diff Notes`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Clear diff notes"
-                    onClick={() => setDiffComments([])}
-                    className="p-0.5 rounded text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-          {(attachedSlashCommand !== null ||
-            attachedSkill !== null ||
-            attachedMacros.length > 0) && (
-            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-              {attachedSlashCommand && (
-                <div
-                  key={`cmd-${attachedSlashCommand.name}`}
-                  title={
-                    attachedSlashCommand.description ||
-                    `/${attachedSlashCommand.name}`
+                  if (derived.cacheHitPercent !== null) {
+                    parts.push(
+                      t("telemetry.cacheHitPercent", {
+                        pct: derived.cacheHitPercent,
+                      }),
+                    );
                   }
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-xs max-w-[260px]"
-                >
-                  <Terminal className="h-3 w-3 shrink-0 opacity-85" />
-                  <span className="font-mono font-medium truncate">
-                    /{attachedSlashCommand.name}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove command /${attachedSlashCommand.name}`}
-                    onClick={() => setAttachedSlashCommand(null)}
-                    className="hover:text-foreground shrink-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-              {attachedSkill && (
-                <div
-                  key={attachedSkill.skillKey}
-                  title={attachedSkill.description || attachedSkill.name}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400 text-xs max-w-[260px]"
-                >
-                  <Sparkles className="h-3 w-3 shrink-0 opacity-85" />
-                  <span className="font-mono font-medium truncate">
-                    ${attachedSkill.name}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove skill $${attachedSkill.name}`}
-                    onClick={() => setAttachedSkill(null)}
-                    className="hover:text-foreground shrink-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-              {attachedMacros.map((macro) => (
-                <div
-                  key={macro.id}
-                  title={macro.description || macro.template}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[240px]"
-                >
-                  <Zap className="h-3 w-3 shrink-0 opacity-80" />
-                  <span className="font-mono font-medium truncate">
-                    !{macro.trigger}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove macro !${macro.trigger}`}
-                    onClick={() =>
-                      setAttachedMacros((prev) =>
-                        prev.filter((m) => m.id !== macro.id),
-                      )
-                    }
-                    className="hover:text-foreground shrink-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          {isCaptainSession && attachedWorkstreams.length > 0 && (
-            <div
-              data-testid="composer-workstream-chips"
-              className="flex flex-wrap gap-1.5 px-3 pt-2.5"
-            >
-              {attachedWorkstreams.map((ws) => {
-                const WsIcon = ws.isProjectCaptain ? Compass : GitFork;
-                return (
+                  if (derived.contextPercent !== null) {
+                    parts.push(
+                      t("telemetry.contextPercent", {
+                        pct: derived.contextPercent,
+                      }),
+                    );
+                  }
+                  return parts.length > 0 ? parts.join(" · ") : null;
+                })()
+              : undefined,
+          }}
+          topSlot={
+            <>
+              {showFullControls &&
+                effectiveWorkerNodeId &&
+                !isInactiveTile &&
+                !isMobileCompactComposer && (
                   <div
-                    key={ws.sessionId}
-                    data-testid={`composer-workstream-chip-${ws.sessionId}`}
-                    title={t("captain:workstreamRefs.chipTooltip", {
-                      title: ws.title,
-                    })}
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-xs max-w-[260px]"
+                    data-testid="composer-remote-worker-banner"
+                    className={cn(
+                      "flex items-center justify-between gap-2 px-3 py-1.5 border-b text-[11px] rounded-t-xl",
+                      getWorkerKindStyle(activeWorkerNode?.kind).banner,
+                    )}
                   >
-                    <WsIcon className="h-3 w-3 shrink-0 opacity-85" />
-                    <span className="font-medium truncate">{ws.title}</span>
                     <button
                       type="button"
-                      aria-label={t("captain:workstreamRefs.chipRemoveAria", {
-                        title: ws.title,
-                      })}
-                      onClick={() =>
-                        setAttachedWorkstreams((prev) =>
-                          prev.filter((item) => item.sessionId !== ws.sessionId),
-                        )
-                      }
-                      className="text-indigo-700/70 dark:text-indigo-300/70 hover:text-indigo-900 dark:hover:text-indigo-100 shrink-0 cursor-pointer"
+                      onClick={() => setWorkerPillOpenToken((t) => t + 1)}
+                      className="flex items-center gap-1.5 min-w-0 text-left hover:underline cursor-pointer"
+                      title="View remote worker details or hand off"
                     >
-                      <X className="h-3 w-3" />
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full shrink-0",
+                          workerReachability === "online"
+                            ? "bg-emerald-500"
+                            : workerReachability === "offline"
+                              ? "bg-rose-500"
+                              : "bg-amber-400 animate-pulse",
+                        )}
+                      />
+                      <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="font-medium truncate">
+                        Connected to {activeWorkerNode?.name ?? "Remote worker"}
+                      </span>
+                      {(session.remote_working_dir || pendingRemoteWorkingDir) && (
+                        <span
+                          className="font-mono text-[10px] opacity-85 truncate"
+                          title={
+                            session.remote_working_dir ??
+                            pendingRemoteWorkingDir ??
+                            undefined
+                          }
+                        >
+                          · {session.remote_working_dir ?? pendingRemoteWorkingDir}
+                        </span>
+                      )}
                     </button>
+                    <span className="text-[10px] opacity-80 shrink-0 hidden sm:inline">
+                      {getWorkerKindLabel(activeWorkerNode?.kind)}
+                      {(session.remote_sync_mode || pendingRemoteSyncMode) &&
+                        ` · ${formatRemoteSyncModeLabel(session.remote_sync_mode ?? pendingRemoteSyncMode)}`}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          )}
-          {quotedSnippets.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-              {quotedSnippets.map((snippet, idx) => (
-                <div
-                  key={`${snippet.slice(0, 24)}-${idx}`}
-                  title={stripMarkdownToPlainText(snippet) || snippet}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[260px]"
-                >
-                  <Quote className="h-3 w-3 shrink-0 opacity-80" />
-                  <span className="truncate">
-                    {formatQuoteBadgePreview(snippet)}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Remove quote"
-                    onClick={() =>
-                      setQuotedSnippets((prev) =>
-                        prev.filter((_, i) => i !== idx),
-                      )
-                    }
-                    className="text-primary/70 hover:text-primary shrink-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          {attachments.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-              {attachments.map((att, idx) => {
-                const isImg = isImageAttachment(att);
-                const label = att.name ?? (isImg ? "image" : "file");
-                const sizeText = formatFileSize(att.size);
-                return (
-                  <div
-                    key={`${label}-${idx}`}
-                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
-                  >
-                    {isImg ? (
+                )}
+              {showFullControls &&
+                messages.length === 0 &&
+                !isInactiveTile &&
+                !isMobileCompactComposer &&
+                onChangeSessionProject &&
+                projects && (
+                  <NewChatContextBar
+                    projects={projects}
+                    selectedProjectId={session.project_id}
+                    onSelectProject={handleSelectNewChatProject}
+                    onRequestCreateProject={onRequestCreateProject}
+                    gitBranches={projectGitBranches}
+                    loadingBranches={loadingProjectBranches}
+                    useWorktree={pendingWorktree || Boolean(session.worktree_branch)}
+                    onSelectBranch={handleSelectNewChatBranch}
+                    onSelectWorktree={() => {
+                      setBranchSwitchError(null);
+                      hasManualWorktreeChoiceRef.current = true;
+                      setPendingWorktree(true);
+                    }}
+                    branchError={branchSwitchError}
+                    onClearBranchError={() => setBranchSwitchError(null)}
+                    disabled={isLoading || isCreatingWorktree}
+                    switchingProject={switchingProject}
+                    switchingBranch={switchingBranch}
+                    workerNodes={workerNodes}
+                    selectedWorkerNodeId={selectedWorkerNodeId}
+                    onSelectWorkerNode={(nextNodeId) => {
+                      setSelectedWorkerNodeId(nextNodeId);
+                      setPendingRemoteWorkingDir(null);
+                      setPendingRemoteSyncMode(null);
+                      setSelectedRemoteAgentId("");
+                      setRemoteConfigOptions([]);
+                    }}
+                    workerLocked={messages.length > 0}
+                    projectNodeMappings={projectNodeMappings}
+                    remoteWorkingDir={pendingRemoteWorkingDir}
+                    remoteSyncMode={pendingRemoteSyncMode}
+                    onSelectRemoteExistingPath={(path, saved) => {
+                      setPendingRemoteWorkingDir(path);
+                      setPendingRemoteSyncMode("existing_path");
+                      if (saved) {
+                        setProjectNodeMappings((prev) => [
+                          saved,
+                          ...prev.filter((m) => m.id !== saved.id),
+                        ]);
+                      }
+                    }}
+                    onSelectRemoteSyncMode={(mode) => {
+                      setPendingRemoteSyncMode(mode);
+                      if (mode === "git_bundle") {
+                        setPendingRemoteWorkingDir(null);
+                      }
+                    }}
+                    loadingWorker={isLoadingRemoteAgents}
+                  />
+                )}
+              {(browserComments.length > 0 || diffComments.length > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
+                  {browserComments.length > 0 && (
+                    <>
                       <button
                         type="button"
-                        aria-label={`Preview ${label}`}
-                        title={`Preview ${label}`}
-                        onClick={() => {
-                          void resolveAttachmentSrc(att, "full").then(
-                            (fullSrc) => {
-                              if (fullSrc) {
-                                setPreviewImage({ src: fullSrc, alt: label });
-                              }
-                            },
-                          );
-                        }}
-                        className="inline-flex items-center gap-1.5 min-w-0 hover:text-foreground transition-colors cursor-pointer"
+                        onClick={() =>
+                          setViewingComments({
+                            comments: browserComments,
+                            editable: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
                       >
-                        <AttachmentThumbnail
-                          att={att}
-                          alt={label}
-                          className="h-5 w-5 rounded object-cover shrink-0"
-                        />
-                        <span className="max-w-[140px] truncate">{label}</span>
-                        {sizeText && (
-                          <span className="text-[10px] text-muted-foreground shrink-0">
-                            {sizeText}
-                          </span>
-                        )}
+                        <MessageSquare className="h-3 w-3 shrink-0" />
+                        <span>
+                          {browserComments.length === 1
+                            ? "1 Comment"
+                            : `${browserComments.length} Comments`}
+                        </span>
                       </button>
-                    ) : (
-                      <>
-                        <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                        <span className="max-w-[140px] truncate">{label}</span>
-                        {sizeText && (
-                          <span className="text-[10px] text-muted-foreground shrink-0">
-                            {sizeText}
-                          </span>
-                        )}
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${label}`}
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <div
-            onClick={() => {
-              if (isMobileViewport && !isInactiveTile) {
-                setIsMobileComposerExpanded(true);
-              }
-              composerInputRef.current?.focus();
-            }}
-            className={cn(
-              "flex gap-2 cursor-text",
-              isInactiveTile || isMobileCompactComposer
-                ? "items-center"
-                : "items-start",
-              isInactiveTile
-                ? "px-2.5 py-1.5"
-                : isMobileCompactComposer
-                  ? "px-3.5 py-1.5"
-                  : "px-3.5 pt-3 pb-2 sm:px-4 sm:pt-4 sm:pb-5",
-            )}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) {
-                  handleAttachFiles(e.target.files);
-                  e.target.value = "";
-                }
-              }}
-            />
-            <textarea
-              ref={composerInputRef}
-              rows={1}
-              spellCheck={true}
-              data-allow-native-context-menu="true"
-              className={cn(
-                "flex-1 min-w-0 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50 resize-none overflow-y-auto leading-relaxed whitespace-pre-wrap break-words",
-                isInactiveTile
-                  ? "text-xs max-h-24"
-                  : isMobileCompactComposer
-                    ? "text-base sm:text-sm min-h-[24px] max-h-[28px] overflow-hidden"
-                    : "text-base sm:text-sm min-h-[24px] max-h-[200px]",
+                      <button
+                        type="button"
+                        aria-label="Clear browser comments"
+                        onClick={() => setBrowserComments([])}
+                        className="p-0.5 rounded text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                  {diffComments.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setViewingDiffComments({
+                            comments: diffComments,
+                            editable: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                      >
+                        <FileDiff className="h-3 w-3 shrink-0" />
+                        <span>
+                          {diffComments.length === 1
+                            ? "1 Diff Note"
+                            : `${diffComments.length} Diff Notes`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Clear diff notes"
+                        onClick={() => setDiffComments([])}
+                        className="p-0.5 rounded text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
-              onFocus={() => {
-                if (isMobileViewport && !isInactiveTile) {
-                  setIsMobileComposerExpanded(true);
-                }
-              }}
-              placeholder={
-                isInactiveTile
-                  ? isLoading
-                    ? t("composer.placeholderWorking")
-                    : t("composer.placeholderReplyTo", { title })
-                  : activeTeamworkRun &&
-                      (activeTeamworkRun.status === "running" ||
-                        activeTeamworkRun.status === "paused" ||
-                        activeTeamworkRun.status === "failed")
-                    ? t("composer.placeholderTeamworkOrchestrator")
-                    : activeTeamworkRun &&
-                        (activeTeamworkRun.status === "planning" ||
-                          activeTeamworkRun.status === "synthesizing")
-                      ? t("composer.placeholderTeamworkNote")
-                    : isCaptainReviewingWakeup
-                      ? t("composer.placeholderCaptainReviewing")
-                    : isCaptainSession && isLoading
-                      ? t("composer.placeholderCaptainWorkingQueue")
-                    : isLoading && onBtwQuestion
-                      ? agentHasBtw
-                        ? t("composer.placeholderWorkingHelixBtw")
-                        : t("composer.placeholderWorkingBtw")
-                      : isLoading
-                        ? t("composer.placeholderWorkingQueue")
-                      : isCaptainSession && attachedWorkstreams.length > 0
-                        ? attachedWorkstreams.length === 1
-                          ? t("composer.placeholderCaptainWorkstreamRef")
-                          : t("composer.placeholderCaptainWorkstreamRefs")
-                      : isCaptainSession && teamworkEnabled
-                        ? t("composer.placeholderCaptainTeamwork")
-                      : teamworkEnabled
-                        ? activeTeamworkRun
-                          ? t("composer.placeholderTeamworkFollowUp")
-                          : t("composer.placeholderTeamworkTask")
-                        : activeTeamworkRun
-                          ? t("composer.placeholderAfterTeamwork")
-                          : t("composer.placeholder")
-              }
-              value={input}
-              onChange={(e) => {
-                const next = e.target.value;
-                resetPromptHistoryNavigation();
-                setInput(next);
-                setComposerCursor(e.target.selectionStart ?? next.length);
-                if (next.trim().length > 0) {
-                  onDraftActivity?.();
-                }
-                setMentionDismissed(false);
-                setSlashDismissed(false);
-                setMacroDismissed(false);
-                setSkillDismissed(false);
-                setWorkstreamDismissed(false);
-              }}
-              onClick={(e) => {
-                setComposerCursor(
-                  e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                );
-              }}
-              onKeyUp={(e) => {
-                setComposerCursor(
-                  e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-                );
-              }}
-              onKeyDown={handleComposerKeyDown}
-              onPaste={(e) => {
-                const files = extractClipboardFiles(e.clipboardData);
-                if (files.length > 0) {
-                  e.preventDefault();
-                  void handleAttachFiles(files);
-                }
-              }}
-            />
-            {input.length > 0 && !isConnectingAgent && (
-              <button
-                type="button"
-                aria-label={t("composer.clearMessage")}
-                title={t("composer.clearMessage")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleClearComposerText();
-                }}
-                className={cn(
-                  "inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 transition-colors",
-                  isInactiveTile
-                    ? "h-7 w-7"
-                    : "min-h-[32px] min-w-[32px] h-8 w-8 -mr-1 -my-1",
-                )}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {isMobileCompactComposer &&
-              (isLoading ? (
-                <div className="flex items-center gap-1 shrink-0">
-                  {Boolean(
-                    input.trim() ||
-                      attachments.length > 0 ||
-                      quotedSnippets.length > 0 ||
-                      attachedMacros.length > 0 ||
-                      attachedSkill !== null ||
-                      attachedSlashCommand !== null ||
-                      browserComments.length > 0 ||
-                      diffComments.length > 0,
-                  ) && (
+            </>
+          }
+          middleChipsSlot={
+            <>
+              {isCaptainSession && attachedWorkstreams.length > 0 && (
+                <div
+                  data-testid="composer-workstream-chips"
+                  className="flex flex-wrap gap-1.5 px-3 pt-2.5"
+                >
+                  {attachedWorkstreams.map((ws) => {
+                    const WsIcon = ws.isProjectCaptain ? Compass : GitFork;
+                    return (
+                      <div
+                        key={ws.sessionId}
+                        data-testid={`composer-workstream-chip-${ws.sessionId}`}
+                        title={t("captain:workstreamRefs.chipTooltip", {
+                          title: ws.title,
+                        })}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-xs max-w-[260px]"
+                      >
+                        <WsIcon className="h-3 w-3 shrink-0 opacity-85" />
+                        <span className="font-medium truncate">{ws.title}</span>
+                        <button
+                          type="button"
+                          aria-label={t("captain:workstreamRefs.chipRemoveAria", {
+                            title: ws.title,
+                          })}
+                          onClick={() =>
+                            setAttachedWorkstreams((prev) =>
+                              prev.filter((item) => item.sessionId !== ws.sessionId),
+                            )
+                          }
+                          className="text-indigo-700/70 dark:text-indigo-300/70 hover:text-indigo-900 dark:hover:text-indigo-100 shrink-0 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {quotedSnippets.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+                  {quotedSnippets.map((snippet, idx) => (
+                    <div
+                      key={`${snippet.slice(0, 24)}-${idx}`}
+                      title={stripMarkdownToPlainText(snippet) || snippet}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[260px]"
+                    >
+                      <Quote className="h-3 w-3 shrink-0 opacity-80" />
+                      <span className="truncate">
+                        {formatQuoteBadgePreview(snippet)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Remove quote"
+                        onClick={() =>
+                          setQuotedSnippets((prev) =>
+                            prev.filter((_, i) => i !== idx),
+                          )
+                        }
+                        className="text-primary/70 hover:text-primary shrink-0"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          }
+          inputRowRightSlot={
+            <>
+              {isMobileCompactComposer &&
+                (isLoading ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {Boolean(
+                      input.trim() ||
+                        attachments.length > 0 ||
+                        quotedSnippets.length > 0 ||
+                        attachedMacros.length > 0 ||
+                        attachedSkill !== null ||
+                        attachedSlashCommand !== null ||
+                        browserComments.length > 0 ||
+                        diffComments.length > 0,
+                    ) && (
+                      <Button
+                        type="submit"
+                        size="icon"
+                        className="h-8 w-8 rounded-full shrink-0"
+                        aria-label={t("composer.queueMessage")}
+                        title={
+                          isConnectingAgent
+                            ? t("composer.connectingToAgent")
+                            : isCaptainReviewingWakeup
+                              ? t("composer.queueAfterReview")
+                              : t("composer.queueMessage")
+                        }
+                        disabled={isConnectingAgent}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
+                        <ArrowUp className="h-4 w-4" />
+                      </Button>
+                    )}
                     <Button
-                      type="submit"
+                      type="button"
                       size="icon"
+                      variant="destructive"
                       className="h-8 w-8 rounded-full shrink-0"
-                      aria-label={t("composer.queueMessage")}
-                      title={
-                        isConnectingAgent
-                          ? t("composer.connectingToAgent")
-                          : isCaptainReviewingWakeup
-                            ? t("composer.queueAfterReview")
-                            : t("composer.queueMessage")
+                      aria-label={
+                        isStopping
+                          ? t("composer.stoppingGeneration")
+                          : t("composer.stopGeneration")
                       }
-                      disabled={isConnectingAgent}
+                      title={
+                        isStopping
+                          ? t("composer.stopping")
+                          : t("composer.stopGeneration")
+                      }
+                      disabled={isStopping}
                       onClick={(e) => {
                         e.stopPropagation();
+                        handleStop();
                       }}
                     >
-                      <ArrowUp className="h-4 w-4" />
+                      {isStopping ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                      )}
                     </Button>
-                  )}
+                  </div>
+                ) : (
                   <Button
                     type="button"
                     size="icon"
-                    variant="destructive"
-                    className="h-8 w-8 rounded-full shrink-0"
-                    aria-label={
-                      isStopping
-                        ? t("composer.stoppingGeneration")
-                        : t("composer.stopGeneration")
-                    }
-                    title={
-                      isStopping
-                        ? t("composer.stopping")
-                        : t("composer.stopGeneration")
-                    }
-                    disabled={isStopping}
+                    variant="ghost"
+                    className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                    aria-label={t("composer.expandComposer")}
+                    title={t("composer.expandComposer")}
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleStop();
+                      setIsMobileComposerExpanded(true);
+                      composerInputRef.current?.focus();
                     }}
                   >
-                    {isStopping ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                    )}
+                    <ChevronUp className="h-4 w-4" />
                   </Button>
-                </div>
-              ) : (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
-                  aria-label={t("composer.expandComposer")}
-                  title={t("composer.expandComposer")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsMobileComposerExpanded(true);
-                    composerInputRef.current?.focus();
-                  }}
-                >
-                  <ChevronUp className="h-4 w-4" />
-                </Button>
-              ))}
-            {isInactiveTile &&
-              Boolean(
-                input.trim() ||
-                  attachments.length > 0 ||
-                  quotedSnippets.length > 0 ||
-                  attachedMacros.length > 0 ||
-                  attachedSkill !== null ||
-                  attachedSlashCommand !== null ||
-                  browserComments.length > 0 ||
-                  diffComments.length > 0,
-              ) && (
-                <Button
-                  type="submit"
-                  size="icon"
-                  className="h-7 w-7 rounded-full shrink-0"
-                  aria-label={t("composer.send")}
-                  title={
-                    isConnectingAgent
-                      ? t("composer.connectingToAgent")
-                      : t("composer.send")
-                  }
-                  disabled={isConnectingAgent}
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </Button>
-              )}
-          </div>
-
-          {!isInactiveTile && !isMobileCompactComposer && (
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1 text-[11px] sm:text-xs"
-          >
-            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
-              <button
-                type="button"
-                aria-label={t("composer.attachFiles")}
-                title={
-                  supportsImages
-                    ? t("composer.attachFiles")
-                    : t("composer.attachFilesNoVision")
-                }
-                onClick={() => fileInputRef.current?.click()}
-                className="h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-              </button>
-
-            {showFullControls && !isPlanningDrawer && !isPlanningSession && (() => {
-              const validIds = new Set(mcpServers.map((s) => s.id));
-              const effectiveMcpIds =
-                sessionMcpOverride !== null
-                  ? sessionMcpOverride.filter((id) => validIds.has(id))
-                  : projectMcpIds !== null
-                    ? projectMcpIds.filter((id) => validIds.has(id))
-                    : mcpServers
-                        .filter((s) => s.enabled_by_default)
-                        .map((s) => s.id);
-
-              const toggleSessionMcp = async (serverId: string) => {
-                const next = effectiveMcpIds.includes(serverId)
-                  ? effectiveMcpIds.filter((id) => id !== serverId)
-                  : [...effectiveMcpIds, serverId];
-                setSessionMcpOverride(next);
-                try {
-                  const updated = await updateSessionMcpServers(
-                    session.id,
-                    next,
-                  );
-                  onSessionUpdated?.(updated);
-                } catch (err) {
-                  setError(String(err));
-                }
-              };
-
-              const resetSessionMcp = async () => {
-                setSessionMcpOverride(null);
-                try {
-                  const updated = await updateSessionMcpServers(
-                    session.id,
-                    null,
-                  );
-                  onSessionUpdated?.(updated);
-                } catch (err) {
-                  setError(String(err));
-                }
-              };
-
-              const isMcpActive =
-                effectiveMcpIds.length > 0 || sessionMcpOverride !== null;
-
-              return (
-                <div className="relative">
-                  <button
-                    type="button"
-                    aria-label="Session MCP servers"
-                    title={`MCP servers (${effectiveMcpIds.length})`}
-                    onClick={() =>
-                      setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
+                ))}
+              {isInactiveTile &&
+                Boolean(
+                  input.trim() ||
+                    attachments.length > 0 ||
+                    quotedSnippets.length > 0 ||
+                    attachedMacros.length > 0 ||
+                    attachedSkill !== null ||
+                    attachedSlashCommand !== null ||
+                    browserComments.length > 0 ||
+                    diffComments.length > 0,
+                ) && (
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="h-7 w-7 rounded-full shrink-0"
+                    aria-label={t("composer.send")}
+                    title={
+                      isConnectingAgent
+                        ? t("composer.connectingToAgent")
+                        : t("composer.send")
                     }
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-md transition-colors",
-                      isMcpActive
-                        ? "gap-1 px-2 min-h-9 sm:min-h-0 sm:py-1 bg-accent/60 hover:bg-accent text-foreground"
-                        : "h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
-                    )}
+                    disabled={isConnectingAgent}
                   >
-                    <Plug className="h-3.5 w-3.5 shrink-0" />
-                    {isMcpActive && (
-                      <>
-                        <span>MCP ({effectiveMcpIds.length})</span>
-                        {sessionMcpOverride !== null && (
-                          <span className="text-[10px] text-primary">•</span>
-                        )}
-                        <ChevronUp className="h-3 w-3 opacity-60" />
-                      </>
-                    )}
-                  </button>
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+            </>
+          }
+          mcpControlSlot={(() => {
+            const validIds = new Set(mcpServers.map((s) => s.id));
+            const effectiveMcpIds =
+              sessionMcpOverride !== null
+                ? sessionMcpOverride.filter((id) => validIds.has(id))
+                : projectMcpIds !== null
+                  ? projectMcpIds.filter((id) => validIds.has(id))
+                  : mcpServers
+                      .filter((s) => s.enabled_by_default)
+                      .map((s) => s.id);
 
-                  {openMenu === "mcp" && (
-                    <div className="absolute bottom-full left-0 mb-1.5 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card text-card-foreground shadow-lg p-2 z-50 space-y-1.5">
-                      <div className="flex items-center justify-between px-1">
-                        <span className="text-[11px] font-medium text-muted-foreground">
-                          Chat MCP Servers
-                        </span>
-                        {sessionMcpOverride !== null && (
-                          <button
-                            type="button"
-                            onClick={resetSessionMcp}
-                            className="text-[11px] text-primary hover:underline"
-                          >
-                            Reset to default
-                          </button>
-                        )}
-                      </div>
-                      {mcpServers.length === 0 ? (
-                        <p className="px-1 py-1.5 text-[11px] text-muted-foreground">
-                          No global MCP servers configured.
-                        </p>
-                      ) : (
-                        <div className="max-h-48 overflow-y-auto space-y-1">
-                          {mcpServers.map((srv) => {
-                            const checked = effectiveMcpIds.includes(srv.id);
-                            return (
-                              <label
-                                key={srv.id}
-                                className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-accent cursor-pointer text-xs"
-                              >
-                                <span className="flex items-center gap-2 min-w-0">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleSessionMcp(srv.id)}
-                                  />
-                                  <span className="truncate font-medium">
-                                    {srv.name}
-                                  </span>
-                                </span>
-                                <span className="text-[10px] text-muted-foreground shrink-0">
-                                  {srv.transport}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
+            const toggleSessionMcp = async (serverId: string) => {
+              const next = effectiveMcpIds.includes(serverId)
+                ? effectiveMcpIds.filter((id) => id !== serverId)
+                : [...effectiveMcpIds, serverId];
+              setSessionMcpOverride(next);
+              try {
+                const updated = await updateSessionMcpServers(
+                  session.id,
+                  next,
+                );
+                onSessionUpdated?.(updated);
+              } catch (err) {
+                setError(String(err));
+              }
+            };
+
+            const resetSessionMcp = async () => {
+              setSessionMcpOverride(null);
+              try {
+                const updated = await updateSessionMcpServers(
+                  session.id,
+                  null,
+                );
+                onSessionUpdated?.(updated);
+              } catch (err) {
+                setError(String(err));
+              }
+            };
+
+            const isMcpActive =
+              effectiveMcpIds.length > 0 || sessionMcpOverride !== null;
+
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Session MCP servers"
+                  title={`MCP servers (${effectiveMcpIds.length})`}
+                  onClick={() =>
+                    setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
+                  }
+                  className={cn(
+                    "inline-flex items-center justify-center rounded-md transition-colors",
+                    isMcpActive
+                      ? "gap-1 px-2 min-h-9 sm:min-h-0 sm:py-1 bg-accent/60 hover:bg-accent text-foreground"
+                      : "h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Plug className="h-3.5 w-3.5 shrink-0" />
+                  {isMcpActive && (
+                    <>
+                      <span>MCP ({effectiveMcpIds.length})</span>
+                      {sessionMcpOverride !== null && (
+                        <span className="text-[10px] text-primary">•</span>
+                      )}
+                      <ChevronUp className="h-3 w-3 opacity-60" />
+                    </>
+                  )}
+                </button>
+
+                {openMenu === "mcp" && (
+                  <div className="absolute bottom-full left-0 mb-1.5 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card text-card-foreground shadow-lg p-2 z-50 space-y-1.5">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Chat MCP Servers
+                      </span>
+                      {sessionMcpOverride !== null && (
+                        <button
+                          type="button"
+                          onClick={resetSessionMcp}
+                          className="text-[11px] text-primary hover:underline"
+                        >
+                          Reset to default
+                        </button>
                       )}
                     </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {(showFullControls || isCaptainSession) && !isPlanningDrawer && !isPlanningSession && (
+                    {mcpServers.length === 0 ? (
+                      <p className="px-1 py-1.5 text-[11px] text-muted-foreground">
+                        No global MCP servers configured.
+                      </p>
+                    ) : (
+                      <div className="max-h-48 overflow-y-auto space-y-1">
+                        {mcpServers.map((srv) => {
+                          const checked = effectiveMcpIds.includes(srv.id);
+                          return (
+                            <label
+                              key={srv.id}
+                              className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-accent cursor-pointer text-xs"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSessionMcp(srv.id)}
+                                />
+                                <span className="truncate font-medium">
+                                  {srv.name}
+                                </span>
+                              </span>
+                              <span className="text-[10px] text-muted-foreground shrink-0">
+                                {srv.transport}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          teamworkControlSlot={
             <TeamworkComposerControl
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {
@@ -14330,258 +14112,94 @@ export default function SessionView({
                   : undefined
               }
             />
-            )}
-            </div>
-
-            <div className="flex items-center gap-1.5 ml-auto">
-            {isMobileViewport && (
-              <button
-                type="button"
-                aria-label={t("composer.collapseComposer")}
-                title={
-                  hasComposerDraft
-                    ? t("composer.clearDraftToCollapse")
-                    : t("composer.collapseComposer")
-                }
-                disabled={hasComposerDraft}
-                onClick={() => {
-                  setOpenMenu(null);
-                  setIsMobileComposerExpanded(false);
-                  composerInputRef.current?.blur();
-                }}
-                className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0"
-              >
-                <ChevronDown className="h-4 w-4" />
-              </button>
-            )}
-            {!isCaptainSession && teamworkEnabled && (
-              <span
-                title="Used when a role is set to Inherit session model"
-                className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
-              >
-                Role default:
-              </span>
-            )}
-            {fallbackToast && (
-              <div
-                role="status"
-                data-testid="session-fallback-toast"
-                className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
-              >
-                <span className="truncate">
-                  {t("chat:fallback.switchedToast", {
-                    model: fallbackToast.activeModel,
-                    reason: formatFallbackReason(fallbackToast.reason),
-                  })}
-                </span>
+          }
+          rightToolbarPrefix={
+            <>
+              {isMobileViewport && (
                 <button
                   type="button"
-                  onClick={() => setFallbackToast(null)}
-                  aria-label={t("actions.close")}
-                  className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                  aria-label={t("composer.collapseComposer")}
+                  title={
+                    hasComposerDraft
+                      ? t("composer.clearDraftToCollapse")
+                      : t("composer.collapseComposer")
+                  }
+                  disabled={hasComposerDraft}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setIsMobileComposerExpanded(false);
+                    composerInputRef.current?.blur();
+                  }}
+                  className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0"
                 >
-                  <X className="h-3 w-3" />
+                  <ChevronDown className="h-4 w-4" />
                 </button>
-              </div>
-            )}
-            {effectiveFallbackState && (
-              <span
-                data-testid="session-fallback-indicator"
-                title={
-                  effectiveFallbackState.originalModel
-                    ? t("chat:fallback.indicatorTooltipWithOriginal", {
-                        original: effectiveFallbackState.originalModel,
-                        model: effectiveFallbackState.activeModel,
-                        reason: formatFallbackReason(effectiveFallbackState.reason),
-                      })
-                    : t("chat:fallback.indicatorTooltip", {
-                        model: effectiveFallbackState.activeModel,
-                        reason: formatFallbackReason(effectiveFallbackState.reason),
-                      })
-                }
-                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-[240px]"
-              >
-                <span className="truncate">
-                  {t("chat:fallback.indicatorChip", {
-                    model: effectiveFallbackState.activeModel,
-                    reason: formatFallbackReason(effectiveFallbackState.reason),
-                  })}
-                </span>
-              </span>
-            )}
-            <UnifiedModelPicker
-              agents={agentConnections}
-              isCaptainSession={isCaptainSession}
-              selectedAgentId={
-                activeWorkerNode
-                  ? selectedRemoteAgentId
-                  : (selectedAgentId ?? "")
-              }
-              isConnectingAgent={
-                activeWorkerNode
-                  ? isLoadingRemoteConfigOptions
-                  : isConnectingAgent
-              }
-              configOptions={
-                activeWorkerNode ? remoteConfigOptions : configOptions
-              }
-              workerNodeName={activeWorkerNode?.name ?? null}
-              remoteAgents={activeWorkerNode ? remoteWorkerAgents : undefined}
-              isLoadingRemoteAgents={
-                activeWorkerNode ? isLoadingRemoteAgents : false
-              }
-              disabled={isLoading || isSwitchingContext}
-              dimmed={!isCaptainSession && teamworkEnabled}
-              align="right"
-              open={
-                openMenu === "model-picker" ||
-                (activeWorkerNode ? remoteConfigOptions : configOptions).some(
-                  (o) => o.id === openMenu,
-                )
-              }
-              onOpenChange={(nextOpen) => {
-                setOpenMenu(nextOpen ? "model-picker" : null);
-                if (!nextOpen) {
-                  window.requestAnimationFrame(() =>
-                    composerInputRef.current?.focus(),
-                  );
-                }
-              }}
-              shortcutHint={formatShortcutForDisplay(
-                activeSettings.workspaceShortcuts.openModelPicker,
               )}
-              effortShortcutHint={(() => {
-                const dec = formatShortcutForDisplay(
-                  activeSettings.workspaceShortcuts.decreaseEffort,
-                );
-                const inc = formatShortcutForDisplay(
-                  activeSettings.workspaceShortcuts.increaseEffort,
-                );
-                if (dec && inc) return `${dec} / ${inc}`;
-                return dec || inc || null;
-              })()}
-              onSelectAgent={(id) => {
-                if (activeWorkerNode) {
-                  setSelectedRemoteAgentId(id);
-                } else {
-                  void pickAgent(id);
-                }
-                window.requestAnimationFrame(() =>
-                  composerInputRef.current?.focus(),
-                );
-              }}
-              onChangeConfigOption={(configId, value) => {
-                const currentOpts = activeWorkerNode
-                  ? remoteConfigOptions
-                  : configOptions;
-                const matchedOpt = currentOpts.find((o) => o.id === configId);
-                if (
-                  configId.toLowerCase() === "model" ||
-                  matchedOpt?.category?.toLowerCase() === "model"
-                ) {
-                  setLiveFallbackState(null);
-                  setFallbackToast(null);
-                }
-                if (activeWorkerNode) {
-                  setRemoteConfigOptions((prev) =>
-                    prev.map((opt) =>
-                      opt.id === configId
-                        ? { ...opt, currentValue: value }
-                        : opt,
-                    ),
-                  );
-                } else {
-                  void changeConfigOption(configId, value);
-                }
-                window.requestAnimationFrame(() =>
-                  composerInputRef.current?.focus(),
-                );
-              }}
-              onSwitchModelWithHandoff={
-                !activeWorkerNode &&
-                selectedAgentId &&
-                conversationStats.messageCount > 0
-                  ? handleSwitchModelWithHandoff
-                  : undefined
-              }
-              onManageAgents={() => {
-                setOpenMenu(null);
-                if (onOpenAgents) {
-                  onOpenAgents();
-                } else {
-                  setShowAgents(true);
-                }
-              }}
-              telemetryTooltip={
-                isSimpleMode
-                  ? (() => {
-                      const turns =
-                        typeof sessionStats.turns === "number" &&
-                        Number.isFinite(sessionStats.turns)
-                          ? sessionStats.turns
-                          : 0;
-                      const steps =
-                        typeof sessionStats.steps === "number" &&
-                        Number.isFinite(sessionStats.steps)
-                          ? sessionStats.steps
-                          : 0;
-                      const totalTokens =
-                        typeof sessionStats.totalTokens === "number" &&
-                        Number.isFinite(sessionStats.totalTokens)
-                          ? sessionStats.totalTokens
-                          : 0;
-                      const hasStats =
-                        turns > 0 ||
-                        steps > 0 ||
-                        totalTokens > 0 ||
-                        sessionStats.contextSize !== null;
-                      if (!hasStats) return null;
-                      const derived = computeDerivedStats(sessionStats);
-                      const parts: string[] = [];
-                      if (turns > 0 || steps > 0) {
-                        parts.push(
-                          `${t("telemetry.turns", { count: turns })} ${t("telemetry.steps", { count: steps })}`,
-                        );
-                      }
-                      if (totalTokens > 0) {
-                        parts.push(
-                          t("telemetry.tokensCompact", {
-                            tokens: formatCompactTokens(totalTokens),
-                          }),
-                        );
-                      }
-                      if (derived.cacheHitPercent !== null) {
-                        parts.push(
-                          t("telemetry.cacheHitPercent", {
-                            pct: derived.cacheHitPercent,
-                          }),
-                        );
-                      }
-                      if (derived.contextPercent !== null) {
-                        parts.push(
-                          t("telemetry.contextPercent", {
-                            pct: derived.contextPercent,
-                          }),
-                        );
-                      }
-                      return parts.length > 0 ? parts.join(" · ") : null;
-                    })()
-                  : undefined
-              }
-            />
-
-            {voiceSupported && (
-              <VoiceInputButton
-                ref={voiceInputRef}
-                sessionId={session.id}
-                liveStreaming={Boolean(activeSettings.voiceLiveStreaming)}
-                onTranscript={handleVoiceTranscript}
-                onNotice={handleVoiceNotice}
-                onVoiceStateChange={setVoiceState}
-              />
-            )}
-
-            {isLoading ? (
+              {!isCaptainSession && teamworkEnabled && (
+                <span
+                  title="Used when a role is set to Inherit session model"
+                  className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
+                >
+                  Role default:
+                </span>
+              )}
+              {fallbackToast && (
+                <div
+                  role="status"
+                  data-testid="session-fallback-toast"
+                  className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
+                >
+                  <span className="truncate">
+                    {t("chat:fallback.switchedToast", {
+                      model: fallbackToast.activeModel,
+                      reason: formatFallbackReason(fallbackToast.reason),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFallbackToast(null)}
+                    aria-label={t("actions.close")}
+                    className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+              {effectiveFallbackState && (
+                <span
+                  data-testid="session-fallback-indicator"
+                  title={
+                    effectiveFallbackState.originalModel
+                      ? t("chat:fallback.indicatorTooltipWithOriginal", {
+                          original: effectiveFallbackState.originalModel,
+                          model: effectiveFallbackState.activeModel,
+                          reason: formatFallbackReason(
+                            effectiveFallbackState.reason,
+                          ),
+                        })
+                      : t("chat:fallback.indicatorTooltip", {
+                          model: effectiveFallbackState.activeModel,
+                          reason: formatFallbackReason(
+                            effectiveFallbackState.reason,
+                          ),
+                        })
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-[240px]"
+                >
+                  <span className="truncate">
+                    {t("chat:fallback.indicatorChip", {
+                      model: effectiveFallbackState.activeModel,
+                      reason: formatFallbackReason(
+                        effectiveFallbackState.reason,
+                      ),
+                    })}
+                  </span>
+                </span>
+              )}
+            </>
+          }
+          submitSlot={
+            isLoading ? (
               <div className="flex items-center gap-1.5">
                 {isLocalBtwDraft ? (
                   <Button
@@ -14614,7 +14232,7 @@ export default function SessionView({
                           ? t("composer.connectingToAgent")
                           : isCaptainReviewingWakeup
                             ? t("composer.queueAfterReview")
-                            : t("composer.queueNonInterrupting")
+                            : t("composer.queueMessage")
                       }
                       disabled={isConnectingAgent}
                     >
@@ -14705,11 +14323,9 @@ export default function SessionView({
                   </Button>
                 );
               })()
-            )}
-            </div>
-          </div>
-          )}
-        </form>
+            )
+          }
+        />
         </>
         )}
 

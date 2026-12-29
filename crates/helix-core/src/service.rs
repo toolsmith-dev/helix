@@ -16852,6 +16852,24 @@ pub async fn list_session_workspace_files_with_manager(
     list_session_workspace_files(db, session_id, query_str).await
 }
 
+pub async fn list_project_workspace_files(
+    db: &Db,
+    project_id: String,
+    query_str: Option<String>,
+) -> Result<Vec<String>, String> {
+    let project = fetch_project(db, &project_id).await?;
+    let cwd = project.working_dir.trim().to_string();
+    if cwd.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = tokio::task::spawn_blocking(move || {
+        list_workspace_files(&cwd, query_str.as_deref(), 200)
+    })
+    .await
+    .map_err(|e| format!("Failed to list project workspace files: {}", e))?;
+    Ok(files)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRemoteDirectoryListing {
