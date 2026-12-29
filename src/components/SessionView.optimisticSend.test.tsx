@@ -1,0 +1,514 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { listen } from "@tauri-apps/api/event";
+import SessionView from "./SessionView";
+import * as api from "../api";
+import type { Message, Session } from "../types";
+import {
+  baseSession,
+  resetSessionViewMocks,
+  sampleOptions,
+} from "./sessionViewTestHelpers";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isTauriEnv: vi.fn(() => true),
+    getActiveBackendId: () => "local",
+    getActiveRemoteBackend: () => null,
+  };
+});
+
+vi.mock("../api", async () => {
+  const { createSessionViewApiMock } = await import("./sessionViewTestHelpers");
+  return createSessionViewApiMock();
+});
+
+const captainSession: Session = {
+  ...baseSession,
+  id: "cap-opt-1",
+  title: "Captain",
+  session_kind: "captain",
+};
+
+describe("SessionView (optimistic send feedback)", () => {
+  beforeEach(() => {
+    resetSessionViewMocks(api, listen);
+    vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Claude",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+  });
+
+  it("renders an optimistic user bubble with 'Sending…' immediately while createMessage is pending and reconciles with zero duplicates", async () => {
+    const user = userEvent.setup();
+    let resolveCreate!: (msg: Message) => void;
+    let resolvePrompt!: () => void;
+
+    const serverMessages: Message[] = [];
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...serverMessages,
+    ]);
+    vi.mocked(api.createMessage).mockImplementation(
+      (_sid, role, content) =>
+        new Promise<Message>((resolve) => {
+          resolveCreate = (msg) => {
+            serverMessages.push(msg);
+            resolve(msg);
+          };
+          // Keep args referenced for clarity
+          void role;
+          void content;
+        }),
+    );
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composerWrapper = screen
+      .getByTestId("composer-column")
+      .closest("[data-centered]") as HTMLElement;
+    expect(composerWrapper).toHaveAttribute("data-centered", "true");
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Check mobile layout");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    // 0ms: composer cleared, empty-chat docked, optimistic bubble + "Sending…" immediately visible
+    expect(textarea).toHaveValue("");
+    expect(composerWrapper).toHaveAttribute("data-centered", "false");
+    expect(screen.getByText("Check mobile layout")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("optimistic-message-status-sending"),
+    ).toHaveTextContent("Sending…");
+    expect(
+      screen.getByRole("button", { name: "Sending…" }),
+    ).toBeDisabled();
+
+    // Backend confirms createMessage -> reconciles into single confirmed bubble + transitions to Working…
+    await act(async () => {
+      resolveCreate({
+        id: "m-server-1",
+        session_id: "s1",
+        role: "user",
+        content: "Check mobile layout",
+        created_at: new Date().toISOString(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("optimistic-message-status-sending"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Check mobile layout")).toHaveLength(1);
+    expect(screen.getByText("Working…")).toBeInTheDocument();
+
+    // Finish turn cleanly
+    await act(async () => {
+      serverMessages.push({
+        id: "m-assistant-1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Looks good!",
+        created_at: new Date().toISOString(),
+      });
+      resolvePrompt();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Looks good!")).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Check mobile layout")).toHaveLength(1);
+  });
+
+  it("deduplicates cleanly when a concurrent WebSocket captain-message echoes the user message before createMessage resolves", async () => {
+    const user = userEvent.setup();
+    let captainMessageHandler: ((e: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "captain-message") {
+        captainMessageHandler = cb as (e: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    let resolveCreate!: (msg: Message) => void;
+    const serverMessages: Message[] = [];
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...serverMessages,
+    ]);
+    vi.mocked(api.createMessage).mockImplementation(
+      () =>
+        new Promise<Message>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Ship PR #400");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(screen.getAllByText("Ship PR #400")).toHaveLength(1);
+    expect(
+      screen.getByTestId("optimistic-message-status-sending"),
+    ).toBeInTheDocument();
+
+    // Concurrent WS echo arrives BEFORE createMessage HTTP response finishes
+    const echoedMsg: Message = {
+      id: "m-ws-user-1",
+      session_id: captainSession.id,
+      role: "user",
+      content: "Ship PR #400",
+      created_at: new Date().toISOString(),
+    };
+    serverMessages.push(echoedMsg);
+    act(() => {
+      captainMessageHandler?.({
+        payload: {
+          sessionId: captainSession.id,
+          message: echoedMsg,
+        },
+      });
+    });
+
+    // Zero duplicate user bubbles and "Sending…" is cleared once WS confirms it
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("optimistic-message-status-sending"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Ship PR #400")).toHaveLength(1);
+
+    await act(async () => {
+      resolveCreate(echoedMsg);
+    });
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByText("Ship PR #400")).toHaveLength(1);
+  });
+
+  it("shows 'Failed to send' with Retry when createMessage fails, and retries cleanly on click", async () => {
+    const user = userEvent.setup();
+    const serverMessages: Message[] = [];
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...serverMessages,
+    ]);
+    vi.mocked(api.createMessage).mockRejectedValueOnce(
+      new Error("Connection reset by peer"),
+    );
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Important mobile message");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const failedStatus = await screen.findByTestId(
+      "optimistic-message-status-failed",
+    );
+    expect(failedStatus).toHaveTextContent("Failed to send");
+    expect(failedStatus).toHaveTextContent("Connection reset by peer");
+    expect(screen.getByText("Important mobile message")).toBeInTheDocument();
+
+    // Retry with a slow createMessage to verify transition back to "Sending…"
+    let resolveRetryCreate!: (msg: Message) => void;
+    vi.mocked(api.createMessage).mockImplementationOnce(
+      () =>
+        new Promise<Message>((resolve) => {
+          resolveRetryCreate = (msg) => {
+            serverMessages.push(msg);
+            resolve(msg);
+          };
+        }),
+    );
+
+    await user.click(screen.getByTestId("optimistic-retry-btn"));
+    expect(
+      screen.queryByTestId("optimistic-message-status-failed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("optimistic-message-status-sending"),
+    ).toHaveTextContent("Sending…");
+
+    await act(async () => {
+      resolveRetryCreate({
+        id: "m-retry-ok",
+        session_id: "s1",
+        role: "user",
+        content: "Important mobile message",
+        created_at: new Date().toISOString(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("optimistic-message-status-sending"),
+      ).not.toBeInTheDocument();
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByText("Important mobile message")).toHaveLength(1);
+    expect(api.createMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries failed sendPrompt without creating a duplicate persisted user message", async () => {
+    const user = userEvent.setup();
+    const persistedUserMsg: Message = {
+      id: "m-persisted-1",
+      session_id: "s1",
+      role: "user",
+      content: "Run diagnostics",
+      created_at: new Date().toISOString(),
+    };
+    const serverMessages: Message[] = [];
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...serverMessages,
+    ]);
+    vi.mocked(api.createMessage).mockImplementation(async () => {
+      serverMessages.push(persistedUserMsg);
+      return persistedUserMsg;
+    });
+    vi.mocked(api.sendPrompt)
+      .mockRejectedValueOnce(new Error("Upstream 503"))
+      .mockResolvedValueOnce(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Run diagnostics");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const failedStatus = await screen.findByTestId(
+      "optimistic-message-status-failed",
+    );
+    expect(failedStatus).toHaveTextContent("Failed to send");
+    expect(failedStatus).toHaveTextContent("Upstream 503");
+    // Only ONE bubble rendered (attached to persisted server message)
+    expect(screen.getAllByText("Run diagnostics")).toHaveLength(1);
+
+    await user.click(screen.getByTestId("optimistic-retry-btn"));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      expect(
+        screen.queryByTestId("optimistic-message-status-failed"),
+      ).not.toBeInTheDocument();
+    });
+    // createMessage was NOT called a second time!
+    expect(api.createMessage).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText("Run diagnostics")).toHaveLength(1);
+  });
+
+  it("supports Edit (restore to empty composer), Copy (when composer has draft), and Dismiss on failed messages", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    vi.mocked(api.createMessage).mockRejectedValue(new Error("Offline"));
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Draft to preserve");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await screen.findByTestId("optimistic-message-status-failed");
+
+    // Composer is empty -> shows Edit button that restores text into composer
+    expect(screen.getByTestId("optimistic-restore-btn")).toBeInTheDocument();
+
+    // Typing a new draft switches Edit to Copy so we don't overwrite the active draft
+    await user.type(textarea, "New draft in progress");
+    expect(
+      screen.queryByTestId("optimistic-restore-btn"),
+    ).not.toBeInTheDocument();
+    const copyBtn = screen.getByTestId("optimistic-copy-btn");
+    await user.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith("Draft to preserve");
+
+    // Clear composer -> Edit returns and restores the failed message back into composer
+    await user.clear(textarea);
+    await user.click(screen.getByTestId("optimistic-restore-btn"));
+    expect(textarea).toHaveValue("Draft to preserve");
+    expect(
+      screen.queryByTestId("optimistic-message-status-failed"),
+    ).not.toBeInTheDocument();
+
+    // Submit again (fails again) and Dismiss removes the failed bubble
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByTestId("optimistic-message-status-failed");
+    await user.click(screen.getByTestId("optimistic-dismiss-btn"));
+    expect(
+      screen.queryByTestId("optimistic-message-status-failed"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Draft to preserve")).not.toBeInTheDocument();
+  });
+
+  it("preserves attached quotes and image attachments in the optimistic bubble at 0ms", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-a1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Here is the stack trace line",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.createMessage).mockImplementation(
+      () => new Promise<Message>(() => {}),
+    );
+
+    const { container } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    await screen.findByText("Here is the stack trace line");
+    await user.click(screen.getByRole("button", { name: "Quote message" }));
+
+    // Also attach a file so both quote badge + attachment preview appear at 0ms
+    const fileInput = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const sampleFile = new File(["log line 1"], "crash.log", {
+      type: "text/plain",
+    });
+    await user.upload(fileInput, sampleFile);
+    await screen.findByText("crash.log");
+
+    const textarea = screen.getByPlaceholderText("Type a message...");
+    await user.type(textarea, "Please inspect this");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(
+      screen.getByTestId("optimistic-message-status-sending"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Please inspect this")).toBeInTheDocument();
+    expect(screen.getByTestId("sent-quote-badge")).toHaveTextContent(
+      "Here is the stack trace line",
+    );
+    expect(
+      screen.getByRole("button", { name: "Download crash.log" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows queued follow-up messages immediately in PendingMessagesBar while enqueuePendingMessage RPC is pending", async () => {
+    const user = userEvent.setup();
+    let resolvePrompt!: () => void;
+    let resolveEnqueue!: (state: {
+      items: Array<{
+        id: string;
+        text: string;
+        attachments: [];
+        quotedSnippets: [];
+        browserComments: [];
+        diffComments: [];
+        createdAt: number;
+      }>;
+      paused: boolean;
+      priorityId: null;
+    }) => void;
+
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-first",
+      session_id: "s1",
+      role: "user",
+      content: "First task",
+      created_at: new Date().toISOString(),
+    });
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-first",
+        session_id: "s1",
+        role: "user",
+        content: "First task",
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    vi.mocked(api.enqueuePendingMessage).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveEnqueue = resolve;
+        }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "First task");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop generation" }),
+      ).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    fireEvent.change(busyInput, { target: { value: "Queued follow-up" } });
+    await user.click(screen.getByTestId("composer-queue-submit-btn"));
+
+    // Immediately visible in PendingMessagesBar even before enqueuePendingMessage resolves!
+    const pendingBar = screen.getByTestId("pending-messages-bar");
+    expect(within(pendingBar).getByText("Queued follow-up")).toBeInTheDocument();
+
+    // Backend confirms queue state -> reconciles to 1 item with zero duplicates
+    await act(async () => {
+      resolveEnqueue({
+        items: [
+          {
+            id: "backend-q-1",
+            text: "Queued follow-up",
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            createdAt: Date.now(),
+          },
+        ],
+        paused: false,
+        priorityId: null,
+      });
+    });
+
+    expect(
+      within(screen.getByTestId("pending-messages-bar")).getAllByTestId(
+        "pending-message-item",
+      ),
+    ).toHaveLength(1);
+
+    resolvePrompt();
+  });
+});

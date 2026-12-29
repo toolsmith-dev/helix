@@ -125,5 +125,14 @@
     "collapseAria": "Zusätzliche geplante Wakeups ausblenden",
     "zeroTokenBadge": "0-Token-Prüfung",
     "regionAria": "Geplante Sitzungs-Wakeups"
+  },
+  "optimistic": {
+    "sending": "Wird gesendet…",
+    "failedToSend": "Senden fehlgeschlagen",
+    "retry": "Erneut versuchen",
+    "edit": "Bearbeiten",
+    "copy": "Kopieren",
+    "dismiss": "Verwerfen",
+    "dismissAria": "Fehlgeschlagene Nachricht verwerfen"
   }
 }

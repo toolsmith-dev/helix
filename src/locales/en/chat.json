@@ -125,5 +125,14 @@
     "collapseAria": "Hide additional scheduled wakeups",
     "zeroTokenBadge": "0-token check",
     "regionAria": "Scheduled session wakeups"
+  },
+  "optimistic": {
+    "sending": "Sending…",
+    "failedToSend": "Failed to send",
+    "retry": "Retry",
+    "edit": "Edit",
+    "copy": "Copy",
+    "dismiss": "Dismiss",
+    "dismissAria": "Dismiss failed message"
   }
 }

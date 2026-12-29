@@ -125,5 +125,14 @@
     "collapseAria": "Ocultar reactivaciones programadas adicionales",
     "zeroTokenBadge": "Comprobación sin tokens",
     "regionAria": "Reactivaciones programadas de la sesión"
+  },
+  "optimistic": {
+    "sending": "Enviando…",
+    "failedToSend": "Error al enviar",
+    "retry": "Reintentar",
+    "edit": "Editar",
+    "copy": "Copiar",
+    "dismiss": "Descartar",
+    "dismissAria": "Descartar mensaje fallido"
   }
 }

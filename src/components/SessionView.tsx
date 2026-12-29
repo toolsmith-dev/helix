@@ -22,6 +22,7 @@ import {
 } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowDownLeft,
@@ -511,6 +512,14 @@ import {
 } from "../utils/captainWorkstreamRefs";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import { isMarkdownUserMessage } from "../utils/messageMetadata";
+import {
+  createOptimisticUserMessage,
+  formatOptimisticSendError,
+  mergeMessagesWithOptimistic,
+  pruneConfirmedOptimisticMessages,
+  type OptimisticRetryPayload,
+  type OptimisticUserMessage,
+} from "../utils/optimisticMessages";
 import SentQuoteBadge from "./SentQuoteBadge";
 import CollapsibleUserMessage from "./CollapsibleUserMessage";
 import { Button } from "./ui/button";
@@ -1178,6 +1187,7 @@ export default function SessionView({
     );
     return cached ? cached.messages : [];
   });
+  const messagesRef = useRef<Message[]>(messages);
   const [messagesLoadState, setMessagesLoadState] = useState<{
     sessionId: string;
     backendId: string;
@@ -1219,6 +1229,74 @@ export default function SessionView({
           messages,
         )
       : null,
+  );
+  const [optimisticMessagesBySession, setOptimisticMessagesBySession] =
+    useState<Record<string, OptimisticUserMessage[]>>({});
+  const optimisticMessagesBySessionRef = useRef<
+    Record<string, OptimisticUserMessage[]>
+  >(optimisticMessagesBySession);
+  optimisticMessagesBySessionRef.current = optimisticMessagesBySession;
+  const [copiedOptimisticId, setCopiedOptimisticId] = useState<string | null>(
+    null,
+  );
+  const inFlightEnqueueCountRef = useRef<Record<string, number>>({});
+  const sessionOptimisticMessages = useMemo(
+    () => optimisticMessagesBySession[session.id] ?? [],
+    [optimisticMessagesBySession, session.id],
+  );
+
+  const upsertOptimisticMessage = useCallback(
+    (targetSessionId: string, entry: OptimisticUserMessage) => {
+      setOptimisticMessagesBySession((prev) => {
+        const list = prev[targetSessionId] ?? [];
+        const idx = list.findIndex((item) => item.clientId === entry.clientId);
+        const nextList =
+          idx >= 0
+            ? list.map((item, i) => (i === idx ? entry : item))
+            : [...list, entry];
+        return { ...prev, [targetSessionId]: nextList };
+      });
+    },
+    [],
+  );
+
+  const updateOptimisticMessage = useCallback(
+    (
+      targetSessionId: string,
+      clientId: string,
+      updater: (entry: OptimisticUserMessage) => OptimisticUserMessage,
+    ) => {
+      setOptimisticMessagesBySession((prev) => {
+        const list = prev[targetSessionId];
+        if (!list || list.length === 0) return prev;
+        let changed = false;
+        const nextList = list.map((item) => {
+          if (item.clientId !== clientId) return item;
+          changed = true;
+          return updater(item);
+        });
+        return changed ? { ...prev, [targetSessionId]: nextList } : prev;
+      });
+    },
+    [],
+  );
+
+  const removeOptimisticMessage = useCallback(
+    (targetSessionId: string, clientId: string) => {
+      setOptimisticMessagesBySession((prev) => {
+        const list = prev[targetSessionId];
+        if (!list || list.length === 0) return prev;
+        const nextList = list.filter((item) => item.clientId !== clientId);
+        if (nextList.length === list.length) return prev;
+        if (nextList.length === 0) {
+          const copy = { ...prev };
+          delete copy[targetSessionId];
+          return copy;
+        }
+        return { ...prev, [targetSessionId]: nextList };
+      });
+    },
+    [],
   );
   const [input, setInputState] = useState(() => getSessionDraft(session.id));
   const sessionIdRef = useRef(session.id);
@@ -2217,6 +2295,20 @@ export default function SessionView({
         if (prev.some((m) => m.id === incoming.id)) return prev;
         return [...prev, incoming];
       });
+      if (incoming.role === "user") {
+        setOptimisticMessagesBySession((prev) => {
+          const list = prev[session.id];
+          if (!list || list.length === 0) return prev;
+          const nextList = pruneConfirmedOptimisticMessages(list, [incoming]);
+          if (nextList === list) return prev;
+          if (nextList.length === 0) {
+            const copy = { ...prev };
+            delete copy[session.id];
+            return copy;
+          }
+          return { ...prev, [session.id]: nextList };
+        });
+      }
       const meta = parseCaptainMessageMetadata(incoming.metadata_json);
       if (meta?.captainMessageKind === "milestone" || meta?.captainMessageKind === "alert") {
         void refreshCaptainNotifications(
@@ -3586,6 +3678,7 @@ export default function SessionView({
   const displayMessages = isMessagesForCurrentContext
     ? messages
     : (fallbackCachedEntryForContext?.messages ?? []);
+  messagesRef.current = displayMessages;
   const isMessagesReady = isMessagesForCurrentContext
     ? messagesLoadState.status === "ready"
     : Boolean(fallbackCachedEntryForContext);
@@ -3597,6 +3690,7 @@ export default function SessionView({
   const isCenteredEmptyChat =
     isMessagesReady &&
     displayMessages.length === 0 &&
+    sessionOptimisticMessages.length === 0 &&
     !isLoading &&
     !activeTeamworkRun &&
     !isInactiveTile &&
@@ -5837,6 +5931,7 @@ export default function SessionView({
     }
   }, [
     messages,
+    sessionOptimisticMessages,
     streamingThought,
     toolCalls,
     activeTeamworkRun?.id,
@@ -5860,6 +5955,7 @@ export default function SessionView({
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [
+    sessionOptimisticMessages,
     activeTeamworkRun?.id,
     activeTeamworkRun?.status,
     teamworkCanvasTab,
@@ -6341,6 +6437,18 @@ export default function SessionView({
       status: "ready",
       error: null,
       fromCache: false,
+    });
+    setOptimisticMessagesBySession((prev) => {
+      const list = prev[requestedSessionId];
+      if (!list || list.length === 0) return prev;
+      const nextList = pruneConfirmedOptimisticMessages(list, safeData);
+      if (nextList === list) return prev;
+      if (nextList.length === 0) {
+        const copy = { ...prev };
+        delete copy[requestedSessionId];
+        return copy;
+      }
+      return { ...prev, [requestedSessionId]: nextList };
     });
     return safeData;
   };
@@ -7335,20 +7443,45 @@ export default function SessionView({
         setWorkstreamDismissed(false);
       }
       setError(null);
+      const optimisticQueued = enqueuePendingMessage(queueSessionId, queueInput);
+      inFlightEnqueueCountRef.current[queueSessionId] =
+        (inFlightEnqueueCountRef.current[queueSessionId] ?? 0) + 1;
+      let rpcResolvedState: PendingQueueState | null = null;
       try {
         const nextState = await apiEnqueuePendingMessage?.(
           queueSessionId,
           queueInput,
         );
         if (isPendingQueueStateResponse(nextState)) {
-          backendPendingQueueActiveRef.current = true;
-          replacePendingQueueState(queueSessionId, nextState);
-          return;
+          rpcResolvedState = nextState;
         }
       } catch {
-        // Fall back to local store when backend RPC is unavailable
+        // Already enqueued locally above; fall back cleanly without duplicating
+      } finally {
+        const remaining = Math.max(
+          0,
+          (inFlightEnqueueCountRef.current[queueSessionId] ?? 1) - 1,
+        );
+        inFlightEnqueueCountRef.current[queueSessionId] = remaining;
+        if (rpcResolvedState) {
+          backendPendingQueueActiveRef.current = true;
+          if (remaining === 0) {
+            replacePendingQueueState(queueSessionId, rpcResolvedState);
+          } else {
+            const currentLocal = getPendingQueueState(queueSessionId).items;
+            const stillInFlight = currentLocal.filter(
+              (item) =>
+                item.id !== optimisticQueued.id &&
+                item.id.startsWith("pending-") &&
+                !rpcResolvedState!.items.some((srv) => srv.id === item.id),
+            );
+            replacePendingQueueState(queueSessionId, {
+              ...rpcResolvedState,
+              items: [...rpcResolvedState.items, ...stillInFlight],
+            });
+          }
+        }
       }
-      enqueuePendingMessage(queueSessionId, queueInput);
       return;
     }
 
@@ -7576,10 +7709,43 @@ export default function SessionView({
     }
 
     const turnSessionId = session.id;
+    const retryPayload: OptimisticRetryPayload = {
+      rawText: text,
+      persistedUserContent,
+      promptTextForAgent,
+      attachments: pendingAttachments,
+      quotedSnippets: pendingQuotes,
+      browserComments: pendingBrowserComments,
+      diffComments: pendingDiffComments,
+      captainExecutionPreference,
+      pendingWorkstreams,
+      persistedMessageId: null,
+      clearOneShotDispatchTargetOnSuccess: Boolean(
+        pendingDispatchOverride && pendingDispatchPersistence === "once",
+      ),
+      usingOverride,
+    };
+    const optimisticEntry = createOptimisticUserMessage({
+      sessionId: turnSessionId,
+      payload: retryPayload,
+      baselineServerMessages: messagesRef.current,
+    });
+    upsertOptimisticMessage(turnSessionId, optimisticEntry);
+    if (!fromQueue) {
+      scrollToBottomInstant();
+    }
+    await executeOptimisticSend(turnSessionId, optimisticEntry);
+  };
+
+  const executeOptimisticSend = async (
+    turnSessionId: string,
+    entry: OptimisticUserMessage,
+  ) => {
+    const payload = entry.payload;
     const restorePendingWorkstreams = () => {
       if (
-        usingOverride ||
-        pendingWorkstreams.length === 0 ||
+        payload.usingOverride ||
+        payload.pendingWorkstreams.length === 0 ||
         !mountedRef.current ||
         sessionIdRef.current !== turnSessionId
       ) {
@@ -7587,58 +7753,98 @@ export default function SessionView({
       }
       setAttachedWorkstreams((prev) => {
         const existingIds = new Set(prev.map((w) => w.sessionId));
-        const toRestore = pendingWorkstreams.filter(
+        const toRestore = payload.pendingWorkstreams.filter(
           (w) => !existingIds.has(w.sessionId),
         );
         return toRestore.length > 0 ? [...toRestore, ...prev] : prev;
       });
+    };
+    const clearOneShotDispatchIfNeeded = () => {
+      if (
+        !payload.clearOneShotDispatchTargetOnSuccess ||
+        !mountedRef.current ||
+        sessionIdRef.current !== turnSessionId
+      ) {
+        return;
+      }
+      setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
     };
     isLocalSendInFlightRef.current = true;
     setIsLocalSendInFlight(true);
     let startedPromptTurn = false;
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
+    let persistedMessageId = payload.persistedMessageId;
+    let createdMsg: Message | null = null;
     try {
       const effectiveWorkerNodeId =
         selectedWorkerNodeId ?? session.worker_node_id ?? null;
-      if (
-        selectedWorkerNodeId &&
-        session.worker_node_id !== selectedWorkerNodeId
-      ) {
-        const boundSession = await handoffSessionWorker({
-          sessionId: turnSessionId,
-          targetWorkerNodeId: selectedWorkerNodeId,
-          remoteWorkingDir: pendingRemoteWorkingDir,
-          remoteSyncMode: pendingRemoteSyncMode,
-          agentConnectionId: selectedRemoteAgentId || null,
-          contextMode: "fresh",
-          saveProjectMapping: pendingRemoteSyncMode === "existing_path",
-        });
-        onSessionUpdated?.(boundSession);
-      } else if (
-        !effectiveWorkerNodeId &&
-        pendingWorktree &&
-        session.project_id &&
-        !session.worktree_path
-      ) {
-        const wtSession = await createSessionWorktree(turnSessionId);
-        onSessionUpdated?.(wtSession);
-        setPendingWorktree(false);
-        void refreshSessionGitBranch(wtSession.id);
+      if (!persistedMessageId) {
+        if (
+          selectedWorkerNodeId &&
+          session.worker_node_id !== selectedWorkerNodeId
+        ) {
+          const boundSession = await handoffSessionWorker({
+            sessionId: turnSessionId,
+            targetWorkerNodeId: selectedWorkerNodeId,
+            remoteWorkingDir: pendingRemoteWorkingDir,
+            remoteSyncMode: pendingRemoteSyncMode,
+            agentConnectionId: selectedRemoteAgentId || null,
+            contextMode: "fresh",
+            saveProjectMapping: pendingRemoteSyncMode === "existing_path",
+          });
+          onSessionUpdated?.(boundSession);
+        } else if (
+          !effectiveWorkerNodeId &&
+          pendingWorktree &&
+          session.project_id &&
+          !session.worktree_path
+        ) {
+          const wtSession = await createSessionWorktree(turnSessionId);
+          onSessionUpdated?.(wtSession);
+          setPendingWorktree(false);
+          void refreshSessionGitBranch(wtSession.id);
+        }
+        if (payload.attachments.length > 0) {
+          createdMsg = await createMessage(
+            turnSessionId,
+            "user",
+            payload.persistedUserContent,
+            payload.attachments,
+          );
+        } else {
+          createdMsg = await createMessage(
+            turnSessionId,
+            "user",
+            payload.persistedUserContent,
+          );
+        }
+        if (createdMsg?.id) {
+          persistedMessageId = createdMsg.id;
+          updateOptimisticMessage(turnSessionId, entry.clientId, (curr) => ({
+            ...curr,
+            payload: { ...curr.payload, persistedMessageId },
+          }));
+        }
+        const loaded = await loadMessages().catch(() => null);
+        if (
+          loaded === null &&
+          createdMsg &&
+          createdMsg.id &&
+          createdMsg.content &&
+          sessionIdRef.current === turnSessionId
+        ) {
+          const persistedCopy = createdMsg;
+          setMessages((prev) =>
+            prev.some((m) => m.id === persistedCopy.id)
+              ? prev
+              : [...prev, persistedCopy],
+          );
+        }
       }
-      if (pendingAttachments.length > 0) {
-        await createMessage(
-          turnSessionId,
-          "user",
-          persistedUserContent,
-          pendingAttachments,
-        );
-      } else {
-        await createMessage(turnSessionId, "user", persistedUserContent);
-      }
-      await loadMessages();
 
       if (!effectiveWorkerNodeId && !selectedAgentId) {
+        removeOptimisticMessage(turnSessionId, entry.clientId);
         await createMessage(
           turnSessionId,
           "assistant",
@@ -7648,6 +7854,7 @@ export default function SessionView({
         return;
       }
 
+      removeOptimisticMessage(turnSessionId, entry.clientId);
       startedPromptTurn = true;
       backendDispatchedTurnRef.current = false;
       isLoadingRef.current = true;
@@ -7669,21 +7876,22 @@ export default function SessionView({
       };
       try {
         setPendingContextMode(null);
-        if (captainExecutionPreference) {
+        if (payload.captainExecutionPreference) {
           await sendPrompt(
             turnSessionId,
-            promptTextForAgent,
-            pendingAttachments.length > 0 ? pendingAttachments : undefined,
-            captainExecutionPreference,
+            payload.promptTextForAgent,
+            payload.attachments.length > 0 ? payload.attachments : undefined,
+            payload.captainExecutionPreference,
           );
         } else {
           await sendPrompt(
             turnSessionId,
-            promptTextForAgent,
-            pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            payload.promptTextForAgent,
+            payload.attachments.length > 0 ? payload.attachments : undefined,
           );
         }
-        clearOneShotCaptainDispatchTarget(turnSessionId);
+        clearOneShotDispatchIfNeeded();
+        removeOptimisticMessage(turnSessionId, entry.clientId);
         // Streaming updates append live; once stopped we persist happened on the backend.
         const refreshed = await loadMessages();
         if (turnStartedAtRef.current !== null) {
@@ -7703,12 +7911,24 @@ export default function SessionView({
         setLiveCompactions([]);
         setPlanEntries([]);
       } catch (e) {
+        const markOptimisticFailed = () => {
+          upsertOptimisticMessage(turnSessionId, {
+            ...entry,
+            status: "failed",
+            errorMessage: formatOptimisticSendError(e),
+            payload: {
+              ...payload,
+              persistedMessageId,
+            },
+          });
+          setError(null);
+        };
         try {
           const live = await getSessionLiveState?.(turnSessionId).catch(
             () => null,
           );
           if (live?.isRunning) {
-            clearOneShotCaptainDispatchTarget(turnSessionId);
+            clearOneShotDispatchIfNeeded();
             keepLoadingAfterDrop = true;
             setStreamingThought(live.streamingThought ?? "");
             setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
@@ -7782,7 +8002,7 @@ export default function SessionView({
             ) {
               setError(null);
             } else {
-              setError(String(e));
+              markOptimisticFailed();
             }
           }
         } catch {
@@ -7794,14 +8014,23 @@ export default function SessionView({
           if (getPendingQueueState(turnSessionId).priorityId) {
             setError(null);
           } else {
-            setError(String(e));
+            markOptimisticFailed();
           }
         }
       }
     } catch (outerErr) {
       turnErrored = true;
       restorePendingWorkstreams();
-      setError(String(outerErr));
+      upsertOptimisticMessage(turnSessionId, {
+        ...entry,
+        status: "failed",
+        errorMessage: formatOptimisticSendError(outerErr),
+        payload: {
+          ...payload,
+          persistedMessageId,
+        },
+      });
+      setError(null);
     } finally {
       isLocalSendInFlightRef.current = false;
       setIsLocalSendInFlight(false);
@@ -7834,6 +8063,122 @@ export default function SessionView({
         }
       }
     }
+  };
+
+  const handleRetryOptimisticMessage = async (clientId: string) => {
+    if (isReadOnlyChildSession || isConnectingAgent) return;
+    const targetSessionId = session.id;
+    const list = optimisticMessagesBySessionRef.current[targetSessionId] ?? [];
+    const target = list.find((item) => item.clientId === clientId);
+    if (!target || target.status !== "failed") return;
+
+    if (
+      isLoadingRef.current ||
+      isLocalSendInFlightRef.current ||
+      (isCaptainSession && Boolean(captainLiveStateRef.current?.activeTurnKind))
+    ) {
+      removeOptimisticMessage(targetSessionId, clientId);
+      const queueInput: PendingMessageInput = {
+        text: target.payload.rawText,
+        persistedUserContent: target.payload.persistedUserContent,
+        promptText: target.payload.promptTextForAgent,
+        attachments: target.payload.attachments,
+        quotedSnippets: target.payload.quotedSnippets,
+        browserComments: target.payload.browserComments,
+        diffComments: target.payload.diffComments,
+      };
+      enqueuePendingMessage(targetSessionId, queueInput);
+      try {
+        const nextState = await apiEnqueuePendingMessage?.(
+          targetSessionId,
+          queueInput,
+        );
+        if (isPendingQueueStateResponse(nextState)) {
+          backendPendingQueueActiveRef.current = true;
+          replacePendingQueueState(targetSessionId, nextState);
+        }
+      } catch {
+        // Already enqueued locally
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    const retryingEntry: OptimisticUserMessage = {
+      ...target,
+      status: "sending",
+      errorMessage: null,
+      createdAt: new Date(nowMs).toISOString(),
+      createdAtMs: nowMs,
+      baselineServerMessageIds: new Set(messagesRef.current.map((m) => m.id)),
+    };
+    setError(null);
+    setStreamingThought("");
+    setShowThought(false);
+    setLiveActivityPhase("working");
+    pendingScrollRestoreRef.current = null;
+    isNearBottomRef.current = true;
+    pendingForceScrollToBottomRef.current = true;
+    setShowJumpToLatest(false);
+    setHasUnreadBelow(false);
+    upsertOptimisticMessage(targetSessionId, retryingEntry);
+    scrollToBottomInstant();
+    await executeOptimisticSend(targetSessionId, retryingEntry);
+  };
+
+  const handleRestoreOptimisticMessage = (clientId: string) => {
+    const targetSessionId = session.id;
+    const list = optimisticMessagesBySessionRef.current[targetSessionId] ?? [];
+    const target = list.find((item) => item.clientId === clientId);
+    if (!target) return;
+    setInput(target.payload.rawText);
+    if (target.payload.attachments.length > 0) {
+      setAttachments(target.payload.attachments);
+    }
+    if (target.payload.quotedSnippets.length > 0) {
+      setQuotedSnippets(target.payload.quotedSnippets);
+    }
+    if (target.payload.browserComments.length > 0) {
+      setBrowserComments(target.payload.browserComments);
+    }
+    if (target.payload.diffComments.length > 0) {
+      setDiffComments(target.payload.diffComments);
+    }
+    if (isCaptainSession && target.payload.pendingWorkstreams.length > 0) {
+      setAttachedWorkstreams((prev) => {
+        const existingIds = new Set(prev.map((w) => w.sessionId));
+        const toRestore = target.payload.pendingWorkstreams.filter(
+          (w) => !existingIds.has(w.sessionId),
+        );
+        return toRestore.length > 0 ? [...toRestore, ...prev] : prev;
+      });
+    }
+    removeOptimisticMessage(targetSessionId, clientId);
+    if (isMobileViewport) {
+      setIsMobileComposerExpanded(true);
+    }
+    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
+  const handleCopyOptimisticMessage = async (clientId: string) => {
+    const targetSessionId = session.id;
+    const list = optimisticMessagesBySessionRef.current[targetSessionId] ?? [];
+    const target = list.find((item) => item.clientId === clientId);
+    if (!target) return;
+    const textToCopy = target.payload.rawText || target.message.content;
+    try {
+      await navigator.clipboard?.writeText(textToCopy);
+      setCopiedOptimisticId(clientId);
+      setTimeout(() => {
+        setCopiedOptimisticId((curr) => (curr === clientId ? null : curr));
+      }, 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleDismissOptimisticMessage = (clientId: string) => {
+    removeOptimisticMessage(session.id, clientId);
   };
 
   drainPendingRef.current = ({ allowAutoDrain }) => {
@@ -10163,8 +10508,11 @@ export default function SessionView({
   }, [isCaptainSession, messages]);
 
   const pendingQuestions = useMemo(
-    () => (!isLoading ? extractPendingQuestions(displayMessages) : []),
-    [isLoading, displayMessages],
+    () =>
+      !isLoading && !isLocalSendInFlight
+        ? extractPendingQuestions(displayMessages)
+        : [],
+    [isLoading, isLocalSendInFlight, displayMessages],
   );
   const pendingQuestionToolIndex = useMemo(
     () => findPendingQuestionToolIndex(displayMessages),
@@ -10492,9 +10840,16 @@ export default function SessionView({
     return map;
   }, [captainWorkstreams]);
 
+  const mergedTimelineData = useMemo(
+    () =>
+      mergeMessagesWithOptimistic(displayMessages, sessionOptimisticMessages),
+    [displayMessages, sessionOptimisticMessages],
+  );
+
   const timelinePrecomputed = useMemo(() => {
+    const timelineInputMessages = mergedTimelineData.messages;
     const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
-      displayMessages,
+      timelineInputMessages,
       activeTeamworkRun,
     );
     const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
@@ -10550,7 +10905,7 @@ export default function SessionView({
       );
       if (!cleanContent || hasBadges) continue;
       const match = extractAnsweredQuestionMatchForUserMessage(
-        displayMessages,
+        timelineInputMessages,
         idx,
         {
           requireExplicitMatch: isCaptainSession || isPlanningSession,
@@ -10686,6 +11041,7 @@ export default function SessionView({
       visibleEntries,
     };
   }, [
+    mergedTimelineData.messages,
     displayMessages,
     activeTeamworkRun,
     visibleMessageCount,
@@ -12738,6 +13094,10 @@ export default function SessionView({
             !isReadOnlyChildSession && msg.role === "user"
               ? checkpointsByMessageId.get(msg.id)
               : undefined;
+          const optimisticMeta =
+            msg.role === "user"
+              ? mergedTimelineData.optimisticByMessageId.get(msg.id)
+              : undefined;
           const msgNotificationId =
             parseCaptainMessageMetadata(msg.metadata_json)?.notificationId ??
             undefined;
@@ -12745,6 +13105,7 @@ export default function SessionView({
             <div
               key={msg.id}
               data-message-id={msg.id}
+              data-optimistic-status={optimisticMeta?.status}
               data-notification-id={msgNotificationId}
               data-highlighted={
                 highlightedMessageId === msg.id ? "true" : undefined
@@ -12752,7 +13113,7 @@ export default function SessionView({
               className={cn(
                 "flex min-w-0 transition-all duration-300",
                 msg.role === "user"
-                  ? turnCheckpointForMsg
+                  ? turnCheckpointForMsg || optimisticMeta
                     ? "flex-col items-end justify-end gap-1"
                     : "justify-end"
                   : "justify-start",
@@ -12794,6 +13155,139 @@ export default function SessionView({
                     !cleanContent &&
                     !hasBadges &&
                     msgAttachments.length === 0;
+                  const isOptimisticSending = optimisticMeta?.status === "sending";
+                  const isOptimisticFailed = optimisticMeta?.status === "failed";
+                  const canRestoreToComposer =
+                    input.trim().length === 0 &&
+                    attachments.length === 0 &&
+                    quotedSnippets.length === 0 &&
+                    browserComments.length === 0 &&
+                    diffComments.length === 0;
+                  const optimisticStatusFooter = optimisticMeta ? (
+                    isOptimisticSending ? (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        data-testid="optimistic-message-status-sending"
+                        className="inline-flex items-center gap-1.5 text-xs text-muted-foreground px-1 select-none"
+                      >
+                        <Loader2
+                          className="h-3 w-3 animate-spin shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{t("optimistic.sending")}</span>
+                      </div>
+                    ) : (
+                      <div
+                        role="alert"
+                        data-testid="optimistic-message-status-failed"
+                        className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5 max-w-full sm:max-w-[75%] px-1 text-xs"
+                      >
+                        <span className="inline-flex items-center gap-1 text-destructive font-medium min-w-0">
+                          <AlertCircle
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="shrink-0">
+                            {t("optimistic.failedToSend")}
+                          </span>
+                          {optimisticMeta.errorMessage && (
+                            <span
+                              className="text-muted-foreground font-normal truncate max-w-[180px] sm:max-w-[260px]"
+                              title={optimisticMeta.errorMessage}
+                            >
+                              — {optimisticMeta.errorMessage}
+                            </span>
+                          )}
+                        </span>
+                        <div className="inline-flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="optimistic-retry-btn"
+                            onClick={() =>
+                              void handleRetryOptimisticMessage(
+                                optimisticMeta.clientId,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-destructive/40 bg-destructive/10 hover:bg-destructive/20 text-destructive font-medium transition-colors cursor-pointer"
+                          >
+                            <RotateCcw
+                              className="h-3 w-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>{t("optimistic.retry")}</span>
+                          </button>
+                          {canRestoreToComposer ? (
+                            <button
+                              type="button"
+                              data-testid="optimistic-restore-btn"
+                              onClick={() =>
+                                handleRestoreOptimisticMessage(
+                                  optimisticMeta.clientId,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer"
+                            >
+                              <Pencil
+                                className="h-3 w-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{t("optimistic.edit")}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid="optimistic-copy-btn"
+                              onClick={() =>
+                                void handleCopyOptimisticMessage(
+                                  optimisticMeta.clientId,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer"
+                            >
+                              {copiedOptimisticId === optimisticMeta.clientId ? (
+                                <>
+                                  <Check
+                                    className="h-3 w-3 shrink-0 text-emerald-500"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{t("messageActions.copied")}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy
+                                    className="h-3 w-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{t("optimistic.copy")}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="optimistic-dismiss-btn"
+                            aria-label={t("optimistic.dismissAria")}
+                            title={t("optimistic.dismiss")}
+                            onClick={() =>
+                              handleDismissOptimisticMessage(
+                                optimisticMeta.clientId,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+                          >
+                            <X
+                              className="h-3 w-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="sr-only sm:not-sr-only">
+                              {t("optimistic.dismiss")}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  ) : null;
                   const answeredQuestions =
                     answeredQuestionsByUserIdx.get(idx) ?? [];
                   if (answeredQuestions.length > 0) {
@@ -12807,6 +13301,7 @@ export default function SessionView({
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
                         />
+                        {optimisticStatusFooter}
                         {turnCheckpointForMsg && (
                           <button
                             type="button"
@@ -12832,6 +13327,9 @@ export default function SessionView({
                         !isCommentOnly &&
                           !renderUserMarkdown &&
                           "whitespace-pre-wrap",
+                        isOptimisticSending && "opacity-85",
+                        isOptimisticFailed &&
+                          "border border-destructive/50 bg-destructive/10 dark:bg-destructive/15 text-foreground",
                       )}
                     >
                       {(msgComments.length > 0 || msgDiffComments.length > 0) && (
@@ -13172,6 +13670,7 @@ export default function SessionView({
                         />
                       )}
                     </div>
+                    {optimisticStatusFooter}
                     {turnCheckpointForMsg && (
                       <button
                         type="button"
@@ -15347,6 +15846,16 @@ export default function SessionView({
                       )}
                     </Button>
                   </div>
+                ) : isLocalSendInFlight ? (
+                  <div
+                    role="status"
+                    aria-label={t("optimistic.sending")}
+                    title={t("optimistic.sending")}
+                    data-testid="composer-mobile-sending-indicator"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  </div>
                 ) : (
                   <Button
                     type="button"
@@ -15785,11 +16294,43 @@ export default function SessionView({
                 const isLaunchTeam = Boolean(
                   !isCaptainSession && teamworkEnabled && !activeTeamworkRun,
                 );
-                const sendLabel = isSteering
-                  ? t("composer.steer")
-                  : isLaunchTeam
-                    ? t("composer.launchTeam")
-                    : t("composer.send");
+                const hasComposerContent = Boolean(
+                  input.trim() ||
+                    attachments.length > 0 ||
+                    quotedSnippets.length > 0 ||
+                    attachedMacros.length > 0 ||
+                    attachedSkill !== null ||
+                    attachedSlashCommand !== null ||
+                    browserComments.length > 0 ||
+                    diffComments.length > 0,
+                );
+                if (isLocalSendInFlight && hasComposerContent) {
+                  return (
+                    <Button
+                      type="submit"
+                      size="xs"
+                      data-testid="composer-queue-submit-btn"
+                      className="h-8 px-2.5 rounded-full shrink-0 gap-1"
+                      aria-label={t("composer.queueMessage")}
+                      title={
+                        isConnectingAgent
+                          ? t("composer.connectingToAgent")
+                          : t("composer.queueMessage")
+                      }
+                      disabled={isConnectingAgent}
+                    >
+                      <Clock className="h-3 w-3 shrink-0" />
+                      <span>{t("composer.queue")}</span>
+                    </Button>
+                  );
+                }
+                const sendLabel = isLocalSendInFlight
+                  ? t("optimistic.sending")
+                  : isSteering
+                    ? t("composer.steer")
+                    : isLaunchTeam
+                      ? t("composer.launchTeam")
+                      : t("composer.send");
                 return (
                   <Button
                     type="submit"
@@ -15803,17 +16344,15 @@ export default function SessionView({
                     }
                     disabled={
                       isConnectingAgent ||
-                      (!input.trim() &&
-                        attachments.length === 0 &&
-                        quotedSnippets.length === 0 &&
-                        attachedMacros.length === 0 &&
-                        attachedSkill === null &&
-                        attachedSlashCommand === null &&
-                        browserComments.length === 0 &&
-                        diffComments.length === 0)
+                      isLocalSendInFlight ||
+                      !hasComposerContent
                     }
                   >
-                    <ArrowUp className="h-4 w-4" />
+                    {isLocalSendInFlight ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ArrowUp className="h-4 w-4" />
+                    )}
                   </Button>
                 );
               })()

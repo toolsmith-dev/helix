@@ -125,5 +125,14 @@
     "collapseAria": "收起其他定时唤醒",
     "zeroTokenBadge": "零 Token 检查",
     "regionAria": "会话定时唤醒"
+  },
+  "optimistic": {
+    "sending": "正在发送…",
+    "failedToSend": "发送失败",
+    "retry": "重试",
+    "edit": "编辑",
+    "copy": "复制",
+    "dismiss": "关闭",
+    "dismissAria": "关闭发送失败的消息"
   }
 }
