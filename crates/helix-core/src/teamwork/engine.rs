@@ -3521,18 +3521,20 @@ pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Resul
     Ok(working_dir)
 }
 
-fn find_worktree_path_for_branch(repo_dir: &str, branch: &str) -> Option<String> {
+fn map_worktree_paths_by_branch(repo_dir: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
     if !std::path::Path::new(repo_dir).exists() {
-        return None;
+        return map;
     }
-    let out = git_command(repo_dir)
+    let Ok(out) = git_command(repo_dir)
         .args(["worktree", "list", "--porcelain"])
         .output()
-        .ok()?;
+    else {
+        return map;
+    };
     if !out.status.success() {
-        return None;
+        return map;
     }
-    let target_ref = format!("refs/heads/{}", branch.trim());
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut current_path: Option<String> = None;
     for line in stdout.lines() {
@@ -3540,58 +3542,221 @@ fn find_worktree_path_for_branch(repo_dir: &str, branch: &str) -> Option<String>
         if let Some(rest) = trimmed.strip_prefix("worktree ") {
             current_path = Some(rest.trim().to_string());
         } else if let Some(rest) = trimmed.strip_prefix("branch ") {
-            if rest.trim() == target_ref {
+            if let Some(branch_name) = rest.trim().strip_prefix("refs/heads/") {
                 if let Some(path) = current_path.clone() {
-                    return Some(path);
+                    map.insert(branch_name.to_string(), path);
                 }
             }
         } else if trimmed.is_empty() {
             current_path = None;
         }
     }
-    None
+    map
+}
+
+fn find_worktree_path_for_branch(repo_dir: &str, branch: &str) -> Option<String> {
+    map_worktree_paths_by_branch(repo_dir).remove(branch.trim())
+}
+
+async fn resolve_task_session_worktree_path(db: &Db, task: &TeamworkTask) -> Option<String> {
+    let wsid = task.worker_session_id.as_deref()?;
+    let sess = service::get_session(db, wsid.to_string()).await.ok()?;
+    sess.worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn resolve_existing_task_worktree_dir(
+    session_wt_path: Option<&str>,
+    worktree_map: &HashMap<String, String>,
+    branch: &str,
+) -> Option<String> {
+    if let Some(p) = session_wt_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if std::path::Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    worktree_map
+        .get(branch.trim())
+        .filter(|p| std::path::Path::new(p).exists())
+        .cloned()
+}
+
+/// Returns `true` if `worktree_dir` exists on disk and has any staged, unstaged, or
+/// untracked (non-ignored) changes (`git status --porcelain` non-empty), or if git status
+/// cannot be cleanly verified on an existing directory (conservative guard against marking a
+/// dirty or locked worktree as merged).
+pub(crate) fn worktree_has_uncommitted_changes(worktree_dir: &str) -> bool {
+    let trimmed = worktree_dir.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).exists() {
+        return false;
+    }
+    match git_command(trimmed).args(["status", "--porcelain"]).output() {
+        Ok(out) if out.status.success() => !String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchAncestryState {
+    Ancestor,
+    NotAncestor,
+    Unknown,
+}
+
+fn check_branch_ancestry_in_head(working_dir: &str, branch: &str) -> BranchAncestryState {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() || working_dir.trim().is_empty() {
+        return BranchAncestryState::Unknown;
+    }
+    if !std::path::Path::new(working_dir).exists() {
+        return BranchAncestryState::Unknown;
+    }
+    match git_command(working_dir)
+        .args(["merge-base", "--is-ancestor", trimmed, "HEAD"])
+        .output()
+    {
+        Ok(out) => match out.status.code() {
+            Some(0) => BranchAncestryState::Ancestor,
+            Some(1) => BranchAncestryState::NotAncestor,
+            _ => BranchAncestryState::Unknown,
+        },
+        Err(_) => BranchAncestryState::Unknown,
+    }
+}
+
+fn verify_branch_merged_and_worktree_clean(
+    working_dir: &str,
+    branch: &str,
+    session_wt_path: Option<&str>,
+) -> Result<(), String> {
+    if !is_branch_merged_into_head(working_dir, branch) {
+        return Err(format!(
+            "Branch '{}' is not an ancestor of HEAD in '{}' after merge",
+            branch, working_dir
+        ));
+    }
+    let worktree_map = map_worktree_paths_by_branch(working_dir);
+    if let Some(wt_dir) = resolve_existing_task_worktree_dir(session_wt_path, &worktree_map, branch)
+    {
+        if worktree_has_uncommitted_changes(&wt_dir) {
+            return Err(format!(
+                "Task worktree '{}' for branch '{}' still has uncommitted changes",
+                wt_dir, branch
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn verify_merged_and_clean_before_persisting(
+    working_dir: &str,
+    branch: &str,
+    session_wt_path: Option<&str>,
+) -> Result<(), String> {
+    let wd_verify = working_dir.to_string();
+    let br_verify = branch.to_string();
+    let sess_wt_verify = session_wt_path.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        verify_branch_merged_and_worktree_clean(&wd_verify, &br_verify, sess_wt_verify.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Worktree post-merge verification join error: {}", e))?
+}
+
+/// Checks whether a completed task whose cached DB flag says `worktree_merged = true` still
+/// actually needs merging (either its worktree has uncommitted changes or its branch still
+/// exists in git and is not an ancestor of `HEAD`). When stale, resets `worktree_merged = 0`
+/// in SQLite, emits `teamwork:task_updated`, and returns `Ok(true)`.
+async fn ensure_merged_flag_matches_git_or_reset(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    working_dir: &str,
+    task: &TeamworkTask,
+    branch: &str,
+    session_wt_path: Option<&str>,
+) -> Result<bool, String> {
+    let wd_check = working_dir.to_string();
+    let br_check = branch.to_string();
+    let sess_wt_check = session_wt_path.map(str::to_string);
+    let needs_merge = tokio::task::spawn_blocking(move || {
+        let worktree_map = map_worktree_paths_by_branch(&wd_check);
+        let task_wt_dir = resolve_existing_task_worktree_dir(
+            sess_wt_check.as_deref(),
+            &worktree_map,
+            &br_check,
+        );
+        let has_dirty_worktree = task_wt_dir
+            .as_deref()
+            .is_some_and(worktree_has_uncommitted_changes);
+        let ancestry = check_branch_ancestry_in_head(&wd_check, &br_check);
+        has_dirty_worktree || ancestry == BranchAncestryState::NotAncestor
+    })
+    .await
+    .map_err(|e| format!("Worktree merge verification join error: {}", e))?;
+
+    if !needs_merge {
+        return Ok(false);
+    }
+
+    let now = Utc::now();
+    query("UPDATE teamwork_tasks SET worktree_merged = 0, updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(&task.id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(updated) = get_teamwork_task(db, &task.id).await {
+        emit_task_updated(sink, &updated);
+    }
+    Ok(true)
 }
 
 /// Checks real git ancestry (`git merge-base --is-ancestor <branch> HEAD`) in `working_dir`.
 pub fn is_branch_merged_into_head(working_dir: &str, branch: &str) -> bool {
-    let trimmed = branch.trim();
-    if trimmed.is_empty() || working_dir.trim().is_empty() {
-        return false;
-    }
-    if !std::path::Path::new(working_dir).exists() {
-        return false;
-    }
-    git_command(working_dir)
-        .args(["merge-base", "--is-ancestor", trimmed, "HEAD"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    matches!(
+        check_branch_ancestry_in_head(working_dir, branch),
+        BranchAncestryState::Ancestor
+    )
 }
 
-/// Reconciles `worktree_merged` for completed worktree tasks against real git ancestry
-/// (`git merge-base --is-ancestor <branch> HEAD`), updating both SQLite and the in-memory `tasks`
-/// slice so externally merged branches automatically report `worktree_merged = true`.
+/// Reconciles `worktree_merged` for completed worktree tasks bidirectionally against real git
+/// ancestry (`git merge-base --is-ancestor <branch> HEAD`) and clean task worktree state,
+/// updating both SQLite and the in-memory `tasks` slice:
+/// - Marks `worktree_merged = true` only when the branch is an ancestor of `HEAD` AND the task
+///   worktree (if present) has no uncommitted changes.
+/// - Resets stale `worktree_merged = true` back to `false` when the task worktree has
+///   uncommitted changes OR when the branch still exists in git and is not an ancestor of `HEAD`.
 pub async fn reconcile_run_worktree_merge_status(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
     run: &TeamworkRun,
     tasks: &mut [TeamworkTask],
 ) -> Result<Vec<String>, String> {
-    let candidates: Vec<(usize, String, String)> = tasks
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, t)| {
-            if t.status != "completed" || t.worktree_merged {
-                return None;
-            }
-            let branch = t
-                .worktree_branch
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?;
-            Some((idx, t.id.clone(), branch.to_string()))
-        })
-        .collect();
+    let mut candidates: Vec<(usize, String, String, bool, Option<String>)> = Vec::new();
+    for (idx, t) in tasks.iter().enumerate() {
+        if t.status != "completed" {
+            continue;
+        }
+        let Some(branch) = t
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let session_wt_path = resolve_task_session_worktree_path(db, t).await;
+        candidates.push((
+            idx,
+            t.id.clone(),
+            branch.to_string(),
+            t.worktree_merged,
+            session_wt_path,
+        ));
+    }
 
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -3599,12 +3764,29 @@ pub async fn reconcile_run_worktree_merge_status(
 
     let working_dir = resolve_run_working_dir(db, run).await?;
     let wd_for_check = working_dir.clone();
-    let checks = tokio::task::spawn_blocking(move || {
+    let transitions = tokio::task::spawn_blocking(move || {
+        let worktree_map = map_worktree_paths_by_branch(&wd_for_check);
         candidates
             .into_iter()
-            .filter_map(|(idx, id, branch)| {
-                if is_branch_merged_into_head(&wd_for_check, &branch) {
-                    Some((idx, id))
+            .filter_map(|(idx, id, branch, currently_merged, session_wt_path)| {
+                let task_wt_dir = resolve_existing_task_worktree_dir(
+                    session_wt_path.as_deref(),
+                    &worktree_map,
+                    &branch,
+                );
+                let has_dirty_worktree = task_wt_dir
+                    .as_deref()
+                    .is_some_and(worktree_has_uncommitted_changes);
+                let ancestry = check_branch_ancestry_in_head(&wd_for_check, &branch);
+
+                if !currently_merged {
+                    if ancestry == BranchAncestryState::Ancestor && !has_dirty_worktree {
+                        Some((idx, id, true))
+                    } else {
+                        None
+                    }
+                } else if has_dirty_worktree || ancestry == BranchAncestryState::NotAncestor {
+                    Some((idx, id, false))
                 } else {
                     None
                 }
@@ -3616,19 +3798,30 @@ pub async fn reconcile_run_worktree_merge_status(
 
     let mut reconciled_keys = Vec::new();
     let now = Utc::now();
-    for (idx, task_id) in checks {
-        query(
-            "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(&task_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    for (idx, task_id, new_merged) in transitions {
+        if new_merged {
+            query(
+                "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&task_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        } else {
+            query("UPDATE teamwork_tasks SET worktree_merged = 0, updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&task_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
 
         if let Some(t) = tasks.get_mut(idx) {
-            t.worktree_merged = true;
-            t.worktree_merge_error = None;
+            t.worktree_merged = new_merged;
+            if new_merged {
+                t.worktree_merge_error = None;
+            }
             t.updated_at = now;
             reconciled_keys.push(t.task_key.clone());
             emit_task_updated(sink, t);
@@ -3639,8 +3832,10 @@ pub async fn reconcile_run_worktree_merge_status(
 }
 
 /// Stages and commits any uncommitted changes in a worktree task's working directory onto its
-/// `helix-tw-*` branch. Cleanly no-ops (returns `Ok(false)`) if there is no worktree or no
-/// uncommitted changes.
+/// `helix-tw-*` branch. Whenever a new commit is created, resets `worktree_merged = 0` and
+/// `worktree_merge_error = NULL` in SQLite so the new commit must be merged into the integration
+/// worktree. Cleanly no-ops (returns `Ok(false)`) if there is no worktree or no uncommitted
+/// changes.
 pub async fn auto_commit_task_worktree(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -3657,26 +3852,25 @@ pub async fn auto_commit_task_worktree(
         return Ok(false);
     };
 
-    let mut worktree_path: Option<String> = None;
-    if let Some(ref wsid) = task.worker_session_id {
-        if let Ok(sess) = service::get_session(db, wsid.clone()).await {
-            worktree_path = sess
-                .worktree_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-        }
-    }
+    let mut worktree_path = resolve_task_session_worktree_path(db, &task)
+        .await
+        .filter(|p| std::path::Path::new(p).exists());
     if worktree_path.is_none() {
         if let Ok(run) = get_teamwork_run(db, &task.run_id).await {
             if let Ok(repo_dir) = resolve_run_working_dir(db, &run).await {
-                worktree_path = find_worktree_path_for_branch(&repo_dir, &branch);
+                let br = branch.clone();
+                worktree_path = tokio::task::spawn_blocking(move || {
+                    find_worktree_path_for_branch(&repo_dir, &br)
+                        .filter(|p| std::path::Path::new(p).exists())
+                })
+                .await
+                .ok()
+                .flatten();
             }
         }
     }
 
-    let Some(wt_dir) = worktree_path.filter(|p| std::path::Path::new(p).exists()) else {
+    let Some(wt_dir) = worktree_path else {
         return Ok(false);
     };
 
@@ -3758,6 +3952,20 @@ pub async fn auto_commit_task_worktree(
     .map_err(|e| format!("Worktree auto-commit task join error: {}", e))??;
 
     if committed {
+        let now = Utc::now();
+        query(
+            "UPDATE teamwork_tasks SET worktree_merged = 0, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(&task.id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Ok(updated) = get_teamwork_task(db, &task.id).await {
+            emit_task_updated(sink, &updated);
+        }
+
         let _ = add_teamwork_note(
             db,
             sink,
@@ -4481,7 +4689,6 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
         .into_iter()
         .filter(|t| {
             t.status == "completed"
-                && !t.worktree_merged
                 && t.worktree_branch
                     .as_deref()
                     .map(str::trim)
@@ -4507,7 +4714,23 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
             continue;
         }
 
-        let _ = auto_commit_task_worktree(db, sink, &up.id).await;
+        let committed = auto_commit_task_worktree(db, sink, &up.id).await?;
+        let session_wt_path = resolve_task_session_worktree_path(db, &up).await;
+
+        if up.worktree_merged
+            && !committed
+            && !ensure_merged_flag_matches_git_or_reset(
+                db,
+                sink,
+                &working_dir,
+                &up,
+                &branch,
+                session_wt_path.as_deref(),
+            )
+            .await?
+        {
+            continue;
+        }
 
         let commit_msg = format!("Merge teamwork task {} ({})", up.task_key, branch);
         let (outcome, resolved_conflicts) = merge_branch_with_optional_conflict_resolution(
@@ -4524,6 +4747,13 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
         let now = Utc::now();
         match outcome {
             WorktreeMergeOutcome::Merged { already_merged } => {
+                verify_merged_and_clean_before_persisting(
+                    &working_dir,
+                    &branch,
+                    session_wt_path.as_deref(),
+                )
+                .await?;
+
                 query(
                     "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
                 )
@@ -4571,7 +4801,7 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
             }
             WorktreeMergeOutcome::Conflict { message, .. } => {
                 query(
-                    "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET worktree_merged = 0, worktree_merge_error = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&message)
                 .bind(&now)
@@ -4669,7 +4899,6 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
         .filter(|t| {
             deps.iter().any(|d| d == &t.task_key)
                 && t.status == "completed"
-                && !t.worktree_merged
                 && t.worktree_branch
                     .as_deref()
                     .map(str::trim)
@@ -4695,8 +4924,25 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
             continue;
         }
 
-        // Safety net: ensure any dirty edits in the upstream worktree are committed before merging
-        let _ = auto_commit_task_worktree(db, sink, &up.id).await;
+        // Safety net: ensure any dirty edits in the upstream worktree are committed before
+        // checking ancestry or merging (auto-commit also resets `worktree_merged = 0`).
+        let committed = auto_commit_task_worktree(db, sink, &up.id).await?;
+        let session_wt_path = resolve_task_session_worktree_path(db, &up).await;
+
+        if up.worktree_merged
+            && !committed
+            && !ensure_merged_flag_matches_git_or_reset(
+                db,
+                sink,
+                &working_dir,
+                &up,
+                &branch,
+                session_wt_path.as_deref(),
+            )
+            .await?
+        {
+            continue;
+        }
 
         let commit_msg = format!("Merge teamwork task {} ({})", up.task_key, branch);
         let (outcome, resolved_conflicts) = merge_branch_with_optional_conflict_resolution(
@@ -4713,6 +4959,13 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
         let now = Utc::now();
         match outcome {
             WorktreeMergeOutcome::Merged { already_merged } => {
+                verify_merged_and_clean_before_persisting(
+                    &working_dir,
+                    &branch,
+                    session_wt_path.as_deref(),
+                )
+                .await?;
+
                 query(
                     "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
                 )
@@ -4760,7 +5013,7 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
             }
             WorktreeMergeOutcome::Conflict { message, .. } => {
                 query(
-                    "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET worktree_merged = 0, worktree_merge_error = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&message)
                 .bind(&now)
@@ -5019,7 +5272,8 @@ pub async fn merge_teamwork_task_worktree_with_resolver(
         .to_string();
 
     // Ensure any uncommitted edits in the worktree are committed before merging
-    let _ = auto_commit_task_worktree(db, sink, &task_id).await;
+    auto_commit_task_worktree(db, sink, &task_id).await?;
+    let session_wt_path = resolve_task_session_worktree_path(db, &task).await;
 
     let run = get_teamwork_run(db, &task.run_id).await?;
     let working_dir = resolve_run_working_dir(db, &run).await?;
@@ -5039,6 +5293,13 @@ pub async fn merge_teamwork_task_worktree_with_resolver(
     let now = Utc::now();
     match outcome {
         WorktreeMergeOutcome::Merged { already_merged } => {
+            verify_merged_and_clean_before_persisting(
+                &working_dir,
+                &branch,
+                session_wt_path.as_deref(),
+            )
+            .await?;
+
             query(
                 "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
             )
@@ -5092,7 +5353,7 @@ pub async fn merge_teamwork_task_worktree_with_resolver(
         }
         WorktreeMergeOutcome::Conflict { message, .. } => {
             query(
-                "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+                "UPDATE teamwork_tasks SET worktree_merged = 0, worktree_merge_error = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&message)
             .bind(&now)

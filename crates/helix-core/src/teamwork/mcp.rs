@@ -858,6 +858,34 @@ async fn handle_tool_call(
                 feedback.clone()
             };
 
+            if status == "completed" {
+                // Auto-commit any uncommitted worktree edits before flipping status to
+                // `completed` so the task branch immediately contains the worker's deliverables
+                // and cannot look ancestor-equal to HEAD during concurrent status polls.
+                if let Err(err) =
+                    super::engine::auto_commit_task_worktree(db, sink, task_id).await
+                {
+                    let task_label = get_teamwork_task(db, task_id)
+                        .await
+                        .map(|t| t.task_key)
+                        .unwrap_or_else(|_| task_id.to_string());
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run_id.to_string(),
+                        Some(task_id.to_string()),
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        format!(
+                            "Warning: failed to auto-commit worktree changes for {}: {}",
+                            task_label, err
+                        ),
+                    )
+                    .await;
+                }
+            }
+
             let now = Utc::now();
             if matches!(status, "completed" | "failed") {
                 query(

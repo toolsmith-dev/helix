@@ -9,12 +9,13 @@ use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::service::{create_project, create_session, AcpSessionManager};
 use helix_core::teamwork::engine::{
-    auto_commit_task_worktree, auto_merge_upstream_worktrees_for_task,
-    auto_merge_upstream_worktrees_for_task_with_resolver, is_branch_merged_into_head,
-    merge_teamwork_task_worktree, merge_teamwork_task_worktree_with_resolver,
-    reconcile_run_worktree_merge_status, update_teamwork_run_config, ConflictResolutionRequest,
-    MergeConflictResolver,
+    auto_commit_task_worktree, auto_merge_remaining_completed_worktrees_for_run_with_resolver,
+    auto_merge_upstream_worktrees_for_task, auto_merge_upstream_worktrees_for_task_with_resolver,
+    is_branch_merged_into_head, merge_teamwork_task_worktree,
+    merge_teamwork_task_worktree_with_resolver, reconcile_run_worktree_merge_status,
+    update_teamwork_run_config, ConflictResolutionRequest, MergeConflictResolver,
 };
+use helix_core::teamwork::mcp::TeamworkMcpServer;
 use helix_core::teamwork::{
     create_team_preset, default_team_roles, get_team_preset, get_teamwork_run,
     get_teamwork_run_snapshot, get_teamwork_task, list_teamwork_tasks,
@@ -2125,5 +2126,755 @@ async fn concurrent_worktree_merges_into_same_repo_are_serialized() {
 
     remove_worktree_if_exists(&repo_dir, &wt1);
     remove_worktree_if_exists(&repo_dir, &wt2);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn staggered_parallel_race_does_not_falsely_mark_dirty_worktree_merged_before_auto_commit() {
+    let repo_dir = init_temp_git_repo();
+    let int_wt = std::env::temp_dir().join(format!("helix-tw-int-374-{}", uuid::Uuid::new_v4()));
+    let int_branch = "helix/tw-race374";
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            int_branch,
+            int_wt.to_str().unwrap(),
+        ],
+    );
+
+    // T1 creates a base commit and merges into the integration worktree
+    let wt_t1 = std::env::temp_dir().join(format!("helix-tw-t1-374-{}", uuid::Uuid::new_v4()));
+    let branch_t1 = "helix/tw-race374-t1";
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch_t1,
+            wt_t1.to_str().unwrap(),
+            int_branch,
+        ],
+    );
+    std::fs::write(wt_t1.join("t1.txt"), "stage1\n").unwrap();
+    run_git(&wt_t1, &["add", "."]);
+    run_git(&wt_t1, &["commit", "-m", "t1 commit"]);
+    run_git(&int_wt, &["merge", "--no-ff", branch_t1, "-m", "merge t1"]);
+
+    // Stage 2: parallel tasks T2 and T3 branch from integration worktree
+    let wt_t2 = std::env::temp_dir().join(format!("helix-tw-t2-374-{}", uuid::Uuid::new_v4()));
+    let wt_t3 = std::env::temp_dir().join(format!("helix-tw-t3-374-{}", uuid::Uuid::new_v4()));
+    let branch_t2 = "helix/tw-race374-t2";
+    let branch_t3 = "helix/tw-race374-t3";
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch_t2,
+            wt_t2.to_str().unwrap(),
+            int_branch,
+        ],
+    );
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch_t3,
+            wt_t3.to_str().unwrap(),
+            int_branch,
+        ],
+    );
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Issue 374 Race Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id.clone()), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    sqlx::query(
+        "UPDATE teamwork_runs SET integration_branch = ?, integration_worktree_path = ? WHERE id = ?",
+    )
+    .bind(int_branch)
+    .bind(int_wt.to_string_lossy().to_string())
+    .bind(&run_id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Base".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Parallel Fast".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Parallel Slow".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T4".into(),
+                title: "Downstream Verify".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into(), "T3".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // T1 is already completed & merged
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 1 WHERE id = ?",
+    )
+    .bind(branch_t1)
+    .bind(&tasks[0].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // T2 writes UNCOMMITTED edits and flips to status = 'completed' before auto-commit runs
+    std::fs::write(wt_t2.join("t2_feature.txt"), "from t2\n").unwrap();
+    std::fs::write(wt_t2.join("README.md"), "base\nt2 edit\n").unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 0 WHERE id = ?",
+    )
+    .bind(branch_t2)
+    .bind(&tasks[1].id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', worktree_branch = ?, worktree_merged = 0 WHERE id = ?",
+    )
+    .bind(branch_t3)
+    .bind(&tasks[2].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Precondition: branch_t2 tip has not diverged yet, so raw git ancestry is currently true!
+    assert!(is_branch_merged_into_head(
+        int_wt.to_str().unwrap(),
+        branch_t2
+    ));
+
+    // Simulate snapshot/status poll during the race window BEFORE auto_commit_task_worktree
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let mut loaded = list_teamwork_tasks(&db, &run_id).await.unwrap();
+    let reconciled = reconcile_run_worktree_merge_status(&db, None, &run, &mut loaded)
+        .await
+        .unwrap();
+    assert!(
+        !reconciled.contains(&"T2".to_string()),
+        "dirty uncommitted T2 worktree must not be reconciled as merged"
+    );
+    assert!(!loaded[1].worktree_merged);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id.clone())
+        .await
+        .unwrap();
+    assert!(
+        !snap.tasks[1].worktree_merged,
+        "UI snapshot must NOT show T2 as Merged while worktree has uncommitted edits"
+    );
+
+    // Now auto_commit_task_worktree commits T2's edits
+    let committed_t2 = auto_commit_task_worktree(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(committed_t2);
+    let t2_sha = run_git(&wt_t2, &["rev-parse", "HEAD"]);
+    assert!(!is_branch_merged_into_head(
+        int_wt.to_str().unwrap(),
+        branch_t2
+    ));
+    assert!(!get_teamwork_task(&db, &tasks[1].id).await.unwrap().worktree_merged);
+
+    // T3 finishes later, writes edits, marks completed, and auto-commits
+    std::fs::write(wt_t3.join("t3_feature.txt"), "from t3\n").unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[2].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let committed_t3 = auto_commit_task_worktree(&db, None, &tasks[2].id)
+        .await
+        .unwrap();
+    assert!(committed_t3);
+    let t3_sha = run_git(&wt_t3, &["rev-parse", "HEAD"]);
+
+    // Downstream T4 launches: upstream auto-merge MUST merge BOTH T2 and T3 into integration worktree
+    let t4 = get_teamwork_task(&db, &tasks[3].id).await.unwrap();
+    let merge_res = auto_merge_upstream_worktrees_for_task(&db, None, &run, &t4)
+        .await
+        .unwrap();
+    assert!(merge_res.conflicts.is_empty());
+    assert!(merge_res.merged_task_keys.contains(&"T2".to_string()));
+    assert!(merge_res.merged_task_keys.contains(&"T3".to_string()));
+
+    // Verify real git ancestry of BOTH committed tips AND file contents in integration worktree
+    assert!(is_branch_merged_into_head(int_wt.to_str().unwrap(), &t2_sha));
+    assert!(is_branch_merged_into_head(int_wt.to_str().unwrap(), &t3_sha));
+    assert_eq!(
+        std::fs::read_to_string(int_wt.join("t2_feature.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "from t2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(int_wt.join("t3_feature.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "from t3\n"
+    );
+
+    let t2_after = get_teamwork_task(&db, &tasks[1].id).await.unwrap();
+    let t3_after = get_teamwork_task(&db, &tasks[2].id).await.unwrap();
+    assert!(t2_after.worktree_merged);
+    assert!(t3_after.worktree_merged);
+
+    // Subsequent reconciliation after post-merge worktree/branch cleanup must keep merged = true
+    let snap_after = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert!(snap_after.tasks[1].worktree_merged);
+    assert!(snap_after.tasks[2].worktree_merged);
+
+    remove_worktree_if_exists(&repo_dir, &wt_t1);
+    remove_worktree_if_exists(&repo_dir, &wt_t2);
+    remove_worktree_if_exists(&repo_dir, &wt_t3);
+    remove_worktree_if_exists(&repo_dir, &int_wt);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn stale_worktree_merged_self_heals_on_auto_commit_reconcile_and_upstream_or_final_merge() {
+    let repo_dir = init_temp_git_repo();
+    let wt1 = std::env::temp_dir().join(format!("helix-tw-heal1-{}", uuid::Uuid::new_v4()));
+    let wt3 = std::env::temp_dir().join(format!("helix-tw-heal3-{}", uuid::Uuid::new_v4()));
+    let branch1 = "helix/tw-heal-t1";
+    let branch3 = "helix/tw-heal-t3";
+
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch1, wt1.to_str().unwrap()],
+    );
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch3, wt3.to_str().unwrap()],
+    );
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Self Heal Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id.clone()), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Upstream With Stale Flag".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Downstream".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Leaf With Stale Flag".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 1. Force stale worktree_merged = 1 while T1 has uncommitted edits
+    std::fs::write(wt1.join("heal_t1.txt"), "from t1\n").unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 1 WHERE id = ?",
+    )
+    .bind(branch1)
+    .bind(&tasks[0].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rec = RecordingSink::new();
+    let sink: Arc<dyn EventSink> = rec.clone();
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+
+    // Bidirectional reconciliation detects dirty worktree and flips stale true -> false
+    let mut loaded = list_teamwork_tasks(&db, &run_id).await.unwrap();
+    let reconciled = reconcile_run_worktree_merge_status(&db, Some(&sink), &run, &mut loaded)
+        .await
+        .unwrap();
+    assert_eq!(reconciled, vec!["T1".to_string()]);
+    assert!(!loaded[0].worktree_merged);
+    assert!(!get_teamwork_task(&db, &tasks[0].id).await.unwrap().worktree_merged);
+    assert!(rec.events().iter().any(|(ev, p)| {
+        ev == "teamwork:task_updated"
+            && p["task_key"] == json!("T1")
+            && p["worktree_merged"] == json!(false)
+    }));
+
+    // 2. Force stale worktree_merged = 1 again, then run auto_commit_task_worktree directly:
+    //    auto-commit MUST explicitly reset worktree_merged = 0 when creating a new commit.
+    sqlx::query("UPDATE teamwork_tasks SET worktree_merged = 1 WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let committed = auto_commit_task_worktree(&db, Some(&sink), &tasks[0].id)
+        .await
+        .unwrap();
+    assert!(committed);
+    let t1_sha = run_git(&wt1, &["rev-parse", "HEAD"]);
+    assert!(
+        !get_teamwork_task(&db, &tasks[0].id).await.unwrap().worktree_merged,
+        "auto_commit_task_worktree must reset stale worktree_merged = 1 back to 0"
+    );
+
+    // 3. Force stale worktree_merged = 1 on a CLEAN worktree whose committed branch is NOT an
+    //    ancestor of HEAD -> reconciliation must detect non-ancestry and flip true -> false.
+    sqlx::query("UPDATE teamwork_tasks SET worktree_merged = 1 WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut loaded2 = list_teamwork_tasks(&db, &run_id).await.unwrap();
+    let reconciled2 = reconcile_run_worktree_merge_status(&db, None, &run, &mut loaded2)
+        .await
+        .unwrap();
+    assert_eq!(reconciled2, vec!["T1".to_string()]);
+    assert!(!loaded2[0].worktree_merged);
+    assert!(!get_teamwork_task(&db, &tasks[0].id).await.unwrap().worktree_merged);
+
+    // 4. Defense-in-depth: even if SQLite STILL has stale worktree_merged = 1 when
+    //    auto_merge_upstream_worktrees_for_task runs, it must verify real git ancestry and merge T1.
+    sqlx::query("UPDATE teamwork_tasks SET worktree_merged = 1 WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let downstream = get_teamwork_task(&db, &tasks[1].id).await.unwrap();
+    let upstream_res = auto_merge_upstream_worktrees_for_task(&db, None, &run, &downstream)
+        .await
+        .unwrap();
+    assert!(upstream_res.conflicts.is_empty());
+    assert_eq!(upstream_res.merged_task_keys, vec!["T1".to_string()]);
+    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), &t1_sha));
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("heal_t1.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "from t1\n"
+    );
+    assert!(get_teamwork_task(&db, &tasks[0].id).await.unwrap().worktree_merged);
+
+    // 5. Same defense-in-depth in auto_merge_remaining_completed_worktrees_for_run_with_resolver:
+    //    T3 has a committed branch + stale worktree_merged = 1 in SQLite.
+    std::fs::write(wt3.join("heal_t3.txt"), "from t3\n").unwrap();
+    run_git(&wt3, &["add", "."]);
+    run_git(&wt3, &["commit", "-m", "t3 commit"]);
+    let t3_sha = run_git(&wt3, &["rev-parse", "HEAD"]);
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 1 WHERE id = ?",
+    )
+    .bind(branch3)
+    .bind(&tasks[2].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let final_res = auto_merge_remaining_completed_worktrees_for_run_with_resolver(
+        &db, None, &run, None, 0,
+    )
+    .await
+    .unwrap();
+    assert!(final_res.conflicts.is_empty());
+    assert_eq!(final_res.merged_task_keys, vec!["T3".to_string()]);
+    assert!(is_branch_merged_into_head(repo_dir.to_str().unwrap(), &t3_sha));
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("heal_t3.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "from t3\n"
+    );
+    assert!(get_teamwork_task(&db, &tasks[2].id).await.unwrap().worktree_merged);
+
+    remove_worktree_if_exists(&repo_dir, &wt1);
+    remove_worktree_if_exists(&repo_dir, &wt3);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn reconcile_blocks_staged_unstaged_and_untracked_dirty_worktrees_but_allows_ignored_files() {
+    let repo_dir = init_temp_git_repo();
+    std::fs::write(repo_dir.join(".gitignore"), "*.ignored\n").unwrap();
+    run_git(&repo_dir, &["add", ".gitignore"]);
+    run_git(&repo_dir, &["commit", "-m", "add gitignore"]);
+
+    let wt_staged = std::env::temp_dir().join(format!("helix-tw-stg-{}", uuid::Uuid::new_v4()));
+    let wt_unstaged = std::env::temp_dir().join(format!("helix-tw-uns-{}", uuid::Uuid::new_v4()));
+    let wt_untracked = std::env::temp_dir().join(format!("helix-tw-unt-{}", uuid::Uuid::new_v4()));
+    let wt_ignored = std::env::temp_dir().join(format!("helix-tw-ign-{}", uuid::Uuid::new_v4()));
+
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "helix/tw-dirty-staged",
+            wt_staged.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "helix/tw-dirty-unstaged",
+            wt_unstaged.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "helix/tw-dirty-untracked",
+            wt_untracked.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "helix/tw-clean-ignored",
+            wt_ignored.to_str().unwrap(),
+        ],
+    );
+
+    // 1. Staged file only
+    std::fs::write(wt_staged.join("staged.txt"), "staged\n").unwrap();
+    run_git(&wt_staged, &["add", "staged.txt"]);
+    // 2. Unstaged modification to tracked file
+    std::fs::write(wt_unstaged.join("README.md"), "modified\n").unwrap();
+    // 3. Untracked non-ignored file
+    std::fs::write(wt_untracked.join("untracked.txt"), "new\n").unwrap();
+    // 4. Ignored file only (git status --porcelain is empty)
+    std::fs::write(wt_ignored.join("scratch.ignored"), "ignored\n").unwrap();
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Dirty Kinds Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id), "Parent".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Staged".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Unstaged".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Untracked".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T4".into(),
+                title: "Ignored Only".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    for (idx, br) in [
+        "helix/tw-dirty-staged",
+        "helix/tw-dirty-unstaged",
+        "helix/tw-dirty-untracked",
+        "helix/tw-clean-ignored",
+    ]
+    .iter()
+    .enumerate()
+    {
+        sqlx::query(
+            "UPDATE teamwork_tasks SET status = 'completed', worktree_branch = ?, worktree_merged = 0 WHERE id = ?",
+        )
+        .bind(br)
+        .bind(&tasks[idx].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let mut loaded = list_teamwork_tasks(&db, &run_id).await.unwrap();
+    let reconciled = reconcile_run_worktree_merge_status(&db, None, &run, &mut loaded)
+        .await
+        .unwrap();
+
+    assert_eq!(reconciled, vec!["T4".to_string()]);
+    assert!(
+        !loaded[0].worktree_merged,
+        "staged changes must block merged=true"
+    );
+    assert!(
+        !loaded[1].worktree_merged,
+        "unstaged changes must block merged=true"
+    );
+    assert!(
+        !loaded[2].worktree_merged,
+        "untracked files must block merged=true"
+    );
+    assert!(
+        loaded[3].worktree_merged,
+        "gitignored files should not block merged=true"
+    );
+
+    remove_worktree_if_exists(&repo_dir, &wt_staged);
+    remove_worktree_if_exists(&repo_dir, &wt_unstaged);
+    remove_worktree_if_exists(&repo_dir, &wt_untracked);
+    remove_worktree_if_exists(&repo_dir, &wt_ignored);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[tokio::test]
+async fn mcp_report_task_result_completed_auto_commits_dirty_worktree_before_marking_completed() {
+    let repo_dir = init_temp_git_repo();
+    let wt_dir = std::env::temp_dir().join(format!("helix-tw-mcp-374-{}", uuid::Uuid::new_v4()));
+    let branch = "helix/tw-mcp374-t1";
+    run_git(
+        &repo_dir,
+        &["worktree", "add", "-b", branch, wt_dir.to_str().unwrap()],
+    );
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "MCP Report Commit Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = create_session(&db, Some(proj.id.clone()), "Parent".into(), None)
+        .await
+        .unwrap();
+    let worker_sess = create_session(&db, Some(proj.id), "Worker T1".into(), None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?")
+        .bind(wt_dir.to_string_lossy().to_string())
+        .bind(branch)
+        .bind(&worker_sess.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let run_id = insert_run_with_cfg(&db, &parent.id, &TeamworkRunConfig::default()).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![UpsertTeamworkTaskInput {
+            task_key: "T1".into(),
+            title: "MCP Worker".into(),
+            description: "".into(),
+            acceptance_criteria: "".into(),
+            assigned_role: "implementer".into(),
+            agent_connection_id: None,
+            depends_on: vec![],
+            use_worktree: true,
+        }],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', worker_session_id = ?, worktree_branch = ? WHERE id = ?",
+    )
+    .bind(&worker_sess.id)
+    .bind(branch)
+    .bind(&tasks[0].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Worker writes uncommitted edit and reports completion via MCP
+    std::fs::write(wt_dir.join("mcp_deliverable.txt"), "delivered\n").unwrap();
+
+    let srv = TeamworkMcpServer::start(db.clone()).await.unwrap();
+    let worker_url = format!(
+        "http://127.0.0.1:{}/mcp/run/{}/task/{}",
+        srv.port, run_id, tasks[0].id
+    );
+    let client = reqwest::Client::new();
+    let resp: Value = client
+        .post(&worker_url)
+        .bearer_auth(srv.bearer_token())
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_report_task_result",
+                "arguments": {
+                    "outcome": "completed",
+                    "summary": "Wrote deliverable"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(resp["result"]["isError"].is_null(), "resp: {:?}", resp);
+
+    // Worktree is already cleanly committed onto branch, branch is ahead of HEAD,
+    // and snapshot reports completed + worktree_merged = false.
+    assert!(run_git(&wt_dir, &["status", "--porcelain"]).is_empty());
+    assert!(!is_branch_merged_into_head(
+        repo_dir.to_str().unwrap(),
+        branch
+    ));
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[0].status, "completed");
+    assert!(!snap.tasks[0].worktree_merged);
+
+    drop(srv);
+    remove_worktree_if_exists(&repo_dir, &wt_dir);
     let _ = std::fs::remove_dir_all(&repo_dir);
 }
