@@ -200,6 +200,35 @@
       "description": "Restaurer les options d'affichage du chat et le comportement des sessions par défaut. Les autres onglets ne sont pas affectés.",
       "confirmPrompt": "Réinitialiser les paramètres de discussion ?",
       "button": "Réinitialiser les paramètres de discussion"
+    },
+    "modelFallback": {
+      "title": "Basculement automatique de modèle",
+      "description": "Bascule automatiquement vers le modèle de secours suivant lorsqu'un fournisseur échoue en cours de tour.",
+      "enableLabel": "Basculement automatique en cas de panne du fournisseur",
+      "enableDescription": "Désactivé par défaut. Une fois activé, les pannes récupérables basculent vers le modèle suivant de la chaîne et poursuivent le tour en toute sécurité.",
+      "triggersTitle": "Déclencheurs de pannes récupérables",
+      "triggers": {
+        "credits": "Crédits / quota épuisés",
+        "rateLimit": "Limite de débit (HTTP 429)",
+        "providerUnavailable": "Fournisseur indisponible (5xx)",
+        "auth": "Authentification expirée / non autorisée"
+      },
+      "chainsTitle": "Chaînes de secours par agent",
+      "chainsDescription": "Modèles de secours ordonnés essayés lorsque le modèle actif échoue. Une fois basculée, la session reste sur le modèle de secours.",
+      "addButton": "Ajouter un modèle de secours",
+      "addModelShort": "Ajouter un modèle",
+      "emptyChains": "Aucun modèle de secours configuré. Cliquez sur « Ajouter un modèle de secours » pour configurer une chaîne.",
+      "moveUpAria": "Monter le modèle de secours",
+      "moveDownAria": "Descendre le modèle de secours",
+      "removeAria": "Retirer le modèle de secours",
+      "modalTitle": "Ajouter un modèle de secours",
+      "agentLabel": "Connexion d'agent",
+      "modelLabel": "Modèle de secours",
+      "refreshModels": "Actualiser les modèles",
+      "modelPlaceholder": "Sélectionner un modèle…",
+      "modelInputPlaceholder": "Saisir l'ID du modèle…",
+      "probeWarning": "Impossible d'interroger les modèles ({{error}}). Vous pouvez saisir un ID de modèle manuellement.",
+      "saveButton": "Ajouter à la chaîne"
     }
   },
   "captain": {

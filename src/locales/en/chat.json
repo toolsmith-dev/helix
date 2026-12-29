@@ -93,5 +93,18 @@
     "devinMessages": "Devin messages (user / agent)",
     "devinInsightsTooltip": "Devin Cloud session size & Autonomous Compute Units consumed",
     "devinSizeBadge": "Size {{size}}"
+  },
+  "fallback": {
+    "indicatorChip": "Fallback: {{model}} · {{reason}}",
+    "indicatorTooltip": "Running on fallback model {{model}} ({{reason}})",
+    "indicatorTooltipWithOriginal": "Switched from {{original}} to {{model}} ({{reason}})",
+    "switchedToast": "Switched to {{model}} because {{reason}}",
+    "reasons": {
+      "credits": "credits exhausted",
+      "quota": "quota exceeded",
+      "rateLimit": "rate limited (429)",
+      "providerUnavailable": "provider unavailable",
+      "auth": "auth expired"
+    }
   }
 }

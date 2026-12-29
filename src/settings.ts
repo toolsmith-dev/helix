@@ -441,6 +441,34 @@ function parseCaptainDelegationPreference(
     : "auto";
 }
 
+function parseAgentFallbackModels(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const out: Record<string, string[]> = {};
+  let agentCount = 0;
+  for (const [agentId, rawModels] of Object.entries(value as Record<string, unknown>)) {
+    if (agentCount >= 200) break;
+    const cleanAgent = agentId.trim();
+    if (!cleanAgent || cleanAgent.length > 128 || !Array.isArray(rawModels)) continue;
+    const seen = new Set<string>();
+    const cleanModels: string[] = [];
+    for (const item of rawModels) {
+      if (cleanModels.length >= 16) break;
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed || trimmed.length > 256 || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      cleanModels.push(trimmed);
+    }
+    if (cleanModels.length > 0) {
+      out[cleanAgent] = cleanModels;
+      agentCount += 1;
+    }
+  }
+  return out;
+}
+
 export interface AppSettings {
   uiMode: UiMode;
   onboardingCompleted: boolean;
@@ -485,6 +513,12 @@ export interface AppSettings {
   lowDiskSpaceWarningGb: number;
   voiceLiveStreaming: boolean;
   voicePrewarmModel: boolean;
+  autoFallbackEnabled: boolean;
+  autoFallbackOnCredits: boolean;
+  autoFallbackOnRateLimit: boolean;
+  autoFallbackOnProviderUnavailable: boolean;
+  autoFallbackOnAuth: boolean;
+  agentFallbackModels: Record<string, string[]>;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -533,6 +567,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lowDiskSpaceWarningGb: DEFAULT_LOW_DISK_SPACE_WARNING_GB,
   voiceLiveStreaming: false,
   voicePrewarmModel: false,
+  autoFallbackEnabled: false,
+  autoFallbackOnCredits: true,
+  autoFallbackOnRateLimit: true,
+  autoFallbackOnProviderUnavailable: true,
+  autoFallbackOnAuth: true,
+  agentFallbackModels: {},
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -690,6 +730,27 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.voicePrewarmModel === "boolean"
         ? parsed.voicePrewarmModel
         : DEFAULT_SETTINGS.voicePrewarmModel,
+    autoFallbackEnabled:
+      typeof parsed.autoFallbackEnabled === "boolean"
+        ? parsed.autoFallbackEnabled
+        : DEFAULT_SETTINGS.autoFallbackEnabled,
+    autoFallbackOnCredits:
+      typeof parsed.autoFallbackOnCredits === "boolean"
+        ? parsed.autoFallbackOnCredits
+        : DEFAULT_SETTINGS.autoFallbackOnCredits,
+    autoFallbackOnRateLimit:
+      typeof parsed.autoFallbackOnRateLimit === "boolean"
+        ? parsed.autoFallbackOnRateLimit
+        : DEFAULT_SETTINGS.autoFallbackOnRateLimit,
+    autoFallbackOnProviderUnavailable:
+      typeof parsed.autoFallbackOnProviderUnavailable === "boolean"
+        ? parsed.autoFallbackOnProviderUnavailable
+        : DEFAULT_SETTINGS.autoFallbackOnProviderUnavailable,
+    autoFallbackOnAuth:
+      typeof parsed.autoFallbackOnAuth === "boolean"
+        ? parsed.autoFallbackOnAuth
+        : DEFAULT_SETTINGS.autoFallbackOnAuth,
+    agentFallbackModels: parseAgentFallbackModels(parsed.agentFallbackModels),
   };
 }
 

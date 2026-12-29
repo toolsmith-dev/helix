@@ -200,6 +200,35 @@
       "description": "Chat-Anzeigeoptionen und Sitzungsverhalten auf Standardwerte zurücksetzen. Andere Tabs sind nicht betroffen.",
       "confirmPrompt": "Chat-Einstellungen zurücksetzen?",
       "button": "Chat-Einstellungen zurücksetzen"
+    },
+    "modelFallback": {
+      "title": "Automatischer Modell-Fallback",
+      "description": "Wechselt automatisch zum nächsten Fallback-Modell, wenn ein Anbieter mitten im Zug ausfällt.",
+      "enableLabel": "Automatischer Fallback bei Anbieterausfall",
+      "enableDescription": "Standardmäßig deaktiviert. Bei Aktivierung wechseln behebbare Anbieterfehler zum nächsten Modell in der Agentenkette und setzen den Zug sicher fort.",
+      "triggersTitle": "Auslöser für behebbare Fehler",
+      "triggers": {
+        "credits": "Guthaben / Kontingent erschöpft",
+        "rateLimit": "Ratenlimit erreicht (HTTP 429)",
+        "providerUnavailable": "Anbieter nicht verfügbar (5xx)",
+        "auth": "Authentifizierung abgelaufen / nicht autorisiert"
+      },
+      "chainsTitle": "Fallback-Ketten pro Agent",
+      "chainsDescription": "Geordnete Fallback-Modelle, die bei einem Fehler des aktiven Modells versucht werden. Nach dem Wechsel bleibt die Sitzung beim Fallback-Modell.",
+      "addButton": "Fallback-Modell hinzufügen",
+      "addModelShort": "Modell hinzufügen",
+      "emptyChains": "Noch keine Fallback-Modelle konfiguriert. Klicke auf „Fallback-Modell hinzufügen“, um eine Kette einzurichten.",
+      "moveUpAria": "Fallback-Modell nach oben",
+      "moveDownAria": "Fallback-Modell nach unten",
+      "removeAria": "Fallback-Modell entfernen",
+      "modalTitle": "Fallback-Modell hinzufügen",
+      "agentLabel": "Agentenverbindung",
+      "modelLabel": "Fallback-Modell",
+      "refreshModels": "Modelle aktualisieren",
+      "modelPlaceholder": "Modell auswählen…",
+      "modelInputPlaceholder": "Modell-ID eingeben…",
+      "probeWarning": "Modelle konnten nicht abgefragt werden ({{error}}). Du kannst eine Modell-ID manuell eingeben.",
+      "saveButton": "Zur Kette hinzufügen"
     }
   },
   "captain": {

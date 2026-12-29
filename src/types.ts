@@ -637,6 +637,12 @@ export interface Session {
   resolved_thought_level?: string | null;
   resolved_effort_level?: string | null;
   resolved_context_mode?: string | null;
+  active_model?: string | null;
+  fallback_used?: boolean;
+  fallback_reason?: string | null;
+  original_model?: string | null;
+  fallback_disabled?: boolean;
+  fallback_models_override?: string | null;
   created_at: string;
   updated_at: string;
 }

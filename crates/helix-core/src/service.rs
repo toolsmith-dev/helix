@@ -1018,8 +1018,65 @@ pub fn classify_failure_text(text: &str) -> Option<&'static str> {
         || lower.contains("http 429")
         || lower.contains("status 429")
         || lower.contains("error 429")
+        || lower.contains("429 too many requests")
     {
         return Some("rate_limit");
+    }
+    if lower.contains("provider_unavailable")
+        || lower.contains("provider unavailable")
+        || lower.contains("service unavailable")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("overloaded_error")
+        || lower.contains("server is overloaded")
+        || lower.contains("api is overloaded")
+        || lower.contains("overloaded")
+        || lower.contains("internal server error")
+        || lower.contains("bad gateway")
+        || lower.contains("gateway timeout")
+        || lower.contains("upstream connect error")
+        || lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+        || lower.contains("status 500")
+        || lower.contains("status 502")
+        || lower.contains("status 503")
+        || lower.contains("status 504")
+        || lower.contains("error 500")
+        || lower.contains("error 502")
+        || lower.contains("error 503")
+        || lower.contains("error 504")
+        || lower.contains("502 bad gateway")
+        || lower.contains("503 service unavailable")
+        || lower.contains("504 gateway timeout")
+    {
+        return Some("provider_unavailable");
+    }
+    if lower.contains("authentication failed")
+        || lower.contains("authentication error")
+        || lower.contains("auth expired")
+        || lower.contains("token expired")
+        || lower.contains("credentials expired")
+        || lower.contains("invalid credentials")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+        || lower.contains("expired api key")
+        || lower.contains("not authenticated")
+        || lower.contains("unauthorized")
+        || lower.contains("http 401")
+        || lower.contains("status 401")
+        || lower.contains("error 401")
+        || lower.contains("401 unauthorized")
+        || ((lower.contains("http 403")
+            || lower.contains("status 403")
+            || lower.contains("error 403"))
+            && (lower.contains("auth")
+                || lower.contains("token")
+                || lower.contains("key")
+                || lower.contains("forbidden")
+                || lower.contains("access denied")))
+    {
+        return Some("auth");
     }
     if lower.contains("tool_error")
         || lower.contains("tool error")
@@ -1086,6 +1143,14 @@ pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
         ("insufficient credits", "credits"),
         ("out of credits", "credits"),
         ("credits exhausted", "credits"),
+        ("rate limit exceeded", "rate_limit"),
+        ("too many requests", "rate_limit"),
+        ("service unavailable", "provider_unavailable"),
+        ("provider unavailable", "provider_unavailable"),
+        ("internal server error", "provider_unavailable"),
+        ("authentication failed", "auth"),
+        ("auth expired", "auth"),
+        ("invalid api key", "auth"),
     ];
     for (prefix, category) in ANCHORS {
         if lower.starts_with(prefix) {
@@ -1198,6 +1263,203 @@ pub async fn record_session_completion(
     .bind(session_id)
     .execute(db)
     .await;
+}
+
+/// Returns true when `category` is a recoverable provider failure enabled in `settings`.
+pub fn is_fallback_recoverable_category(
+    category: &str,
+    settings: &crate::ui_preferences::UiSettings,
+) -> bool {
+    if !settings.auto_fallback_enabled {
+        return false;
+    }
+    match category {
+        "credits" | "quota" => settings.auto_fallback_on_credits,
+        "rate_limit" => settings.auto_fallback_on_rate_limit,
+        "provider_unavailable" => settings.auto_fallback_on_provider_unavailable,
+        "auth" => settings.auto_fallback_on_auth,
+        _ => false,
+    }
+}
+
+/// Parse the optional `sessions.fallback_models_override` JSON array.
+pub fn parse_session_fallback_models_override(raw: Option<&str>) -> Vec<String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<String>>(s) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// Resolve the ordered fallback model chain for a session.
+/// Respects per-session `fallback_disabled` and `fallback_models_override`.
+pub fn resolve_fallback_chain_for_session(
+    session: &Session,
+    agent_id: &str,
+    settings: &crate::ui_preferences::UiSettings,
+) -> Vec<String> {
+    if !settings.auto_fallback_enabled || session.fallback_disabled {
+        return Vec::new();
+    }
+    let session_override =
+        parse_session_fallback_models_override(session.fallback_models_override.as_deref());
+    if !session_override.is_empty() {
+        return session_override;
+    }
+    settings
+        .agent_fallback_models
+        .get(agent_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Build a side-effect-safe continuation prompt when a turn fails mid-flight after
+/// one or more tool calls have already executed/completed.
+pub fn build_fallback_continuation_prompt(
+    original_prompt: &str,
+    tool_calls: &[PersistedToolCall],
+) -> String {
+    let mut summary = String::new();
+    for call in tool_calls {
+        let status = if call.status.trim().is_empty() {
+            "completed"
+        } else {
+            call.status.as_str()
+        };
+        summary.push_str(&format!("- {} ({}) [{}]", call.tool_call_id, call.title, status));
+        if let Some(ref out) = call.output {
+            let trimmed = out.trim();
+            if !trimmed.is_empty() {
+                let snippet: String = trimmed.chars().take(300).collect();
+                summary.push_str(&format!(": {}", snippet));
+            }
+        }
+        summary.push('\n');
+    }
+    format!(
+        "[Automatic model fallback continuation]\n\
+         The previous model failed mid-turn due to a provider error after already executing the following tool call(s):\n\
+         {}\n\
+         Do NOT re-run or duplicate any already-completed tool calls or side effects (such as file writes or commands). \
+         Continue from the completed tool state and finish answering the original request:\n\n\
+         {}",
+        summary.trim_end(),
+        original_prompt
+    )
+}
+
+/// Format a combined error message when primary and all fallback models fail.
+pub fn format_exhausted_fallback_error(failures: &[(String, String)]) -> String {
+    if failures.is_empty() {
+        return "All fallback models failed".to_string();
+    }
+    if failures.len() == 1 {
+        return failures[0].1.clone();
+    }
+    let mut parts = Vec::with_capacity(failures.len());
+    for (idx, (model, err)) in failures.iter().enumerate() {
+        let clean_err = err.trim();
+        if idx == 0 {
+            if model.is_empty() {
+                parts.push(format!("Primary failed: {}", clean_err));
+            } else {
+                parts.push(format!("Primary ({}) failed: {}", model, clean_err));
+            }
+        } else if model.is_empty() {
+            parts.push(format!("fallback {} failed: {}", idx, clean_err));
+        } else {
+            parts.push(format!("fallback {} ({}) failed: {}", idx, model, clean_err));
+        }
+    }
+    parts.join("; ")
+}
+
+/// Persist automatic fallback state on the session row.
+pub async fn record_session_model_fallback(
+    db: &Db,
+    session_id: &str,
+    active_model: &str,
+    original_model: Option<&str>,
+    fallback_reason: &str,
+) {
+    let now = Utc::now();
+    let _ = query(
+        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = COALESCE(original_model, ?), updated_at = ? WHERE id = ?",
+    )
+    .bind(active_model)
+    .bind(active_model)
+    .bind(fallback_reason)
+    .bind(original_model)
+    .bind(&now)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Clear fallback state when the user explicitly selects a model.
+pub async fn clear_session_model_fallback(
+    db: &Db,
+    session_id: &str,
+    active_model: Option<&str>,
+) {
+    let _ = query(
+        "UPDATE sessions SET active_model = COALESCE(?, active_model), fallback_used = 0, fallback_reason = NULL, original_model = NULL WHERE id = ?",
+    )
+    .bind(active_model)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Update per-session fallback override settings (opt-out toggle and optional custom model chain).
+pub async fn update_session_fallback_config(
+    db: &Db,
+    session_id: String,
+    fallback_disabled: bool,
+    fallback_models_override: Option<Vec<String>>,
+) -> Result<Session, String> {
+    let cleaned_override = fallback_models_override.and_then(|models| {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for m in models {
+            let trimmed = m.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+        if out.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&out).ok()
+        }
+    });
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET fallback_disabled = ?, fallback_models_override = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(fallback_disabled)
+    .bind(&cleaned_override)
+    .bind(&now)
+    .bind(&session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub fn normalized_config_key(raw: &str) -> String {
@@ -1721,8 +1983,9 @@ pub async fn persist_session_resolved_config(
     resolved: &ResolvedSessionConfig,
 ) {
     let _ = query(
-        "UPDATE sessions SET resolved_model = ?, resolved_mode = ?, resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? WHERE id = ?",
+        "UPDATE sessions SET resolved_model = ?, active_model = COALESCE(?, active_model), resolved_mode = ?, resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? WHERE id = ?",
     )
+    .bind(&resolved.model)
     .bind(&resolved.model)
     .bind(&resolved.mode)
     .bind(&resolved.thought_level)
@@ -3324,7 +3587,7 @@ pub async fn update_session_agent(
 
     let now = Utc::now();
     query(
-        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, active_model = NULL, fallback_used = 0, fallback_reason = NULL, original_model = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&agent_connection_id)
     .bind(&now)
@@ -5554,6 +5817,14 @@ enum PromptUpdate {
     Error {
         message: String,
     },
+    #[serde(rename_all = "camelCase")]
+    ModelFallback {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        original_model: Option<String>,
+        active_model: String,
+        reason: String,
+        failure_category: String,
+    },
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -7774,6 +8045,13 @@ async fn ensure_acp_session_attempt(
     };
     let mut failed_override_ids: Vec<String> = Vec::new();
     for (config_id, value) in effective_config {
+        if context_sent
+            && config_options
+                .iter()
+                .any(|o| o.id == config_id && o.current_value == value)
+        {
+            continue;
+        }
         match client
             .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
             .await
@@ -8617,16 +8895,22 @@ pub async fn import_acp_session(
 }
 
 pub async fn set_session_config_option(
-    _sink: Option<Arc<dyn EventSink>>,
+    sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
     config_id: String,
     value: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
+    let is_explicit_model_change = normalized_config_key(&config_id) == "model";
     let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
     if let Some(cached) = live_cached {
         cached.touch_activity();
+        let is_model_opt = is_explicit_model_change
+            || cached
+                .config_options
+                .iter()
+                .any(|o| o.id == config_id && is_model_config_option(o));
         // Only record the override AFTER the live agent accepts the change.
         let updated = cached
             .client
@@ -8660,6 +8944,12 @@ pub async fn set_session_config_option(
             &resolved_config_from_options(&result),
         )
         .await;
+        if is_model_opt {
+            clear_session_model_fallback(db, &session_id, Some(&value)).await;
+            if let Ok(updated_session) = get_session(db, session_id.clone()).await {
+                emit_event(sink.as_ref(), "session-updated", updated_session);
+            }
+        }
         return Ok(result);
     }
 
@@ -8759,8 +9049,178 @@ pub async fn set_session_config_option(
         &resolved_config_from_options(&options),
     )
     .await;
+    if is_explicit_model_change
+        || options
+            .iter()
+            .any(|o| o.id == config_id && is_model_config_option(o))
+    {
+        clear_session_model_fallback(db, &session_id, Some(&value)).await;
+        if let Ok(updated_session) = get_session(db, session_id.clone()).await {
+            emit_event(sink.as_ref(), "session-updated", updated_session);
+        }
+    }
 
     Ok(options)
+}
+
+async fn restore_session_model_override(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    model_config_id: &str,
+    prev_override: Option<String>,
+) {
+    if let Some(prev) = prev_override {
+        set_session_config_override(db, acp_manager, session_id, model_config_id, &prev).await;
+    } else {
+        let keys = vec![model_config_id.to_string()];
+        remove_session_config_overrides(db, acp_manager, session_id, &keys).await;
+    }
+}
+
+async fn try_switch_session_model_for_fallback(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    cached: &mut CachedAcpSession,
+    model_config_id: &str,
+    target_model: &str,
+) -> Result<(Vec<SessionConfigOption>, bool, Option<AgentGeneration>), String> {
+    // 1. Prefer in-place model switch on the live ACP session to preserve full state.
+    if let Ok(updated) = cached
+        .client
+        .set_config_option(
+            cached.acp_session_id.clone(),
+            model_config_id.to_string(),
+            target_model.to_string(),
+        )
+        .await
+    {
+        let updated_options = {
+            let mut map = acp_manager.sessions.lock().await;
+            if let Some(entry) = map.get_mut(session_id) {
+                if !updated.is_empty() {
+                    entry.config_options = updated.clone();
+                } else {
+                    for opt in &mut entry.config_options {
+                        if opt.id == model_config_id || is_model_config_option(opt) {
+                            opt.current_value = target_model.to_string();
+                        }
+                    }
+                }
+                cached.config_options = entry.config_options.clone();
+                entry.config_options.clone()
+            } else {
+                let mut opts = if !updated.is_empty() {
+                    updated
+                } else {
+                    cached.config_options.clone()
+                };
+                for opt in &mut opts {
+                    if opt.id == model_config_id || is_model_config_option(opt) {
+                        opt.current_value = target_model.to_string();
+                    }
+                }
+                cached.config_options = opts.clone();
+                opts
+            }
+        };
+        set_session_config_override(db, acp_manager, session_id, model_config_id, target_model)
+            .await;
+        persist_session_resolved_config(
+            db,
+            session_id,
+            &resolved_config_from_options(&updated_options),
+        )
+        .await;
+        return Ok((updated_options, false, None));
+    }
+
+    // 2. Fallback to restart/resume path: snapshot previous override so a failed
+    //    restart/resume never leaves `sessions.config_overrides` pointing to the
+    //    failed candidate model, then reopen via `ensure_acp_session` preserving
+    //    `sessions.acp_session_id` for `session/resume` / `session/load`.
+    let prev_override = get_session_config_overrides(db, acp_manager, session_id)
+        .await
+        .get(model_config_id)
+        .cloned();
+    set_session_config_override(db, acp_manager, session_id, model_config_id, target_model).await;
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(session_id) {
+        let _ = stale.client.close().await;
+    }
+    let (mut new_cached, new_generation) =
+        match ensure_acp_session(sink, db, acp_manager, session_id).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                restore_session_model_override(
+                    db,
+                    acp_manager,
+                    session_id,
+                    model_config_id,
+                    prev_override,
+                )
+                .await;
+                return Err(err);
+            }
+        };
+    let current_after_resume = new_cached
+        .config_options
+        .iter()
+        .find(|o| o.id == model_config_id || is_model_config_option(o))
+        .map(|o| o.current_value.clone());
+    if let Some(actual) = current_after_resume {
+        if actual != target_model {
+            match new_cached
+                .client
+                .set_config_option(
+                    new_cached.acp_session_id.clone(),
+                    model_config_id.to_string(),
+                    target_model.to_string(),
+                )
+                .await
+            {
+                Ok(updated) => {
+                    if !updated.is_empty() {
+                        new_cached.config_options = updated;
+                    } else {
+                        for opt in &mut new_cached.config_options {
+                            if opt.id == model_config_id || is_model_config_option(opt) {
+                                opt.current_value = target_model.to_string();
+                            }
+                        }
+                    }
+                    let mut map = acp_manager.sessions.lock().await;
+                    if let Some(entry) = map.get_mut(session_id) {
+                        entry.config_options = new_cached.config_options.clone();
+                    }
+                }
+                Err(e) => {
+                    restore_session_model_override(
+                        db,
+                        acp_manager,
+                        session_id,
+                        model_config_id,
+                        prev_override,
+                    )
+                    .await;
+                    return Err(format!(
+                        "Failed to switch model to '{}' after restart/resume: {}",
+                        target_model, e
+                    ));
+                }
+            }
+        }
+    }
+    persist_session_resolved_config(
+        db,
+        session_id,
+        &resolved_config_from_options(&new_cached.config_options),
+    )
+    .await;
+    let opts = new_cached.config_options.clone();
+    *cached = new_cached;
+    Ok((opts, true, Some(new_generation)))
 }
 
 pub fn pick_allow_option_id(options: &[PermissionOption]) -> Option<String> {
@@ -11843,7 +12303,7 @@ async fn send_prompt_inner(
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
-    let (cached, cached_generation) =
+    let (mut cached, mut cached_generation) =
         match ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await {
             Ok(pair) => pair,
             Err(err) => {
@@ -12997,7 +13457,6 @@ async fn send_prompt_inner(
     });
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
-    let root_acp_session_id = cached.acp_session_id.clone();
     let had_default_title = is_default_session_title(&session.title);
     let provisional_title: Option<String> = if had_default_title {
         let prov = shorten_session_title(&original_content);
@@ -13182,12 +13641,65 @@ async fn send_prompt_inner(
         }
     }
 
-    let prompt_result = match cached
-        .client
-        .prompt_blocks_streaming_with_envelope_handlers(
-            cached.acp_session_id.clone(),
-            prompt_blocks,
-            move |envelope| {
+    let initial_model_opt = cached
+        .config_options
+        .iter()
+        .find(|o| is_model_config_option(o))
+        .cloned();
+    let model_config_id = initial_model_opt
+        .as_ref()
+        .map(|o| o.id.clone())
+        .unwrap_or_else(|| "model".to_string());
+    let mut current_model = initial_model_opt
+        .as_ref()
+        .map(|o| o.current_value.clone())
+        .or_else(|| session.active_model.clone())
+        .or_else(|| session.resolved_model.clone());
+    let primary_model = session
+        .original_model
+        .clone()
+        .or_else(|| current_model.clone());
+    let mut attempted_models: HashSet<String> = HashSet::new();
+    if let Some(ref m) = current_model {
+        if !m.trim().is_empty() {
+            attempted_models.insert(m.clone());
+        }
+    }
+    let mut fallback_failures: Vec<(String, String)> = Vec::new();
+    let mut current_prompt_blocks = prompt_blocks;
+    let mut active_fallback_retry = false;
+
+    let prompt_result = loop {
+        let root_acp_session_id = cached.acp_session_id.clone();
+        let sink_cb = sink_cb.clone();
+        let session_id_cb = session_id_cb.clone();
+        let assistant_content_cb = assistant_content_cb.clone();
+        let streaming_thought_cb = streaming_thought_cb.clone();
+        let turn_tool_calls_cb = turn_tool_calls_cb.clone();
+        let suppressed_planning_ask_call_ids_cb = suppressed_planning_ask_call_ids_cb.clone();
+        let turn_mutation_tracker_cb = turn_mutation_tracker_cb.clone();
+        let turn_plan_cb = turn_plan_cb.clone();
+        let turn_subagents_cb = turn_subagents_cb.clone();
+        let subagent_delta_throttle_cb = subagent_delta_throttle_cb.clone();
+        let turn_compactions_cb = turn_compactions_cb.clone();
+        let turn_compacted_cb = turn_compacted_cb.clone();
+        let logged_commands = logged_commands.clone();
+        let acp_title_cb = acp_title_cb.clone();
+        let db_title_cb = db_title_cb.clone();
+        let provisional_title_cb = provisional_title_cb.clone();
+        let latest_config_options_cb = latest_config_options_cb.clone();
+        let metric_tracker_cb = metric_tracker_cb.clone();
+        let turn_error_messages_cb = turn_error_messages_cb.clone();
+        let console_logs_cb = console_logs_cb.clone();
+        let captain_manager_cb = captain_manager_cb.clone();
+        let captain_turn_id_cb = captain_turn_id_cb.clone();
+
+        let attempt_res = cached
+            .client
+            .prompt_blocks_streaming_with_envelope_handlers(
+                cached.acp_session_id.clone(),
+                current_prompt_blocks.clone(),
+                move |envelope| {
                 let is_child_session = envelope
                     .session_id
                     .as_deref()
@@ -13905,199 +14417,428 @@ async fn send_prompt_inner(
                 _ => {}
                 }
             },
-            Some(server_req_handler),
-            Some(traffic_logger),
+            Some(server_req_handler.clone()),
+            Some(traffic_logger.clone()),
         )
-        .await
-    {
-        Ok(res) => {
-            if let Some(resolved_sid) = cached.client.resolved_session_id() {
-                if resolved_sid != cached.acp_session_id {
-                    let _ = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
-                        .bind(&resolved_sid)
-                        .bind(&session_id)
-                        .execute(db)
-                        .await;
-                    let mut map = acp_manager.sessions.lock().await;
-                    if let Some(entry) = map.get_mut(&session_id) {
-                        entry.acp_session_id = resolved_sid;
+        .await;
+
+        let mut retry_candidate: Option<(String, String)> = None;
+        let mut attempt_err_info: Option<(bool, String, Option<&'static str>)> = None;
+
+        match attempt_res {
+            Ok(res) => {
+                if let Some(resolved_sid) = cached.client.resolved_session_id() {
+                    if resolved_sid != cached.acp_session_id {
+                        let _ = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+                            .bind(&resolved_sid)
+                            .bind(&session_id)
+                            .execute(db)
+                            .await;
+                        let mut map = acp_manager.sessions.lock().await;
+                        if let Some(entry) = map.get_mut(&session_id) {
+                            entry.acp_session_id = resolved_sid.clone();
+                        }
+                        cached.acp_session_id = resolved_sid;
+                    }
+                }
+                let attempt_content = assistant_content
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                let effective_content = if attempt_content.is_empty() {
+                    res.content.clone().unwrap_or_default()
+                } else {
+                    attempt_content
+                };
+                let attempt_stop_reason = res
+                    .stop_reason
+                    .clone()
+                    .unwrap_or_else(|| "end_turn".to_string());
+                let attempt_cancelled = attempt_stop_reason.eq_ignore_ascii_case("cancelled")
+                    || attempt_stop_reason.eq_ignore_ascii_case("canceled");
+                let attempt_errors = turn_error_messages
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let (_state, maybe_err, maybe_cat) = classify_turn_completion(
+                    attempt_cancelled,
+                    &attempt_stop_reason,
+                    &effective_content,
+                    &attempt_errors,
+                );
+                if !attempt_cancelled {
+                    if let Some(cat) = maybe_cat.as_deref() {
+                        let ui_settings =
+                            crate::ui_preferences::get_ui_preferences(db).await.settings;
+                        if is_fallback_recoverable_category(cat, &ui_settings) {
+                            let chain = resolve_fallback_chain_for_session(
+                                &session,
+                                &cached.agent_id,
+                                &ui_settings,
+                            );
+                            if chain.iter().any(|m| !attempted_models.contains(m)) {
+                                let err_text = maybe_err
+                                    .unwrap_or_else(|| effective_content.clone());
+                                retry_candidate = Some((cat.to_string(), err_text));
+                            } else if !fallback_failures.is_empty() {
+                                let label = current_model.clone().unwrap_or_default();
+                                let err_text = maybe_err
+                                    .unwrap_or_else(|| effective_content.clone());
+                                fallback_failures.push((label, err_text));
+                                let combined = format_exhausted_fallback_error(&fallback_failures);
+                                if let Ok(mut errs) = turn_error_messages.lock() {
+                                    errs.clear();
+                                    errs.push(combined);
+                                }
+                            }
+                        }
+                    }
+                }
+                if retry_candidate.is_none() {
+                    break res;
+                }
+            }
+            Err(e) => {
+                let force_cancelled = acp_manager
+                    .force_cancelled_turns
+                    .lock()
+                    .map(|mut set| set.remove(&session_id))
+                    .unwrap_or(false);
+                let raw_err_msg = e.to_string();
+                let err_msg = if force_cancelled {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "info",
+                        None,
+                        "Turn force-cancelled after unresponsive cancel",
+                    );
+                    raw_err_msg
+                } else {
+                    let (exit_status, stderr_snippet) = cached
+                        .client
+                        .recent_diagnostics()
+                        .await
+                        .unwrap_or((None, None));
+                    let agent_name = fetch_agent_connection(db, &cached.agent_id)
+                        .await
+                        .ok()
+                        .map(|a| a.name);
+                    record_acp_lifecycle_error(
+                        acp_manager,
+                        sink.as_ref(),
+                        &session_id,
+                        "session/prompt",
+                        Some(&cached.agent_id),
+                        agent_name.as_deref(),
+                        &raw_err_msg,
+                        exit_status.as_deref(),
+                        stderr_snippet.as_deref(),
+                    )
+                };
+                if !force_cancelled {
+                    let (_state, category) = completion_state_for_failure_text(&err_msg);
+                    if let Some(cat) = category {
+                        let ui_settings =
+                            crate::ui_preferences::get_ui_preferences(db).await.settings;
+                        if is_fallback_recoverable_category(cat, &ui_settings) {
+                            let chain = resolve_fallback_chain_for_session(
+                                &session,
+                                &cached.agent_id,
+                                &ui_settings,
+                            );
+                            if chain.iter().any(|m| !attempted_models.contains(m)) {
+                                retry_candidate = Some((cat.to_string(), err_msg.clone()));
+                            }
+                        }
+                    }
+                    attempt_err_info = Some((false, err_msg, category));
+                } else {
+                    attempt_err_info = Some((true, err_msg, Some("user_cancel")));
+                }
+            }
+        }
+
+        if let Some((cat, failure_err)) = retry_candidate {
+            let label = current_model.clone().unwrap_or_default();
+            fallback_failures.push((label, failure_err));
+
+            let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
+            let chain =
+                resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
+            let mut switched_model: Option<(String, Vec<SessionConfigOption>, bool)> = None;
+
+            for candidate in chain {
+                if attempted_models.contains(&candidate) {
+                    continue;
+                }
+                attempted_models.insert(candidate.clone());
+                match try_switch_session_model_for_fallback(
+                    sink.as_ref(),
+                    db,
+                    acp_manager,
+                    &session_id,
+                    &mut cached,
+                    &model_config_id,
+                    &candidate,
+                )
+                .await
+                {
+                    Ok((updated_options, used_restart, new_generation)) => {
+                        if let Some(updated_gen) = new_generation {
+                            cached_generation = updated_gen;
+                        }
+                        switched_model = Some((candidate, updated_options, used_restart));
+                        break;
+                    }
+                    Err(switch_err) => {
+                        fallback_failures.push((candidate, switch_err));
                     }
                 }
             }
-            res
-        }
-        Err(e) => {
-            let force_cancelled = acp_manager
-                .force_cancelled_turns
-                .lock()
-                .map(|mut set| set.remove(&session_id))
-                .unwrap_or(false);
-            let raw_err_msg = e.to_string();
-            let err_msg = if force_cancelled {
-                emit_console(
-                    sink.as_ref(),
-                    Some(&acp_manager.session_console_logs),
-                    &session_id,
-                    "info",
-                    None,
-                    "Turn force-cancelled after unresponsive cancel",
-                );
-                raw_err_msg
-            } else {
-                let (exit_status, stderr_snippet) = cached
-                    .client
-                    .recent_diagnostics()
-                    .await
-                    .unwrap_or((None, None));
-                let agent_name = fetch_agent_connection(db, &cached.agent_id)
-                    .await
-                    .ok()
-                    .map(|a| a.name);
-                record_acp_lifecycle_error(
-                    acp_manager,
-                    sink.as_ref(),
-                    &session_id,
-                    "session/prompt",
-                    Some(&cached.agent_id),
-                    agent_name.as_deref(),
-                    &raw_err_msg,
-                    exit_status.as_deref(),
-                    stderr_snippet.as_deref(),
-                )
-            };
-            let terminal_status = if force_cancelled {
-                "cancelled"
-            } else {
-                "failed"
-            };
-            if force_cancelled {
-                record_session_completion(
-                    acp_manager,
+
+            if let Some((next_model, updated_options, used_restart)) = switched_model {
+                let from_model = current_model.clone();
+                current_model = Some(next_model.clone());
+                active_fallback_retry = true;
+                record_session_model_fallback(
                     db,
                     &session_id,
-                    "cancelled",
-                    None,
-                    Some("user_cancel"),
+                    &next_model,
+                    primary_model.as_deref().or(from_model.as_deref()),
+                    &cat,
                 )
                 .await;
-            } else {
-                let (state, category) = completion_state_for_failure_text(&err_msg);
-                record_session_completion(
-                    acp_manager,
-                    db,
-                    &session_id,
-                    state,
-                    Some(&err_msg),
-                    category,
-                )
-                .await;
-            }
-            let mut recorded_calls = turn_tool_calls
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            finalize_turn_tool_calls(&mut recorded_calls, terminal_status);
-            persist_turn_tool_calls_with_visibility(db, &session_id, &recorded_calls, turn_visibility)
-                .await;
-            let recorded_plan = turn_plan
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            persist_turn_plan_with_visibility(db, &session_id, &recorded_plan, turn_visibility)
-                .await;
-            let mut recorded_subagents = turn_subagents
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let finalized_subagents = finalize_turn_subagents(
-                &mut recorded_subagents,
-                terminal_status,
-                if force_cancelled { None } else { Some(&err_msg) },
-            );
-            if !is_captain {
-                for subagent in finalized_subagents {
+                if let Ok(updated_session) = get_session(db, session_id.clone()).await {
+                    emit_event(sink.as_ref(), "session-updated", updated_session);
+                }
+                if !updated_options.is_empty() {
+                    if let Ok(mut guard) = latest_config_options.lock() {
+                        *guard = Some(updated_options.clone());
+                    }
                     emit_event(
                         sink.as_ref(),
                         "prompt-update",
                         PromptUpdateEvent {
                             session_id: session_id.clone(),
-                            update: PromptUpdate::SubagentUpdate { subagent },
+                            update: PromptUpdate::ConfigOptions {
+                                config_options: updated_options,
+                            },
                         },
                     );
                 }
-            }
-            persist_turn_subagents_with_visibility(
-                db,
-                &session_id,
-                &recorded_subagents,
-                turn_visibility,
-            )
-            .await;
-            let recorded_compactions = turn_compactions
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            persist_turn_compactions_with_visibility(
-                db,
-                &session_id,
-                &recorded_compactions,
-                turn_visibility,
-            )
-            .await;
-            if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
-                let _ = stale.client.close().await;
-            }
-            let _ = query("UPDATE sessions SET acp_session_id = NULL WHERE id = ?")
-                .bind(&session_id)
-                .execute(db)
-                .await;
-            drop(active_turn_guard);
-            if force_cancelled {
-                let final_content = assistant_content
-                    .lock()
-                    .map(|s| s.clone())
-                    .unwrap_or_default();
                 emit_event(
                     sink.as_ref(),
                     "prompt-update",
                     PromptUpdateEvent {
                         session_id: session_id.clone(),
-                        update: PromptUpdate::Stop {
-                            stop_reason: "cancelled".to_string(),
-                            steps: None,
-                            llm_ms: None,
-                            tool_ms: None,
-                            ttft_ms: None,
+                        update: PromptUpdate::ModelFallback {
+                            original_model: primary_model.clone().or(from_model.clone()),
+                            active_model: next_model.clone(),
+                            reason: cat.clone(),
+                            failure_category: cat.clone(),
                         },
                     },
                 );
-                return Ok(TurnCompletion {
-                    cancelled: true,
-                    final_content,
-                });
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "info",
+                    Some("model-fallback".to_string()),
+                    format!(
+                        "Automatic model fallback ({}): switched from '{}' to '{}'{}",
+                        cat,
+                        from_model.as_deref().unwrap_or("unknown"),
+                        next_model,
+                        if used_restart {
+                            " (restarted/resumed session)"
+                        } else {
+                            " (in-place)"
+                        }
+                    ),
+                );
+                if let Ok(mut buf) = assistant_content.lock() {
+                    buf.clear();
+                }
+                if let Ok(mut thought) = streaming_thought.lock() {
+                    thought.clear();
+                }
+                if let Ok(mut errs) = turn_error_messages.lock() {
+                    errs.clear();
+                }
+                let completed_calls = turn_tool_calls
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                if !completed_calls.is_empty() {
+                    let cont = build_fallback_continuation_prompt(
+                        &original_content,
+                        &completed_calls,
+                    );
+                    current_prompt_blocks = vec![PromptContentBlock::text(cont)];
+                }
+                continue;
             }
-            let _ = create_message_with_visibility(
+            // All candidates in the chain failed during switch; fall through to terminal error.
+            let combined = format_exhausted_fallback_error(&fallback_failures);
+            attempt_err_info = Some((false, combined, None));
+        }
+
+        let (force_cancelled, mut err_msg, err_cat) = attempt_err_info
+            .unwrap_or_else(|| (false, "Prompt failed".to_string(), None));
+        if !force_cancelled && !fallback_failures.is_empty() && active_fallback_retry {
+            let label = current_model.clone().unwrap_or_default();
+            let already_recorded = fallback_failures
+                .last()
+                .is_some_and(|(m, e)| m == &label && e == &err_msg);
+            if !already_recorded && !err_msg.contains("Primary (") && !err_msg.contains("Primary failed:") {
+                fallback_failures.push((label, err_msg));
+                err_msg = format_exhausted_fallback_error(&fallback_failures);
+            }
+        }
+        let terminal_status = if force_cancelled {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        if force_cancelled {
+            record_session_completion(
+                acp_manager,
                 db,
                 &session_id,
-                "error",
-                &err_msg,
-                "[]",
-                turn_visibility,
+                "cancelled",
                 None,
+                Some("user_cancel"),
             )
             .await;
+        } else {
+            let (state, category) = if let Some(cat) = err_cat {
+                let s = match cat {
+                    "credits" => "credits_exceeded",
+                    "quota" => "quota_exceeded",
+                    _ => "failed",
+                };
+                (s, Some(cat))
+            } else {
+                completion_state_for_failure_text(&err_msg)
+            };
+            record_session_completion(
+                acp_manager,
+                db,
+                &session_id,
+                state,
+                Some(&err_msg),
+                category,
+            )
+            .await;
+        }
+        let mut recorded_calls = turn_tool_calls
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        finalize_turn_tool_calls(&mut recorded_calls, terminal_status);
+        persist_turn_tool_calls_with_visibility(db, &session_id, &recorded_calls, turn_visibility)
+            .await;
+        let recorded_plan = turn_plan
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        persist_turn_plan_with_visibility(db, &session_id, &recorded_plan, turn_visibility)
+            .await;
+        let mut recorded_subagents = turn_subagents
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let finalized_subagents = finalize_turn_subagents(
+            &mut recorded_subagents,
+            terminal_status,
+            if force_cancelled { None } else { Some(&err_msg) },
+        );
+        if !is_captain {
+            for subagent in finalized_subagents {
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::SubagentUpdate { subagent },
+                    },
+                );
+            }
+        }
+        persist_turn_subagents_with_visibility(
+            db,
+            &session_id,
+            &recorded_subagents,
+            turn_visibility,
+        )
+        .await;
+        let recorded_compactions = turn_compactions
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        persist_turn_compactions_with_visibility(
+            db,
+            &session_id,
+            &recorded_compactions,
+            turn_visibility,
+        )
+        .await;
+        if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+            let _ = stale.client.close().await;
+        }
+        let _ = query("UPDATE sessions SET acp_session_id = NULL WHERE id = ?")
+            .bind(&session_id)
+            .execute(db)
+            .await;
+        drop(active_turn_guard);
+        if force_cancelled {
+            let final_content = assistant_content
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
             emit_event(
                 sink.as_ref(),
                 "prompt-update",
                 PromptUpdateEvent {
                     session_id: session_id.clone(),
-                    update: PromptUpdate::Error {
-                        message: err_msg.clone(),
+                    update: PromptUpdate::Stop {
+                        stop_reason: "cancelled".to_string(),
+                        steps: None,
+                        llm_ms: None,
+                        tool_ms: None,
+                        ttft_ms: None,
                     },
                 },
             );
-            return Err(err_msg);
+            return Ok(TurnCompletion {
+                cancelled: true,
+                final_content,
+            });
         }
+        let _ = create_message_with_visibility(
+            db,
+            &session_id,
+            "error",
+            &err_msg,
+            "[]",
+            turn_visibility,
+            None,
+        )
+        .await;
+        emit_event(
+            sink.as_ref(),
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.clone(),
+                update: PromptUpdate::Error {
+                    message: err_msg.clone(),
+                },
+            },
+        );
+        return Err(err_msg);
     };
 
     let manual_compact = is_compact_command(&original_content);

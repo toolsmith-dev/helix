@@ -2803,6 +2803,25 @@ pub async fn set_session_config_option(
 }
 
 #[tauri::command]
+pub async fn update_session_fallback_config(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: String,
+    fallback_disabled: bool,
+    fallback_models_override: Option<Vec<String>>,
+) -> Result<Session, String> {
+    let updated = service::update_session_fallback_config(
+        &db,
+        session_id,
+        fallback_disabled,
+        fallback_models_override,
+    )
+    .await?;
+    let _ = app.emit("session-updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
 pub async fn generate_session_handoff_summary(
     app: AppHandle,
     db: State<'_, Db>,

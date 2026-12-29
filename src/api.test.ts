@@ -1185,6 +1185,12 @@ describe("api Tauri invoke wrappers", () => {
       lowDiskSpaceWarningGb: 15,
       voiceLiveStreaming: false,
       voicePrewarmModel: false,
+      autoFallbackEnabled: false,
+      autoFallbackOnCredits: true,
+      autoFallbackOnRateLimit: true,
+      autoFallbackOnProviderUnavailable: true,
+      autoFallbackOnAuth: true,
+      agentFallbackModels: {},
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {

@@ -93,5 +93,18 @@
     "devinMessages": "Devin 消息数（用户 / 智能体）",
     "devinInsightsTooltip": "Devin Cloud 会话规格与已消耗的自主计算单元",
     "devinSizeBadge": "规格 {{size}}"
+  },
+  "fallback": {
+    "indicatorChip": "回退：{{model}} · {{reason}}",
+    "indicatorTooltip": "当前使用回退模型 {{model}}（{{reason}}）",
+    "indicatorTooltipWithOriginal": "已从 {{original}} 切换至 {{model}}（{{reason}}）",
+    "switchedToast": "已切换至 {{model}}，原因：{{reason}}",
+    "reasons": {
+      "credits": "额度耗尽",
+      "quota": "配额超限",
+      "rateLimit": "触发速率限制 (429)",
+      "providerUnavailable": "提供商不可用",
+      "auth": "认证已过期"
+    }
   }
 }

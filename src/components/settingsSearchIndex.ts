@@ -593,6 +593,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ["remember", "sessions", "tabs", "restore", "startup", "layout"],
     anchorId: "setting-remember-open-sessions",
   }),
+  makeSetting({
+    id: "chat:model-fallback",
+    tab: "chat",
+    section: "Automatic Model Fallback",
+    label: "Automatic fallback on provider failure",
+    description: "Automatically switch to the next configured fallback model when a provider fails due to credits, quota, rate limit (429), 5xx, or auth errors.",
+    keywords: ["fallback", "model", "provider", "credits", "quota", "429", "rate limit", "5xx", "auth", "retry", "auto"],
+    anchorId: "setting-model-fallback",
+  }),
 
   // --- Captain ---
   makeSetting({

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -335,6 +335,24 @@ pub struct UiSettings {
     /// child sessions & Teamwork runs.
     #[serde(default)]
     pub captain_default_child_config_options: HashMap<String, String>,
+    /// Opt-in automatic fallback to another model on recoverable provider failures.
+    #[serde(default)]
+    pub auto_fallback_enabled: bool,
+    /// Trigger fallback on credits/quota exhaustion (default true when enabled).
+    #[serde(default = "default_true")]
+    pub auto_fallback_on_credits: bool,
+    /// Trigger fallback on HTTP 429 / rate-limit errors (default true when enabled).
+    #[serde(default = "default_true")]
+    pub auto_fallback_on_rate_limit: bool,
+    /// Trigger fallback on provider unavailable / 5xx errors (default true when enabled).
+    #[serde(default = "default_true")]
+    pub auto_fallback_on_provider_unavailable: bool,
+    /// Trigger fallback on auth expired / unauthorized errors (default true when enabled).
+    #[serde(default = "default_true")]
+    pub auto_fallback_on_auth: bool,
+    /// Ordered per-agent fallback model IDs (`agent_connection_id -> [model_id, ...]`).
+    #[serde(default)]
+    pub agent_fallback_models: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for UiSettings {
@@ -382,6 +400,12 @@ impl Default for UiSettings {
             voice_prewarm_model: false,
             captain_default_child_agent_id: None,
             captain_default_child_config_options: HashMap::new(),
+            auto_fallback_enabled: false,
+            auto_fallback_on_credits: true,
+            auto_fallback_on_rate_limit: true,
+            auto_fallback_on_provider_unavailable: true,
+            auto_fallback_on_auth: true,
+            agent_fallback_models: BTreeMap::new(),
         }
     }
 }
@@ -450,8 +474,45 @@ impl UiSettings {
             })
             .take(64)
             .collect();
+        self.agent_fallback_models = sanitize_agent_fallback_models(self.agent_fallback_models);
         self
     }
+}
+
+const MAX_FALLBACK_AGENTS: usize = 200;
+const MAX_FALLBACK_MODELS_PER_AGENT: usize = 16;
+
+fn sanitize_agent_fallback_models(
+    raw: BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for (agent_id, models) in raw {
+        if out.len() >= MAX_FALLBACK_AGENTS {
+            break;
+        }
+        let clean_agent = agent_id.trim().to_string();
+        if clean_agent.is_empty() || clean_agent.len() > 128 {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        let mut clean_models = Vec::new();
+        for model in models {
+            if clean_models.len() >= MAX_FALLBACK_MODELS_PER_AGENT {
+                break;
+            }
+            let trimmed = model.trim();
+            if trimmed.is_empty() || trimmed.len() > 256 {
+                continue;
+            }
+            if seen.insert(trimmed.to_string()) {
+                clean_models.push(trimmed.to_string());
+            }
+        }
+        if !clean_models.is_empty() {
+            out.insert(clean_agent, clean_models);
+        }
+    }
+    out
 }
 
 /// Client appearance/theme settings persisted in SQLite (`app_settings` key `ui_appearance_v1`).

@@ -200,6 +200,35 @@
       "description": "将聊天显示开关和会话行为恢复为默认设置。不会影响其他选项卡。",
       "confirmPrompt": "确认重置聊天设置？",
       "button": "重置聊天设置"
+    },
+    "modelFallback": {
+      "title": "自动模型回退",
+      "description": "当提供商在对话轮次中途发生故障时，自动切换到下一个回退模型。",
+      "enableLabel": "提供商故障时自动回退",
+      "enableDescription": "默认关闭。启用后，可恢复的提供商故障将切换到代理回退链中的下一个模型并安全继续当前轮次。",
+      "triggersTitle": "可恢复故障触发条件",
+      "triggers": {
+        "credits": "额度 / 配额耗尽",
+        "rateLimit": "触发速率限制 (HTTP 429)",
+        "providerUnavailable": "提供商不可用 (5xx)",
+        "auth": "认证过期 / 未授权"
+      },
+      "chainsTitle": "按代理配置的回退链",
+      "chainsDescription": "当当前模型失败时按顺序尝试的回退模型。切换后会话将保持在回退模型上。",
+      "addButton": "添加回退模型",
+      "addModelShort": "添加模型",
+      "emptyChains": "尚未配置回退模型。点击“添加回退模型”为代理配置回退链。",
+      "moveUpAria": "上移回退模型",
+      "moveDownAria": "下移回退模型",
+      "removeAria": "移除回退模型",
+      "modalTitle": "添加回退模型",
+      "agentLabel": "代理连接",
+      "modelLabel": "回退模型",
+      "refreshModels": "刷新模型",
+      "modelPlaceholder": "选择模型…",
+      "modelInputPlaceholder": "输入模型 ID…",
+      "probeWarning": "无法探测模型列表（{{error}}），您可以手动输入模型 ID。",
+      "saveButton": "添加到回退链"
     }
   },
   "captain": {

@@ -777,7 +777,8 @@ interface PromptUpdatePayload {
     | "compactionUpdate"
     | "stop"
     | "done"
-    | "error";
+    | "error"
+    | "modelFallback";
   delta?: string;
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
@@ -799,6 +800,10 @@ interface PromptUpdatePayload {
   output?: string;
   stop_reason?: string;
   message?: string;
+  originalModel?: string | null;
+  activeModel?: string;
+  reason?: string;
+  failureCategory?: string;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -2418,6 +2423,85 @@ export default function SessionView({
     turnScopedChangesRef.current = [];
   }, [session.id]);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
+  const [liveFallbackState, setLiveFallbackState] = useState<{
+    activeModel: string;
+    originalModel?: string | null;
+    reason: string;
+  } | null>(null);
+  const [fallbackToast, setFallbackToast] = useState<{
+    activeModel: string;
+    reason: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setLiveFallbackState(null);
+    setFallbackToast(null);
+  }, [session.id]);
+
+  const prevSessionFallbackUsedRef = useRef(session.fallback_used);
+  useEffect(() => {
+    const transitionedOff =
+      prevSessionFallbackUsedRef.current === true &&
+      session.fallback_used === false;
+    const externallySwitchedModel =
+      session.fallback_used === false &&
+      Boolean(session.active_model) &&
+      liveFallbackState !== null &&
+      session.active_model !== liveFallbackState.activeModel;
+    if (transitionedOff || externallySwitchedModel) {
+      setLiveFallbackState(null);
+      setFallbackToast(null);
+    }
+    prevSessionFallbackUsedRef.current = session.fallback_used;
+  }, [session.fallback_used, session.active_model, liveFallbackState]);
+
+  useEffect(() => {
+    if (!fallbackToast) return;
+    const timer = window.setTimeout(() => setFallbackToast(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [fallbackToast]);
+
+  const effectiveFallbackState = useMemo(() => {
+    if (liveFallbackState) return liveFallbackState;
+    if (session.fallback_used) {
+      const model = session.active_model || session.resolved_model;
+      if (model) {
+        return {
+          activeModel: model,
+          originalModel: session.original_model ?? null,
+          reason: session.fallback_reason || "provider_unavailable",
+        };
+      }
+    }
+    return null;
+  }, [
+    liveFallbackState,
+    session.fallback_used,
+    session.active_model,
+    session.resolved_model,
+    session.original_model,
+    session.fallback_reason,
+  ]);
+
+  const formatFallbackReason = useCallback(
+    (reason: string): string => {
+      switch (reason) {
+        case "credits":
+          return t("chat:fallback.reasons.credits");
+        case "quota":
+          return t("chat:fallback.reasons.quota");
+        case "rate_limit":
+          return t("chat:fallback.reasons.rateLimit");
+        case "provider_unavailable":
+          return t("chat:fallback.reasons.providerUnavailable");
+        case "auth":
+          return t("chat:fallback.reasons.auth");
+        default:
+          return reason;
+      }
+    },
+    [t],
+  );
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
 
@@ -4103,6 +4187,23 @@ export default function SessionView({
         event.payload.configOptions
       ) {
         setConfigOptions(event.payload.configOptions);
+      } else if (
+        event.payload.type === "modelFallback" &&
+        event.payload.activeModel
+      ) {
+        const nextFallback = {
+          activeModel: event.payload.activeModel,
+          originalModel: event.payload.originalModel ?? null,
+          reason:
+            event.payload.reason ||
+            event.payload.failureCategory ||
+            "provider_unavailable",
+        };
+        setLiveFallbackState(nextFallback);
+        setFallbackToast({
+          activeModel: nextFallback.activeModel,
+          reason: nextFallback.reason,
+        });
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
         syncRemoteTurnStart();
         setIsLoading(true);
@@ -13436,6 +13537,53 @@ export default function SessionView({
                 Role default:
               </span>
             )}
+            {fallbackToast && (
+              <div
+                role="status"
+                data-testid="session-fallback-toast"
+                className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
+              >
+                <span className="truncate">
+                  {t("chat:fallback.switchedToast", {
+                    model: fallbackToast.activeModel,
+                    reason: formatFallbackReason(fallbackToast.reason),
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFallbackToast(null)}
+                  aria-label={t("actions.close")}
+                  className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {effectiveFallbackState && (
+              <span
+                data-testid="session-fallback-indicator"
+                title={
+                  effectiveFallbackState.originalModel
+                    ? t("chat:fallback.indicatorTooltipWithOriginal", {
+                        original: effectiveFallbackState.originalModel,
+                        model: effectiveFallbackState.activeModel,
+                        reason: formatFallbackReason(effectiveFallbackState.reason),
+                      })
+                    : t("chat:fallback.indicatorTooltip", {
+                        model: effectiveFallbackState.activeModel,
+                        reason: formatFallbackReason(effectiveFallbackState.reason),
+                      })
+                }
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-[240px]"
+              >
+                <span className="truncate">
+                  {t("chat:fallback.indicatorChip", {
+                    model: effectiveFallbackState.activeModel,
+                    reason: formatFallbackReason(effectiveFallbackState.reason),
+                  })}
+                </span>
+              </span>
+            )}
             <UnifiedModelPicker
               agents={agentConnections}
               isCaptainSession={isCaptainSession}
@@ -13498,6 +13646,17 @@ export default function SessionView({
                 );
               }}
               onChangeConfigOption={(configId, value) => {
+                const currentOpts = activeWorkerNode
+                  ? remoteConfigOptions
+                  : configOptions;
+                const matchedOpt = currentOpts.find((o) => o.id === configId);
+                if (
+                  configId.toLowerCase() === "model" ||
+                  matchedOpt?.category?.toLowerCase() === "model"
+                ) {
+                  setLiveFallbackState(null);
+                  setFallbackToast(null);
+                }
                 if (activeWorkerNode) {
                   setRemoteConfigOptions((prev) =>
                     prev.map((opt) =>
