@@ -919,6 +919,44 @@ describe("SessionView (composer)", () => {
       }
     });
 
+    it("shows secondary Stop button beside disabled Send/Queue button rightmost when busy in compact mobile mode", async () => {
+      mockMobileViewport(true);
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+      try {
+        render(
+          <SessionView
+            session={baseSession}
+            initialIsLoading
+            onBack={vi.fn()}
+          />,
+        );
+
+        const textarea = await screen.findByPlaceholderText(/Working…/i);
+        const form = textarea.closest("form")!;
+        expect(form).toHaveAttribute("data-composer-compact", "true");
+
+        const stopBtn = screen.getByTestId("composer-stop-btn");
+        const queueBtn = screen.getByTestId("composer-queue-submit-btn");
+
+        expect(stopBtn).toBeEnabled();
+        expect(stopBtn).toHaveAttribute("aria-label", "Stop generation");
+        expect(queueBtn).toBeDisabled();
+        expect(queueBtn).toHaveAttribute("aria-label", "Queue next message");
+        // Stop sits to the left of the rightmost Send/Queue slot
+        expect(
+          stopBtn.compareDocumentPosition(queueBtn) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+
+        fireEvent.click(stopBtn);
+        await waitFor(() => {
+          expect(api.cancelPrompt).toHaveBeenCalledWith(baseSession.id);
+        });
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
     it("keeps full composer expanded on desktop and preserves inactive tile behavior", async () => {
       mockMobileViewport(false);
       try {
@@ -2645,6 +2683,66 @@ describe("SessionView (composer)", () => {
       expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
         "Fallback: claude-haiku-4-5 · rate limited (429)",
       );
+    });
+
+    it("keeps disabled Send/Queue button rightmost beside secondary Stop button while busy, enables Queue on draft without cancelling, and keeps Stop clickable", async () => {
+      const user = userEvent.setup();
+      let resolvePrompt!: () => void;
+      vi.mocked(api.sendPrompt).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolvePrompt = resolve;
+          }),
+      );
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = await screen.findByPlaceholderText("Type a message...");
+      await user.type(textarea, "Start long build");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      // While busy & empty: both secondary Stop (left) and muted disabled Send/Queue (rightmost) are visible
+      const stopBtn = await screen.findByTestId("composer-stop-btn");
+      const queueBtnEmpty = screen.getByTestId("composer-queue-submit-btn");
+      expect(stopBtn).toBeEnabled();
+      expect(stopBtn).toHaveAttribute("aria-label", "Stop generation");
+      expect(queueBtnEmpty).toBeDisabled();
+      expect(queueBtnEmpty).toHaveAttribute("aria-label", "Queue next message");
+      expect(
+        stopBtn.compareDocumentPosition(queueBtnEmpty) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Typing text enables the rightmost Send/Queue button while Stop stays beside it
+      const busyInput = screen.getByPlaceholderText(/Working…/i);
+      await user.type(busyInput, "Run lint right after");
+
+      const queueBtnReady = screen.getByTestId("composer-queue-submit-btn");
+      expect(queueBtnReady).toBeEnabled();
+      expect(queueBtnReady).toHaveAttribute("aria-label", "Queue message");
+      expect(
+        stopBtn.compareDocumentPosition(queueBtnReady) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Clicking Queue enqueues without cancelling the active turn
+      await user.click(queueBtnReady);
+      expect(api.cancelPrompt).not.toHaveBeenCalled();
+      expect(
+        within(screen.getByTestId("pending-messages-bar")).getByText(
+          "Run lint right after",
+        ),
+      ).toBeInTheDocument();
+
+      // After queuing, composer is empty again -> Send/Queue stays rightmost (disabled) and Stop remains clickable
+      expect(screen.getByTestId("composer-queue-submit-btn")).toBeDisabled();
+      await user.click(screen.getByTestId("composer-stop-btn"));
+      await waitFor(() => {
+        expect(api.cancelPrompt).toHaveBeenCalledWith(baseSession.id);
+      });
+
+      resolvePrompt();
     });
   });
 });

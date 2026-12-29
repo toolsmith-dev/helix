@@ -21,6 +21,8 @@
     "steer": "Orienter",
     "launchTeam": "Lancer l'équipe",
     "queueMessage": "Mettre en file",
+    "queueNextMessage": "Mettre le prochain message en file",
+    "queueNextTooltip": "Écrivez un message pour l'envoyer ensuite (sans interrompre)",
     "queue": "En file",
     "queueNonInterrupting": "Mettre en file — sera envoyé ensuite sans interrompre le tour en cours",
     "queueAfterReview": "Mettre en file — envoyé juste après l'examen",
