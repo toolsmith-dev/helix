@@ -52,7 +52,7 @@ import {
   probeAgentConfigOptions,
   setSessionConfigOption,
 } from "../../api";
-import { isTauriEnv } from "../../backend";
+import { backendListen, isTauriEnv } from "../../backend";
 import { cn } from "../../lib/utils";
 import { processFilesToAttachments } from "../../utils/attachments";
 import { extractDroppedFiles, hasDraggedFiles } from "../../utils/fileDrop";
@@ -372,6 +372,54 @@ export default function CaptainPlanDrawer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAppliedPrefillIdRef = useRef<string | null>(null);
   const prevCaptainSessionIdRef = useRef<string>(captainSession.id);
+  const plansRef = useRef<Session[]>(plans);
+  plansRef.current = plans;
+  const onPlansChangeRef = useRef(onPlansChange);
+  onPlansChangeRef.current = onPlansChange;
+
+  // Keep saved plans list & active plan header in sync when backend auto-generates
+  // or updates a planning session title (emits `session-updated`).
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void backendListen<Session>("session-updated", ({ payload }) => {
+      if (cancelled || !payload?.id) return;
+      const currentPlans = plansRef.current;
+      const idx = currentPlans.findIndex((p) => p.id === payload.id);
+      if (idx === -1) return;
+      const existing = currentPlans[idx];
+      if (
+        existing.title === payload.title &&
+        existing.updated_at === payload.updated_at &&
+        existing.agent_connection_id === payload.agent_connection_id &&
+        existing.project_id === payload.project_id
+      ) {
+        return;
+      }
+      const nextPlans = currentPlans.map((p) =>
+        p.id === payload.id ? { ...p, ...payload } : p,
+      );
+      onPlansChangeRef.current(nextPlans);
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (unlisten) {
+        try {
+          unlisten();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+  }, []);
 
   // Sync activePlanId if plans list updates externally (e.g. initial load finishes)
   useEffect(() => {
@@ -2036,7 +2084,10 @@ export default function CaptainPlanDrawer({
             <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border/60 bg-muted/25 text-[11px] text-muted-foreground">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Compass className="h-3 w-3 text-primary shrink-0" />
-                <span className="truncate font-medium text-foreground/90">
+                <span
+                  data-testid="captain-plan-active-title"
+                  className="truncate font-medium text-foreground/90"
+                >
                   {activePlan.title}
                 </span>
                 {activePlanProjectName && (

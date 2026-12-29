@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CaptainPlanDrawer, {
   buildCaptainPlanHandoffPrompt,
   buildPlanningStarterPrompt,
@@ -28,12 +28,25 @@ const listSessionWorkspaceFilesMock = vi.fn();
 const probeAgentConfigOptionsMock = vi.fn();
 const setSessionConfigOptionMock = vi.fn();
 const uploadAttachmentFileMock = vi.fn();
+const backendListeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
 
 vi.mock("../../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../backend")>();
   return {
     ...actual,
-    backendListen: vi.fn(() => Promise.resolve(() => {})),
+    backendListen: vi.fn(
+      (event: string, cb: (evt: { payload: unknown }) => void) => {
+        let set = backendListeners.get(event);
+        if (!set) {
+          set = new Set();
+          backendListeners.set(event, set);
+        }
+        set.add(cb);
+        return Promise.resolve(() => {
+          backendListeners.get(event)?.delete(cb);
+        });
+      },
+    ),
   };
 });
 
@@ -1205,5 +1218,90 @@ describe("CaptainPlanDrawer component", () => {
       "agent-main",
       undefined,
     );
+  });
+
+  it("updates active plan header and saved plans list live when session-updated arrives", async () => {
+    backendListeners.clear();
+    const initialPlan: Session = {
+      id: "plan-voice-1",
+      project_id: "proj-alpha",
+      title: "Grill Me: investigate maybe adding voice mode",
+      agent_connection_id: "agent-main",
+      acp_session_id: "acp-plan-voice-1",
+      session_kind: "planning",
+      parent_session_id: "cap-workspace",
+      created_at: "2026-12-29T09:00:00Z",
+      updated_at: "2026-12-29T09:00:00Z",
+    };
+
+    function StatefulDrawer() {
+      const [plans, setPlans] = useState<Session[]>([initialPlan]);
+      return (
+        <CaptainPlanDrawer
+          captainSession={workspaceCaptain}
+          plans={plans}
+          projects={sampleProjects}
+          agents={sampleAgents}
+          defaultAgentId="agent-main"
+          configOptions={sampleConfigOptions}
+          onPlansChange={setPlans}
+          onSendToCaptain={vi.fn()}
+          onInsertIntoComposer={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    render(<StatefulDrawer />);
+
+    expect(screen.getByTestId("captain-plan-active-title")).toHaveTextContent(
+      "Grill Me: investigate maybe adding voice mode",
+    );
+    expect(
+      screen.getByTestId("captain-plan-draft-tab-plan-voice-1"),
+    ).toHaveTextContent("Grill Me: investigate maybe adding voice mode");
+
+    await waitFor(() => {
+      expect((backendListeners.get("session-updated")?.size ?? 0) > 0).toBe(
+        true,
+      );
+    });
+
+    // Unrelated session update is ignored
+    act(() => {
+      for (const cb of backendListeners.get("session-updated") ?? []) {
+        cb({
+          payload: {
+            ...initialPlan,
+            id: "other-session-id",
+            title: "Other Chat",
+          },
+        });
+      }
+    });
+    expect(screen.getByTestId("captain-plan-active-title")).toHaveTextContent(
+      "Grill Me: investigate maybe adding voice mode",
+    );
+
+    // Backend emits session-updated with generated concise title
+    act(() => {
+      for (const cb of backendListeners.get("session-updated") ?? []) {
+        cb({
+          payload: {
+            ...initialPlan,
+            title: "Voice Mode",
+            updated_at: "2026-12-29T09:00:05Z",
+          },
+        });
+      }
+    });
+
+    // Both active plan header and saved plans list update live without reopen/refresh
+    expect(screen.getByTestId("captain-plan-active-title")).toHaveTextContent(
+      "Voice Mode",
+    );
+    expect(
+      screen.getByTestId("captain-plan-draft-tab-plan-voice-1"),
+    ).toHaveTextContent("Voice Mode");
   });
 });

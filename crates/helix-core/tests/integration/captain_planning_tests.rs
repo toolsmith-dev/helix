@@ -7,6 +7,7 @@ use helix_core::captain::{
     list_captain_workstreams, notify_captain_teamwork_run_event, resolve_captain_child_meta,
 };
 use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
 use helix_core::host_resources::{count_active_local_workstreams, HostResourceMetrics};
 use helix_core::models::{
     normalize_session_kind, SESSION_KIND_CAPTAIN, SESSION_KIND_PLANNING, SESSION_KIND_STANDARD,
@@ -550,4 +551,199 @@ async fn list_project_workspace_files_lists_and_filters_target_project_files() {
     assert!(filtered[0].ends_with("src/auth/login.ts"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[derive(Default)]
+struct RecordingEventSink {
+    events: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+}
+
+impl EventSink for RecordingEventSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+#[test]
+fn planning_sessions_qualify_for_auto_title_on_first_prompt_and_strip_starter_boilerplate() {
+    // Auto-derived drawer titles qualify on first prompt
+    for title in [
+        "Grill Me: investigate maybe adding voice mode",
+        "Spec: auth middleware refactor",
+        "Brainstorm: plugin architecture",
+        "Grill Me Draft",
+        "Spec Draft",
+        "Brainstorm Draft",
+        "Planning Draft",
+        "New Plan",
+    ] {
+        assert!(
+            service::should_auto_title_session(SESSION_KIND_PLANNING, title, true),
+            "expected planning title '{}' to qualify on first turn",
+            title
+        );
+        assert!(
+            !service::should_auto_title_session(SESSION_KIND_PLANNING, title, false),
+            "expected planning title '{}' not to re-trigger on subsequent turns",
+            title
+        );
+    }
+
+    // User-supplied / custom planning titles never trigger auto-title
+    assert!(!service::should_auto_title_session(
+        SESSION_KIND_PLANNING,
+        "Voice Mode",
+        true
+    ));
+    assert!(!service::should_auto_title_session(
+        SESSION_KIND_PLANNING,
+        "Q3 Architecture Plan",
+        true
+    ));
+    // Standard sessions with "Spec:" prefix are unaffected (not planning kind)
+    assert!(!service::should_auto_title_session(
+        SESSION_KIND_STANDARD,
+        "Spec: auth middleware refactor",
+        true
+    ));
+
+    // Topic-prefixed planning titles stay as immediate placeholder without extra DB write
+    let (prov, should_persist) = service::initial_provisional_title_for_session(
+        SESSION_KIND_PLANNING,
+        "Grill Me: investigate maybe adding voice mode",
+        "investigate maybe adding voice mode",
+    );
+    assert_eq!(
+        prov.as_deref(),
+        Some("Grill Me: investigate maybe adding voice mode")
+    );
+    assert!(!should_persist);
+
+    // Bare draft titles derive a provisional snippet immediately
+    let (bare_prov, bare_persist) = service::initial_provisional_title_for_session(
+        SESSION_KIND_PLANNING,
+        "Grill Me Draft",
+        "investigate maybe adding voice mode",
+    );
+    assert_eq!(
+        bare_prov.as_deref(),
+        Some("investigate maybe adding voice mode")
+    );
+    assert!(bare_persist);
+
+    // Starter-mode boilerplate & <planning_mode> system blocks are stripped before title generation
+    let wrapped_prompt = "<planning_mode>\n### Mode: Grill Me\nAsk focused questions.\n</planning_mode>\n\ninvestigate maybe adding voice mode";
+    assert_eq!(
+        service::strip_prompt_metadata_for_title(wrapped_prompt),
+        "investigate maybe adding voice mode"
+    );
+    let prefixed_prompt = "Draft Spec / Plan: investigate maybe adding voice mode";
+    assert_eq!(
+        service::strip_prompt_metadata_for_title(prefixed_prompt),
+        "investigate maybe adding voice mode"
+    );
+    let title_prompt = service::build_title_generation_prompt(wrapped_prompt, "");
+    assert!(title_prompt.contains("investigate maybe adding voice mode"));
+    assert!(!title_prompt.contains("Mode: Grill Me"));
+    assert!(!title_prompt.contains("<planning_mode>"));
+}
+
+#[tokio::test]
+async fn planning_auto_generated_title_persists_emits_event_and_respects_manual_rename() {
+    let db = init_memory_db().await.expect("init memory db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    // 1) Auto-derived planning title is updated to concise generated title & emits session-updated
+    let initial_title = "Grill Me: investigate maybe adding voice mode";
+    let plan = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        initial_title.to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_PLANNING.to_string()),
+        Some(captain.id.clone()),
+    )
+    .await
+    .expect("create planning session");
+
+    let sink_inner = Arc::new(RecordingEventSink::default());
+    let sink: Arc<dyn EventSink> = sink_inner.clone();
+    let updated = service::apply_auto_generated_session_title(
+        &db,
+        Some(&sink),
+        &plan.id,
+        "\"Voice Mode.\"",
+        Some(initial_title),
+    )
+    .await
+    .expect("apply generated title")
+    .expect("expected title update to apply");
+
+    assert_eq!(updated.title, "Voice Mode");
+    let persisted = service::get_session(&db, plan.id.clone())
+        .await
+        .expect("reload plan");
+    assert_eq!(persisted.title, "Voice Mode");
+
+    let events = sink_inner.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "session-updated");
+    assert_eq!(events[0].1["id"], plan.id);
+    assert_eq!(events[0].1["title"], "Voice Mode");
+
+    // 2) Manually renamed planning session is NOT overwritten by late auto-title completion
+    let plan_renamed = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "Spec: investigate maybe adding voice mode".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_PLANNING.to_string()),
+        Some(captain.id.clone()),
+    )
+    .await
+    .expect("create second planning session");
+
+    service::update_session_title(
+        &db,
+        plan_renamed.id.clone(),
+        "My Custom Voice Spec".to_string(),
+    )
+    .await
+    .expect("manual rename");
+
+    let sink_renamed_inner = Arc::new(RecordingEventSink::default());
+    let sink_renamed: Arc<dyn EventSink> = sink_renamed_inner.clone();
+    let skipped = service::apply_auto_generated_session_title(
+        &db,
+        Some(&sink_renamed),
+        &plan_renamed.id,
+        "Voice Mode",
+        Some("Spec: investigate maybe adding voice mode"),
+    )
+    .await
+    .expect("apply after manual rename");
+
+    assert!(skipped.is_none(), "manual rename must never be overwritten");
+    let reloaded_renamed = service::get_session(&db, plan_renamed.id.clone())
+        .await
+        .expect("reload renamed plan");
+    assert_eq!(reloaded_renamed.title, "My Custom Voice Spec");
+    assert!(
+        sink_renamed_inner.events.lock().unwrap().is_empty(),
+        "must not emit session-updated when auto-title is skipped"
+    );
 }
