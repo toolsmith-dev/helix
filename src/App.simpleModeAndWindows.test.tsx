@@ -844,6 +844,7 @@ describe("App (simple mode, preferences & windows)", () => {
       JSON.stringify({
         ...DEFAULT_SETTINGS,
         showSidebarMissionControl: false,
+        showSidebarWorkflows: false,
         showSidebarInbox: false,
         showSidebarPullRequests: false,
         showSidebarIssues: false,
@@ -862,7 +863,7 @@ describe("App (simple mode, preferences & windows)", () => {
       expect(api.listProjects).toHaveBeenCalled();
     });
 
-    // Sidebar workspace nav should be completely hidden when all 4 items are disabled
+    // Sidebar workspace nav should be completely hidden when all 5 items are disabled
     expect(
       screen.queryByTestId("sidebar-workspace-nav"),
     ).not.toBeInTheDocument();
@@ -876,6 +877,54 @@ describe("App (simple mode, preferences & windows)", () => {
     expect(
       await screen.findByTestId("mission-control-view"),
     ).toBeInTheDocument();
+  });
+
+  it("controls sidebar Workflows visibility directly via showSidebarWorkflows independently of other sidebar toggles", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        showSidebarMissionControl: false,
+        showSidebarWorkflows: true,
+        showSidebarInbox: false,
+        showSidebarPullRequests: false,
+        showSidebarIssues: false,
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    // Workflows stays visible even when all 4 other sidebar nav toggles are off
+    expect(screen.getByTestId("sidebar-workspace-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-nav-workflows")).toBeInTheDocument();
+
+    // Open Settings -> Navigation and toggle Show Workflows off
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("tab", { name: "Navigation" }));
+    const wfToggle = screen.getByRole("switch", { name: "Show Workflows" });
+    expect(wfToggle).toHaveAttribute("aria-checked", "true");
+    await user.click(wfToggle);
+
+    // Workflows nav item is now hidden from the sidebar
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("sidebar-nav-workflows"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByTestId("sidebar-workspace-nav"),
+    ).not.toBeInTheDocument();
+
+    // Toggling Show Workflows back on restores the sidebar button
+    await user.click(screen.getByRole("switch", { name: "Show Workflows" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-nav-workflows")).toBeInTheDocument();
+    });
   });
 
   it("propagates session-updated title changes for remote worker chats from New Chat in tab bar and sidebar", async () => {

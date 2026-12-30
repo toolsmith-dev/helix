@@ -28,6 +28,7 @@
   },
   "tabs": {
     "appearance": "Appearance",
+    "navigation": "Navigation",
     "chat": "Chat",
     "voice": "Voice",
     "shortcuts": "Shortcuts",
@@ -134,22 +135,6 @@
         "fr": "Français"
       }
     },
-    "sidebarNavigation": {
-      "title": "Sidebar Navigation",
-      "description": "Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.",
-      "showMissionControlLabel": "Show Mission Control",
-      "showMissionControlDescription": "Show Mission Control in the sidebar.",
-      "showMissionControlDescriptionWithShortcut": "Show Mission Control in the sidebar ({{shortcut}}).",
-      "showInboxLabel": "Show Inbox",
-      "showInboxDescription": "Show the Action Needed & Notifications inbox in the sidebar.",
-      "showInboxDescriptionWithShortcut": "Show the Action Needed & Notifications inbox in the sidebar ({{shortcut}}).",
-      "showPullRequestsLabel": "Show Pull Requests",
-      "showPullRequestsDescription": "Show the Pull Requests inbox in the sidebar.",
-      "showPullRequestsDescriptionWithShortcut": "Show the Pull Requests inbox in the sidebar ({{shortcut}}).",
-      "showIssuesLabel": "Show Issues & Work Items",
-      "showIssuesDescription": "Show the Issues & Work Items inbox in the sidebar.",
-      "showIssuesDescriptionWithShortcut": "Show the Issues & Work Items inbox in the sidebar ({{shortcut}})."
-    },
     "reset": {
       "title": "Reset Appearance",
       "description": "Restore color mode, theme preset, accent color, font size, and corner radius to defaults.",
@@ -157,6 +142,25 @@
       "confirmButton": "Confirm reset",
       "button": "Reset appearance"
     }
+  },
+  "navigation": {
+    "title": "Sidebar Navigation",
+    "description": "Choose which workspace views appear at the top of the sidebar and in navigation bars. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.",
+    "resetButton": "Reset navigation",
+    "showMissionControlLabel": "Show Mission Control",
+    "showMissionControlDescription": "Show Mission Control in the sidebar.",
+    "showMissionControlDescriptionWithShortcut": "Show Mission Control in the sidebar ({{shortcut}}).",
+    "showWorkflowsLabel": "Show Workflows",
+    "showWorkflowsDescription": "Show the Workflows library in the sidebar.",
+    "showInboxLabel": "Show Inbox",
+    "showInboxDescription": "Show the Action Needed & Notifications inbox in the sidebar.",
+    "showInboxDescriptionWithShortcut": "Show the Action Needed & Notifications inbox in the sidebar ({{shortcut}}).",
+    "showPullRequestsLabel": "Show Pull Requests",
+    "showPullRequestsDescription": "Show the Pull Requests inbox in the sidebar.",
+    "showPullRequestsDescriptionWithShortcut": "Show the Pull Requests inbox in the sidebar ({{shortcut}}).",
+    "showIssuesLabel": "Show Issues & Work Items",
+    "showIssuesDescription": "Show the Issues & Work Items inbox in the sidebar.",
+    "showIssuesDescriptionWithShortcut": "Show the Issues & Work Items inbox in the sidebar ({{shortcut}})."
   },
   "chat": {
     "workspaceMode": {

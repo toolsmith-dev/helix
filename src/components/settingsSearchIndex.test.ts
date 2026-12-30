@@ -14,6 +14,7 @@ import type { SettingsTab } from "./SettingsModal";
 
 const EXPECTED_IA_LABELS = [
   "Appearance",
+  "Navigation",
   "Chat",
   "Voice",
   "Shortcuts",
@@ -35,6 +36,7 @@ const EXPECTED_IA_LABELS = [
 
 const EXPECTED_IA_IDS: readonly SettingsTab[] = [
   "appearance",
+  "navigation",
   "chat",
   "voice",
   "shortcuts",
@@ -85,7 +87,7 @@ describe("settingsSearchIndex", () => {
       expect(input.map((t) => t.id)).toEqual(snapshot);
     });
 
-    it("exports all 18 Settings categories across the 5 logical IA groups", () => {
+    it("exports all 19 Settings categories across the 5 logical IA groups", () => {
       expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual([
         "Workspace & UI",
         "Agents & Orchestration",
@@ -145,8 +147,9 @@ describe("settingsSearchIndex", () => {
       ["workspace mode", "chat", "setting-workspace-mode"],
       ["thinking", "chat", "setting-show-thinking"],
       ["diff", "chat", "setting-show-file-diffs"],
-      ["sidebar", "appearance", "setting-show-sidebar-mission-control"],
-      ["mission control", "appearance", "setting-show-sidebar-mission-control"],
+      ["sidebar", "navigation", "setting-show-sidebar-mission-control"],
+      ["mission control", "navigation", "setting-show-sidebar-mission-control"],
+      ["workflows", "navigation", "setting-show-sidebar-workflows"],
       ["captain", "captain", "setting-captain-auto-open-workstreams"],
       ["resource guard", "captain", "setting-resource-guard-max-ram-percent"],
       ["worktree", "worktrees", "setting-worktree-checkpoints-enabled"],

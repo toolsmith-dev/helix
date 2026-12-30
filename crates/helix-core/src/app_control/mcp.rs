@@ -381,6 +381,7 @@ pub fn app_control_tool_definitions() -> Value {
                             "memory",
                             "browser",
                             "appearance",
+                            "navigation",
                             "shortcuts",
                             "about"
                         ]
@@ -2772,6 +2773,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                         "memory",
                         "browser",
                         "appearance",
+                        "navigation",
                         "shortcuts",
                         "about",
                     ],

@@ -245,6 +245,7 @@ function configureSimpleModeSettings() {
       uiMode: "simple",
       onboardingCompleted: true,
       showSidebarMissionControl: true,
+      showSidebarWorkflows: true,
       showSidebarInbox: true,
       showSidebarPullRequests: true,
       showSidebarIssues: true,

@@ -85,7 +85,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: "workspace_ui",
     label: "Workspace & UI",
-    tabs: ["appearance", "chat", "voice", "shortcuts"],
+    tabs: ["appearance", "navigation", "chat", "voice", "shortcuts"],
   },
   {
     id: "agents_orchestration",
@@ -115,8 +115,15 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
     id: "appearance",
     group: "workspace_ui",
     label: "Appearance",
-    description: "Customize color mode, theme presets, custom themes, accent color, font size, corner radius, language, and sidebar navigation.",
-    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette", "sidebar", "navigation", "language", "locale", "i18n", "chinese", "中文"],
+    description: "Customize color mode, theme presets, custom themes, accent color, font size, corner radius, and language.",
+    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette", "language", "locale", "i18n", "chinese", "中文"],
+  },
+  {
+    id: "navigation",
+    group: "workspace_ui",
+    label: "Navigation",
+    description: "Choose which workspace views (Mission Control, Workflows, Inbox, Pull Requests, Issues) appear in the sidebar and navigation bars.",
+    keywords: ["navigation", "sidebar", "mission control", "workflows", "inbox", "pull requests", "issues", "views", "menu", "visibility"],
   },
   {
     id: "chat",
@@ -249,7 +256,7 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
 ];
 
 /**
- * All 18 Settings categories ordered by the 5 logical Settings IA groups.
+ * All 19 Settings categories ordered by the 5 logical Settings IA groups.
  */
 export const SETTINGS_CATEGORIES: readonly SettingsTabMeta[] =
   RAW_SETTINGS_CATEGORIES;
@@ -417,42 +424,6 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-appearance-language",
   }),
   makeSetting({
-    id: "appearance:sidebar-mission-control",
-    tab: "appearance",
-    section: "Sidebar Navigation",
-    label: "Show Mission Control",
-    description: "Show Mission Control in the sidebar.",
-    keywords: ["sidebar", "mission control", "navigation", "task queue", "workspace"],
-    anchorId: "setting-show-sidebar-mission-control",
-  }),
-  makeSetting({
-    id: "appearance:sidebar-inbox",
-    tab: "appearance",
-    section: "Sidebar Navigation",
-    label: "Show Inbox",
-    description: "Show the Action Needed & Notifications inbox in the sidebar.",
-    keywords: ["sidebar", "inbox", "notifications", "action needed", "navigation"],
-    anchorId: "setting-show-sidebar-inbox",
-  }),
-  makeSetting({
-    id: "appearance:sidebar-pull-requests",
-    tab: "appearance",
-    section: "Sidebar Navigation",
-    label: "Show Pull Requests",
-    description: "Show the Pull Requests inbox in the sidebar.",
-    keywords: ["sidebar", "pull requests", "pr", "merge requests", "navigation"],
-    anchorId: "setting-show-sidebar-pull-requests",
-  }),
-  makeSetting({
-    id: "appearance:sidebar-issues",
-    tab: "appearance",
-    section: "Sidebar Navigation",
-    label: "Show Issues & Work Items",
-    description: "Show the Issues & Work Items inbox in the sidebar.",
-    keywords: ["sidebar", "issues", "work items", "bugs", "navigation"],
-    anchorId: "setting-show-sidebar-issues",
-  }),
-  makeSetting({
     id: "appearance:reset",
     tab: "appearance",
     section: "Reset",
@@ -460,6 +431,53 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     description: "Restore color mode, theme preset, accent color, font size, and corner radius to defaults.",
     keywords: ["reset", "default", "defaults", "restore", "appearance", "theme"],
     anchorId: "setting-appearance-reset",
+  }),
+
+  // --- Navigation ---
+  makeSetting({
+    id: "navigation:sidebar-mission-control",
+    tab: "navigation",
+    section: "Sidebar Navigation",
+    label: "Show Mission Control",
+    description: "Show Mission Control in the sidebar.",
+    keywords: ["sidebar", "mission control", "navigation", "task queue", "workspace"],
+    anchorId: "setting-show-sidebar-mission-control",
+  }),
+  makeSetting({
+    id: "navigation:sidebar-workflows",
+    tab: "navigation",
+    section: "Sidebar Navigation",
+    label: "Show Workflows",
+    description: "Show the Workflows library in the sidebar.",
+    keywords: ["sidebar", "workflows", "workflow", "library", "navigation"],
+    anchorId: "setting-show-sidebar-workflows",
+  }),
+  makeSetting({
+    id: "navigation:sidebar-inbox",
+    tab: "navigation",
+    section: "Sidebar Navigation",
+    label: "Show Inbox",
+    description: "Show the Action Needed & Notifications inbox in the sidebar.",
+    keywords: ["sidebar", "inbox", "notifications", "action needed", "navigation"],
+    anchorId: "setting-show-sidebar-inbox",
+  }),
+  makeSetting({
+    id: "navigation:sidebar-pull-requests",
+    tab: "navigation",
+    section: "Sidebar Navigation",
+    label: "Show Pull Requests",
+    description: "Show the Pull Requests inbox in the sidebar.",
+    keywords: ["sidebar", "pull requests", "pr", "merge requests", "navigation"],
+    anchorId: "setting-show-sidebar-pull-requests",
+  }),
+  makeSetting({
+    id: "navigation:sidebar-issues",
+    tab: "navigation",
+    section: "Sidebar Navigation",
+    label: "Show Issues & Work Items",
+    description: "Show the Issues & Work Items inbox in the sidebar.",
+    keywords: ["sidebar", "issues", "work items", "bugs", "navigation"],
+    anchorId: "setting-show-sidebar-issues",
   }),
 
   // --- Automations ---

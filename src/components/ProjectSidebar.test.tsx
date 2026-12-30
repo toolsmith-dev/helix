@@ -2021,7 +2021,7 @@ describe("ProjectSidebar", () => {
     expect(onSnoozeSession).toHaveBeenCalledTimes(2);
   });
 
-  it("opens right-click context menu on Mission Control, Inbox, Pull Requests, and Issues & Work Items to hide them from the sidebar", async () => {
+  it("opens right-click context menu on Mission Control, Workflows, Inbox, Pull Requests, and Issues & Work Items to hide them from the sidebar", async () => {
     const user = userEvent.setup();
     const onHideWorkspaceNavItem = vi.fn();
 
@@ -2043,6 +2043,7 @@ describe("ProjectSidebar", () => {
         onRenameSession={vi.fn()}
         onOpenBackends={vi.fn()}
         onOpenMissionControl={vi.fn()}
+        onOpenWorkflows={vi.fn()}
         onOpenInbox={vi.fn()}
         onOpenPullRequests={vi.fn()}
         onOpenIssues={vi.fn()}
@@ -2055,6 +2056,7 @@ describe("ProjectSidebar", () => {
 
     const targets: Array<{ label: string; expectedId: string }> = [
       { label: "Mission Control", expectedId: "missionControl" },
+      { label: "Workflows", expectedId: "workflows" },
       { label: "Inbox", expectedId: "inbox" },
       { label: "Pull Requests", expectedId: "pullRequests" },
       { label: "Issues & Work Items", expectedId: "issues" },
@@ -2073,7 +2075,7 @@ describe("ProjectSidebar", () => {
       expect(onHideWorkspaceNavItem).toHaveBeenCalledWith(expectedId);
     }
 
-    expect(onHideWorkspaceNavItem).toHaveBeenCalledTimes(4);
+    expect(onHideWorkspaceNavItem).toHaveBeenCalledTimes(5);
   });
 
   it("automatically wakes a snoozed session when snoozed_until expires on the client clock", async () => {

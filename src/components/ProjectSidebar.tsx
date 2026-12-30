@@ -304,7 +304,7 @@ interface ProjectSidebarProps {
   pullRequestBadgeCount?: number;
   onOpenIssues?: () => void;
   isIssuesActive?: boolean;
-  onHideWorkspaceNavItem?: (item: WorkspaceShortcutId) => void;
+  onHideWorkspaceNavItem?: (item: WorkspaceShortcutId | "workflows") => void;
   workspaceShortcuts?: WorkspaceShortcuts;
   projectActivityById?: Record<string, ProjectActivitySummary>;
   onTogglePinProject?: (project: Project) => Promise<void> | void;
@@ -597,7 +597,7 @@ export default function ProjectSidebar({
   } | null>(null);
   const snoozePopoverRef = useRef<HTMLDivElement | null>(null);
   const [workspaceNavContextMenu, setWorkspaceNavContextMenu] = useState<{
-    item: WorkspaceShortcutId;
+    item: WorkspaceShortcutId | "workflows";
     label: string;
     x: number;
     y: number;
@@ -989,7 +989,7 @@ export default function ProjectSidebar({
 
   const openWorkspaceNavContextMenu = (
     e: React.MouseEvent,
-    item: WorkspaceShortcutId,
+    item: WorkspaceShortcutId | "workflows",
     label: string,
   ) => {
     if (!onHideWorkspaceNavItem) return;
@@ -2659,6 +2659,13 @@ export default function ProjectSidebar({
                 aria-current={isWorkflowsActive ? "page" : undefined}
                 title={t("views.workflows")}
                 onClick={onOpenWorkflows}
+                onContextMenu={(e) =>
+                  openWorkspaceNavContextMenu(
+                    e,
+                    "workflows",
+                    t("views.workflows"),
+                  )
+                }
                 className={cn(
                   "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isWorkflowsActive

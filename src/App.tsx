@@ -6829,12 +6829,7 @@ function App() {
       isMissionControlActive={isMissionControlActive}
       missionControlBadgeCount={missionControlAttentionCount}
       onOpenWorkflows={
-        settings.showSidebarMissionControl ||
-        settings.showSidebarInbox ||
-        settings.showSidebarPullRequests ||
-        settings.showSidebarIssues
-          ? () => openWorkflowLibrary()
-          : undefined
+        settings.showSidebarWorkflows ? () => openWorkflowLibrary() : undefined
       }
       isWorkflowsActive={showWorkflows}
       onOpenInbox={settings.showSidebarInbox ? openInbox : undefined}
@@ -6914,11 +6909,13 @@ function App() {
         const settingKey =
           item === "missionControl"
             ? "showSidebarMissionControl"
-            : item === "inbox"
-              ? "showSidebarInbox"
-              : item === "pullRequests"
-                ? "showSidebarPullRequests"
-                : "showSidebarIssues";
+            : item === "workflows"
+              ? "showSidebarWorkflows"
+              : item === "inbox"
+                ? "showSidebarInbox"
+                : item === "pullRequests"
+                  ? "showSidebarPullRequests"
+                  : "showSidebarIssues";
         commitSettings((prev) => ({ ...prev, [settingKey]: false }));
       }}
       workspaceShortcuts={settings.workspaceShortcuts}
@@ -7289,7 +7286,7 @@ function App() {
             }
             prBadgeCount={prReviewBadgeCount}
             showMissionControl={settings.showSidebarMissionControl}
-            showWorkflows={true}
+            showWorkflows={settings.showSidebarWorkflows}
             showInbox={settings.showSidebarInbox}
             showPullRequests={settings.showSidebarPullRequests}
             showIssues={settings.showSidebarIssues}
@@ -8683,7 +8680,7 @@ function App() {
               prBadgeCount={prReviewBadgeCount}
               unreadCaptainKind={unreadKind}
               showMissionControl={settings.showSidebarMissionControl}
-              showWorkflows={true}
+              showWorkflows={settings.showSidebarWorkflows}
               showInbox={settings.showSidebarInbox}
               showPullRequests={settings.showSidebarPullRequests}
               showIssues={settings.showSidebarIssues}
@@ -8921,6 +8918,7 @@ function App() {
                 darkMode={darkMode}
                 onToggleDarkMode={() => setDarkMode(!darkMode)}
                 prBadgeCount={prReviewBadgeCount}
+                showWorkflows={settings.showSidebarWorkflows}
                 showPullRequests={settings.showSidebarPullRequests}
                 showIssues={settings.showSidebarIssues}
                 isCreatingSession={isCreatingSession}

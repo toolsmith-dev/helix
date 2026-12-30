@@ -252,6 +252,7 @@ const VALID_SETTINGS_TABS = new Set<SettingsTab>([
   "memory",
   "browser",
   "appearance",
+  "navigation",
   "shortcuts",
   "about",
 ]);

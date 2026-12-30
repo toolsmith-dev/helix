@@ -207,8 +207,9 @@ describe("settings persistence", () => {
 });
 
 describe("sidebar navigation visibility & workspace shortcuts", () => {
-  it("defaults all 4 sidebar workspace nav items to visible with default shortcuts", () => {
+  it("defaults all 5 sidebar workspace nav items to visible with default shortcuts", () => {
     expect(DEFAULT_SETTINGS.showSidebarMissionControl).toBe(true);
+    expect(DEFAULT_SETTINGS.showSidebarWorkflows).toBe(true);
     expect(DEFAULT_SETTINGS.showSidebarInbox).toBe(true);
     expect(DEFAULT_SETTINGS.showSidebarPullRequests).toBe(true);
     expect(DEFAULT_SETTINGS.showSidebarIssues).toBe(true);
@@ -277,6 +278,7 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
   it("sanitizes custom and cleared workspace shortcuts while preserving defaults for invalid input", () => {
     const sanitized = sanitizeSettings({
       showSidebarMissionControl: false,
+      showSidebarWorkflows: false,
       showSidebarIssues: false,
       workspaceShortcuts: {
         missionControl: "alt+m",
@@ -286,6 +288,7 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
       },
     });
     expect(sanitized.showSidebarMissionControl).toBe(false);
+    expect(sanitized.showSidebarWorkflows).toBe(false);
     expect(sanitized.showSidebarInbox).toBe(true);
     expect(sanitized.showSidebarPullRequests).toBe(true);
     expect(sanitized.showSidebarIssues).toBe(false);
