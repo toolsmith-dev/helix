@@ -142,6 +142,7 @@ mod worker_nodes_tests;
 mod worker_security_identity_tests;
 mod worker_settings_sync_and_skills_tests;
 mod worker_sync_and_tokens_tests;
+mod workflows_agent_model_bindings_tests;
 mod workflows_generator_tests;
 mod workflows_human_gate_tests;
 mod workflows_loop_stage_tests;

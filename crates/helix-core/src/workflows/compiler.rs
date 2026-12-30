@@ -175,7 +175,7 @@ fn slugify_preset_name(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-async fn find_preset_by_ref(
+pub(crate) async fn find_preset_by_ref(
     db: &Db,
     project_id: Option<&str>,
     raw_ref: &str,

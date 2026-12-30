@@ -1,3 +1,4 @@
+pub mod bindings;
 pub mod blueprints;
 pub mod compiler;
 pub mod discovery;
@@ -9,6 +10,12 @@ pub mod template;
 pub mod validator;
 pub mod webhooks;
 
+pub use bindings::{
+    build_binding_layers, config_options_from_json, find_preset_role,
+    find_workflow_role_binding, normalize_role_key, resolve_binding_layers, resolve_loop_actor_role,
+    resolve_step_role, AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus,
+    ResolvedAgentBinding, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
+};
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
     clamp_loop_max_iterations, compile_and_persist_workflow_run, compile_workflow_plan,
@@ -35,6 +42,7 @@ pub use schema::{
     is_valid_identifier, validate_workflow_slug, CheckExpectation, CheckOnFail, ForkWorkflowInput,
     HumanGateAction, HumanGateActions, LoopAgentSpec, LoopCheckSpec, LoopExhaustedPolicy,
     SaveWorkflowInput, StartWorkflowRunInput, WorkflowCounts, WorkflowDefinition,
+    WorkflowRoleBinding,
     WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec, WorkflowInputType,
     WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord, WorkflowSourceKind,
     WorkflowStage, WorkflowStagePreview, WorkflowStep, WorkflowStepKind, WorkflowSummary,
@@ -45,15 +53,18 @@ pub use schema::{
 };
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
-    get_workflow, get_workflow_with_dirs, list_workflows, list_workflows_with_dirs, save_workflow,
-    save_workflow_with_dirs, validate_workflow,
+    get_workflow, get_workflow_with_dirs, list_workflows, list_workflows_with_dirs,
+    save_workflow, save_workflow_with_dirs, validate_workflow, validate_workflow_with_context,
 };
 pub use template::{
     evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
     validate_and_resolve_inputs, validate_step_outputs, TemplateContext, TemplateLoopContext,
     TemplateRunContext,
 };
-pub use validator::{validate_definition, validate_definition_with_lines};
+pub use validator::{
+    validate_definition, validate_definition_with_db, validate_definition_with_lines,
+    validate_workflow_with_db,
+};
 pub use webhooks::{
     create_workflow_outbound_webhook, create_workflow_webhook_endpoint,
     delete_workflow_outbound_webhook, delete_workflow_webhook_endpoint,

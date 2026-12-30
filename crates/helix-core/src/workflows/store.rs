@@ -19,12 +19,26 @@ use super::schema::{
     WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
 };
 use super::validator::validate_workflow as run_validate_workflow;
+use super::validator::validate_workflow_with_db;
 
+/// Pure/static workflow validation (no database context). Used by discovery, generation,
+/// and callers that do not have a DB handle.
 pub fn validate_workflow(
     raw_content: &str,
     format: Option<WorkflowFormat>,
 ) -> WorkflowValidationResult {
     run_validate_workflow(raw_content, format)
+}
+
+/// DB-aware validation: static checks plus agent-reference resolution and persisted
+/// catalog model validation. `project_id` supplies runtime project default agent context.
+pub async fn validate_workflow_with_context(
+    db: &Db,
+    raw_content: &str,
+    format: Option<WorkflowFormat>,
+    project_id: Option<&str>,
+) -> WorkflowValidationResult {
+    validate_workflow_with_db(db, raw_content, format, project_id).await
 }
 
 async fn resolve_project_working_dir(
@@ -260,7 +274,12 @@ pub async fn save_workflow_with_dirs(
     let format = input
         .format
         .unwrap_or_else(|| detect_workflow_format(&input.raw_content, None));
-    let validation = run_validate_workflow(&input.raw_content, Some(format));
+    let pid = input
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let validation = validate_workflow_with_db(db, &input.raw_content, Some(format), pid).await;
     if !validation.valid {
         let error_summary = validation
             .diagnostics
@@ -300,12 +319,6 @@ pub async fn save_workflow_with_dirs(
     } else {
         normalize_line_endings(&input.raw_content)
     };
-
-    let pid = input
-        .project_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
 
     match input.target_scope {
         WorkflowTargetScope::Repo => {

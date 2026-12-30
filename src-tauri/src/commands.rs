@@ -3462,13 +3462,20 @@ pub async fn get_workflow(
 
 #[tauri::command]
 pub async fn validate_workflow(
+    db: State<'_, Db>,
     raw_content: String,
     format: Option<helix_core::workflows::WorkflowFormat>,
+    project_id: Option<String>,
 ) -> Result<helix_core::workflows::WorkflowValidationResult, String> {
-    Ok(helix_core::workflows::validate_workflow(
-        &raw_content,
-        format,
-    ))
+    Ok(
+        helix_core::workflows::validate_workflow_with_db(
+            &db,
+            &raw_content,
+            format,
+            project_id.as_deref(),
+        )
+        .await,
+    )
 }
 
 #[tauri::command]
