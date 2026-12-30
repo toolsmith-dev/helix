@@ -3543,6 +3543,14 @@ pub async fn start_workflow_run(
 }
 
 #[tauri::command]
+pub async fn preview_workflow_run(
+    db: State<'_, Db>,
+    input: helix_core::workflows::StartWorkflowRunInput,
+) -> Result<helix_core::workflows::WorkflowBindingPreview, String> {
+    Ok(helix_core::workflows::preview_workflow_run(db.inner(), &input).await)
+}
+
+#[tauri::command]
 pub async fn resolve_workflow_gate(
     app: AppHandle,
     db: State<'_, Db>,
