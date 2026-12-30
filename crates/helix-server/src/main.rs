@@ -418,6 +418,25 @@ async fn main() {
     println!("Listening on:  http://{} ({})", bound_addr, base_url);
     println!("Database:      {}", db_path.display());
     println!("Secrets key:   {}", secret_backend);
+    let runtime_account = helix_core::acp::discovery::detect_runtime_account_info();
+    if let Some(ref user) = runtime_account.os_user {
+        if let Some(ref profile) = runtime_account.user_profile {
+            println!("Running as:    {} ({})", user, profile);
+        } else {
+            println!("Running as:    {}", user);
+        }
+    }
+    if runtime_account.running_as_system {
+        eprintln!(
+            "[helix-server] WARNING: Running as NT AUTHORITY\\SYSTEM (profile: {}). \
+             Per-user CLI binaries (%LOCALAPPDATA%) and OAuth credentials (%USERPROFILE%) will not be visible. \
+             Run the Windows Scheduled Task or service under your user account instead.",
+            runtime_account
+                .user_profile
+                .as_deref()
+                .unwrap_or("systemprofile")
+        );
+    }
     if let Some(dir) = &static_dir {
         println!("Web UI dir:    {}", dir.display());
     }

@@ -436,7 +436,16 @@
     "checking": "Wird geprüft…",
     "updatesAvailable_one": "{{count}} Update verfügbar",
     "updatesAvailable_other": "{{count}} Updates verfügbar",
-    "allProvidersUpToDate": "Alle Provider sind aktuell"
+    "allProvidersUpToDate": "Alle Provider sind aktuell",
+    "systemAccountWarningTitle": "Läuft unter dem Windows-SYSTEM-Konto (NT AUTHORITY\\SYSTEM)",
+    "systemAccountWarningBody": "Benutzerspezifische CLI-Programme unter %LOCALAPPDATA% (wie agy.exe) und OAuth-Anmeldedaten unter %USERPROFILE% sind für NT AUTHORITY\\SYSTEM nicht sichtbar, weshalb die automatische Erkennung und Anmeldung fehlschlagen können.",
+    "systemAccountWarningRecommendation": "Empfehlung: Führe die Helix-Aufgabe in der Windows-Aufgabenplanung bzw. den Dienst stattdessen unter deinem Benutzerkonto aus oder gib manuell einen benutzerdefinierten Programmpfad an.",
+    "systemAccountUserLabel": "Konto:",
+    "systemAccountProfileLabel": "Profil:",
+    "specifyCustomBinaryPath": "Benutzerdefinierten Programmpfad angeben",
+    "customBinaryHint": "Außerhalb von PATH installiert oder nicht automatisch erkannt? Gib den Programmpfad direkt an.",
+    "notDetectedPresetsLabel": "Nicht automatisch erkannt:",
+    "presetNotAutoDetected": "{{label}} konnte weder in PATH noch in Standard-Installationsordnern automatisch gefunden werden. Du kannst einen benutzerdefinierten Programmpfad angeben oder den Standardbefehl beibehalten."
   },
   "automations": {
     "title": "Automatisierungen & Webhooks",

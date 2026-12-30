@@ -429,9 +429,11 @@ where
         }
     };
 
-    if let Some(pf) = env_lookup("ProgramFiles") {
+    if let Some(pf) = env_lookup("ProgramFiles").or_else(|| env_lookup("PROGRAMFILES")) {
         if !pf.trim().is_empty() {
-            push_non_empty(std::path::PathBuf::from(pf).join("nodejs"));
+            let pf = std::path::PathBuf::from(pf);
+            push_non_empty(pf.join("nodejs"));
+            push_non_empty(pf.join("Antigravity").join("bin"));
         }
     }
     push_non_empty(std::path::PathBuf::from(r"C:\Program Files\nodejs"));
@@ -447,6 +449,8 @@ where
             push_non_empty(local_app.join("Programs").join("nodejs"));
             push_non_empty(local_app.join("Volta").join("bin"));
             push_non_empty(local_app.join("Programs").join("opencode"));
+            push_non_empty(local_app.join("agy").join("bin"));
+            push_non_empty(local_app.join("Programs").join("Antigravity").join("bin"));
         }
     }
     if let Some(appdata) = env_lookup("APPDATA") {

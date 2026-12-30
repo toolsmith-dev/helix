@@ -436,7 +436,16 @@
     "checking": "检查中…",
     "updatesAvailable_one": "有 {{count}} 个可用更新",
     "updatesAvailable_other": "有 {{count}} 个可用更新",
-    "allProvidersUpToDate": "所有提供方均为最新版本"
+    "allProvidersUpToDate": "所有提供方均为最新版本",
+    "systemAccountWarningTitle": "正在以 Windows SYSTEM 账户（NT AUTHORITY\\SYSTEM）运行",
+    "systemAccountWarningBody": "在 NT AUTHORITY\\SYSTEM 下无法访问 %LOCALAPPDATA% 中的用户级 CLI 可执行文件（如 agy.exe）以及 %USERPROFILE% 中的用户 OAuth 凭据，因此自动智能体检测和身份验证可能会失败。",
+    "systemAccountWarningRecommendation": "建议：请改为在你的交互式用户账户下运行 Helix 的 Windows 计划任务或服务，或手动指定自定义可执行文件路径。",
+    "systemAccountUserLabel": "账户：",
+    "systemAccountProfileLabel": "配置文件目录：",
+    "specifyCustomBinaryPath": "指定自定义可执行文件路径",
+    "customBinaryHint": "安装在 PATH 之外或未被自动检测到？可直接配置可执行文件路径。",
+    "notDetectedPresetsLabel": "未自动检测到：",
+    "presetNotAutoDetected": "未能在 PATH 或常见安装目录中自动找到 {{label}}。你可以指定自定义可执行文件路径，或保留默认命令。"
   },
   "automations": {
     "title": "自动化与 Webhook",
