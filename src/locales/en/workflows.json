@@ -125,8 +125,8 @@
       "generateWithAi": "Generate with AI",
       "importYaml": "Import YAML",
       "newWorkflow": "New Workflow",
-      "edit": "Edit",
-      "viewYaml": "View YAML",
+      "editWorkflow": "Edit workflow",
+      "openInEditor": "Open in editor",
       "copyYaml": "Copy YAML",
       "copiedYaml": "Copied YAML",
       "forkToRepo": "Fork to Repo",
@@ -140,6 +140,10 @@
       "running": "Running…",
       "forking": "Forking…",
       "deleting": "Deleting…"
+    },
+    "card": {
+      "editWorkflowAria": "Edit workflow {{name}}",
+      "openInEditorAria": "Open {{name}} in editor"
     },
     "tabs": {
       "ariaLabel": "Filter workflows by source",

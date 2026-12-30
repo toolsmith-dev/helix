@@ -21,6 +21,7 @@ import {
   Layers,
   Loader2,
   Palette,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -345,6 +346,23 @@ function formatErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   if (typeof err === "string" && err.trim()) return err;
   return "Unknown error";
+}
+
+const CARD_INTERACTIVE_SELECTOR =
+  'a, button, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [contenteditable="true"]';
+
+/**
+ * True when a click/keyboard event originated inside an interactive control
+ * nested within the card (button, link, input, etc.) rather than on the card
+ * surface itself. The card itself carries `role="button"`, so it is excluded.
+ */
+function isInteractiveCardDescendant(
+  target: EventTarget | null,
+  card: EventTarget | null,
+): boolean {
+  if (!(target instanceof Element)) return false;
+  const interactive = target.closest(CARD_INTERACTIVE_SELECTOR);
+  return interactive !== null && interactive !== card;
 }
 
 interface FeedbackState {
@@ -1254,12 +1272,40 @@ export function WorkflowLibraryView({
                   data-testid={`workflow-card-${workflow.slug}`}
                   data-workflow-id={workflow.workflowId}
                   data-source-kind={workflow.sourceKind}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={
+                    workflow.isReadOnly
+                      ? tWf("library.card.openInEditorAria", {
+                          name: workflow.name,
+                        })
+                      : tWf("library.card.editWorkflowAria", {
+                          name: workflow.name,
+                        })
+                  }
+                  onClick={(event) => {
+                    if (
+                      isInteractiveCardDescendant(
+                        event.target,
+                        event.currentTarget,
+                      )
+                    ) {
+                      return;
+                    }
+                    onEditWorkflow(workflow);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    onEditWorkflow(workflow);
+                  }}
                   className={cn(
-                    "rounded-[14px] border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all",
+                    "group/card rounded-[14px] border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                     !workflow.valid
-                      ? "border-rose-500/45 bg-card dark:border-rose-400/45 dark:bg-[#0f182b]"
+                      ? "border-rose-500/45 bg-card hover:border-rose-500/70 dark:border-rose-400/45 dark:hover:border-rose-400/70 dark:bg-[#0f182b]"
                       : isFeatured
-                        ? "border-emerald-500/40 bg-gradient-to-br from-emerald-500/[0.06] via-card to-card dark:border-emerald-400/38 dark:from-emerald-500/[0.07] dark:via-[#0f182b] dark:to-[#0f182b]"
+                        ? "border-emerald-500/40 bg-gradient-to-br from-emerald-500/[0.06] via-card to-card hover:border-emerald-500/65 dark:border-emerald-400/38 dark:from-emerald-500/[0.07] dark:via-[#0f182b] dark:to-[#0f182b] dark:hover:border-emerald-400/55"
                         : "border-border/80 bg-card hover:border-border dark:border-[#1e2e4a] dark:bg-[#0f182b] dark:hover:border-[#2b4268] hover:shadow-md dark:hover:shadow-[0_10px_28px_-16px_rgba(0,0,0,0.8)]",
                   )}
                 >
@@ -1477,9 +1523,15 @@ export function WorkflowLibraryView({
                             onClick={() => onEditWorkflow(workflow)}
                             className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            {workflow.isReadOnly
-                              ? tWf("library.actions.viewYaml")
-                              : tWf("library.actions.edit")}
+                            <Pencil
+                              className="h-3 w-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {workflow.isReadOnly
+                                ? tWf("library.actions.openInEditor")
+                                : tWf("library.actions.editWorkflow")}
+                            </span>
                           </button>
 
                           <button

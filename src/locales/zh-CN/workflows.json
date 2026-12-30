@@ -125,8 +125,8 @@
       "generateWithAi": "AI 生成",
       "importYaml": "导入 YAML",
       "newWorkflow": "新建工作流",
-      "edit": "编辑",
-      "viewYaml": "查看 YAML",
+      "editWorkflow": "编辑工作流",
+      "openInEditor": "在编辑器中打开",
       "copyYaml": "复制 YAML",
       "copiedYaml": "已复制 YAML",
       "forkToRepo": "复刻到仓库",
@@ -140,6 +140,10 @@
       "running": "运行中…",
       "forking": "复刻中…",
       "deleting": "删除中…"
+    },
+    "card": {
+      "editWorkflowAria": "编辑工作流 {{name}}",
+      "openInEditorAria": "在编辑器中打开 {{name}}"
     },
     "tabs": {
       "ariaLabel": "按来源筛选工作流",
