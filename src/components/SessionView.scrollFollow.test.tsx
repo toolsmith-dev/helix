@@ -58,8 +58,9 @@ async function renderStreamingTranscript(settings?: AppSettings) {
   });
   vi.mocked(api.listMessagesForSession).mockResolvedValue(INITIAL_MESSAGES);
 
+  const onBack = vi.fn();
   const view = render(
-    <SessionView session={baseSession} settings={settings} onBack={vi.fn()} />,
+    <SessionView session={baseSession} settings={settings} onBack={onBack} />,
   );
   expect(await screen.findByText("Initial answer")).toBeInTheDocument();
   await waitFor(() => {
@@ -111,6 +112,7 @@ async function renderStreamingTranscript(settings?: AppSettings) {
 
   return {
     view,
+    onBack,
     viewport,
     maxScrollTop,
     streamDelta,
@@ -304,6 +306,14 @@ describe("SessionView chat scroll follow", () => {
     expect(transcript.getScrollTop()).toBe(max - 5);
     expect(jumpButton()).toBeInTheDocument();
 
+    // Clicking the overlay thumb without moving must not clear the
+    // pre-existing user pause.
+    const thumb = screen.getByTestId("overlay-scrollbar-thumb");
+    fireEvent.pointerDown(thumb, { clientY: 20 });
+    fireEvent.pointerUp(window);
+    expect(transcript.getScrollTop()).toBe(max - 5);
+    expect(jumpButton()).toBeInTheDocument();
+
     await transcript.streamDelta("Second chunk.");
     expect(transcript.getScrollTop()).toBe(max - 5);
     expect(jumpButton()).toHaveTextContent("New messages");
@@ -335,6 +345,116 @@ describe("SessionView chat scroll follow", () => {
     await transcript.streamDelta("Second chunk.");
     expect(transcript.getScrollTop()).toBe(max - 5);
     expect(jumpButton()).toHaveTextContent("New messages");
+  });
+
+  it("clears an interaction-created pause on a thumb click at the bottom without movement", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    const thumb = screen.getByTestId("overlay-scrollbar-thumb");
+    fireEvent.pointerDown(thumb, { clientY: 20 });
+    fireEvent.pointerUp(window);
+
+    expect(transcript.getScrollTop()).toBe(max);
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+    expect(jumpButton()).not.toBeInTheDocument();
+  });
+
+  it("clears an interaction-created pause on a track click landing at the current bottom", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    const track = screen.getByTestId("overlay-scrollbar-track");
+    Object.defineProperty(track, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        top: 0,
+        left: 0,
+        right: 12,
+        bottom: 500,
+        width: 12,
+        height: 500,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    fireEvent.pointerDown(track, { clientY: 498 });
+
+    expect(transcript.getScrollTop()).toBe(max);
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+  });
+
+  it("clears an interaction-created pause on touch jitter at the bottom with no movement", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    fireEvent.touchStart(transcript.viewport, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(transcript.viewport, { touches: [{ clientY: 288 }] });
+    expect(jumpButton()).toBeInTheDocument();
+
+    fireEvent.touchEnd(window);
+    expect(transcript.getScrollTop()).toBe(max);
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+  });
+
+  it("ignores zoom and horizontal-dominant wheel gestures", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+
+    fireEvent.wheel(transcript.viewport, { deltaX: 40, deltaY: -12 });
+    expect(jumpButton()).not.toBeInTheDocument();
+    fireEvent.wheel(transcript.viewport, { deltaY: -12, ctrlKey: true });
+    expect(jumpButton()).not.toBeInTheDocument();
+    fireEvent.wheel(transcript.viewport, { deltaY: -12, metaKey: true });
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    // Vertical-dominant wheel-up still pauses.
+    const afterFollow = transcript.getScrollTop();
+    fireEvent.wheel(transcript.viewport, { deltaX: 2, deltaY: -40 });
+    expect(jumpButton()).toBeInTheDocument();
+    await transcript.streamDelta("Third chunk.");
+    expect(transcript.getScrollTop()).toBe(afterFollow);
+  });
+
+  it("recomputes near-bottom state when autoScrollChat is toggled off while paused", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    fireEvent.wheel(transcript.viewport, { deltaY: -100 });
+    transcript.setScrollTop(max - 40);
+    fireEvent.scroll(transcript.viewport);
+    expect(jumpButton()).toBeInTheDocument();
+
+    transcript.view.rerender(
+      <SessionView
+        session={baseSession}
+        settings={{ ...DEFAULT_SETTINGS, autoScrollChat: false }}
+        onBack={transcript.onBack}
+      />,
+    );
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(max - 40);
+    expect(jumpButton()).not.toBeInTheDocument();
   });
 
   it("keeps legacy behavior when autoScrollChat is disabled", async () => {
@@ -382,8 +502,21 @@ describe("SessionView chat scroll follow", () => {
     expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
 
     // Unmounting during an active pointer interaction removes window listeners.
+    const removeSpy = vi.spyOn(window, "removeEventListener");
     fireEvent.pointerDown(transcript.viewport, { clientY: 200 });
     transcript.view.unmount();
+    for (const eventName of [
+      "pointerup",
+      "pointercancel",
+      "touchend",
+      "touchcancel",
+      "blur",
+    ]) {
+      expect(
+        removeSpy.mock.calls.some(([type]) => type === eventName),
+      ).toBe(true);
+    }
+    removeSpy.mockRestore();
     expect(() => fireEvent.pointerUp(window)).not.toThrow();
   });
 
