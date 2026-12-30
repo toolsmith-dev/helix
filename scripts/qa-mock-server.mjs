@@ -3644,6 +3644,7 @@ function handleRpc(cmd, args) {
       return agents.find((a) => a.id === args?.id) ?? agents[0];
     }
     case "probe_agent_config_options":
+    case "probe_worker_agent_config_options":
       return [
         {
           id: "model",

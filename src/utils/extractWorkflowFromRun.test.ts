@@ -443,6 +443,220 @@ describe("extractWorkflowFromRun", () => {
     expect(draft.rawYaml).toContain("targetNodeId: node-linux-1");
   });
 
+  it("preserves task agentConnectionId, first-class model, and non-model configOptions during run extraction", () => {
+    const run = makeRun({ workflow_slug: "agent-model-extraction" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-agent",
+        task_key: "implement",
+        title: "Implement feature",
+        assigned_role: "implementer",
+        agent_connection_id: "agent-codex",
+        config_options_json: JSON.stringify({
+          model: "gpt-5-codex",
+          effort: "high",
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.kind).toBe("agent");
+    expect(step.agentConnectionId).toBe("agent-codex");
+    expect(step.model).toBe("gpt-5-codex");
+    expect(step.configOptions).toEqual({ effort: "high" });
+    expect(draft.rawYaml).toContain("agentConnectionId: agent-codex");
+    expect(draft.rawYaml).toContain("model: gpt-5-codex");
+    expect(draft.rawYaml).toContain("effort: high");
+    expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
+      draft.rawYaml,
+    );
+  });
+
+  it("preserves loop evaluator/optimizer first-class model fields during run extraction", () => {
+    const run = makeRun({ workflow_slug: "loop-model-extraction" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-loop",
+        task_key: "review_loop",
+        title: "Review Loop",
+        node_kind: "loop",
+        node_config_json: JSON.stringify({
+          stageId: "quality",
+          stageName: "Quality",
+          stageIndex: 0,
+          maxIterations: 3,
+          evaluator: {
+            role: "reviewer",
+            agentConnectionId: "agent-claude",
+            model: "claude-opus-4-5",
+            prompt: "Audit carefully.",
+          },
+          optimizer: {
+            role: "implementer",
+            agentConnectionId: "agent-codex",
+            model: "gpt-5-codex",
+            configOptions: { effort: "high" },
+            useWorktree: true,
+            prompt: "Patch findings.",
+          },
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const loop = draft.definition.stages[0].steps[0];
+    expect(loop.evaluator?.model).toBe("claude-opus-4-5");
+    expect(loop.optimizer?.model).toBe("gpt-5-codex");
+    expect(loop.optimizer?.configOptions).toEqual({ effort: "high" });
+    const evaluatorIdx = draft.rawYaml.indexOf("evaluator:");
+    const optimizerIdx = draft.rawYaml.indexOf("optimizer:");
+    expect(evaluatorIdx).toBeGreaterThan(-1);
+    expect(optimizerIdx).toBeGreaterThan(evaluatorIdx);
+    const evaluatorBlock = draft.rawYaml.slice(evaluatorIdx, optimizerIdx);
+    expect(evaluatorBlock).toContain("model: claude-opus-4-5");
+    expect(draft.rawYaml.slice(optimizerIdx)).toContain("model: gpt-5-codex");
+    expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
+      draft.rawYaml,
+    );
+  });
+
+  it("serializes step, loop actor, workflow role, and team default agent+model bindings losslessly", () => {
+    const definition = {
+      apiVersion: "helix.workflow/v1",
+      id: "binding-roundtrip",
+      name: "Binding Roundtrip",
+      description: "Agent and model bindings",
+      version: 1,
+      category: "general",
+      mode: "strict" as const,
+      team: {
+        preset: "preset-x",
+        maxParallelWorkers: 2,
+        defaultAgentConnectionId: "agent-claude",
+        defaultModel: "claude-opus-4-5",
+      },
+      roles: {
+        reviewer: {
+          agentConnectionId: "agent-claude",
+          model: "claude-opus-4-5",
+          configOptions: { effort: "high" },
+        },
+        "code-reviewer": {
+          agentConnectionId: "agent-codex",
+          model: "gpt-5-codex",
+        },
+        empty_binding: {},
+      },
+      stages: [
+        {
+          id: "ship",
+          name: "Ship",
+          steps: [
+            {
+              id: "implement",
+              kind: "agent" as const,
+              title: "Implement",
+              role: "implementer",
+              agentConnectionId: "agent-codex",
+              model: "gpt-5-codex",
+              configOptions: { effort: "high" },
+              prompt: "Implement it.",
+            },
+            {
+              id: "review_fix",
+              kind: "loop" as const,
+              title: "Review & Fix",
+              maxIterations: 3,
+              evaluator: {
+                kind: "agent" as const,
+                role: "reviewer",
+                agentConnectionId: "agent-claude",
+                model: "claude-opus-4-5",
+                configOptions: { effort: "high" },
+                prompt: "Evaluate.",
+              },
+              optimizer: {
+                kind: "agent" as const,
+                role: "implementer",
+                agentConnectionId: "agent-codex",
+                model: "gpt-5-codex",
+                configOptions: { effort: "medium" },
+                prompt: "Fix.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const yaml = serializeWorkflowDefinitionToYaml(definition);
+    expect(yaml).toMatch(
+      /^team:\n(?:  .*\n)*  defaultAgentConnectionId: agent-claude\n  defaultModel: claude-opus-4-5$/m,
+    );
+    expect(yaml).toMatch(
+      /^roles:\n  reviewer:\n    agentConnectionId: agent-claude\n    model: claude-opus-4-5\n    configOptions:\n      effort: high\n  code-reviewer:\n    agentConnectionId: agent-codex\n    model: gpt-5-codex$/m,
+    );
+    // Empty role bindings are omitted instead of emitting invalid null mappings.
+    expect(yaml).not.toContain("empty_binding");
+
+    const implementIdx = yaml.indexOf("- id: implement");
+    const reviewFixIdx = yaml.indexOf("- id: review_fix");
+    expect(implementIdx).toBeGreaterThan(-1);
+    expect(reviewFixIdx).toBeGreaterThan(implementIdx);
+    const implementBlock = yaml.slice(implementIdx, reviewFixIdx);
+    expect(implementBlock).toContain("agentConnectionId: agent-codex");
+    expect(implementBlock).toContain("model: gpt-5-codex");
+    expect(implementBlock).toContain("effort: high");
+
+    const evaluatorIdx = yaml.indexOf("evaluator:");
+    const optimizerIdx = yaml.indexOf("optimizer:");
+    expect(evaluatorIdx).toBeGreaterThan(reviewFixIdx);
+    expect(optimizerIdx).toBeGreaterThan(evaluatorIdx);
+    const evaluatorBlock = yaml.slice(evaluatorIdx, optimizerIdx);
+    expect(evaluatorBlock).toContain("agentConnectionId: agent-claude");
+    expect(evaluatorBlock).toContain("model: claude-opus-4-5");
+    expect(evaluatorBlock).toContain("effort: high");
+    const optimizerBlock = yaml.slice(optimizerIdx);
+    expect(optimizerBlock).toContain("agentConnectionId: agent-codex");
+    expect(optimizerBlock).toContain("model: gpt-5-codex");
+    expect(optimizerBlock).toContain("effort: medium");
+
+    // Deterministic re-serialization (parse -> serialize -> parse preserves shape).
+    expect(
+      serializeWorkflowDefinitionToYaml(JSON.parse(JSON.stringify(definition))),
+    ).toBe(yaml);
+
+    // Absent new fields stay omitted.
+    const minimal = serializeWorkflowDefinitionToYaml({
+      apiVersion: "helix.workflow/v1",
+      id: "minimal",
+      name: "Minimal",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: { maxParallelWorkers: 2 },
+      stages: [
+        {
+          id: "s1",
+          name: "Stage",
+          steps: [
+            {
+              id: "step_1",
+              kind: "agent",
+              title: "Agent",
+              role: "implementer",
+              prompt: "Do it.",
+            },
+          ],
+        },
+      ],
+    });
+    expect(minimal).not.toContain("roles:");
+    expect(minimal).not.toContain("model:");
+    expect(minimal).not.toContain("defaultAgentConnectionId");
+    expect(minimal).not.toContain("defaultModel");
+  });
+
   it("ensures validator parity: omits invalid/self routeTo, keeps outputs on rework-to-loop, and sanitizes unknown template roots", () => {
     const run = makeRun({
       goal_prompt: "Deploy service with ${{ secrets.API_KEY }}",

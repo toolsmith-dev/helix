@@ -5661,6 +5661,62 @@ pub async fn get_agent_connection(db: &Db, id: String) -> Result<AgentConnection
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentRefError {
+    NotFound {
+        reference: String,
+    },
+    Ambiguous {
+        reference: String,
+        matching_ids: Vec<String>,
+    },
+}
+
+/// Resolves a workflow-level agent reference to its canonical `AgentConnection`:
+/// an exact connection id wins; otherwise an exact unique connection name resolves.
+/// Unknown references and ambiguous names return structured errors.
+pub async fn resolve_agent_connection_ref(
+    db: &Db,
+    raw_ref: &str,
+) -> Result<AgentConnection, AgentRefError> {
+    let trimmed = raw_ref.trim();
+    if trimmed.is_empty() {
+        return Err(AgentRefError::NotFound {
+            reference: raw_ref.to_string(),
+        });
+    }
+    let by_id: Option<AgentConnection> =
+        query_as::<_, AgentConnection>("SELECT * FROM agent_connections WHERE id = ?")
+            .bind(trimmed)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    if let Some(agent) = by_id {
+        return Ok(agent);
+    }
+    let agents: Vec<AgentConnection> = query_as::<_, AgentConnection>(
+        "SELECT * FROM agent_connections ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let matches: Vec<AgentConnection> = agents
+        .into_iter()
+        .filter(|agent| agent.name.trim() == trimmed)
+        .collect();
+    match matches.len() {
+        0 => Err(AgentRefError::NotFound {
+            reference: trimmed.to_string(),
+        }),
+        1 => Ok(matches.into_iter().next().expect("single match")),
+        _ => Err(AgentRefError::Ambiguous {
+            reference: trimmed.to_string(),
+            matching_ids: matches.into_iter().map(|agent| agent.id).collect(),
+        }),
+    }
+}
+
 /// Invalidate an agent's catalog and evict its cached sessions under an
 /// already-held catalog generation guard. Returns the stale clients so the
 /// caller can close them after dropping the generation guard.
@@ -7096,6 +7152,17 @@ async fn store_agent_catalog(
     )
     .await;
     true
+}
+
+/// Loads an agent's persisted config-option catalog from `agent_config_catalogs`
+/// without spawning or probing any ACP process. Returns `None` when no catalog
+/// row has been stored or the stored payload cannot be parsed.
+pub async fn load_agent_config_catalog_options(
+    db: &Db,
+    agent_id: &str,
+) -> Option<Vec<SessionConfigOption>> {
+    let row = load_agent_catalog_row(db, agent_id).await?;
+    serde_json::from_str::<Vec<SessionConfigOption>>(&row.options_json).ok()
 }
 
 async fn load_agent_catalog_row(db: &Db, agent_id: &str) -> Option<AgentCatalogRow> {
