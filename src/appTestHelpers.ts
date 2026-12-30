@@ -55,6 +55,17 @@ export function createAppApiMock() {
     saveWorkflow: vi.fn(),
     deleteWorkflow: vi.fn().mockResolvedValue(undefined),
     forkWorkflow: vi.fn(),
+    generateWorkflowWithAi: vi.fn().mockResolvedValue({
+      rawContent:
+        "apiVersion: helix.workflow/v1\nid: ai-generated-workflow\nname: AI Generated Workflow\nversion: 1\ncategory: shipping\nmode: strict\nstages:\n  - id: verify\n    name: Verify\n    steps:\n      - id: run_checks\n        kind: check\n        title: Run Checks\n        command: pnpm test\n        expect: exit_0\n",
+      format: "yaml",
+      definition: null,
+      diagnostics: [],
+      valid: true,
+      summary: "Generated a workflow draft.",
+      repairAttempts: 0,
+      stackSignals: [],
+    }),
     startWorkflowRun: vi.fn(),
     resolveWorkflowGate: vi.fn().mockResolvedValue({
       runId: "",

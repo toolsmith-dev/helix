@@ -15,11 +15,14 @@ import {
   Plus,
   Save,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from "lucide-react";
 import type {
+  AgentConnection,
+  GeneratedWorkflowResult,
   TeamPreset,
   WorkflowDefinition,
   WorkflowFormat,
@@ -47,6 +50,7 @@ import SearchableConfigSelect, {
 import WorkflowEditorDagCanvas from "./WorkflowEditorDagCanvas";
 import WorkflowStepInspector from "./WorkflowStepInspector";
 import WorkflowEditorYamlPane from "./WorkflowEditorYamlPane";
+import WorkflowAiBuilderBar from "./WorkflowAiBuilderBar";
 import {
   addParallelStepToStage,
   addStageToDefinition,
@@ -72,8 +76,23 @@ export interface WorkflowEditorModalProps {
   hasGitProject?: boolean;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
+  agentConnections?: AgentConnection[];
+  defaultAgentConnectionId?: string | null;
+  initialAiBuilderOpen?: boolean;
   onSaved?: (record: WorkflowRecord) => void;
   onDeleted?: (workflowId: string) => void;
+}
+
+interface PreAiWorkflowSnapshot {
+  rawYaml: string;
+  definition: WorkflowDefinition | null;
+  workflowFormat: WorkflowFormat;
+  slug: string;
+  selectedStepId: string | null;
+  diagnostics: WorkflowValidationDiagnostic[];
+  yamlOutOfSync: boolean;
+  isDirty: boolean;
+  hasValidatedOnce: boolean;
 }
 
 type DesktopViewMode = "visual" | "yaml" | "split";
@@ -108,6 +127,9 @@ export function WorkflowEditorModal({
   hasGitProject = false,
   teamPresets = [],
   workerNodes = [],
+  agentConnections = [],
+  defaultAgentConnectionId = null,
+  initialAiBuilderOpen = false,
   onSaved,
   onDeleted,
 }: WorkflowEditorModalProps) {
@@ -122,6 +144,13 @@ export function WorkflowEditorModal({
   const [viewMode, setViewMode] = useState<DesktopViewMode>("visual");
   const [mobileTab, setMobileTab] = useState<MobilePaneTab>("visual");
   const [showMetaBar, setShowMetaBar] = useState(false);
+  const [aiBuilderOpen, setAiBuilderOpen] = useState(false);
+  const [aiFocusToken, setAiFocusToken] = useState(0);
+  const [preAiSnapshot, setPreAiSnapshot] =
+    useState<PreAiWorkflowSnapshot | null>(null);
+  const [lastAiResult, setLastAiResult] =
+    useState<GeneratedWorkflowResult | null>(null);
+  const [aiRevertedNotice, setAiRevertedNotice] = useState<string | null>(null);
 
   const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
   const [rawYaml, setRawYaml] = useState("");
@@ -186,11 +215,13 @@ export function WorkflowEditorModal({
 
   useHistoryOverlay("workflow-editor", open, handleClose);
 
-  // Escape key closes modal unless a SearchableConfigSelect popover is open.
+  // Escape key closes modal unless a SearchableConfigSelect popover is open
+  // or an inner control (like the AI builder textarea) already handled Escape.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (e.defaultPrevented) return;
       if (document.querySelector('[data-searchable-select-popover="true"]')) {
         return;
       }
@@ -338,6 +369,13 @@ export function WorkflowEditorModal({
     setIsDirty(false);
     setYamlOutOfSync(false);
     setShowMetaBar(false);
+    setAiBuilderOpen(Boolean(initialAiBuilderOpen));
+    if (initialAiBuilderOpen) {
+      setAiFocusToken((n) => n + 1);
+    }
+    setPreAiSnapshot(null);
+    setLastAiResult(null);
+    setAiRevertedNotice(null);
     setViewMode("visual");
     setMobileTab("visual");
 
@@ -422,7 +460,15 @@ export function WorkflowEditorModal({
       format: "yaml",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialRecord, initialYaml, initialSlug, initialTitle, hasGitProject]);
+  }, [
+    open,
+    initialRecord,
+    initialYaml,
+    initialSlug,
+    initialTitle,
+    hasGitProject,
+    initialAiBuilderOpen,
+  ]);
 
   // Apply a visual mutation: update definition + serialize YAML + schedule validation.
   // Never overwrite user-edited invalid/unsynced YAML from a stale definition.
@@ -632,6 +678,102 @@ export function WorkflowEditorModal({
       definition.mode === "guided" ? "strict" : "guided";
     applyVisualDefinition(updateWorkflowMeta(definition, { mode: nextMode }));
   }, [applyVisualDefinition, definition]);
+
+  const handleApplyAiGenerated = useCallback(
+    (result: GeneratedWorkflowResult) => {
+      if (validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+        validationTimerRef.current = null;
+      }
+      validationSeqRef.current += 1;
+
+      setPreAiSnapshot({
+        rawYaml,
+        definition,
+        workflowFormat: workflowFormatRef.current,
+        slug,
+        selectedStepId,
+        diagnostics,
+        yamlOutOfSync,
+        isDirty,
+        hasValidatedOnce,
+      });
+
+      const nextFormat: WorkflowFormat =
+        result.format === "markdown" ? "markdown" : "yaml";
+      workflowFormatRef.current = nextFormat;
+      setWorkflowFormat(nextFormat);
+      setRawYaml(result.rawContent);
+
+      const nextDiagnostics = Array.isArray(result.diagnostics)
+        ? result.diagnostics
+        : [];
+      setDiagnostics(nextDiagnostics);
+      setHasValidatedOnce(true);
+      setIsValidating(false);
+      setSaveError(null);
+      setValidationStatusNote(null);
+      setAiRevertedNotice(null);
+      setConfirmingDiscard(false);
+      setIsDirty(true);
+      setLastAiResult(result);
+
+      if (result.definition) {
+        setDefinition(result.definition);
+        setYamlOutOfSync(!result.valid);
+        if (result.definition.id) {
+          setSlug(slugifyWorkflowId(result.definition.id, "workflow"));
+        }
+        setSelectedStepId(getFirstStepId(result.definition));
+      } else if (result.valid && result.rawContent.trim()) {
+        setYamlOutOfSync(false);
+        void runValidation(result.rawContent, {
+          syncDefinitionFromYaml: true,
+          format: nextFormat,
+        });
+      } else {
+        setYamlOutOfSync(true);
+      }
+    },
+    [
+      definition,
+      diagnostics,
+      hasValidatedOnce,
+      isDirty,
+      rawYaml,
+      runValidation,
+      selectedStepId,
+      slug,
+      yamlOutOfSync,
+    ],
+  );
+
+  const handleUndoAiGenerated = useCallback(() => {
+    if (!preAiSnapshot) return;
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+      validationTimerRef.current = null;
+    }
+    validationSeqRef.current += 1;
+
+    workflowFormatRef.current = preAiSnapshot.workflowFormat;
+    setWorkflowFormat(preAiSnapshot.workflowFormat);
+    setRawYaml(preAiSnapshot.rawYaml);
+    setDefinition(preAiSnapshot.definition);
+    setSlug(preAiSnapshot.slug);
+    setSelectedStepId(preAiSnapshot.selectedStepId);
+    setDiagnostics(preAiSnapshot.diagnostics);
+    setYamlOutOfSync(preAiSnapshot.yamlOutOfSync);
+    setIsDirty(preAiSnapshot.isDirty);
+    setHasValidatedOnce(preAiSnapshot.hasValidatedOnce);
+    setIsValidating(false);
+    setSaveError(null);
+    setValidationStatusNote(null);
+    setConfirmingDiscard(false);
+    setPreAiSnapshot(null);
+    setLastAiResult(null);
+    setAiRevertedNotice(t("editor.aiBuilder.revertedNotice"));
+  }, [preAiSnapshot, t]);
 
   const errorCount = useMemo(
     () => diagnostics.filter((d) => d.severity === "error").length,
@@ -940,8 +1082,36 @@ export function WorkflowEditorModal({
             </button>
           </div>
 
-          {/* Right Cluster: Settings, Validate, Destination Split-Control, Save, Delete, Close */}
+          {/* Right Cluster: AI Builder, Settings, Validate, Destination Split-Control, Save, Delete, Close */}
           <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="workflow-ai-builder-toggle"
+              aria-expanded={aiBuilderOpen}
+              aria-label={t("editor.aiBuilder.toggleButtonAria")}
+              title={t("editor.aiBuilder.toggleButtonAria")}
+              onClick={() => {
+                setAiBuilderOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setAiFocusToken((n) => n + 1);
+                  }
+                  return next;
+                });
+              }}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0",
+                aiBuilderOpen
+                  ? "border-violet-500/60 bg-violet-500/18 text-violet-800 dark:border-violet-400/60 dark:bg-violet-500/22 dark:text-violet-200"
+                  : "border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/18 text-violet-700 dark:border-violet-400/35 dark:bg-violet-500/12 dark:hover:bg-violet-500/20 dark:text-violet-300",
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {t("editor.aiBuilder.toggleButton")}
+              </span>
+            </button>
+
             <button
               type="button"
               data-testid="workflow-editor-settings-toggle"
@@ -1083,6 +1253,28 @@ export function WorkflowEditorModal({
             </button>
           </div>
         </header>
+
+        {/* INLINE AI WORKFLOW BUILDER BAR */}
+        <WorkflowAiBuilderBar
+          open={aiBuilderOpen}
+          onCollapse={() => setAiBuilderOpen(false)}
+          projectId={projectId}
+          currentYaml={rawYaml}
+          workflowFormat={workflowFormat}
+          isRefineMode={Boolean(
+            initialRecord || initialYaml || isDirty || lastAiResult,
+          )}
+          agentConnections={agentConnections}
+          defaultAgentConnectionId={defaultAgentConnectionId}
+          focusToken={aiFocusToken}
+          onApplyGenerated={handleApplyAiGenerated}
+          canUndo={Boolean(preAiSnapshot)}
+          onUndo={handleUndoAiGenerated}
+          lastResult={lastAiResult}
+          onDismissLastResult={() => setLastAiResult(null)}
+          revertedNotice={aiRevertedNotice}
+          onDismissRevertedNotice={() => setAiRevertedNotice(null)}
+        />
 
         {/* UNSAVED CHANGES DISCARD CONFIRMATION BANNER */}
         {confirmingDiscard && (

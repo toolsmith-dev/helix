@@ -26,6 +26,7 @@ import {
   RefreshCw,
   Rocket,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   Workflow,
@@ -86,6 +87,8 @@ export interface WorkflowLibraryViewProps {
   refreshKey?: number;
   /** Open the workflow editor to author a new workflow. */
   onNewWorkflow: () => void;
+  /** Open the workflow editor with the inline AI Workflow Builder expanded and focused. */
+  onGenerateWithAi?: () => void;
   /** Open the workflow editor for an existing workflow (or read-only blueprint preview). */
   onEditWorkflow: (workflow: WorkflowSummary) => void;
   /** Launch a workflow (wires into active session composer or `startWorkflowRun`). */
@@ -360,6 +363,7 @@ export function WorkflowLibraryView({
   onRefresh,
   refreshKey = 0,
   onNewWorkflow,
+  onGenerateWithAi,
   onEditWorkflow,
   onRunWorkflow,
   onImportYaml,
@@ -885,7 +889,18 @@ export function WorkflowLibraryView({
           </div>
         </div>
 
-        <div className="flex items-center flex-wrap gap-2 shrink-0">
+        <div className="flex items-center flex-wrap gap-2 shrink-0 min-w-0 max-w-full">
+          <button
+            type="button"
+            data-testid="workflow-library-generate-ai-btn"
+            onClick={() =>
+              onGenerateWithAi ? onGenerateWithAi() : onNewWorkflow()
+            }
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-violet-500/45 bg-violet-500/12 hover:bg-violet-500/20 text-violet-800 dark:border-violet-400/45 dark:bg-violet-500/16 dark:hover:bg-violet-500/24 dark:text-violet-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{tWf("library.actions.generateWithAi")}</span>
+          </button>
           <button
             type="button"
             data-testid="workflow-library-import-btn"
@@ -1117,6 +1132,17 @@ export function WorkflowLibraryView({
               </p>
             </div>
             <div className="flex items-center flex-wrap justify-center gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="workflow-library-empty-generate-ai-btn"
+                onClick={() =>
+                  onGenerateWithAi ? onGenerateWithAi() : onNewWorkflow()
+                }
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-violet-500/45 bg-violet-500/12 hover:bg-violet-500/20 text-violet-800 dark:border-violet-400/45 dark:bg-violet-500/16 dark:hover:bg-violet-500/24 dark:text-violet-200 text-xs font-semibold cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{tWf("library.actions.generateWithAi")}</span>
+              </button>
               <button
                 type="button"
                 onClick={onNewWorkflow}

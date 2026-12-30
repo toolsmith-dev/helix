@@ -4999,6 +4999,378 @@ function handleRpc(cmd, args) {
     case "validate_workflow": {
       return validateWorkflowDraftMock(args?.rawContent ?? "");
     }
+    case "generate_workflow_with_ai": {
+      const inp =
+        args?.input && typeof args.input === "object"
+          ? args.input
+          : (args ?? {});
+      const promptText = String(inp.prompt ?? "").trim();
+      if (!promptText) {
+        throw new Error("Prompt is required to generate a workflow.");
+      }
+      const currentYaml =
+        typeof inp.currentYaml === "string" && inp.currentYaml.trim()
+          ? inp.currentYaml
+          : null;
+      const lowerPrompt = promptText.toLowerCase();
+      const stackSignals = ["Rust (Cargo)", "Node (pnpm)", "TypeScript"];
+
+      if (currentYaml) {
+        const parsed = validateWorkflowDraftMock(currentYaml);
+        if (parsed.valid && parsed.definition) {
+          const refinedDef = JSON.parse(JSON.stringify(parsed.definition));
+          const existingIds = new Set(
+            (refinedDef.stages || []).flatMap((stage) =>
+              (stage.steps || []).map((step) => step.id),
+            ),
+          );
+          const uniqueId = (base) => {
+            let candidate = base;
+            let idx = 2;
+            while (existingIds.has(candidate)) {
+              candidate = `${base}_${idx}`;
+              idx += 1;
+            }
+            existingIds.add(candidate);
+            return candidate;
+          };
+
+          let summaryText =
+            "Refined workflow with an additional verification check stage.";
+          if (lowerPrompt.includes("gate") || lowerPrompt.includes("approv")) {
+            const gateId = uniqueId("human_signoff");
+            refinedDef.stages.push({
+              id: gateId,
+              name: "Approval Gate",
+              steps: [
+                {
+                  id: gateId,
+                  kind: "human_gate",
+                  title: "Release Approval Gate",
+                  prompt:
+                    "Review verification output and approve before shipping.",
+                  timeoutHours: 24,
+                },
+              ],
+            });
+            summaryText =
+              "Refined workflow by adding a human approval gate stage.";
+          } else if (
+            lowerPrompt.includes("loop") ||
+            lowerPrompt.includes("review")
+          ) {
+            const loopId = uniqueId("review_fix_loop");
+            refinedDef.stages.push({
+              id: loopId,
+              name: "Review Loop",
+              steps: [
+                {
+                  id: loopId,
+                  kind: "loop",
+                  title: "Bounded Review & Fix Loop",
+                  maxIterations: 3,
+                  onExhausted: "human_gate",
+                  evaluator: {
+                    role: "reviewer",
+                    prompt: "Review diff for regressions and test gaps.",
+                  },
+                  optimizer: {
+                    role: "implementer",
+                    prompt: "Fix blocking findings reported by reviewer.",
+                  },
+                  postFixCheck: {
+                    command: "pnpm test && cargo nextest run --workspace",
+                    expect: "exit_0",
+                  },
+                },
+              ],
+            });
+            summaryText =
+              "Refined workflow by adding a bounded review-fix loop stage.";
+          } else {
+            const checkId = uniqueId("verify_ci_suite");
+            refinedDef.stages.push({
+              id: checkId,
+              name: "Verify Suite",
+              steps: [
+                {
+                  id: checkId,
+                  kind: "check",
+                  title: "Run Project Tests & Build",
+                  command: "pnpm run build && cargo nextest run --workspace",
+                  expect: "exit_0",
+                  timeoutSeconds: 300,
+                },
+              ],
+            });
+          }
+
+          const rawContent = serializeMockWorkflowYaml(refinedDef);
+          return {
+            rawContent,
+            format: "yaml",
+            definition: refinedDef,
+            diagnostics: [],
+            valid: true,
+            summary: summaryText,
+            repairAttempts: 0,
+            stackSignals,
+          };
+        }
+      }
+
+      let generatedDef;
+      let summaryText;
+      if (lowerPrompt.includes("bug") || lowerPrompt.includes("repro")) {
+        generatedDef = {
+          apiVersion: "helix.workflow/v1",
+          id: "bugfix-repro-verify",
+          name: "Bug Repro → Fix → Verify",
+          description:
+            "Reproduce bug with an inverted shell check, patch the root cause, and verify tests pass.",
+          version: 1,
+          category: "debugging",
+          mode: "strict",
+          team: {
+            maxParallelWorkers: 2,
+            autoMergeWorktrees: true,
+            autoApproveWorkers: true,
+          },
+          stages: [
+            {
+              id: "repro",
+              name: "Repro Check",
+              steps: [
+                {
+                  id: "repro_failure",
+                  kind: "check",
+                  title: "Confirm Failing Test",
+                  command: "pnpm test",
+                  expect: "exit_nonzero",
+                  timeoutSeconds: 180,
+                },
+              ],
+            },
+            {
+              id: "fix",
+              name: "Fix Bug",
+              steps: [
+                {
+                  id: "implement_fix",
+                  kind: "agent",
+                  title: "Diagnose & Patch Root Cause",
+                  role: "engineer",
+                  useWorktree: true,
+                  prompt:
+                    "Diagnose the failing test output from ${{ steps.repro_failure.outputs.stderr }} and apply a minimal fix with regression tests.",
+                },
+              ],
+            },
+            {
+              id: "verify",
+              name: "Verify",
+              steps: [
+                {
+                  id: "verify_suite",
+                  kind: "check",
+                  title: "Verify Tests & Build Pass",
+                  command: "pnpm test && pnpm run build",
+                  expect: "exit_0",
+                  timeoutSeconds: 300,
+                },
+              ],
+            },
+          ],
+        };
+        summaryText =
+          "Generated a 3-stage bugfix workflow with inverted repro check, worktree fix, and test verification.";
+      } else if (
+        lowerPrompt.includes("parallel") ||
+        lowerPrompt.includes("frontend") ||
+        lowerPrompt.includes("backend")
+      ) {
+        generatedDef = {
+          apiVersion: "helix.workflow/v1",
+          id: "parallel-feature-pr",
+          name: "Parallel Backend & Frontend + PR",
+          description:
+            "Spec, parallel backend/frontend worktrees, deterministic CI check, bounded review loop, and PR.",
+          version: 1,
+          category: "shipping",
+          mode: "strict",
+          team: {
+            maxParallelWorkers: 2,
+            autoMergeWorktrees: true,
+            autoApproveWorkers: true,
+          },
+          stages: [
+            {
+              id: "spec",
+              name: "Spec",
+              steps: [
+                {
+                  id: "draft_spec",
+                  kind: "agent",
+                  title: "Draft Contract & Plan",
+                  role: "architect",
+                  useWorktree: false,
+                  prompt:
+                    "Define shared JSON schema and file ownership for ${{ inputs.goal }}.",
+                },
+              ],
+            },
+            {
+              id: "implement",
+              name: "Parallel Build",
+              steps: [
+                {
+                  id: "impl_backend",
+                  kind: "agent",
+                  title: "Backend Implementation",
+                  role: "backend_engineer",
+                  useWorktree: true,
+                  prompt:
+                    "Implement Rust backend endpoints and tests matching the agreed contract.",
+                },
+                {
+                  id: "impl_frontend",
+                  kind: "agent",
+                  title: "Frontend Implementation",
+                  role: "frontend_engineer",
+                  useWorktree: true,
+                  prompt:
+                    "Implement React UI, TypeScript types, and Vitest coverage matching the agreed contract.",
+                },
+              ],
+            },
+            {
+              id: "verify",
+              name: "Verify",
+              steps: [
+                {
+                  id: "ci_checks",
+                  kind: "check",
+                  title: "Run Cargo & Vitest Suites",
+                  command: "cargo nextest run --workspace && pnpm test",
+                  expect: "exit_0",
+                  timeoutSeconds: 300,
+                },
+              ],
+            },
+            {
+              id: "review_loop",
+              name: "Review Loop",
+              steps: [
+                {
+                  id: "quality_loop",
+                  kind: "loop",
+                  title: "Bounded Review & Fix",
+                  maxIterations: 3,
+                  onExhausted: "human_gate",
+                  evaluator: {
+                    role: "reviewer",
+                    prompt: "Review merged diff for bugs, types, and UI polish.",
+                  },
+                  optimizer: {
+                    role: "engineer",
+                    prompt: "Fix blocking findings from the reviewer.",
+                  },
+                },
+              ],
+            },
+            {
+              id: "ship",
+              name: "Open PR",
+              steps: [
+                {
+                  id: "open_pr",
+                  kind: "agent",
+                  title: "Push Branch & Open PR",
+                  role: "release",
+                  prompt: "Push the integration branch and open a pull request.",
+                },
+              ],
+            },
+          ],
+        };
+        summaryText =
+          "Generated a 5-stage parallel delivery workflow with Cargo/Vitest checks and a bounded review loop.";
+      } else {
+        generatedDef = {
+          apiVersion: "helix.workflow/v1",
+          id: "ci-checks-approval-gate",
+          name: "CI Checks + Approval Gate",
+          description:
+            "Run repository test & build checks, pause for human approval, then prepare release notes.",
+          version: 1,
+          category: "release",
+          mode: "strict",
+          team: {
+            maxParallelWorkers: 2,
+            autoMergeWorktrees: true,
+            autoApproveWorkers: true,
+          },
+          stages: [
+            {
+              id: "ci_verify",
+              name: "CI Checks",
+              steps: [
+                {
+                  id: "run_checks",
+                  kind: "check",
+                  title: "Run Repo Tests & Build",
+                  command: "pnpm test && pnpm run build && cargo nextest run --workspace",
+                  expect: "exit_0",
+                  timeoutSeconds: 300,
+                },
+              ],
+            },
+            {
+              id: "approval",
+              name: "Approval Gate",
+              steps: [
+                {
+                  id: "release_gate",
+                  kind: "human_gate",
+                  title: "Human Release Sign-Off",
+                  prompt:
+                    "Review CI check output and approve before publishing release notes.",
+                  timeoutHours: 24,
+                },
+              ],
+            },
+            {
+              id: "release_summary",
+              name: "Release Summary",
+              steps: [
+                {
+                  id: "summarize_release",
+                  kind: "agent",
+                  title: "Prepare Release Summary",
+                  role: "release",
+                  prompt:
+                    "Summarize verified changes and prepare deployment notes.",
+                },
+              ],
+            },
+          ],
+        };
+        summaryText =
+          "Generated a 3-stage CI checks + approval gate workflow tailored to Rust (Cargo) & Node (pnpm).";
+      }
+
+      const rawContent = serializeMockWorkflowYaml(generatedDef);
+      return {
+        rawContent,
+        format: "yaml",
+        definition: generatedDef,
+        diagnostics: [],
+        valid: true,
+        summary: summaryText,
+        repairAttempts: 0,
+        stackSignals,
+      };
+    }
     case "save_workflow": {
       const inp = args?.input ?? {};
       const validation = validateWorkflowDraftMock(inp.rawContent ?? "");
