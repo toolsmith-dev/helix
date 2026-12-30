@@ -1231,7 +1231,6 @@ export default function TeamworkComposerControl({
         }
         aria-disabled={disabled}
         disabled={disabled}
-        title={resolvedTooltipText}
         onFocus={() => setShowTooltip(true)}
         onBlur={() => setShowTooltip(false)}
         onClick={() => {

@@ -282,6 +282,12 @@ async fn main() {
             e
         );
     }
+    if let Err(e) = helix_core::recovery::reconcile_interrupted_sessions(&db, None).await {
+        eprintln!(
+            "[helix-server] Warning: failed to reconcile interrupted sessions: {}",
+            e
+        );
+    }
 
     if let Ok(worker_token) = std::env::var("HELIX_WORKER_TOKEN") {
         let trimmed = worker_token.trim();
@@ -376,6 +382,37 @@ async fn main() {
             Some(state.event_sink.clone()),
         )
         .await;
+    if let Err(e) = helix_core::captain::replay_pending_captain_events(
+        &db,
+        &acp_manager,
+        Some(state.event_sink.clone()),
+    )
+    .await
+    {
+        eprintln!(
+            "[helix-server] Warning: failed to replay pending Captain events: {}",
+            e
+        );
+    }
+    {
+        let resume_db = db.clone();
+        let resume_acp = acp_manager.clone();
+        let resume_sink = state.event_sink.clone();
+        tokio::spawn(async move {
+            if let Err(e) = helix_core::recovery::maybe_auto_resume_interrupted_sessions(
+                resume_db,
+                resume_acp,
+                Some(resume_sink),
+            )
+            .await
+            {
+                eprintln!(
+                    "[helix-server] Warning: failed to auto-resume interrupted sessions: {}",
+                    e
+                );
+            }
+        });
+    }
     {
         let conn_db = db;
         let conn_acp = acp_manager.clone();

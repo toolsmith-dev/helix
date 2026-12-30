@@ -45,5 +45,27 @@
     "offlineHint": "当前设备似乎处于离线状态，恢复联网后将自动重新连接。",
     "retryNow": "立即重试",
     "serversLabel": "服务器 ({{server}})"
+  },
+  "recovery": {
+    "bannerTitleOne": "有 1 个会话因重启而中断",
+    "bannerTitleMany": "有 {{count}} 个会话因重启而中断",
+    "bannerSubtitle": "你可以安全恢复并让智能体先检查当前状态后继续，或直接忽略。",
+    "crashLoopSummary": "{{count}} 个已暂停自动恢复",
+    "chooseSessions": "选择会话",
+    "hideDetails": "收起列表",
+    "resumeAll": "恢复中断的会话",
+    "resumeSelected": "恢复所选 ({{count}})",
+    "resuming": "正在恢复…",
+    "dismissAll": "忽略",
+    "dismissSelected": "忽略 ({{count}})",
+    "dismissAria": "关闭中断会话提示横幅",
+    "selectedCount": "已选 {{selected}} / {{total}} 个",
+    "nudgeHint": "恢复时会提示智能体先检查 git 状态和近期更改再继续执行。",
+    "selectSessionAria": "选择 {{title}}",
+    "crashLoopBadge": "已暂停自动恢复（中断 {{count}} 次）",
+    "resumeOne": "恢复",
+    "dismissOne": "忽略",
+    "resumeFailed": "恢复中断会话失败。",
+    "dismissFailed": "忽略中断会话失败。"
   }
 }

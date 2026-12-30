@@ -958,7 +958,7 @@ async fn apply_role_agent_and_config(
             .is_ok()
         {
             for (config_id, value) in &cfg.config_options {
-                let _ = service::set_session_config_option(
+                if let Err(err) = service::set_session_config_option(
                     sink.cloned(),
                     db,
                     acp_manager,
@@ -966,7 +966,13 @@ async fn apply_role_agent_and_config(
                     config_id.clone(),
                     value.clone(),
                 )
-                .await;
+                .await
+                {
+                    eprintln!(
+                        "[teamwork] failed to apply role config option '{}' for session {}: {}",
+                        config_id, session_id, err
+                    );
+                }
             }
         }
     }
@@ -4255,7 +4261,6 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .filter(|s| !s.is_empty())
             .map(normalize_role_key)
             .unwrap_or_else(|| default_role.to_string());
-        let parent_role = normalize_role_key(&before_task.assigned_role);
         let sub_title = req
             .spec
             .title
@@ -4277,31 +4282,22 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
-            .or_else(|| clean_opt(before_task.agent_connection_id.as_deref()));
+        let parent_target = clean_opt(before_task.target_node_id.as_deref());
+        let parent_agent = clean_opt(before_task.agent_connection_id.as_deref());
         let sub_target_node = clean_opt(req.spec.target_node_id.as_deref())
-            .or_else(|| clean_opt(before_task.target_node_id.as_deref()));
-        // Merge parent loop-task options (low precedence) with the resolved loop-substep
-        // options (high precedence) so parent step/run options are never dropped while the
-        // resolved spec agent/model always win. A parent model from a different role must
-        // not leak into this substep's role binding.
+            .or_else(|| parent_target.clone());
+        // Only fall back to the parent loop task's agent when the substep runs on the
+        // same target as the parent: a remote-targeted substep must never inherit the
+        // local parent's resolved runtime default agent (remote dispatch should reach
+        // the remote mapping/node default instead).
+        let inherit_parent_agent = sub_target_node == parent_target;
+        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
+            .or_else(|| inherit_parent_agent.then_some(parent_agent).flatten());
+        // The compiler resolves the substep's full layered config (parent step layer + its own
+        // spec > workflow role > preset role > run/team defaults). Do not copy the parent
+        // loop-task's merged options here: that map also carries the parent task's role-level
+        // options, which must never leak into a substep with a different role.
         let mut sub_config_opts: BTreeMap<String, String> = BTreeMap::new();
-        if let Ok(parent_opts) =
-            serde_json::from_str::<BTreeMap<String, String>>(&before_task.config_options_json)
-        {
-            let keep_model_keys = parent_role == sub_role;
-            for (k, v) in parent_opts {
-                let key = k.trim();
-                let value = v.trim();
-                if key.is_empty() || value.is_empty() {
-                    continue;
-                }
-                if !keep_model_keys && is_model_config_key(key) {
-                    continue;
-                }
-                sub_config_opts.insert(key.to_string(), value.to_string());
-            }
-        }
         for (k, v) in &req.spec.config_options {
             let key = k.trim();
             let value = v.trim();
@@ -8252,7 +8248,13 @@ pub async fn retry_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });
@@ -8454,7 +8456,13 @@ pub async fn orchestrator_retry_teamwork_task(
                         )
                         .await;
                         cancel_mgr.notify_session_wakeup(&wsid);
-                        let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                        let _ = service::cancel_prompt_for_session(
+                            cancel_sink,
+                            Some(&cancel_db),
+                            &cancel_mgr,
+                            wsid.clone(),
+                        )
+                        .await;
                         cancel_mgr.browser_pool.close_session(&wsid).await;
                     });
                 }
@@ -8559,7 +8567,13 @@ pub async fn skip_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });

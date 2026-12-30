@@ -1424,7 +1424,11 @@ async fn stream_remote_delegation_events(
     }
 
     // Clear the live active turn before signaling completion so `getSessionLiveState`
-    // and `listActiveSessions` immediately reflect `isRunning: false`.
+    // and `listActiveSessions` immediately reflect `isRunning: false`. Perform the DB
+    // cleanup synchronously and disarm the guard so deferred drop work cannot wipe a
+    // newer turn that starts after this delegated stream exits.
+    service::clear_session_in_flight_state(&db, &child_session_id).await;
+    active_turn_guard.disarm_db_cleanup();
     drop(active_turn_guard);
 
     if let Some(ref err) = finished_error {
@@ -1799,7 +1803,18 @@ async fn execute_remote_delegation(
         active_turn_entry.clone(),
         None,
         sink.clone(),
+        Some(db.clone()),
     );
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
+    let _ = sqlx::query(
+        "UPDATE sessions SET completion_state = 'running', completion_error = NULL, failure_category = NULL, active_turn_started_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(turn_started_at)
+    .bind(turn_started_at)
+    .bind(&child_session.id)
+    .execute(db)
+    .await;
 
     let (cancel_tx, cancel_rx) = tokio::sync::mpsc::unbounded_channel();
     remote_session_cancels

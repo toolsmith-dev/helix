@@ -12,9 +12,10 @@ pub mod webhooks;
 
 pub use bindings::{
     build_binding_layers, config_options_from_json, find_preset_role,
-    find_workflow_role_binding, normalize_role_key, resolve_binding_layers, resolve_loop_actor_role,
-    resolve_step_role, AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus,
-    ResolvedAgentBinding, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
+    find_workflow_role_binding, normalize_role_key, resolve_binding_layers,
+    resolve_loop_actor_role, resolve_opaque_binding_layers, resolve_step_role, target_ref_is_remote,
+    AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus, ResolvedAgentBinding,
+    DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
 };
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{

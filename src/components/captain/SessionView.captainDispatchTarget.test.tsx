@@ -516,15 +516,18 @@ describe("SessionView Captain Dispatch Target integration", () => {
     fireEvent.click(cloudTab);
     fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
 
-    // Teamwork toggle is now disabled with explanatory tooltip
+    // Teamwork toggle is now disabled with explanatory custom tooltip (no native title)
     const disabledTeamworkSwitch = screen.getByRole("switch", {
       name: /teamwork/i,
     });
     expect(disabledTeamworkSwitch).toBeDisabled();
-    expect(disabledTeamworkSwitch).toHaveAttribute(
-      "title",
+    expect(disabledTeamworkSwitch).not.toHaveAttribute("title");
+    fireEvent.mouseEnter(disabledTeamworkSwitch);
+    const teamworkTooltip = screen.getByText(
       "Teamwork is unavailable for Cloud ACP targets (Devin / Hermes).",
     );
+    expect(teamworkTooltip).toHaveAttribute("role", "tooltip");
+    fireEvent.mouseLeave(disabledTeamworkSwitch);
 
     // Sending /team while Cloud ACP is active is defensively blocked AND preserves typed input
     const textarea = screen.getByRole("textbox");

@@ -519,6 +519,89 @@ describe("extractWorkflowFromRun", () => {
     );
   });
 
+  it("serializes loop step parent binding fields losslessly", () => {
+    const loopWithParent = {
+      apiVersion: "helix.workflow/v1",
+      id: "loop-parent-roundtrip",
+      name: "Loop Parent Roundtrip",
+      description: "",
+      version: 1,
+      category: "general" as const,
+      mode: "strict" as const,
+      stages: [
+        {
+          id: "quality",
+          name: "Quality",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop" as const,
+              title: "Review & Fix",
+              role: "reviewer",
+              agentConnectionId: "agent-claude",
+              model: "claude-opus-4-5",
+              targetNodeId: "node-linux-1",
+              configOptions: { effort: "high", thought_level: "high" },
+              maxIterations: 2,
+              evaluator: {
+                kind: "agent" as const,
+                role: "reviewer",
+                prompt: "Evaluate.",
+              },
+              optimizer: {
+                kind: "agent" as const,
+                role: "implementer",
+                prompt: "Fix.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const yaml = serializeWorkflowDefinitionToYaml(loopWithParent);
+    const loopStart = yaml.indexOf("- id: review_fix");
+    const evaluatorStart = yaml.indexOf("evaluator:");
+    const parentBlock = yaml.slice(loopStart, evaluatorStart);
+    expect(parentBlock).toContain("role: reviewer");
+    expect(parentBlock).toContain("agentConnectionId: agent-claude");
+    expect(parentBlock).toContain("model: claude-opus-4-5");
+    expect(parentBlock).toContain("targetNodeId: node-linux-1");
+    expect(parentBlock).toContain("effort: high");
+    expect(parentBlock).toContain("thought_level: high");
+    // Deterministic round-trip keeps all parent fields.
+    expect(
+      serializeWorkflowDefinitionToYaml(JSON.parse(JSON.stringify(loopWithParent))),
+    ).toBe(yaml);
+  });
+
+  it("lifts devinVersion task config options into first-class model during extraction", () => {
+    const run = makeRun({ workflow_slug: "devin-extract" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t1",
+        task_key: "T1",
+        title: "Implement Devin Change",
+        assigned_role: "implementer",
+        agent_connection_id: "agent-devin",
+        config_options_json: JSON.stringify({
+          devinVersion: "devin-1.5",
+          effort: "high",
+        }),
+        node_config_json: JSON.stringify({
+          stageId: "main",
+          stageName: "Main",
+          stageIndex: 0,
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.model).toBe("devin-1.5");
+    expect(step.configOptions).toEqual({ effort: "high" });
+    expect(draft.rawYaml).toContain("model: devin-1.5");
+    expect(draft.rawYaml).not.toContain("devinVersion:");
+  });
+
   it("serializes step, loop actor, workflow role, and team default agent+model bindings losslessly", () => {
     const definition = {
       apiVersion: "helix.workflow/v1",
@@ -565,6 +648,11 @@ describe("extractWorkflowFromRun", () => {
               id: "review_fix",
               kind: "loop" as const,
               title: "Review & Fix",
+              role: "reviewer",
+              agentConnectionId: "agent-claude",
+              model: "claude-opus-4-5",
+              targetNodeId: "node-linux-1",
+              configOptions: { effort: "high" },
               maxIterations: 3,
               evaluator: {
                 kind: "agent" as const,
@@ -606,6 +694,13 @@ describe("extractWorkflowFromRun", () => {
     expect(implementBlock).toContain("agentConnectionId: agent-codex");
     expect(implementBlock).toContain("model: gpt-5-codex");
     expect(implementBlock).toContain("effort: high");
+
+    const reviewFixBlock = yaml.slice(reviewFixIdx, yaml.indexOf("evaluator:"));
+    expect(reviewFixBlock).toContain("role: reviewer");
+    expect(reviewFixBlock).toContain("agentConnectionId: agent-claude");
+    expect(reviewFixBlock).toContain("model: claude-opus-4-5");
+    expect(reviewFixBlock).toContain("targetNodeId: node-linux-1");
+    expect(reviewFixBlock).toContain("effort: high");
 
     const evaluatorIdx = yaml.indexOf("evaluator:");
     const optimizerIdx = yaml.indexOf("optimizer:");

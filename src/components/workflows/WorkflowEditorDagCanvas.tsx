@@ -27,6 +27,7 @@ import {
   BINDING_SOURCE_KEYS,
   displayModelName,
   findModelConfigOption,
+  findSelectedPreset,
   resolveLoopEffectiveBinding,
   resolveStepEffectiveBinding,
   type EffectiveAgentModelBinding,
@@ -133,12 +134,10 @@ export function WorkflowEditorDagCanvas({
 
   const presetLabel = useMemo(() => {
     const presetRef = definition?.team?.preset;
-    if (!presetRef) return null;
-    const matched = (teamPresets ?? []).find(
-      (p) => p.id === presetRef || p.name === presetRef,
-    );
+    if (!presetRef || !definition) return null;
+    const matched = findSelectedPreset(definition, teamPresets);
     return matched?.name ?? presetRef;
-  }, [definition?.team?.preset, teamPresets]);
+  }, [definition, definition?.team?.preset, teamPresets]);
 
   const maxParallel = definition?.team?.maxParallelWorkers ?? 2;
 

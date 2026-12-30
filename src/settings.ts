@@ -520,6 +520,7 @@ export interface AppSettings {
   autoFallbackOnProviderUnavailable: boolean;
   autoFallbackOnAuth: boolean;
   agentFallbackModels: Record<string, string[]>;
+  autoResumeInterruptedSessions: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -575,6 +576,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoFallbackOnProviderUnavailable: true,
   autoFallbackOnAuth: true,
   agentFallbackModels: {},
+  autoResumeInterruptedSessions: false,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -757,6 +759,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
         ? parsed.autoFallbackOnAuth
         : DEFAULT_SETTINGS.autoFallbackOnAuth,
     agentFallbackModels: parseAgentFallbackModels(parsed.agentFallbackModels),
+    autoResumeInterruptedSessions:
+      typeof parsed.autoResumeInterruptedSessions === "boolean"
+        ? parsed.autoResumeInterruptedSessions
+        : DEFAULT_SETTINGS.autoResumeInterruptedSessions,
   };
 }
 

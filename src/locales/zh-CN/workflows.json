@@ -411,7 +411,10 @@
       "roleBindingOptionValuePlaceholder": "例如 high",
       "roleBindingOptionValueAria": "{{key}} 的值",
       "roleBindingAddOption": "添加选项",
-      "roleBindingRemoveOptionAria": "移除 {{key}} 选项"
+      "roleBindingRemoveOptionAria": "移除 {{key}} 选项",
+      "loopParentBindingTitle": "循环步骤绑定",
+      "loopParentBindingBadge": "评估器 + 优化器",
+      "loopParentBindingSubtitle": "共享的智能体与模型；两个角色都会继承，除非在各自标签页中覆盖。"
     },
     "stepKinds": {
       "agent": "智能体",

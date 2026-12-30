@@ -305,6 +305,15 @@ pub struct Session {
     pub completion_error: Option<String>,
     #[serde(default)]
     pub failure_category: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub active_turn_started_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub interrupted_turn_count: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_interrupted_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub resolved_model: Option<String>,
     #[serde(default)]

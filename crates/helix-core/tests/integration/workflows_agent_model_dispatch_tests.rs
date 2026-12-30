@@ -1413,6 +1413,759 @@ stages:
     assert!(err.contains(&fx.claude.id), "err={}", err);
 }
 
+#[tokio::test]
+async fn compiler_remote_target_refs_and_preset_roles_stay_opaque_without_local_lookup() {
+    let fx = setup_binding_fixture().await;
+
+    // Remote-targeted workflow role + step target with a remote-only agent id/model.
+    let remote_step_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-step-opaque
+name: Remote Step Opaque
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-reviewer
+    model: Remote Reviewer Opus
+    configOptions:
+      effort: high
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        targetNodeId: node-remote-1
+        prompt: "Review on the remote worker"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        remote_step_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote-targeted step must compile without local agent lookup");
+    let task = &plan.tasks[0];
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-reviewer"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let opts = parse_opts(&task.config_options_json);
+    assert_eq!(
+        opts.get("model").map(String::as_str),
+        Some("Remote Reviewer Opus")
+    );
+    assert_eq!(opts.get("effort").map(String::as_str), Some("high"));
+
+    // Remote-targeted preset role: remote-only agent id and target node in the preset.
+    let _remote_preset = create_team_preset(
+        &fx.db,
+        TeamPresetInput {
+            name: "Remote Compile Preset".to_string(),
+            description: String::new(),
+            project_id: None,
+            roles: vec![TeamRoleConfig {
+                role: "reviewer".to_string(),
+                label: "Remote Reviewer".to_string(),
+                agent_connection_id: Some("remote-agent-1".to_string()),
+                config_options: HashMap::from([(
+                    "model".to_string(),
+                    "Remote Opus".to_string(),
+                )]),
+                instructions: String::new(),
+                enabled: true,
+                target_node_id: Some("node-remote-1".to_string()),
+            }],
+            max_parallel_workers: 3,
+            max_retries: 10,
+            auto_run_plan: false,
+            auto_approve_workers: true,
+            auto_merge_worktrees: true,
+            is_default: false,
+        },
+    )
+    .await
+    .expect("create remote compile preset");
+    let remote_preset_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-preset-opaque
+name: Remote Preset Opaque
+version: 1
+mode: strict
+team:
+  preset: remote-compile-preset
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        prompt: "Review on the remote worker"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        remote_preset_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote-targeted preset role must compile without local agent lookup");
+    let task = &plan.tasks[0];
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-agent-1"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let opts = parse_opts(&task.config_options_json);
+    assert_eq!(opts.get("model").map(String::as_str), Some("Remote Opus"));
+}
+
+#[tokio::test]
+async fn compiler_remote_targets_never_inherit_local_runtime_default_agent() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: remote-runtime-default
+name: Remote Runtime Default
+version: 1
+mode: strict
+roles:
+  reviewer:
+    configOptions:
+      effort: high
+stages:
+  - id: remote_stage
+    name: Remote
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        targetNodeId: node-remote-1
+        prompt: "Review on the remote worker"
+  - id: local_stage
+    name: Local
+    steps:
+      - id: local_work
+        kind: agent
+        title: Local Work
+        role: implementer
+        prompt: "Work locally"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile remote and local steps");
+    let cfg = run_team_cfg_from_plan(&plan);
+
+    // Remote-targeted step with no explicit agent/model must not inherit the local
+    // session/project default agent (fx.claude); leaving it unset lets remote dispatch
+    // fall back to the remote node mapping / worker default.
+    let remote_task = &plan.tasks[0];
+    assert_eq!(remote_task.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        remote_task.agent_connection_id, None,
+        "remote target must not inherit local runtime default agent"
+    );
+    let remote_opts = parse_opts(&remote_task.config_options_json);
+    assert_eq!(remote_opts.get("effort").map(String::as_str), Some("high"));
+    assert_eq!(remote_opts.get("model"), None);
+
+    // Remote-only role layer also must not inherit the local runtime default agent.
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(reviewer.agent_connection_id, None);
+    assert_eq!(
+        reviewer.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(reviewer.config_options.get("model"), None);
+
+    // Local-targeted behavior is unchanged: it still resolves the session default agent.
+    let local_task = &plan.tasks[1];
+    assert_eq!(local_task.target_node_id, None);
+    assert_eq!(
+        local_task.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_shared_role_between_local_and_remote_steps_never_leaks_runtime_default() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: shared-role-local-remote
+name: Shared Role Local Remote
+version: 1
+mode: strict
+roles:
+  reviewer:
+    configOptions:
+      effort: high
+stages:
+  - id: remote_stage
+    name: Remote
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        targetNodeId: node-remote-1
+        prompt: "Review on the remote worker"
+  - id: local_stage
+    name: Local
+    steps:
+      - id: local_review
+        kind: agent
+        title: Local Review
+        role: reviewer
+        prompt: "Review locally"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &fx.db,
+        &fx.session.id,
+        &fx.project.id,
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile shared role local + remote steps");
+    let cfg = run_team_cfg(&run);
+
+    // Shared role-level config must not bake in the local runtime/session default agent:
+    // remote dispatch checks the role agent before the remote mapping/node default.
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id, None,
+        "shared role must not store the local runtime default agent"
+    );
+    assert_eq!(
+        reviewer.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+
+    let remote_task = &tasks[0];
+    assert_eq!(remote_task.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        remote_task.agent_connection_id, None,
+        "remote task must not inherit the local runtime default agent"
+    );
+    let (resolved_agent, resolved_opts) = resolve_remote_task_spec_binding(
+        remote_task,
+        Some(reviewer),
+        Some("remote-mapped-agent"),
+        Some("remote-node-default-agent"),
+    );
+    assert_eq!(
+        resolved_agent.as_deref(),
+        Some("remote-mapped-agent"),
+        "remote mapping must win once the shared role no longer carries a local default"
+    );
+    assert_eq!(
+        resolved_opts.get("effort").map(String::as_str),
+        Some("high")
+    );
+
+    // Local actors still resolve the local runtime/session default at their own task layer.
+    let local_task = &tasks[1];
+    assert_eq!(local_task.target_node_id, None);
+    assert_eq!(
+        local_task.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_all_remote_loop_with_explicit_container_role_resolves_opaquely() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: all-remote-explicit-container-role
+name: All Remote Explicit Container Role
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-claude
+    model: Remote Opus
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        role: reviewer
+        maxIterations: 2
+        evaluator:
+          role: evaluator
+          targetNodeId: node-remote-1
+          prompt: "Evaluate remotely"
+        optimizer:
+          role: implementer
+          targetNodeId: node-remote-1
+          prompt: "Fix remotely"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("explicit container role of an all-remote loop must resolve opaquely");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    assert_eq!(task.assigned_role, "reviewer");
+    assert_eq!(
+        task.agent_connection_id.as_deref(),
+        Some("remote-claude")
+    );
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(evaluator.role.as_deref(), Some("evaluator"));
+    assert_eq!(evaluator.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(evaluator.agent_connection_id, None);
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(optimizer.role.as_deref(), Some("implementer"));
+    assert_eq!(optimizer.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(optimizer.agent_connection_id, None);
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some("remote-claude")
+    );
+    assert_eq!(
+        reviewer.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+}
+
+#[tokio::test]
+async fn compiler_remote_loop_container_with_mixed_and_local_actor_overrides_resolves_opaquely() {
+    let fx = setup_binding_fixture().await;
+    // The loop container itself targets a remote node, but only one actor (optimizer,
+    // inheriting the container target) is remote while the evaluator explicitly targets
+    // local. The explicit, distinct remote-only container role `reviewer` must resolve
+    // opaquely like validation does; it must not fail local agent lookup.
+    let mixed_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-container-mixed-actors
+name: Remote Container Mixed Actors
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-claude
+    model: Remote Opus
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        role: reviewer
+        targetNodeId: node-remote-1
+        maxIterations: 2
+        evaluator:
+          role: evaluator
+          targetNodeId: local
+          prompt: "Evaluate locally"
+        optimizer:
+          role: implementer
+          prompt: "Fix remotely"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        mixed_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote loop container with mixed local/remote actor overrides must compile");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    assert_eq!(task.assigned_role, "reviewer");
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-claude"));
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse mixed loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(evaluator.role.as_deref(), Some("evaluator"));
+    assert_eq!(evaluator.target_node_id, None);
+    assert_eq!(
+        evaluator.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(optimizer.role.as_deref(), Some("implementer"));
+    assert_eq!(optimizer.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(optimizer.agent_connection_id, None);
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some("remote-claude")
+    );
+    assert_eq!(
+        reviewer.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+
+    // Both actors explicitly override to local under a remote-targeted loop container.
+    // The container role still resolves opaquely; local actors resolve local defaults.
+    let both_local_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-container-both-local-actors
+name: Remote Container Both Local Actors
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-claude
+    model: Remote Opus
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        role: reviewer
+        targetNodeId: node-remote-1
+        maxIterations: 2
+        evaluator:
+          role: evaluator
+          targetNodeId: local
+          prompt: "Evaluate locally"
+        optimizer:
+          role: implementer
+          targetNodeId: local
+          prompt: "Fix locally"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        both_local_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote loop container with both actors local must compile");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    assert_eq!(task.assigned_role, "reviewer");
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-claude"));
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse both-local loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(evaluator.target_node_id, None);
+    assert_eq!(
+        evaluator.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(optimizer.target_node_id, None);
+    assert_eq!(
+        optimizer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_evaluator_only_remote_target_does_not_resolve_remote_role_locally() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: evaluator-remote-only
+name: Evaluator Remote Only
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-claude
+    model: Remote Opus
+    configOptions:
+      effort: high
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          targetNodeId: node-remote-1
+          prompt: "Evaluate remotely"
+        optimizer:
+          role: implementer
+          prompt: "Fix locally"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("evaluator-only remote target must not resolve the remote role locally");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    // Container role inherits the remote-only evaluator role, but the container is not
+    // executed; it must not copy the remote role's agent onto the local task row.
+    assert_eq!(task.agent_connection_id, None);
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(evaluator.agent_connection_id.as_deref(), Some("remote-claude"));
+    assert_eq!(evaluator.model.as_deref(), Some("Remote Opus"));
+    assert_eq!(evaluator.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        evaluator.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+    assert_eq!(
+        evaluator.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(
+        optimizer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(optimizer.target_node_id, None);
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some("remote-claude")
+    );
+    assert_eq!(
+        reviewer.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_optimizer_only_remote_target_does_not_resolve_remote_role_locally() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: optimizer-remote-only
+name: Optimizer Remote Only
+version: 1
+mode: strict
+roles:
+  implementer:
+    agentConnectionId: remote-gemini
+    model: Remote Gemini
+    configOptions:
+      effort: low
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          prompt: "Evaluate locally"
+        optimizer:
+          role: implementer
+          targetNodeId: node-remote-1
+          prompt: "Fix remotely"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("optimizer-only remote target must not resolve the remote role locally");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(
+        evaluator.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(evaluator.target_node_id, None);
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(
+        optimizer.agent_connection_id.as_deref(),
+        Some("remote-gemini")
+    );
+    assert_eq!(optimizer.model.as_deref(), Some("Remote Gemini"));
+    assert_eq!(optimizer.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        optimizer.config_options.get("model").map(String::as_str),
+        Some("Remote Gemini")
+    );
+    assert_eq!(
+        optimizer.config_options.get("effort").map(String::as_str),
+        Some("low")
+    );
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some("remote-gemini")
+    );
+    assert_eq!(
+        implementer.config_options.get("model").map(String::as_str),
+        Some("Remote Gemini")
+    );
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_loop_parent_binding_propagates_to_container_and_remote_actors() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: loop-parent-compile
+name: Loop Parent Compile
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review Loop
+        role: reviewer
+        targetNodeId: node-remote-1
+        agentConnectionId: remote-loop-agent
+        model: Remote Loop Model
+        configOptions:
+          effort: high
+          parent_only: kept
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          prompt: "Evaluate"
+        optimizer:
+          role: implementer
+          prompt: "Fix"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("loop parent remote binding must compile opaquely");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-loop-agent"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let parent_opts = parse_opts(&task.config_options_json);
+    assert_eq!(
+        parent_opts.get("model").map(String::as_str),
+        Some("Remote Loop Model")
+    );
+    assert_eq!(parent_opts.get("effort").map(String::as_str), Some("high"));
+    assert_eq!(
+        parent_opts.get("parent_only").map(String::as_str),
+        Some("kept")
+    );
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    for (label, actor) in [
+        ("evaluator", node_cfg.evaluator.expect("evaluator")),
+        ("optimizer", node_cfg.optimizer.expect("optimizer")),
+    ] {
+        assert_eq!(
+            actor.agent_connection_id.as_deref(),
+            Some("remote-loop-agent"),
+            "{label} must inherit parent agent opaquely"
+        );
+        assert_eq!(
+            actor.model.as_deref(),
+            Some("Remote Loop Model"),
+            "{label} must inherit parent model raw"
+        );
+        assert_eq!(
+            actor.target_node_id.as_deref(),
+            Some("node-remote-1"),
+            "{label} must inherit parent target"
+        );
+        assert_eq!(
+            actor.config_options.get("model").map(String::as_str),
+            Some("Remote Loop Model"),
+            "{label} configOptions"
+        );
+        assert_eq!(
+            actor.config_options.get("effort").map(String::as_str),
+            Some("high")
+        );
+        assert_eq!(
+            actor.config_options.get("parent_only").map(String::as_str),
+            Some("kept")
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Executor dispatch proof: local worker, loop substep, remote task spec
 // ---------------------------------------------------------------------------
@@ -1908,8 +2661,6 @@ roles:
   implementer:
     agentConnectionId: Mock Agent B
     model: Model B Pro
-    configOptions:
-      thought_level: low
 stages:
   - id: review_stage
     name: Review Stage
@@ -1921,6 +2672,7 @@ stages:
         configOptions:
           mode: auto
           effort: medium
+          parent_only: kept
         evaluator:
           role: reviewer
           prompt: "Evaluate the work"
@@ -1965,14 +2717,18 @@ stages:
     let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
     let cfg = run_team_cfg(&run);
 
-    // Simulate parent task options carrying a stale cross-role model plus a parent-only
-    // option that must survive the substep merge.
+    // Simulate a stale parent loop-task model. Parent step-layer options (including
+    // `parent_only`) are resolved into each substep spec by the compiler; the parent
+    // task's merged role-level options must not leak into a different substep role.
     let mut parent_opts = parse_opts(&parent.config_options_json);
     assert_eq!(
         parent_opts.get("model").map(String::as_str),
         Some("a-opus")
     );
-    parent_opts.insert("parent_only".to_string(), "kept".to_string());
+    assert_eq!(
+        parent_opts.get("parent_only").map(String::as_str),
+        Some("kept")
+    );
     parent_opts.insert("model".to_string(), "a-sonnet".to_string());
     query("UPDATE teamwork_tasks SET config_options_json = ? WHERE id = ?")
         .bind(serde_json::to_string(&parent_opts).expect("serialize parent options"))
@@ -2048,11 +2804,13 @@ stages:
     assert_eq!(
         opt_overrides.get("parent_only").map(String::as_str),
         Some("kept"),
-        "parent loop-task options must not be dropped"
+        "parent step-layer options must reach every loop substep"
     );
     assert_eq!(
-        opt_overrides.get("thought_level").map(String::as_str),
-        Some("low")
+        opt_overrides.get("thought_level"),
+        None,
+        "parent reviewer role option thought_level=high must not leak into optimizer: {:?}",
+        opt_overrides
     );
     assert_eq!(opt_overrides.get("mode").map(String::as_str), Some("auto"));
     assert_eq!(
@@ -2078,6 +2836,13 @@ stages:
             .iter()
             .any(|(k, v)| k == "parent_only" && v == "kept"),
         "parent-only option must reach the optimizer session, got: {:?}",
+        opt_calls
+    );
+    assert!(
+        !opt_calls
+            .iter()
+            .any(|(k, v)| k == "thought_level" && v == "high"),
+        "parent reviewer role option must not leak into the optimizer session: {:?}",
         opt_calls
     );
     assert!(
@@ -2265,6 +3030,15 @@ async fn start_mock_remote_peer() -> (
                 let _ = stream.write_all(resp.as_bytes()).await;
                 let _ = stream.flush().await;
                 dispatched_srv.notify_one();
+            } else if first_line.starts_with("GET /api/health") {
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
             } else {
                 // Includes POST /api/auth/ws-ticket -> 404 so the executor falls back to
                 // legacy query-token WebSocket auth.
@@ -2428,6 +3202,222 @@ stages:
     assert_eq!(
         captured_spec["configOptions"]["model"],
         json!("gemini-2.5-pro")
+    );
+
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn mixed_loop_shared_role_remote_substep_never_inherits_local_parent_agent() {
+    let fx = setup_binding_fixture().await;
+    let acp = ephemeral_acp_manager();
+    let (peer_url, captured, dispatched, server_task) = start_mock_remote_peer().await;
+
+    let node = service::create_worker_node(
+        &fx.db,
+        &acp,
+        helix_core::worker_nodes::UpsertWorkerNodeInput {
+            name: "Mixed Loop Remote Peer".to_string(),
+            kind: "remote_helix".to_string(),
+            url: peer_url.clone(),
+            auth_token: Some("peer-token".to_string()),
+            device_id: Some("peer-device".to_string()),
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create worker node");
+
+    service::upsert_project_node_mapping(
+        &fx.db,
+        UpsertProjectNodeMappingInput {
+            project_id: fx.project.id.clone(),
+            node_id: node.id.clone(),
+            remote_working_dir: "/workspace".to_string(),
+            sync_strategy: "none".to_string(),
+            remote_agent_connection_id: Some("remote-mapped-agent".to_string()),
+        },
+    )
+    .await
+    .expect("upsert project node mapping");
+
+    let yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: mixed-loop-shared-role
+name: Mixed Loop Shared Role
+version: 1
+mode: strict
+roles:
+  shared:
+    configOptions:
+      effort: high
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: eval_remote_loop
+        kind: loop
+        title: Evaluator Remote Loop
+        maxIterations: 2
+        evaluator:
+          role: shared
+          targetNodeId: {node_id}
+          prompt: "Evaluate remotely"
+        optimizer:
+          role: shared
+          prompt: "Fix locally"
+      - id: opt_remote_loop
+        kind: loop
+        title: Optimizer Remote Loop
+        maxIterations: 2
+        evaluator:
+          role: shared
+          prompt: "Evaluate locally"
+        optimizer:
+          role: shared
+          targetNodeId: {node_id}
+          prompt: "Fix remotely"
+"#,
+        node_id = node.id
+    );
+    let (run, tasks, _plan) = compile_and_persist(
+        &fx.db,
+        &fx.session.id,
+        &fx.project.id,
+        &yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile mixed loops sharing a role");
+    let run = get_teamwork_run(&fx.db, &run.id)
+        .await
+        .expect("reload run");
+    let cfg = run_team_cfg(&run);
+
+    let shared = find_role_config(&cfg.roles, "shared").expect("shared role");
+    assert_eq!(
+        shared.agent_connection_id, None,
+        "shared role must not bake in the local runtime default agent"
+    );
+    assert_eq!(
+        shared.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+
+    let first_parent = tasks[0].clone();
+    let second_parent = tasks[1].clone();
+    assert_eq!(first_parent.node_kind, "loop");
+    assert_eq!(second_parent.node_kind, "loop");
+    assert_eq!(first_parent.target_node_id, None);
+    assert_eq!(second_parent.target_node_id, None);
+    assert_eq!(
+        first_parent.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str()),
+        "local loop container still resolves the local runtime default"
+    );
+
+    let first_cfg = parse_workflow_node_config(first_parent.node_config_json.as_deref())
+        .expect("parse first loop node config");
+    let first_evaluator = first_cfg.evaluator.expect("first evaluator spec");
+    let first_optimizer = first_cfg.optimizer.expect("first optimizer spec");
+    assert_eq!(
+        first_evaluator.target_node_id.as_deref(),
+        Some(node.id.as_str())
+    );
+    assert_eq!(first_evaluator.agent_connection_id, None);
+    assert_eq!(
+        first_evaluator.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(first_optimizer.target_node_id, None);
+    assert_eq!(
+        first_optimizer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+
+    let second_cfg = parse_workflow_node_config(second_parent.node_config_json.as_deref())
+        .expect("parse second loop node config");
+    let second_evaluator = second_cfg.evaluator.expect("second evaluator spec");
+    let second_optimizer = second_cfg.optimizer.expect("second optimizer spec");
+    assert_eq!(second_evaluator.target_node_id, None);
+    assert_eq!(
+        second_evaluator.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(
+        second_optimizer.target_node_id.as_deref(),
+        Some(node.id.as_str())
+    );
+    assert_eq!(second_optimizer.agent_connection_id, None);
+
+    // Remote evaluator substep: the parent loop task row carries the local default agent,
+    // but a remote-targeted substep must not inherit it. Dispatch should reach the remote
+    // mapping instead.
+    let runner = WorkerExecutorLoopSubstepRunner::new(None, fx.db.clone(), acp);
+    let handle = tokio::spawn(async move {
+        runner
+            .run_substep(LoopSubstepRequest {
+                run,
+                cfg,
+                parent_task: first_parent,
+                phase: LoopSubstepPhase::Evaluator,
+                iteration: 1,
+                max_iterations: 2,
+                spec: first_evaluator,
+                interpolated_prompt: "Evaluate remotely".to_string(),
+                loop_context: loop_context(1, 2),
+                working_dir: None,
+                output_schema_json: None,
+                use_worktree: false,
+                worktree_branch: None,
+            })
+            .await
+    });
+
+    let mut handle = handle;
+    tokio::select! {
+        _ = dispatched.notified() => {}
+        res = &mut handle => {
+            let task_row = get_teamwork_task(&fx.db, &tasks[0].id).await.ok();
+            panic!(
+                "loop substep runner finished before POST /api/worker/tasks: {:?}; task status={:?} summary={:?}",
+                res,
+                task_row.as_ref().map(|t| t.status.as_str()),
+                task_row.as_ref().and_then(|t| t.result_summary.as_deref()),
+            );
+        }
+        _ = tokio::time::sleep(Duration::from_secs(10)) => {
+            panic!("expected remote loop substep POST /api/worker/tasks");
+        }
+    }
+    let captured_spec = captured
+        .spec
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("captured RemoteTaskSpec JSON");
+    let spec: RemoteTaskSpec =
+        serde_json::from_value(captured_spec).expect("deserialize RemoteTaskSpec");
+    assert_eq!(
+        spec.agent_connection_id.as_deref(),
+        Some("remote-mapped-agent"),
+        "remote substep must use the remote mapping, not the local parent task agent"
+    );
+    assert_eq!(
+        spec.config_options.get("effort").map(String::as_str),
+        Some("high")
     );
 
     handle.abort();
