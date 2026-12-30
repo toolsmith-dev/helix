@@ -211,7 +211,10 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
       if (anchor && onNavigate) {
         const href = anchor.getAttribute('href') || '';
         const base = withBase('');
-        if (href.startsWith(base) && !href.includes('#')) {
+        const isFileDownload =
+          anchor.hasAttribute('download') ||
+          /\.(?:json|yaml|yml|xml|png|jpe?g|svg|webp|mp4|vtt|pdf|zip)$/i.test(href.split('?')[0]);
+        if (href.startsWith(base) && !href.includes('#') && !isFileDownload) {
           e.preventDefault();
           const rel = '/' + href.slice(base.length);
           onNavigate(rel);

@@ -28,7 +28,9 @@ export function render(routePath: string) {
   const ogImageAlt =
     route.type === 'landing'
       ? 'Helix ACP Harness: Every Coding Agent. Collapsed into Helix.'
-      : `${route.title} | Helix ACP Harness`;
+      : route.type === 'api'
+        ? 'Helix OpenAPI 3.1 Interactive API Reference'
+        : `${route.title} | Helix ACP Harness`;
 
   const head = [
     `<link rel="canonical" href="${escapeAttr(canonicalUrl)}" />`,

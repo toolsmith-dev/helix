@@ -176,7 +176,7 @@ export function ConnectorsShowcaseSection({ onNavigate }: ConnectorsShowcaseSect
                   <div className="max-w-[92%] rounded-2xl rounded-tl-sm border border-white/[0.09] bg-[#0c1326] p-3.5 text-xs leading-relaxed text-zinc-200">
                     <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[10px]">
                       <span className="font-semibold text-emerald-300">MILESTONE · PR #424</span>
-                      <span className="text-zinc-500">0-token wakeup fired</span>
+                      <span className="text-zinc-500">Conditional wakeup fired</span>
                     </div>
                     <p className="text-zinc-300">
                       Workstream <code className="text-cyan-300">fix/rate-limit</code> passed all

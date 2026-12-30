@@ -103,6 +103,14 @@ export function Footer({ onNavigate }: FooterProps) {
               </li>
               <li>
                 <a
+                  href={`${withBase('')}#workflows`}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  Workflows &amp; Human Gates
+                </a>
+              </li>
+              <li>
+                <a
                   href={`${withBase('')}#demos`}
                   className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
@@ -124,6 +132,15 @@ export function Footer({ onNavigate }: FooterProps) {
                   className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
                   All Documentation
+                </a>
+              </li>
+              <li>
+                <a
+                  href={withBase('api/')}
+                  onClick={(e) => handleNav(e, '/api/')}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  API Reference (OpenAPI 3.1)
                 </a>
               </li>
               <li>

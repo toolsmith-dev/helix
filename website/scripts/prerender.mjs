@@ -18,6 +18,10 @@ const { render } = await import(serverEntryUrl);
 const routes = [
   { routePath: '/', outFile: path.join(distDir, 'index.html') },
   {
+    routePath: '/api/',
+    outFile: path.join(distDir, 'api', 'index.html'),
+  },
+  {
     routePath: '/docs/',
     outFile: path.join(distDir, 'docs', 'index.html'),
   },
@@ -50,6 +54,31 @@ for (const { routePath, outFile } of routes) {
   fs.writeFileSync(outFile, pageHtml, 'utf-8');
   console.log(`Prerendered ${routePath} -> ${path.relative(rootDir, outFile)}`);
 }
+
+// Copy OpenAPI 3.1 spec and vendored Scalar standalone bundle into dist/
+const repoRoot = path.resolve(rootDir, '..');
+const openApiSrc = path.join(repoRoot, 'docs', 'openapi.json');
+const openApiDest = path.join(distDir, 'openapi.json');
+fs.copyFileSync(openApiSrc, openApiDest);
+console.log(
+  `Copied ${path.relative(repoRoot, openApiSrc)} -> ${path.relative(rootDir, openApiDest)}`
+);
+
+const scalarSrc = path.join(
+  rootDir,
+  'node_modules',
+  '@scalar',
+  'api-reference',
+  'dist',
+  'browser',
+  'standalone.js'
+);
+const scalarDest = path.join(distDir, 'vendor', 'scalar-api-reference.js');
+fs.mkdirSync(path.dirname(scalarDest), { recursive: true });
+fs.copyFileSync(scalarSrc, scalarDest);
+console.log(
+  `Copied ${path.relative(rootDir, scalarSrc)} -> ${path.relative(rootDir, scalarDest)}`
+);
 
 // Create 404.html for GitHub Pages fallback
 const fallbackRender = render('/');

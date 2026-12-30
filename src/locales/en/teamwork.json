@@ -219,6 +219,9 @@
     "mergedInto": "Merged {{source}} → {{target}}",
     "targetWorkspaceFallback": "target workspace",
     "mergeCommitLabel": "Commit {{sha}}",
-    "mergedAtLabel": "Merged {{time}}"
+    "mergedAtLabel": "Merged {{time}}",
+    "output": "Output",
+    "switch": "Switch",
+    "watchLive": "Watch Live"
   }
 }

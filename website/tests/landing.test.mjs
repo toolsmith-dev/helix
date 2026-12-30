@@ -959,3 +959,167 @@ test('resolveReleaseDownloads maps direct Tauri assets, ignores .sig files, and 
   assert.equal(fallback.urls.windows, GITHUB_RELEASES_URL);
   assert.equal(fallback.directFlags.windows, false);
 });
+
+test('prerendered /api/ page ships Scalar standalone bundle, exact OpenAPI 3.1 JSON, and SEO metadata', () => {
+  const apiHtmlPath = path.join(websiteRoot, 'dist', 'api', 'index.html');
+  const distOpenApiPath = path.join(websiteRoot, 'dist', 'openapi.json');
+  const sourceOpenApiPath = path.join(websiteRoot, '..', 'docs', 'openapi.json');
+  const distScalarPath = path.join(websiteRoot, 'dist', 'vendor', 'scalar-api-reference.js');
+
+  assert.ok(fs.existsSync(apiHtmlPath), 'Missing prerendered website/dist/api/index.html');
+  assert.ok(fs.existsSync(distOpenApiPath), 'Missing copied website/dist/openapi.json');
+  assert.ok(fs.existsSync(sourceOpenApiPath), 'Missing source docs/openapi.json');
+  assert.ok(fs.existsSync(distScalarPath), 'Missing vendored website/dist/vendor/scalar-api-reference.js');
+  assert.ok(fs.statSync(distScalarPath).size > 100000, 'Vendored Scalar bundle looks unexpectedly small');
+
+  const sourceBytes = fs.readFileSync(sourceOpenApiPath);
+  const distBytes = fs.readFileSync(distOpenApiPath);
+  assert.equal(
+    sourceBytes.equals(distBytes),
+    true,
+    'website/dist/openapi.json must match ../docs/openapi.json byte-for-byte'
+  );
+
+  const parsedSpec = JSON.parse(distBytes.toString('utf-8'));
+  assert.match(String(parsedSpec.openapi || ''), /^3\.1\./, 'OpenAPI spec must be version 3.1.x');
+
+  const apiHtml = fs.readFileSync(apiHtmlPath, 'utf-8');
+  assertSearchTrigger(apiHtml, 'api');
+  assert.ok(
+    apiHtml.includes('rel="canonical" href="https://toolsmith-dev.github.io/helix/api/"'),
+    'API page missing canonical link'
+  );
+  assert.ok(
+    apiHtml.includes('href="/helix/openapi.json"'),
+    'API page missing Download openapi.json link'
+  );
+  assert.ok(
+    apiHtml.includes('href="/helix/docs/webhooks-and-api/"'),
+    'API page must link directly to /helix/docs/webhooks-and-api/'
+  );
+  assert.ok(
+    apiHtml.includes('Webhooks &amp; API Guide'),
+    'API page missing Webhooks & API Guide link'
+  );
+  assert.ok(
+    apiHtml.includes('id="helix-scalar-api-reference"'),
+    'API page missing Scalar mount host element'
+  );
+  assert.match(
+    apiHtml,
+    /<a\b[^>]*href="\/helix\/api\/"[^>]*aria-current="page"[^>]*>API<\/a>/,
+    'API page Navbar link should mark API as current page'
+  );
+  assert.equal(
+    apiHtml.includes('data-pagefind-body'),
+    false,
+    'API page must stay out of the docs Pagefind index'
+  );
+  assert.equal(
+    apiHtml.includes('—'),
+    false,
+    'API page HTML should not contain em dashes'
+  );
+
+  const landingHtml = fs.readFileSync(distHtmlPath, 'utf-8');
+  assert.ok(
+    landingHtml.includes('href="/helix/api/"'),
+    'Landing page Navbar and Footer should link to /helix/api/'
+  );
+});
+
+test('prerendered Workflows and Webhooks/API docs render cleanly with working /api/ links and no 0-token jargon', () => {
+  const workflowsHtmlPath = path.join(websiteRoot, 'dist', 'docs', 'workflows', 'index.html');
+  const webhooksHtmlPath = path.join(websiteRoot, 'dist', 'docs', 'webhooks-and-api', 'index.html');
+
+  assert.ok(fs.existsSync(workflowsHtmlPath), 'Missing prerendered docs/workflows/index.html');
+  assert.ok(fs.existsSync(webhooksHtmlPath), 'Missing prerendered docs/webhooks-and-api/index.html');
+
+  const workflowsHtml = fs.readFileSync(workflowsHtmlPath, 'utf-8');
+  const webhooksHtml = fs.readFileSync(webhooksHtmlPath, 'utf-8');
+
+  // Workflows doc core topics & internal cross-links
+  for (const snippet of [
+    'helix.workflow/v1',
+    '.helix/workflows/',
+    'Human Approval Gates',
+    'Save as Workflow',
+    'Workflow Library',
+    'href="/helix/docs/webhooks-and-api/"',
+    'href="/helix/api/"',
+  ]) {
+    assert.ok(workflowsHtml.includes(snippet), `workflows doc missing expected content: ${snippet}`);
+  }
+  assert.equal(
+    workflowsHtml.includes('/helix//api/'),
+    false,
+    'workflows doc must not emit double slashes in /api/ link'
+  );
+
+  // Webhooks & API doc core topics & internal cross-links
+  for (const snippet of [
+    'POST /api/webhooks/workflows/{slug}',
+    'X-Helix-Signature-256',
+    'X-Helix-Timestamp',
+    'Idempotency-Key',
+    'workflow.gate.awaiting',
+    'resolve_workflow_gate',
+    'href="/helix/docs/workflows/"',
+    'href="/helix/api/"',
+    'href="/helix/openapi.json"',
+  ]) {
+    assert.ok(webhooksHtml.includes(snippet), `webhooks-and-api doc missing expected content: ${snippet}`);
+  }
+  assert.equal(
+    webhooksHtml.includes('/helix//api/'),
+    false,
+    'webhooks-and-api doc must not emit double slashes in /api/ link'
+  );
+
+  // Zero "0-token" jargon across new docs & landing content
+  for (const relPath of [
+    ['content', 'docs', 'workflows.md'],
+    ['content', 'docs', 'webhooks-and-api.md'],
+    ['content', 'landing.md'],
+    ['dist', 'docs', 'workflows', 'index.html'],
+    ['dist', 'docs', 'webhooks-and-api', 'index.html'],
+    ['dist', 'index.html'],
+  ]) {
+    const fileText = fs.readFileSync(path.join(websiteRoot, ...relPath), 'utf-8');
+    assert.equal(
+      /0-token/i.test(fileText),
+      false,
+      `${relPath.join('/')} must not contain "0-token" jargon`
+    );
+  }
+});
+
+test('prerendered landing page highlights Helix Workflows, Human Approval Gates, and Webhooks & OpenAPI 3.1 API', () => {
+  const landingHtml = fs.readFileSync(distHtmlPath, 'utf-8');
+
+  assert.ok(landingHtml.includes('id="workflows"'), 'Landing page missing #workflows section anchor');
+  assert.ok(
+    landingHtml.includes('Declarative YAML workflows,'),
+    'Landing page missing Workflows headline'
+  );
+  assert.ok(
+    landingHtml.includes('Human Approval Gates'),
+    'Landing page missing Human Approval Gates highlight'
+  );
+  assert.ok(
+    landingHtml.includes('OpenAPI 3.1'),
+    'Landing page missing OpenAPI 3.1 highlight'
+  );
+  assert.ok(
+    landingHtml.includes('href="/helix/docs/workflows/"'),
+    'Landing page missing link to /helix/docs/workflows/'
+  );
+  assert.ok(
+    landingHtml.includes('href="/helix/docs/webhooks-and-api/"'),
+    'Landing page missing link to /helix/docs/webhooks-and-api/'
+  );
+  assert.ok(
+    landingHtml.includes('href="/helix/api/"'),
+    'Landing page missing link to /helix/api/'
+  );
+});

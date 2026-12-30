@@ -29,6 +29,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     createFallbackReleaseDownloads()
   );
   const isDocs = currentPath.startsWith('/docs');
+  const isApi = currentPath === '/api' || currentPath.startsWith('/api/');
 
   useEffect(() => {
     let active = true;
@@ -106,7 +107,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     >
       <div
         className={`mx-auto flex h-14 items-center justify-between px-4 sm:px-6 lg:px-8 ${
-          isDocs ? 'max-w-7xl' : 'max-w-6xl'
+          isDocs || isApi ? 'max-w-7xl' : 'max-w-6xl'
         }`}
       >
         <a
@@ -167,6 +168,18 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             }`}
           >
             Docs
+          </a>
+          <a
+            href={withBase('api/')}
+            onClick={(e) => handleNav(e, '/api/')}
+            aria-current={isApi ? 'page' : undefined}
+            className={`rounded-lg px-2 py-1.5 text-sm font-medium transition-colors duration-150 lg:px-3 ${
+              isApi
+                ? 'bg-white/[0.06] text-white'
+                : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+            }`}
+          >
+            API
           </a>
           <a
             href={`${withBase('')}#faq`}
@@ -284,6 +297,18 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             }`}
           >
             Docs
+          </a>
+          <a
+            href={withBase('api/')}
+            onClick={(e) => handleNav(e, '/api/')}
+            aria-current={isApi ? 'page' : undefined}
+            className={`block rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              isApi
+                ? 'bg-white/[0.06] text-white'
+                : 'text-zinc-300 hover:bg-white/[0.05] hover:text-white'
+            }`}
+          >
+            API
           </a>
           <a
             href={`${withBase('')}#faq`}

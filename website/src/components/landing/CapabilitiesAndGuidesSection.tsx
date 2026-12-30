@@ -6,6 +6,7 @@ import {
   Clock,
   Code2,
   Database,
+  FileCode2,
   FolderKanban,
   GitBranch,
   Globe,
@@ -107,9 +108,9 @@ export function CapabilitiesAndGuidesSection({ onNavigate }: CapabilitiesAndGuid
                   Everything your agents need, built right in.
                 </h2>
                 <p className="mt-3.5 text-sm leading-relaxed text-zinc-400 sm:text-base">
-                  Git worktrees, scheduled cron Automations, unattended Task Queue, OAuth 2.1 MCP
-                  servers, cross-session memory, CDP browser, offline Parakeet v3 voice, and AI
-                  custom themes.
+                  Git-tracked YAML workflows, Human Approval Gates, signed webhooks &amp; OpenAPI
+                  3.1, scheduled cron Automations, unattended Task Queue, OAuth 2.1 MCP servers,
+                  cross-session memory, CDP browser, offline Parakeet v3 voice, and AI themes.
                 </p>
               </div>
 
@@ -235,18 +236,32 @@ export function CapabilitiesAndGuidesSection({ onNavigate }: CapabilitiesAndGuid
                   Step-by-step walkthroughs with real screenshots, CLI flags, and embedded demos.
                 </p>
               </div>
-              <a
-                href={withBase('docs/getting-started/')}
-                onClick={(e) => handleNav(e, '/docs/getting-started/')}
-                className="group inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-zinc-300 transition-colors hover:text-white"
-              >
-                <BookOpen className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-                Browse all docs
-                <ArrowRight
-                  className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5"
-                  aria-hidden="true"
-                />
-              </a>
+              <div className="flex flex-wrap items-center gap-4 shrink-0">
+                <a
+                  href={withBase('api/')}
+                  onClick={(e) => handleNav(e, '/api/')}
+                  className="group inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-cyan-300 transition-colors hover:text-cyan-200"
+                >
+                  <FileCode2 className="h-4 w-4" aria-hidden="true" />
+                  Interactive API Reference
+                  <ArrowRight
+                    className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+                <a
+                  href={withBase('docs/getting-started/')}
+                  onClick={(e) => handleNav(e, '/docs/getting-started/')}
+                  className="group inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-zinc-300 transition-colors hover:text-white"
+                >
+                  <BookOpen className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                  Browse all docs
+                  <ArrowRight
+                    className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+              </div>
             </div>
           </ScrollReveal>
 

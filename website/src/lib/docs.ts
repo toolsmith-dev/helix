@@ -80,7 +80,14 @@ function rewriteHref(href: string): string {
   ) {
     return href;
   }
-  const clean = href.replace(/^\.\//, '').replace(/\.md$/, '');
+  const clean = href
+    .replace(/^(?:\.\.\/)+/, '')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+    .replace(/\.md$/, '');
+  if (clean === 'api' || clean === 'api/') {
+    return withBase('api/');
+  }
   const withoutDocs = clean.replace(/^docs\//, '');
   if (DOC_SLUGS.has(withoutDocs)) {
     return withBase(`docs/${withoutDocs}/`);

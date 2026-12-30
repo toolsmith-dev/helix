@@ -13,6 +13,7 @@
     "verify": "node scripts/verify-build.mjs"
   },
   "dependencies": {
+    "@scalar/api-reference": "^1.89.0",
     "lucide-react": "^0.475.0",
     "marked": "^15.0.7",
     "react": "^19.0.0",
