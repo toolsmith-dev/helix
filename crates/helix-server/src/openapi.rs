@@ -431,8 +431,24 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeded the 2 MiB inbound workflow webhook payload limit.",
+                        "content": {
+                            "text/plain": {
+                                "schema": { "type": "string" }
+                            }
+                        }
+                    },
                     "422": {
                         "description": "Mapped inputs failed required workflow input validation.",
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome" }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Inbound workflow webhook rate limit exceeded.",
                         "content": {
                             "application/json": {
                                 "schema": { "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome" }
@@ -1089,16 +1105,34 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
         "ResolveWorkflowGateResult".to_string(),
         json!({
             "type": "object",
-            "required": ["run", "task", "decision", "alreadyResolved"],
+            "required": [
+                "runId",
+                "taskId",
+                "taskKey",
+                "decision",
+                "resetTaskKeys",
+                "alreadyResolved",
+                "taskStatus",
+                "runStatus",
+                "run",
+                "task"
+            ],
             "properties": {
-                "run": { "$ref": "#/components/schemas/TeamworkRun" },
-                "task": { "$ref": "#/components/schemas/TeamworkTask" },
+                "runId": { "type": "string" },
+                "taskId": { "type": "string" },
+                "taskKey": { "type": "string" },
                 "decision": { "type": "string" },
-                "alreadyResolved": { "type": "boolean" },
-                "requeuedTaskKeys": {
+                "note": { "type": ["string", "null"] },
+                "routedToTaskKey": { "type": ["string", "null"] },
+                "resetTaskKeys": {
                     "type": "array",
                     "items": { "type": "string" }
-                }
+                },
+                "alreadyResolved": { "type": "boolean" },
+                "taskStatus": { "type": "string" },
+                "runStatus": { "type": "string" },
+                "run": { "$ref": "#/components/schemas/TeamworkRun" },
+                "task": { "$ref": "#/components/schemas/TeamworkTask" }
             }
         }),
     );
@@ -1106,16 +1140,31 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
         "TeamworkRun".to_string(),
         json!({
             "type": "object",
-            "required": ["id", "session_id", "goal", "status", "execution_mode", "created_at", "updated_at"],
+            "required": ["id", "session_id", "goal_prompt", "status", "execution_mode", "created_at", "updated_at"],
             "properties": {
                 "id": { "type": "string" },
                 "session_id": { "type": "string" },
-                "goal": { "type": "string" },
+                "goal_prompt": { "type": "string" },
                 "status": {
                     "type": "string",
-                    "enum": ["planning", "awaiting_approval", "awaiting_gate", "running", "completed", "failed", "cancelled"]
+                    "enum": [
+                        "queued",
+                        "planning",
+                        "awaiting_approval",
+                        "awaiting_gate",
+                        "running",
+                        "synthesizing",
+                        "paused",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                    ]
                 },
-                "execution_mode": { "type": "string", "enum": ["teamwork", "workflow"] },
+                "error": { "type": ["string", "null"] },
+                "execution_mode": {
+                    "type": "string",
+                    "enum": ["auto_dag", "strict_workflow", "guided_workflow"]
+                },
                 "workflow_id": { "type": ["string", "null"] },
                 "workflow_slug": { "type": ["string", "null"] },
                 "workflow_version": { "type": ["integer", "null"] },
@@ -1148,15 +1197,25 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
         "TeamworkRunSnapshot".to_string(),
         json!({
             "type": "object",
-            "required": ["run", "roles", "tasks", "notes"],
+            "required": ["run", "tasks", "notes", "stats", "artifacts"],
             "properties": {
                 "run": { "$ref": "#/components/schemas/TeamworkRun" },
-                "roles": { "type": "array", "items": { "type": "object" } },
                 "tasks": {
                     "type": "array",
                     "items": { "$ref": "#/components/schemas/TeamworkTask" }
                 },
-                "notes": { "type": "array", "items": { "type": "object" } }
+                "notes": {
+                    "type": "array",
+                    "items": { "type": "object", "additionalProperties": true }
+                },
+                "stats": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "artifacts": {
+                    "type": "array",
+                    "items": { "type": "object", "additionalProperties": true }
+                }
             }
         }),
     );
@@ -1172,7 +1231,7 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "path": { "type": "string", "description": "JSONPath or dot-path expression into the inbound payload." },
                 "operator": {
                     "type": "string",
-                    "enum": ["equals", "not_equals", "contains", "not_contains", "starts_with", "regex", "exists"]
+                    "enum": ["equals", "not_equals", "contains", "starts_with", "in", "exists"]
                 },
                 "value": { "type": ["string", "null"] }
             }
@@ -1517,7 +1576,7 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
         "WorkflowOutboundEventPayload".to_string(),
         json!({
             "type": "object",
-            "required": ["event", "deliveryId", "timestamp", "run", "data"],
+            "required": ["event", "deliveryId", "timestamp", "projectId", "run", "data"],
             "properties": {
                 "event": {
                     "type": "string",
@@ -1531,17 +1590,23 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 },
                 "deliveryId": { "type": "string", "format": "uuid" },
                 "timestamp": { "type": "string", "format": "date-time" },
+                "projectId": { "type": ["string", "null"] },
                 "run": {
                     "type": "object",
-                    "required": ["id", "sessionId", "status", "goal"],
+                    "required": ["id", "sessionId", "status", "executionMode", "goalPrompt"],
                     "properties": {
                         "id": { "type": "string" },
                         "sessionId": { "type": "string" },
+                        "status": { "type": "string" },
+                        "executionMode": {
+                            "type": "string",
+                            "enum": ["auto_dag", "strict_workflow", "guided_workflow"]
+                        },
                         "workflowId": { "type": ["string", "null"] },
                         "workflowSlug": { "type": ["string", "null"] },
                         "workflowVersion": { "type": ["integer", "null"] },
-                        "status": { "type": "string" },
-                        "goal": { "type": "string" }
+                        "goalPrompt": { "type": "string" },
+                        "error": { "type": ["string", "null"] }
                     }
                 },
                 "taskId": { "type": ["string", "null"] },

@@ -397,24 +397,57 @@
           "decision": {
             "type": "string"
           },
-          "requeuedTaskKeys": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resetTaskKeys": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
+          "routedToTaskKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "run": {
             "$ref": "#/components/schemas/TeamworkRun"
           },
+          "runId": {
+            "type": "string"
+          },
+          "runStatus": {
+            "type": "string"
+          },
           "task": {
             "$ref": "#/components/schemas/TeamworkTask"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "taskKey": {
+            "type": "string"
+          },
+          "taskStatus": {
+            "type": "string"
           }
         },
         "required": [
-          "run",
-          "task",
+          "runId",
+          "taskId",
+          "taskKey",
           "decision",
-          "alreadyResolved"
+          "resetTaskKeys",
+          "alreadyResolved",
+          "taskStatus",
+          "runStatus",
+          "run",
+          "task"
         ],
         "type": "object"
       },
@@ -560,14 +593,21 @@
             "format": "date-time",
             "type": "string"
           },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "execution_mode": {
             "enum": [
-              "teamwork",
-              "workflow"
+              "auto_dag",
+              "strict_workflow",
+              "guided_workflow"
             ],
             "type": "string"
           },
-          "goal": {
+          "goal_prompt": {
             "type": "string"
           },
           "id": {
@@ -578,10 +618,13 @@
           },
           "status": {
             "enum": [
+              "queued",
               "planning",
               "awaiting_approval",
               "awaiting_gate",
               "running",
+              "synthesizing",
+              "paused",
               "completed",
               "failed",
               "cancelled"
@@ -620,7 +663,7 @@
         "required": [
           "id",
           "session_id",
-          "goal",
+          "goal_prompt",
           "status",
           "execution_mode",
           "created_at",
@@ -630,20 +673,26 @@
       },
       "TeamworkRunSnapshot": {
         "properties": {
-          "notes": {
+          "artifacts": {
             "items": {
+              "additionalProperties": true,
               "type": "object"
             },
             "type": "array"
           },
-          "roles": {
+          "notes": {
             "items": {
+              "additionalProperties": true,
               "type": "object"
             },
             "type": "array"
           },
           "run": {
             "$ref": "#/components/schemas/TeamworkRun"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "type": "object"
           },
           "tasks": {
             "items": {
@@ -654,9 +703,10 @@
         },
         "required": [
           "run",
-          "roles",
           "tasks",
-          "notes"
+          "notes",
+          "stats",
+          "artifacts"
         ],
         "type": "object"
       },
@@ -885,9 +935,8 @@
               "equals",
               "not_equals",
               "contains",
-              "not_contains",
               "starts_with",
-              "regex",
+              "in",
               "exists"
             ],
             "type": "string"
@@ -1006,9 +1055,29 @@
             ],
             "type": "string"
           },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "run": {
             "properties": {
-              "goal": {
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "executionMode": {
+                "enum": [
+                  "auto_dag",
+                  "strict_workflow",
+                  "guided_workflow"
+                ],
+                "type": "string"
+              },
+              "goalPrompt": {
                 "type": "string"
               },
               "id": {
@@ -1043,7 +1112,8 @@
               "id",
               "sessionId",
               "status",
-              "goal"
+              "executionMode",
+              "goalPrompt"
             ],
             "type": "object"
           },
@@ -1062,6 +1132,7 @@
           "event",
           "deliveryId",
           "timestamp",
+          "projectId",
           "run",
           "data"
         ],
@@ -3667,6 +3738,16 @@
             },
             "description": "No enabled inbound workflow webhook endpoint exists for the requested slug."
           },
+          "413": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeded the 2 MiB inbound workflow webhook payload limit."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3676,6 +3757,16 @@
               }
             },
             "description": "Mapped inputs failed required workflow input validation."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Inbound workflow webhook rate limit exceeded."
           }
         },
         "security": [

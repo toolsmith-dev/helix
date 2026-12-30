@@ -27,7 +27,8 @@ use helix_core::workflows::{
     set_outbound_retry_base_delay_ms, start_workflow_run, update_workflow_webhook_endpoint,
     validate_workflow, CreateWorkflowOutboundWebhookInput, CreateWorkflowWebhookEndpointInput,
     SaveWorkflowInput, StartWorkflowRunInput, UpdateWorkflowWebhookEndpointInput, WorkflowFormat,
-    WorkflowTargetScope, ALL_WORKFLOW_OUTBOUND_EVENTS, OUTBOUND_DELIVERY_STATUS_DELIVERED,
+    WorkflowTargetScope, ALL_WORKFLOW_OUTBOUND_EVENTS, MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+    OUTBOUND_DELIVERY_STATUS_DELIVERED,
     OUTBOUND_DELIVERY_STATUS_FAILED, SIGNATURE_STATUS_EXPIRED_TIMESTAMP, SIGNATURE_STATUS_INVALID,
     SIGNATURE_STATUS_MISSING, SIGNATURE_STATUS_REPLAYED, SIGNATURE_STATUS_VALID_BEARER,
     SIGNATURE_STATUS_VALID_HMAC, WORKFLOW_DELIVERY_STATUS_ACCEPTED,
@@ -1460,4 +1461,419 @@ stages:
         .await
         .expect("list outbound webhooks");
     assert_eq!(webhooks_listed.len(), 1);
+}
+
+#[tokio::test]
+async fn workflows_webhooks_multi_project_isolation_blocks_cross_project_fallthrough() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let dir_a = TempDir::new("wf-wh-iso-a");
+    let dir_b = TempDir::new("wf-wh-iso-b");
+    let proj_a = create_test_project(&db, "Project A", dir_a.path()).await;
+    let proj_b = create_test_project(&db, "Project B", dir_b.path()).await;
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: shared-deploy
+name: Shared Deploy
+version: 1
+mode: strict
+stages:
+  - id: s1
+    name: Run
+    steps:
+      - id: ok_check
+        kind: check
+        title: Check
+        command: "{cmd}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        cmd = cmd_echo_ok("DEPLOY_OK").replace('"', "\\\""),
+    );
+
+    let wf_a = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj_a.id.clone()),
+            slug: Some("shared-deploy".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: wf_yaml.clone(),
+        },
+    )
+    .await
+    .expect("save workflow A");
+
+    let created_a = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(proj_a.id.clone()),
+            workflow_id: wf_a.summary.workflow_id.clone(),
+            workflow_slug: Some("shared-deploy".to_string()),
+            auth_mode: Some(WORKFLOW_WEBHOOK_AUTH_BEARER.to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create endpoint A");
+    let secret_a = created_a.signing_secret.expect("secret A");
+
+    // Request targeting Project B must NEVER fall through to Project A's endpoint.
+    let mut headers_b = HashMap::new();
+    headers_b.insert("authorization".to_string(), format!("Bearer {}", secret_a));
+    let outcome_b = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "shared-deploy",
+        Some(&proj_b.id),
+        headers_b,
+        br#"{"ref":"main"}"#,
+    )
+    .await;
+    assert_eq!(outcome_b.http_status, 404);
+    assert_eq!(outcome_b.status, "not_found");
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+
+    // Adding a global (project_id = None) endpoint allows Project B to resolve the global endpoint
+    // while Project A still resolves its own project-scoped endpoint first.
+    let wf_global = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: None,
+            slug: Some("shared-deploy".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: wf_yaml,
+        },
+    )
+    .await
+    .expect("save global workflow");
+
+    let created_global = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: None,
+            workflow_id: wf_global.summary.workflow_id.clone(),
+            workflow_slug: Some("shared-deploy".to_string()),
+            auth_mode: Some(WORKFLOW_WEBHOOK_AUTH_BEARER.to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create global endpoint");
+    let secret_global = created_global.signing_secret.expect("global secret");
+
+    let mut headers_global_for_b = HashMap::new();
+    headers_global_for_b.insert(
+        "authorization".to_string(),
+        format!("Bearer {}", secret_global),
+    );
+    let outcome_b_global = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "shared-deploy",
+        Some(&proj_b.id),
+        headers_global_for_b,
+        br#"{"ref":"main"}"#,
+    )
+    .await;
+    assert_eq!(outcome_b_global.http_status, 202);
+    assert_eq!(
+        outcome_b_global.endpoint_id.as_deref(),
+        Some(created_global.endpoint.id.as_str())
+    );
+
+    let mut headers_a = HashMap::new();
+    headers_a.insert("authorization".to_string(), format!("Bearer {}", secret_a));
+    let outcome_a = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "shared-deploy",
+        Some(&proj_a.id),
+        headers_a,
+        br#"{"ref":"main"}"#,
+    )
+    .await;
+    assert_eq!(outcome_a.http_status, 202);
+    assert_eq!(
+        outcome_a.endpoint_id.as_deref(),
+        Some(created_a.endpoint.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn workflows_webhooks_unauthenticated_401_caps_persisted_payload_preview() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let dir = TempDir::new("wf-wh-401-cap");
+    let project = create_test_project(&db, "Cap Project", dir.path()).await;
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: cap-check-flow
+name: Cap Check Flow
+version: 1
+mode: strict
+stages:
+  - id: s1
+    name: Run
+    steps:
+      - id: s1_check
+        kind: check
+        title: Check
+        command: "{cmd}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        cmd = cmd_echo_ok("OK").replace('"', "\\\""),
+    );
+
+    let wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("cap-check-flow".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: wf_yaml,
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let created = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(project.id.clone()),
+            workflow_id: wf.summary.workflow_id.clone(),
+            workflow_slug: Some("cap-check-flow".to_string()),
+            auth_mode: Some(WORKFLOW_WEBHOOK_AUTH_HMAC_SHA256.to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create endpoint");
+
+    // 24 KiB unauthenticated payload should be rejected with 401 and truncated to <= 4 KiB in SQLite.
+    let big_body = format!(r#"{{"blob":"{}"}}"#, "x".repeat(24 * 1024));
+    let mut bad_headers = HashMap::new();
+    bad_headers.insert(
+        "x-helix-signature-256".to_string(),
+        "sha256=0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+    );
+    let outcome = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "cap-check-flow",
+        Some(&project.id),
+        bad_headers,
+        big_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(outcome.http_status, 401);
+    assert_eq!(outcome.status, WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH);
+
+    let deliveries = list_workflow_webhook_deliveries(&db, Some(&created.endpoint.id), None, Some(10))
+        .await
+        .expect("list deliveries");
+    assert_eq!(deliveries.len(), 1);
+    assert!(
+        deliveries[0].payload_json.len() <= MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+        "expected unauthenticated 401 payload_json <= {} bytes, got {}",
+        MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+        deliveries[0].payload_json.len()
+    );
+    assert_eq!(deliveries[0].payload_json.len(), MAX_UNAUTHENTICATED_PAYLOAD_BYTES);
+}
+
+#[tokio::test]
+async fn workflows_webhooks_gate_abort_emits_gate_resolved_and_run_failed() {
+    set_outbound_retry_base_delay_ms(10);
+
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let dir = TempDir::new("wf-wh-gate-abort");
+    let project = create_test_project(&db, "Gate Abort Project", dir.path()).await;
+
+    let receiver = MockWebhookReceiver::start(Vec::new(), 200).await;
+    let created_out = create_workflow_outbound_webhook(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowOutboundWebhookInput {
+            project_id: Some(project.id.clone()),
+            name: "Abort Watcher".to_string(),
+            url: receiver.url.clone(),
+            events: vec![
+                WORKFLOW_EVENT_GATE_RESOLVED.to_string(),
+                WORKFLOW_EVENT_RUN_FAILED.to_string(),
+            ],
+            max_retries: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create outbound webhook");
+    let signing_secret = created_out.signing_secret.expect("signing secret");
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: outbound-abort-flow
+name: Outbound Abort Flow
+version: 1
+mode: strict
+stages:
+  - id: s1
+    name: Prep & Gate
+    steps:
+      - id: prep
+        kind: check
+        title: Prep Check
+        command: "{cmd}"
+        expect: exit_0
+        timeoutSeconds: 20
+      - id: approval_gate
+        kind: human_gate
+        title: Manual Approval
+        dependsOn: [prep]
+        prompt: "Approve or abort?"
+        actions:
+          approve:
+            label: Approve
+          reject:
+            label: Abort
+"#,
+        cmd = cmd_echo_ok("PREP_OK").replace('"', "\\\""),
+    );
+
+    let wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("outbound-abort-flow".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: wf_yaml,
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Gate Abort Run".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let run = start_workflow_run(
+        None,
+        db.clone(),
+        Arc::clone(&acp),
+        StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: wf.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("start run");
+
+    let paused_snap = wait_for_run_status(&db, &run.id, &["awaiting_gate"], 20).await;
+    let gate_task = paused_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "approval_gate")
+        .expect("gate task");
+
+    let res = resolve_workflow_gate(
+        None,
+        db.clone(),
+        Arc::clone(&acp),
+        ResolveWorkflowGateInput {
+            run_id: run.id.clone(),
+            task_id: gate_task.id.clone(),
+            decision: "abort".to_string(),
+            note: Some("Stopping deployment".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("abort gate");
+    assert_eq!(res.decision, "abort");
+    assert_eq!(res.run_status, "cancelled");
+
+    let expected_events = [WORKFLOW_EVENT_GATE_RESOLVED, WORKFLOW_EVENT_RUN_FAILED];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let reqs = receiver.snapshot();
+        let seen: Vec<String> = reqs
+            .iter()
+            .filter_map(|r| r.headers.get("x-helix-event").cloned())
+            .collect();
+        if expected_events
+            .iter()
+            .all(|ev| seen.iter().any(|s| s == ev))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for gate.resolved + run.failed on gate abort; seen={:?}",
+            seen
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let reqs = receiver.snapshot();
+    let mut saw_gate_resolved = false;
+    let mut saw_run_failed = false;
+    for req in &reqs {
+        let sig = req
+            .headers
+            .get("x-helix-signature-256")
+            .expect("signature header");
+        let expected_sig = format!(
+            "sha256={}",
+            compute_hmac_sha256_hex(&signing_secret, &req.raw_body)
+        );
+        assert!(constant_time_eq(sig.as_bytes(), expected_sig.as_bytes()));
+        let body: Value = serde_json::from_slice(&req.raw_body).expect("json body");
+        match body["event"].as_str() {
+            Some(WORKFLOW_EVENT_GATE_RESOLVED) => {
+                saw_gate_resolved = true;
+                assert_eq!(body["data"]["decision"], "abort");
+                assert_eq!(body["data"]["runStatus"], "cancelled");
+            }
+            Some(WORKFLOW_EVENT_RUN_FAILED) => {
+                saw_run_failed = true;
+                assert_eq!(body["data"]["reason"], "aborted_at_gate");
+                assert_eq!(body["data"]["decision"], "abort");
+                assert_eq!(body["data"]["runStatus"], "cancelled");
+                assert_eq!(body["run"]["id"], run.id);
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_gate_resolved, "expected workflow.gate.resolved event");
+    assert!(saw_run_failed, "expected workflow.run.failed event on gate abort");
 }

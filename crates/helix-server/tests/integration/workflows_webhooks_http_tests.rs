@@ -24,7 +24,9 @@ use helix_core::secrets::{SecretKeySource, SecretStore};
 use helix_core::service::AcpSessionManager;
 use helix_core::webhooks::{compute_hmac_sha256_hex, constant_time_eq};
 use helix_core::workflows::{
-    set_outbound_retry_base_delay_ms, ALL_WORKFLOW_OUTBOUND_EVENTS, WORKFLOW_EVENT_GATE_AWAITING,
+    set_outbound_retry_base_delay_ms, ALL_WORKFLOW_OUTBOUND_EVENTS,
+    DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE, MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED, WORKFLOW_EVENT_GATE_AWAITING,
     WORKFLOW_EVENT_GATE_RESOLVED, WORKFLOW_EVENT_RUN_COMPLETED, WORKFLOW_EVENT_RUN_FAILED,
     WORKFLOW_EVENT_RUN_STARTED,
 };
@@ -1673,6 +1675,91 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         );
     }
 
+    // Verify the 5 runtime-aligned schemas match the wire contract exactly.
+    let outbound_payload = &schemas["WorkflowOutboundEventPayload"];
+    assert!(outbound_payload["properties"].get("projectId").is_some());
+    assert!(outbound_payload["properties"]["run"]["properties"]
+        .get("goalPrompt")
+        .is_some());
+    assert!(outbound_payload["properties"]["run"]["properties"]
+        .get("executionMode")
+        .is_some());
+    assert!(outbound_payload["properties"]["run"]["properties"]
+        .get("error")
+        .is_some());
+    assert!(outbound_payload["properties"]["run"]["properties"]
+        .get("goal")
+        .is_none());
+
+    let rule_ops = schemas["WebhookFieldRule"]["properties"]["operator"]["enum"]
+        .as_array()
+        .expect("WebhookFieldRule.operator enum");
+    let rule_op_strs: Vec<&str> = rule_ops.iter().filter_map(Value::as_str).collect();
+    assert_eq!(
+        rule_op_strs,
+        vec!["equals", "not_equals", "contains", "starts_with", "in", "exists"]
+    );
+
+    let tw_run = &schemas["TeamworkRun"]["properties"];
+    assert!(tw_run.get("goal_prompt").is_some());
+    assert!(tw_run.get("goal").is_none());
+    let exec_modes: Vec<&str> = tw_run["execution_mode"]["enum"]
+        .as_array()
+        .expect("execution_mode enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        exec_modes,
+        vec!["auto_dag", "strict_workflow", "guided_workflow"]
+    );
+    let run_statuses: Vec<&str> = tw_run["status"]["enum"]
+        .as_array()
+        .expect("status enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected_status in ["queued", "paused", "synthesizing", "awaiting_gate"] {
+        assert!(
+            run_statuses.contains(&expected_status),
+            "TeamworkRun.status enum missing '{}'",
+            expected_status
+        );
+    }
+
+    let snapshot_props = schemas["TeamworkRunSnapshot"]["properties"]
+        .as_object()
+        .expect("TeamworkRunSnapshot.properties");
+    for key in ["run", "tasks", "notes", "stats", "artifacts"] {
+        assert!(snapshot_props.contains_key(key));
+    }
+    assert!(!snapshot_props.contains_key("roles"));
+
+    let gate_res_props = schemas["ResolveWorkflowGateResult"]["properties"]
+        .as_object()
+        .expect("ResolveWorkflowGateResult.properties");
+    for key in [
+        "runId",
+        "taskId",
+        "taskKey",
+        "decision",
+        "note",
+        "routedToTaskKey",
+        "resetTaskKeys",
+        "alreadyResolved",
+        "taskStatus",
+        "runStatus",
+        "run",
+        "task",
+    ] {
+        assert!(
+            gate_res_props.contains_key(key),
+            "ResolveWorkflowGateResult missing '{}'",
+            key
+        );
+    }
+    assert!(!gate_res_props.contains_key("requeuedTaskKeys"));
+
     let docs_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/openapi.json");
     if std::env::var("HELIX_UPDATE_OPENAPI").as_deref() == Ok("1") {
         fs::write(&docs_path, &body_bytes).expect("write docs/openapi.json");
@@ -1690,6 +1777,162 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         committed_bytes.as_slice(),
         "GET /api/openapi.json drifted from docs/openapi.json; regenerate with HELIX_UPDATE_OPENAPI=1"
     );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project_isolation() {
+    let (state, base_url, token, server) = start_test_server().await;
+    let client = reqwest::Client::new();
+    let dir_a = TempDir::new("wf-http-guard-a");
+    let dir_b = TempDir::new("wf-http-guard-b");
+
+    let proj_a = helix_core::service::create_project(
+        &state.db,
+        "Guard Project A".to_string(),
+        String::new(),
+        String::new(),
+        dir_a.path().to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project A");
+    let proj_b = helix_core::service::create_project(
+        &state.db,
+        "Guard Project B".to_string(),
+        String::new(),
+        String::new(),
+        dir_b.path().to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project B");
+
+    let saved_wf = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": proj_a.id,
+                "slug": "guarded-flow",
+                "format": "yaml",
+                "rawContent": build_triage_workflow_yaml("guarded-flow"),
+            }
+        }),
+    )
+    .await;
+    let workflow_id = saved_wf["summary"]["workflowId"].as_str().unwrap().to_string();
+
+    let created_ep = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_workflow_webhook_endpoint",
+        json!({
+            "input": {
+                "projectId": proj_a.id,
+                "workflowId": workflow_id,
+                "workflowSlug": "guarded-flow",
+                "authMode": "hmac_sha256"
+            }
+        }),
+    )
+    .await;
+    let endpoint_id = created_ep["endpoint"]["id"].as_str().unwrap().to_string();
+
+    // 1. Oversized body (> 2 MiB) must be rejected with 413 Payload Too Large.
+    let oversized_body = vec![b'a'; 2 * 1024 * 1024 + 128];
+    let resp_413 = client
+        .post(format!(
+            "{}/api/webhooks/workflows/guarded-flow?projectId={}",
+            base_url, proj_a.id
+        ))
+        .header("Content-Type", "application/json")
+        .body(oversized_body)
+        .send()
+        .await
+        .expect("send oversized payload");
+    assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 2. Large unauthenticated request (~20 KiB) returns 401 and caps persisted payload_json to <= 4 KiB.
+    let big_unauth = format!(r#"{{"padding":"{}"}}"#, "z".repeat(20 * 1024));
+    let resp_401 = client
+        .post(format!(
+            "{}/api/webhooks/workflows/guarded-flow?projectId={}",
+            base_url, proj_a.id
+        ))
+        .header("Content-Type", "application/json")
+        .header(
+            "X-Helix-Signature-256",
+            "sha256=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        )
+        .body(big_unauth)
+        .send()
+        .await
+        .expect("send big unauth payload");
+    assert_eq!(resp_401.status(), StatusCode::UNAUTHORIZED);
+
+    let deliveries = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "list_workflow_webhook_deliveries",
+        json!({ "endpointId": endpoint_id, "limit": 10 }),
+    )
+    .await;
+    let arr = deliveries.as_array().expect("deliveries array");
+    assert_eq!(arr.len(), 1);
+    let stored_payload = arr[0]["payloadJson"].as_str().expect("payloadJson string");
+    assert!(
+        stored_payload.len() <= MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+        "expected 401 stored payload <= {} bytes, got {}",
+        MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+        stored_payload.len()
+    );
+    assert_eq!(stored_payload.len(), MAX_UNAUTHENTICATED_PAYLOAD_BYTES);
+
+    // 3. Multi-project isolation over HTTP: ?projectId=proj-B must NOT fall through to proj-A.
+    let resp_iso = client
+        .post(format!(
+            "{}/api/webhooks/workflows/guarded-flow?projectId={}",
+            base_url, proj_b.id
+        ))
+        .header("Content-Type", "application/json")
+        .body(r#"{"issue":{"number":1,"title":"cross-project"}}"#)
+        .send()
+        .await
+        .expect("send cross-project request");
+    assert_eq!(resp_iso.status(), StatusCode::NOT_FOUND);
+    let iso_json: Value = resp_iso.json().await.expect("iso json");
+    assert_eq!(iso_json["status"], "not_found");
+
+    // 4. Rate limiting via state.webhook_rate_limiter returns 429 once per-minute quota is exceeded.
+    let mut saw_429 = false;
+    for _ in 0..=(DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE + 2) {
+        let resp = client
+            .post(format!("{}/api/webhooks/workflows/rate-limit-probe", base_url))
+            .header("Content-Type", "application/json")
+            .body(r#"{"ping":true}"#)
+            .send()
+            .await
+            .expect("send rate limit probe");
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            let body: Value = resp.json().await.expect("429 json");
+            assert_eq!(body["httpStatus"], 429);
+            assert_eq!(body["status"], WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED);
+            saw_429 = true;
+            break;
+        }
+    }
+    assert!(saw_429, "expected 429 Too Many Requests after exceeding rate limit");
 
     server.abort();
 }

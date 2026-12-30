@@ -9760,9 +9760,23 @@ pub async fn resolve_workflow_gate(
                 json!({
                     "taskKey": updated_task.task_key,
                     "decision": "abort",
-                    "note": note,
+                    "note": &note,
                     "routedToTaskKey": null,
                     "taskStatus": updated_task.status,
+                    "runStatus": updated_run.status,
+                }),
+            );
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
+                updated_run.clone(),
+                Some(updated_task.id.clone()),
+                json!({
+                    "reason": "aborted_at_gate",
+                    "taskKey": updated_task.task_key,
+                    "decision": "abort",
+                    "note": &note,
                     "runStatus": updated_run.status,
                 }),
             );

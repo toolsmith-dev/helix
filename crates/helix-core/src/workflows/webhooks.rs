@@ -47,6 +47,7 @@ pub const WORKFLOW_DELIVERY_STATUS_ACCEPTED: &str = "accepted";
 pub const WORKFLOW_DELIVERY_STATUS_DUPLICATE: &str = "duplicate";
 pub const WORKFLOW_DELIVERY_STATUS_FILTERED: &str = "filtered";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH: &str = "rejected_auth";
+pub const WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED: &str = "rejected_rate_limited";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY: &str = "rejected_replay";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_PAYLOAD: &str = "rejected_payload";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS: &str = "rejected_inputs";
@@ -80,6 +81,9 @@ pub const OUTBOUND_DELIVERY_STATUS_FAILED: &str = "failed";
 const AUTO_INBOUND_SECRET_PREFIX: &str = "wf-webhook-";
 const AUTO_OUTBOUND_SECRET_PREFIX: &str = "wf-outbound-";
 const MAX_STORED_PAYLOAD_BYTES: usize = 512 * 1024;
+pub const MAX_UNAUTHENTICATED_PAYLOAD_BYTES: usize = 4 * 1024;
+pub const DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE: i64 =
+    crate::webhooks::DEFAULT_RATE_LIMIT_PER_MINUTE;
 const OUTBOUND_CONNECT_TIMEOUT_SECS: u64 = 5;
 const OUTBOUND_REQUEST_TIMEOUT_SECS: u64 = 15;
 
@@ -1871,19 +1875,21 @@ async fn find_enabled_endpoint_by_slug(
     }
     let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
     if let Some(p) = pid {
-        let project_ep = query_as::<_, WorkflowWebhookEndpoint>(
+        // Strictly isolate multi-project routing: when a caller specifies a projectId,
+        // only match that project's endpoint or a global (project_id IS NULL) endpoint.
+        // Never fall through to another project's enabled endpoint.
+        return query_as::<_, WorkflowWebhookEndpoint>(
             "SELECT * FROM workflow_webhook_endpoints
-             WHERE workflow_slug = ? AND project_id = ? AND enabled = 1
-             ORDER BY updated_at DESC LIMIT 1",
+             WHERE workflow_slug = ? AND enabled = 1 AND (project_id = ? OR project_id IS NULL)
+             ORDER BY CASE WHEN project_id = ? THEN 0 ELSE 1 END ASC, updated_at DESC
+             LIMIT 1",
         )
         .bind(slug)
         .bind(p)
+        .bind(p)
         .fetch_optional(db)
         .await
-        .map_err(|e| e.to_string())?;
-        if project_ep.is_some() {
-            return Ok(project_ep);
-        }
+        .map_err(|e| e.to_string());
     }
     query_as::<_, WorkflowWebhookEndpoint>(
         "SELECT * FROM workflow_webhook_endpoints
@@ -1897,17 +1903,25 @@ async fn find_enabled_endpoint_by_slug(
     .map_err(|e| e.to_string())
 }
 
-fn bounded_payload_text(raw_body: &[u8]) -> String {
+fn bounded_payload_text_with_limit(raw_body: &[u8], max_bytes: usize) -> String {
     let text = String::from_utf8_lossy(raw_body);
-    if text.len() <= MAX_STORED_PAYLOAD_BYTES {
+    if text.len() <= max_bytes {
         text.into_owned()
     } else {
-        let mut end = MAX_STORED_PAYLOAD_BYTES;
+        let mut end = max_bytes;
         while end > 0 && !text.is_char_boundary(end) {
             end -= 1;
         }
         text[..end].to_string()
     }
+}
+
+fn bounded_payload_text(raw_body: &[u8]) -> String {
+    bounded_payload_text_with_limit(raw_body, MAX_STORED_PAYLOAD_BYTES)
+}
+
+fn bounded_unauthenticated_payload_text(raw_body: &[u8]) -> String {
+    bounded_payload_text_with_limit(raw_body, MAX_UNAUTHENTICATED_PAYLOAD_BYTES)
 }
 
 fn is_unique_constraint_err(err: &sqlx::Error) -> bool {
@@ -2067,7 +2081,8 @@ pub async fn process_inbound_workflow_webhook(
     };
 
     let redacted_headers_json = redact_request_headers_for_log(&headers);
-    let stored_payload = bounded_payload_text(raw_body);
+    // Cap persisted payload previews on unauthenticated/pre-auth rejections so 401 floods cannot bloat SQLite.
+    let unauthenticated_payload = bounded_unauthenticated_payload_text(raw_body);
 
     // 1. Resolve signing secret from SecretStore (never logged or persisted)
     let secret = match endpoint.secret_ref.as_deref() {
@@ -2085,7 +2100,7 @@ pub async fn process_inbound_workflow_webhook(
                     WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH,
                     SIGNATURE_STATUS_MISSING,
                     &redacted_headers_json,
-                    &stored_payload,
+                    &unauthenticated_payload,
                     None,
                     None,
                     None,
@@ -2121,7 +2136,7 @@ pub async fn process_inbound_workflow_webhook(
                     WORKFLOW_DELIVERY_STATUS_FAILED,
                     SIGNATURE_STATUS_MISSING,
                     &redacted_headers_json,
-                    &stored_payload,
+                    &unauthenticated_payload,
                     None,
                     None,
                     None,
@@ -2158,7 +2173,7 @@ pub async fn process_inbound_workflow_webhook(
                 WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH,
                 SIGNATURE_STATUS_MISSING,
                 &redacted_headers_json,
-                &stored_payload,
+                &unauthenticated_payload,
                 None,
                 None,
                 None,
@@ -2191,8 +2206,8 @@ pub async fn process_inbound_workflow_webhook(
         match verify_inbound_workflow_auth(&endpoint.auth_mode, &secret, &headers, raw_body) {
             Ok(sig_status) => sig_status,
             Err((sig_status, reason)) => {
-                // Store delivery_id=None for unauthenticated probes so attackers cannot poison
-                // the idempotency unique index before a legitimate delivery arrives.
+                // Store delivery_id=None and a capped 4 KB payload preview for unauthenticated
+                // probes so attackers cannot poison the idempotency unique index or bloat SQLite.
                 let rec_id = insert_inbound_delivery_row(
                     &db,
                     &endpoint.id,
@@ -2201,7 +2216,7 @@ pub async fn process_inbound_workflow_webhook(
                     WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH,
                     sig_status,
                     &redacted_headers_json,
-                    &stored_payload,
+                    &unauthenticated_payload,
                     None,
                     None,
                     None,
@@ -2228,6 +2243,8 @@ pub async fn process_inbound_workflow_webhook(
                 };
             }
         };
+
+    let stored_payload = bounded_payload_text(raw_body);
 
     // Resolve workflow definition early so we know if `requireTimestamp` is declared
     let wf_record = match resolve_workflow_for_endpoint(&db, &endpoint).await {

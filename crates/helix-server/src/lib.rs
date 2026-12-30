@@ -411,7 +411,8 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/rpc/{command}", post(rpc_dispatch))
         .route(
             "/api/webhooks/workflows/{slug}",
-            post(inbound_workflow_webhook_handler),
+            post(inbound_workflow_webhook_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route("/api/webhooks/{trigger_id}", post(inbound_webhook_handler))
         .route("/api/attachments", post(upload_attachment_http))
@@ -566,6 +567,39 @@ async fn inbound_workflow_webhook_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let rate_limit_key = format!(
+        "workflow:{}:{}",
+        slug.trim().to_ascii_lowercase(),
+        query.project_id.as_deref().map(str::trim).unwrap_or("")
+    );
+    let rate_limit = helix_core::workflows::DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE;
+    if !state
+        .webhook_rate_limiter
+        .check_and_record(&rate_limit_key, rate_limit)
+    {
+        let outcome = helix_core::workflows::InboundWorkflowWebhookOutcome {
+            http_status: 429,
+            status: helix_core::workflows::WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED
+                .to_string(),
+            signature_status: helix_core::workflows::SIGNATURE_STATUS_MISSING.to_string(),
+            delivery_record_id: None,
+            endpoint_id: None,
+            workflow_id: None,
+            workflow_slug: slug.trim().to_string(),
+            delivery_id: None,
+            run_id: None,
+            session_id: None,
+            mapped_inputs: None,
+            replayed_from_id: None,
+            error: Some(format!(
+                "Rate limit exceeded (max {} deliveries/minute)",
+                rate_limit
+            )),
+            duplicate: false,
+        };
+        return (StatusCode::TOO_MANY_REQUESTS, Json(outcome)).into_response();
+    }
+
     let mut header_map = HashMap::new();
     for (name, value) in headers.iter() {
         if let Ok(val_str) = value.to_str() {
