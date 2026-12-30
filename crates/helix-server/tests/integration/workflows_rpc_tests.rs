@@ -1006,3 +1006,48 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
         body
     );
 }
+
+#[tokio::test]
+async fn workflows_rpc_validate_uses_db_aware_agent_and_model_validation() {
+    let (base_url, token) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: rpc-binding-check
+name: RPC Binding Check
+version: 1
+mode: strict
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: do_work
+        kind: agent
+        title: Do Work
+        role: implementer
+        agentConnectionId: definitely-missing-agent
+        model: some-model
+        prompt: "Do the work"
+"#;
+
+    let result = rpc(
+        &client,
+        &base_url,
+        &token,
+        "validate_workflow",
+        json!({
+            "rawContent": yaml,
+            "format": "yaml"
+        }),
+    )
+    .await;
+    assert_eq!(result["valid"], false);
+    let diags = result["diagnostics"].as_array().expect("diagnostics array");
+    let unknown = diags
+        .iter()
+        .find(|d| d["code"] == "UNKNOWN_AGENT_CONNECTION")
+        .expect("validate_workflow RPC must resolve agent refs against the database");
+    assert_eq!(unknown["path"], "stages[0].steps[0].agentConnectionId");
+    assert_eq!(unknown["severity"], "error");
+    assert!(unknown["line"].is_number());
+}

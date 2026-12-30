@@ -7243,7 +7243,7 @@ pub async fn handle_get_workflow(
 }
 
 pub async fn handle_validate_workflow(
-    _ctx: &WorkspaceContext<'_>,
+    ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
 ) -> Result<Value, AppControlError> {
     let raw_content = args
@@ -7251,7 +7251,14 @@ pub async fn handle_validate_workflow(
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppControlError::invalid_params("Missing required 'rawContent'."))?;
     let format = parse_optional_workflow_format(args)?;
-    let result = crate::workflows::validate_workflow(raw_content, format);
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+    let result = crate::workflows::validate_workflow_with_db(
+        ctx.db,
+        raw_content,
+        format,
+        project_id.as_deref(),
+    )
+    .await;
     serde_json::to_value(result).map_err(|e| AppControlError::internal(e.to_string()))
 }
 

@@ -200,14 +200,144 @@ stages:
 | `version` | Integer >= `1` (defaults to `1`). |
 | `category` | Library category (`shipping`, `review`, `debugging`, `qa`, `release`, `ops`, or `general`). |
 | `mode` | `strict` (default, runs exact Stage-DAG) or `guided`. |
-| `team` | Defaults for `preset`, `maxParallelWorkers` (`1` to `8`), `autoMergeWorktrees`, `autoApproveWorkers`, and `maxRetries`. |
+| `team` | Defaults for `preset`, `maxParallelWorkers` (`1` to `8`), `autoMergeWorktrees`, `autoApproveWorkers`, `maxRetries`, and workflow-wide agent/model fallbacks (`defaultAgentConnectionId`, `defaultModel`). |
+| `roles` | Optional map of role-level default agent + model bindings (`agentConnectionId`, `model`, `configOptions`) applied to every agent step or loop evaluator/optimizer running that role. |
 | `inputs` | Map of launch parameters (`string`, `text`, `boolean`, `number`, `enum`). At most one input can set `primary: true` so composer prompt text maps directly into it. |
 | `triggers` | Optional trigger metadata, including declarative `triggers.webhook` settings (see [Workflow Webhooks & OpenAPI 3.1 API](webhooks-and-api)). |
 | `stages` | Ordered list of stages (`id`, `name`, optional `description`, and `steps`). |
 
+### Per-Step & Per-Role Agent + Model Selection
+
+Any agent-involving step — including a loop's `evaluator` and `optimizer` — can declare which agent connection and model runs it, either inline on the step or centrally under top-level `roles`:
+
+| Where | Accepted fields | Scope |
+| --- | --- | --- |
+| `roles.<role>` | `agentConnectionId`, `model`, `configOptions` | Shared binding for every agent step or loop actor whose `role` resolves to `<role>`. |
+| Agent step (`steps[].kind: agent`) | `agentConnectionId`, `model`, `configOptions` | That step only. |
+| Loop step (`steps[].kind: loop`) | `agentConnectionId`, `model`, `configOptions` | Parent loop binding inherited by both `evaluator` and `optimizer`. |
+| Loop actor (`evaluator`, `optimizer` / `fixer`) | `role`, `agentConnectionId`, `model`, `configOptions` | That actor only; takes precedence over the step and role bindings. |
+| `team` | `defaultAgentConnectionId`, `defaultModel` | Workflow-wide fallback applied when no higher layer binds an agent or model. |
+
+```yaml
+team:
+  defaultAgentConnectionId: agent-default
+  defaultModel: claude-sonnet-4-5
+
+roles:
+  reviewer:
+    agentConnectionId: agent-claude
+    model: claude-opus-4-1
+  implementer:
+    agentConnectionId: agent-gemini
+    model: gemini-2.5-pro
+
+stages:
+  - id: build
+    name: Build & Review
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement Feature
+        role: implementer
+        model: gemini-2.5-flash   # overrides the implementer role for this step only
+        prompt: Implement the feature.
+      - id: review_fix
+        kind: loop
+        title: Review -> Fix
+        maxIterations: 3
+        evaluator:
+          role: reviewer
+          agentConnectionId: agent-claude
+          model: claude-opus-4-1
+          prompt: Review the change.
+        optimizer:
+          role: implementer
+          model: gemini-2.5-pro
+          prompt: Address the review findings.
+```
+
+In the loop above, `optimizer` declares only `model`; its `agentConnectionId` is still inherited from `roles.implementer`, because precedence is resolved per field rather than all-or-nothing per actor.
+
+- `agentConnectionId` accepts an agent connection **id** or an exact unique connection **name**; Helix canonicalizes it to the connection id.
+- `model` accepts a catalog model value, a case-insensitive friendly name, or a unique prefix; Helix canonicalizes it to the catalog `value` and emits it under that agent's model config option id (usually `model`, or an agent-specific id such as `devinVersion`).
+- `configOptions` maps session config option ids to values. Options merge from lower to higher precedence layers; within one layer, first-class `model` wins over `configOptions.model`.
+- With no explicit model at any layer, no model key is emitted and the session, project, and agent connection defaults apply unchanged.
+
+**Precedence** (highest to lowest, resolved per field so an upper layer's model never discards a lower layer's agent):
+
+| Priority | Layer | Where |
+| --- | --- | --- |
+| 1 | Loop substep override | `evaluator.*` / `optimizer.*` (`agentConnectionId`, `model`, `configOptions`) |
+| 2 | Step override | `step.*` (also inherited by loop substeps) |
+| 3 | Workflow role binding | top-level `roles.<role>` |
+| 4 | Selected team preset role | `team.preset` role entry (or the preset chosen at launch via `preset_id`) |
+| 5 | Run-launch defaults | Launch bar / `start_workflow_run` `agentConnectionId` + `configOptions` |
+| 6 | Workflow team defaults | `team.defaultAgentConnectionId`, `team.defaultModel` |
+| 7 | Runtime defaults | session / project default agent |
+| 8 | Agent connection defaults | agent `default_config_options` |
+
+- Role keys are normalized (`trim`, lowercase, `-` -> `_`), so `code-reviewer` and `code_reviewer` refer to the same role; colliding normalized keys are rejected.
+- Within a single layer, first-class `model` wins over a legacy `configOptions.model`; other `configOptions` merge from lower to higher layers.
+
+**Catalog validation** (`validate_workflow` with optional `projectId` context; `save_workflow` rejects definitions with errors and saves definitions that only have warnings):
+
+| Situation | Result | Code |
+| --- | --- | --- |
+| Agent reference not found | Error | `UNKNOWN_AGENT_CONNECTION` |
+| Agent name matches multiple connections | Error (use the id) | `AMBIGUOUS_AGENT_CONNECTION_NAME` |
+| Agent has a known (cached) catalog, but the model is not in it | Error, listing valid models | `UNKNOWN_MODEL` |
+| Agent has a known catalog that exposes no model config option | Error | `MODEL_OPTION_UNAVAILABLE` |
+| Agent catalog has never been probed/cached | Warning; the raw model passes through unvalidated | `AGENT_CATALOG_UNAVAILABLE` |
+| `team.preset` cannot be resolved, so preset role bindings cannot be checked | Warning | `UNRESOLVED_TEAM_PRESET` |
+| An explicit model exists, but no agent can be resolved from the workflow, preset, or project default | Warning; runtime defaults apply | `UNRESOLVED_DEFAULT_AGENT` |
+
+Validation checks every effective per-actor binding (loop actor, step, workflow `roles`, preset role from `team.preset`, and `team` defaults) against persisted agent catalogs — it never spawns an agent — and reports diagnostics at the declaration path (for example `roles.reviewer.model`, `stages[0].steps[1].model`, or `stages[0].steps[1].evaluator.model`).
+
 ### Markdown Frontmatter Shorthand (`.md`)
 
-Helix also supports Markdown workflow files under `.helix/workflows/<slug>.md`. Put top-level metadata (`apiVersion`, `id`, `name`, `inputs`, `team`, `triggers`) inside YAML frontmatter fenced by `---`, and author stages and steps using `## Stage:` and `## Step:` headings.
+Helix also supports Markdown workflow files under `.helix/workflows/<slug>.md`. Put top-level metadata (`apiVersion`, `id`, `name`, `roles`, `inputs`, `team`, `triggers`) inside YAML frontmatter fenced by `---`, and author stages and steps using `## Stage:` and `## Step:` headings. Step metadata lives in a fenced `yaml` block immediately after the heading (or leading `key: value` lines) and accepts the same agent/model fields as YAML, including loop `evaluator` and `optimizer` blocks:
+
+````markdown
+---
+apiVersion: helix.workflow/v1
+id: review-fix
+name: Review-Fix Loop
+team:
+  defaultAgentConnectionId: agent-default
+  defaultModel: claude-sonnet-4-5
+roles:
+  reviewer:
+    agentConnectionId: agent-claude
+    model: claude-opus-4-1
+  implementer:
+    agentConnectionId: agent-gemini
+    model: gemini-2.5-pro
+---
+
+## Stage: Build
+
+## Step: implement (agent)
+```yaml
+role: implementer
+model: gemini-2.5-flash
+useWorktree: true
+```
+
+Implement the requested change.
+
+## Step: review_fix (loop)
+```yaml
+maxIterations: 3
+evaluator:
+  role: reviewer
+  model: claude-opus-4-1
+optimizer:
+  role: implementer
+  model: gemini-2.5-pro
+```
+
+Review the diff and address the findings.
+````
 
 ---
 
@@ -217,7 +347,7 @@ Stages execute sequentially, while steps inside the same stage execute in parall
 
 ### 1. Agent Steps (`kind: agent`)
 
-Runs an ACP agent session with role routing, optional linked `$skills`, optional `agentConnectionId` / `configOptions` overrides, and optional [Remote Worker](remote-workers) `targetNodeId` pinning.
+Runs an ACP agent session with role routing, optional linked `$skills`, optional `agentConnectionId` / `model` / `configOptions` overrides (inline or via top-level `roles`; see [Per-Step & Per-Role Agent + Model Selection](#per-step--per-role-agent--model-selection)), and optional [Remote Worker](remote-workers) `targetNodeId` pinning.
 
 - **Conditional Execution (`when`)**: Skip steps cleanly using expressions like `when: "${{ inputs.include_ui == true }}"` or comparisons on upstream outputs (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`).
 - **Typed Outputs (`outputs`)**: Agents return structured JSON matching your schema; downstream prompts reference them via `${{ steps.<step_id>.outputs.<field> }}`.
@@ -240,6 +370,7 @@ Shell checks execute directly in the shell without invoking an LLM, giving your 
 A `loop` step pairs an **Evaluator** agent, an **Optimizer** (alias `fixer`) agent, and an optional deterministic **`postFixCheck`** shell command under a strict iteration ceiling:
 
 - **`maxIterations`**: Required integer between `1` and `10` (defaults to `3` in built-in blueprints) so review cycles can never spin indefinitely.
+- **Per-Actor Agent + Model**: `evaluator` and `optimizer` each accept `role`, `agentConnectionId`, `model`, and `configOptions`, so (for example) the reviewer can run Claude Opus while the fixer runs Gemini Pro. Substep overrides win over the parent step, workflow `roles`, preset role, run defaults, and `team` defaults.
 - **`passWhen`**: Optional guard expression; by default the loop exits cleanly when the evaluator returns `verdict: pass` (or `approve`).
 - **`onExhausted`**: Choose `human_gate` (default, escalates to a durable human approval card with full iteration history) or `fail`.
 - **Loop Template Context**: Inside loop prompts, reference `${{ loop.iteration }}`, `${{ loop.maxIterations }}`, `${{ loop.lastEvaluatorOutputs.<field> }}`, and `${{ loop.previousCheckStderr }}`.
@@ -282,11 +413,12 @@ Open the **Workflow Library** to browse, filter, and manage all discovered workf
 - Filter by source (**All Workflows**, **Repo Workflows**, **Workspace**, **Blueprints**) or by category (**Shipping**, **PR & Review**, **Debugging**, **QA**, **Release**, **Ops**, **General**).
 - Inspect mini Stage-DAG strips, run telemetry (pass rate, average duration, run count), and Git modification badges (`Modified` when a `.helix/workflows/` file has uncommitted changes).
 - **Fork to Repo / Workspace** or **Promote to Repo** in one click to customize any Built-in Blueprint (`feature-ship`, `pr-review-fix`, `bug-repro-fix`) or copy a personal workflow into `.helix/workflows/`.
+- **Edit from anywhere on a card**: Every workflow card is a keyboard-focusable edit target (`role="button"` with a visible focus ring and hover cue). Click the card, or focus it with `Tab` and press `Enter` or `Space`, to open the **Workflow Editor**; the explicit card action is labeled **Edit workflow**. Inner controls — Edit, Copy YAML, Fork, Duplicate, Delete, Run, and overflow menus — stop event propagation so clicking them never triggers the card.
 - **Import YAML**: Paste a `helix.workflow/v1` definition or load a `.yaml`, `.yml`, or `.md` file straight into the editor.
 
 ### Visual / YAML / Split Editor
 
-Click **New Workflow** or **Edit** on any workflow to open the **Workflow Editor**:
+Click **New Workflow**, the **Edit workflow** button, or anywhere on a workflow card (or press `Enter`/`Space` on a focused card) to open the **Workflow Editor**:
 
 - Switch seamlessly between **Visual** (auto-laid-out Stage-DAG canvas + **Step Inspector**), **YAML**, and **Split** side-by-side modes with lossless YAML synchronization.
 - Live debounced validation (`validate_workflow`) highlights schema errors and warnings with exact line numbers before saving.

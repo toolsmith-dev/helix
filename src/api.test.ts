@@ -2041,6 +2041,15 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("validate_workflow", {
       rawContent: "apiVersion: helix.workflow/v1",
       format: "yaml",
+      projectId: null,
+    });
+
+    mockedInvoke.mockResolvedValueOnce({ valid: true, diagnostics: [] });
+    await api.validateWorkflow("apiVersion: helix.workflow/v1", "yaml", "proj-1");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("validate_workflow", {
+      rawContent: "apiVersion: helix.workflow/v1",
+      format: "yaml",
+      projectId: "proj-1",
     });
 
     const saveInput = {

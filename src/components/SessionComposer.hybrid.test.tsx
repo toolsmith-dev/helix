@@ -752,6 +752,35 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
       // Single bottom row has Attach, MCP, Teamwork, and NO Captain Server icon
       const toolbar = screen.getByTestId("composer-bottom-toolbar");
       expect(toolbar.className).toContain("flex-nowrap");
+
+      // Model picker sits in the right cluster, chevron-free, ahead of voice + send
+      const rightCluster = within(toolbar).getByTestId(
+        "composer-toolbar-right",
+      );
+      const modelCluster = within(rightCluster).getByTestId(
+        "composer-model-cluster",
+      );
+      const pickerTrigger = within(modelCluster).getByTestId(
+        "unified-model-picker-trigger",
+      );
+      expect(rightCluster.firstElementChild).toBe(modelCluster);
+      expect(pickerTrigger.querySelector("svg.lucide-chevron-down")).toBeNull();
+
+      const voiceBtn = within(rightCluster).getByRole("button", {
+        name: "Voice input",
+      });
+      const sendBtn = within(rightCluster).getByRole("button", {
+        name: "Send",
+      });
+      expect(
+        pickerTrigger.compareDocumentPosition(voiceBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        voiceBtn.compareDocumentPosition(sendBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(rightCluster.lastElementChild).toContainElement(sendBtn);
       expect(
         within(toolbar).getByRole("button", { name: "Attach files" }),
       ).toBeInTheDocument();

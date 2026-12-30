@@ -889,47 +889,52 @@ export default function SessionComposer({
                 {dispatchTargetControlSlot}
               </div>
 
-              <span
-                aria-hidden="true"
-                className="h-4 w-px bg-border/80 mx-0.5 shrink-0"
-              />
+              <div className="flex-1 min-w-0" />
 
-              <div className="flex-1 min-w-0 flex items-center gap-1.5">
-                {rightToolbarPrefix}
-                <UnifiedModelPicker {...modelPickerProps} />
-              </div>
+              <div
+                data-testid="composer-toolbar-right"
+                className="inline-flex items-center gap-1 sm:gap-1.5 ml-auto min-w-0"
+              >
+                <div
+                  data-testid="composer-model-cluster"
+                  className="inline-flex items-center gap-1.5 min-w-0"
+                >
+                  {rightToolbarPrefix}
+                  <UnifiedModelPicker {...modelPickerProps} />
+                </div>
 
-              <div className="inline-flex items-center gap-1 sm:gap-1.5 ml-auto shrink-0">
-                {voiceSupported && (
-                  <VoiceInputButton
-                    ref={voiceInputRef}
-                    sessionId={voiceSessionId}
-                    disabled={disabled || isSubmitting}
-                    liveStreaming={voiceLiveStreaming}
-                    compact
-                    onTranscript={onVoiceTranscript}
-                    onNotice={onVoiceNotice}
-                    onVoiceStateChange={onVoiceStateChange}
-                  />
-                )}
+                <div className="inline-flex items-center gap-1 sm:gap-1.5 shrink-0">
+                  {voiceSupported && (
+                    <VoiceInputButton
+                      ref={voiceInputRef}
+                      sessionId={voiceSessionId}
+                      disabled={disabled || isSubmitting}
+                      liveStreaming={voiceLiveStreaming}
+                      compact
+                      onTranscript={onVoiceTranscript}
+                      onNotice={onVoiceNotice}
+                      onVoiceStateChange={onVoiceStateChange}
+                    />
+                  )}
 
-                {submitSlot ?? (
-                  <Button
-                    type="submit"
-                    size="icon"
-                    data-testid={submitButtonTestId}
-                    className="h-8 w-8 rounded-full shrink-0"
-                    aria-label={resolvedSubmitLabel}
-                    title={resolvedSubmitTitle}
-                    disabled={!resolvedCanSubmit}
-                  >
-                    {isSubmitting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ArrowUp className="h-4 w-4" />
-                    )}
-                  </Button>
-                )}
+                  {submitSlot ?? (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      data-testid={submitButtonTestId}
+                      className="h-8 w-8 rounded-full shrink-0"
+                      aria-label={resolvedSubmitLabel}
+                      title={resolvedSubmitTitle}
+                      disabled={!resolvedCanSubmit}
+                    >
+                      {isSubmitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ArrowUp className="h-4 w-4" />
+                      )}
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
           )}
