@@ -58,6 +58,21 @@ interface CaptainStopWorkstreamConfirmModalProps {
   onConfirm: () => void;
 }
 
+function resolveStopConfirmFocusTarget(
+  trigger: HTMLButtonElement | null,
+  fallbackTarget: HTMLElement | null,
+): HTMLElement | null {
+  // Inline quick-action triggers are hover/focus-only: once the modal moves
+  // focus into itself the trigger becomes display:none (zero client rects)
+  // and can no longer receive focus. Only restore to the trigger when it is
+  // connected and rendered; otherwise restore to the card's always-visible
+  // overflow menu trigger (or the card itself) captured when the modal opened.
+  if (trigger?.isConnected && trigger.getClientRects().length > 0) {
+    return trigger;
+  }
+  return fallbackTarget?.isConnected ? fallbackTarget : null;
+}
+
 function CaptainStopWorkstreamConfirmModal({
   target,
   onCancel,
@@ -72,11 +87,16 @@ function CaptainStopWorkstreamConfirmModal({
 
   useEffect(() => {
     const previousFocus = target.trigger;
+    const card = previousFocus?.closest<HTMLElement>('[role="button"]');
+    const fallbackFocus =
+      card?.querySelector<HTMLElement>(
+        '[data-testid^="captain-workstream-menu-trigger-"]',
+      ) ??
+      card ??
+      null;
     cancelButtonRef.current?.focus();
     return () => {
-      if (previousFocus && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
+      resolveStopConfirmFocusTarget(previousFocus, fallbackFocus)?.focus();
     };
   }, [target]);
 
@@ -1332,7 +1352,7 @@ export default function CaptainWorkstreamsDrawer({
           </span>
 
           <span
-            className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary transition-colors truncate flex-1 min-w-0"
+            className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary transition-colors line-clamp-2 break-words flex-1 min-w-0"
             title={ws.title}
           >
             {ws.title}
@@ -1352,9 +1372,9 @@ export default function CaptainWorkstreamsDrawer({
                 })}
                 title={t("workstreams.actions.referenceTitle")}
                 className={cn(
-                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all cursor-pointer",
-                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                  isMenuOpen && "opacity-100",
+                  "hidden group-hover:inline-flex group-focus-within:inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "inline-flex",
                 )}
               >
                 <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
@@ -1378,9 +1398,9 @@ export default function CaptainWorkstreamsDrawer({
                 })}
                 title={t("workstreams.actions.stopTitle")}
                 className={cn(
-                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all cursor-pointer",
-                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                  isMenuOpen && "opacity-100",
+                  "hidden group-hover:inline-flex group-focus-within:inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "inline-flex",
                 )}
               >
                 <Square className="h-2.5 w-2.5 fill-current shrink-0" />
