@@ -17,6 +17,12 @@ pub const MIN_LOOP_ITERATIONS: u32 = 1;
 pub const MAX_LOOP_ITERATIONS: u32 = 10;
 pub const DEFAULT_LOOP_ITERATIONS: u32 = 3;
 
+/// Output fields merged into a shell-check task's outputs by `resolve_workflow_gate`
+/// when `onFail.action: human_gate` resolves: `decision`/`note`/`resolvedAt` on approve
+/// or abort, plus `approvedByHuman` on approve.
+pub(crate) const CHECK_HUMAN_GATE_OUTPUT_FIELDS: [&str; 4] =
+    ["decision", "note", "resolvedAt", "approvedByHuman"];
+
 pub fn validate_workflow_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() {
         return Err("Workflow slug cannot be empty".to_string());

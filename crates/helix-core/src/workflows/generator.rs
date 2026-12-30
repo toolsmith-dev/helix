@@ -455,7 +455,7 @@ You MUST strictly obey every rule below so the output passes Helix's static work
      - REQUIRED: `command` (non-empty shell command), `expect` (`exit_0` | `exit_nonzero` | `output_matches`)
      - If `expect: output_matches`, `pattern` (non-empty string) is REQUIRED.
      - Optional: `timeoutSeconds` (> 0), `when`, `dependsOn`, `onFail: {{ routeTo?: <other_step_id>, maxIterations?: {min_iter}..={max_iter}, action?: fail|human_gate|continue }}`.
-     - Built-in outputs available downstream: `exit_code`, `stdout_tail`, `stderr_tail`, `duration_ms`, `passed`.
+     - Built-in outputs available downstream: `exit_code`, `stdout_tail`, `stderr_tail`, `duration_ms`, `passed`. When `onFail.action: human_gate`, the resolved gate outputs `decision`, `note`, `resolvedAt`, and `approvedByHuman` are also available downstream.
    - `kind: human_gate` (human approval checkpoint):
      - REQUIRED: `prompt` (non-empty review summary)
      - Optional: `previewArtifacts` (array of file paths or template refs), `timeoutHours` (> 0), `actions: {{ approve?: {{ label?, next?: continue|cancel|fail }}, rework?: {{ label?, routeTo?: <other_step_id> }}, reject?: {{ label?, next?: continue|cancel|fail }} }}`.

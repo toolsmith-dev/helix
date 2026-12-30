@@ -24,8 +24,8 @@ use super::schema::{
     WorkflowBindingPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
     WorkflowInputType, WorkflowOutputField, WorkflowOutputType, WorkflowRoleBinding,
     WorkflowSourceKind, WorkflowStep, WorkflowStepKind, WorkflowTargetScope,
-    WorkflowValidationDiagnostic, WorkflowValidationResult, MAX_LOOP_ITERATIONS,
-    MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
+    WorkflowValidationDiagnostic, WorkflowValidationResult, CHECK_HUMAN_GATE_OUTPUT_FIELDS,
+    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
 
 pub fn validate_workflow(
@@ -1084,6 +1084,17 @@ fn compute_allowed_step_outputs(step: &WorkflowStep) -> HashSet<String> {
                 "passed",
             ] {
                 set.insert(builtin.to_string());
+            }
+            if step
+                .on_fail
+                .as_ref()
+                .and_then(|on_fail| on_fail.action.as_deref())
+                .map(str::trim)
+                == Some("human_gate")
+            {
+                for builtin in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+                    set.insert(builtin.to_string());
+                }
             }
         }
         WorkflowStepKind::HumanGate => {

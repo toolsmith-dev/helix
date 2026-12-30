@@ -2595,6 +2595,8 @@ stages:
         when: "${{{{ inputs.include_ui == true }}}}"
         command: "{echo_ui}"
         expect: exit_0
+        onFail:
+          action: human_gate
   - id: stage2
     name: Stage 2
     steps:
@@ -2681,6 +2683,34 @@ stages:
         &ctx_skipped
     )
     .unwrap());
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.check_frontend.outputs.decision == null && steps.check_frontend.outputs.note == null && steps.check_frontend.outputs.resolvedAt == null && steps.check_frontend.outputs.approvedByHuman == null }}",
+            &ctx_skipped
+        )
+        .unwrap()
+    );
+
+    // A completed passed onFail=human_gate check that never gated resolves gate output
+    // refs to null instead of failing template lookup.
+    let mut passed_check_tasks = tasks.clone();
+    passed_check_tasks[1].status = "completed".to_string();
+    passed_check_tasks[1].outputs_json = Some(
+        json!({
+            "exit_code": 0,
+            "passed": true,
+            "stdout_tail": "UI_CHECK",
+        })
+        .to_string(),
+    );
+    let ctx_passed = TemplateContext::from_run_and_tasks(&run, &passed_check_tasks, None);
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.check_frontend.outputs.passed == true && steps.check_frontend.outputs.decision == null && steps.check_frontend.outputs.approvedByHuman == null }}",
+            &ctx_passed
+        )
+        .unwrap()
+    );
 
     // End-to-end DAG execution: Stage 1 steps skip cleanly, Stage 2 `when:` evaluates
     // against both skipped steps' outputs without error and executes `check_after_skip`!

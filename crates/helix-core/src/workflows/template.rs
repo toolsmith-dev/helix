@@ -8,8 +8,10 @@ use serde_json::{json, Value};
 use crate::teamwork::engine::teamwork_run_artifacts_dir;
 use crate::teamwork::{TeamworkRun, TeamworkTask};
 
+use super::compiler::parse_workflow_node_config;
 use super::schema::{
     WorkflowDefinition, WorkflowInputType, WorkflowOutputField, WorkflowOutputType,
+    CHECK_HUMAN_GATE_OUTPUT_FIELDS,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -133,6 +135,11 @@ impl TemplateContext {
                 .output_schema_json
                 .as_deref()
                 .and_then(|raw| parse_output_schema_json(raw).ok());
+            let check_gates_on_fail = task.node_kind == "check"
+                && parse_workflow_node_config(task.node_config_json.as_deref())
+                    .and_then(|cfg| cfg.on_fail)
+                    .and_then(|on_fail| on_fail.action)
+                    .is_some_and(|action| action.trim() == "human_gate");
 
             if task.status == "skipped" {
                 // Seed all declared schema fields (both required and optional) as Null, and for
@@ -155,6 +162,11 @@ impl TemplateContext {
                         "timed_out",
                     ] {
                         seeded.entry(key.to_string()).or_insert(Value::Null);
+                    }
+                    if check_gates_on_fail {
+                        for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+                            seeded.entry(key.to_string()).or_insert(Value::Null);
+                        }
                     }
                 } else if task.node_kind == "loop" {
                     for key in [
@@ -190,6 +202,11 @@ impl TemplateContext {
                             if !field_spec.required {
                                 map.entry(field_name).or_insert(Value::Null);
                             }
+                        }
+                    }
+                    if check_gates_on_fail {
+                        for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+                            map.entry(key.to_string()).or_insert(Value::Null);
                         }
                     }
                     if !map.is_empty() || val.is_object() {
