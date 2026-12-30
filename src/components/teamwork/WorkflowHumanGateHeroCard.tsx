@@ -371,7 +371,7 @@ export default function WorkflowHumanGateHeroCard({
         isResolved
           ? "border-emerald-500/55 bg-gradient-to-br from-emerald-500/[0.10] via-card to-card shadow-[0_12px_32px_-20px_rgba(16,185,129,0.45)]"
           : "border-amber-500/60 dark:border-amber-400/55 bg-gradient-to-br from-amber-500/[0.10] via-card to-card dark:from-amber-500/[0.13] dark:via-card/95 dark:to-card shadow-[0_16px_38px_-22px_rgba(245,158,11,0.42)]",
-        isCompact ? "p-3 space-y-2.5" : "p-4 sm:p-5 space-y-3.5",
+        isCompact ? "p-3 space-y-2" : "p-3.5 sm:p-4 space-y-2.5",
         className,
       )}
     >
@@ -539,7 +539,11 @@ export default function WorkflowHumanGateHeroCard({
                       : "text-red-700 dark:text-red-300",
                   )}
                 >
-                  {checkCard.passed ? "✓ " : "✕ "}
+                  {/^[✓✕✗]/.test(checkCard.label)
+                    ? ""
+                    : checkCard.passed
+                      ? "✓ "
+                      : "✕ "}
                   {checkCard.label}
                 </div>
                 {checkCard.detail && (
@@ -582,7 +586,9 @@ export default function WorkflowHumanGateHeroCard({
                       : "text-amber-700 dark:text-amber-300",
                   )}
                 >
-                  {loopCard.passed ? "✓ " : ""}
+                  {loopCard.passed && !/^[✓✕✗]/.test(loopCard.verdictText)
+                    ? "✓ "
+                    : ""}
                   {loopCard.verdictText}
                 </div>
                 {loopCard.detail && (

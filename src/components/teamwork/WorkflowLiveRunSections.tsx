@@ -271,7 +271,7 @@ export function WorkflowRunHeaderStrip({
       className="max-w-5xl mx-auto rounded-2xl border border-border/80 bg-card/85 overflow-hidden shadow-sm"
     >
       {/* Top Identity Bar */}
-      <div className="px-3.5 sm:px-4 py-2.5 border-b border-border/60 flex flex-wrap items-center justify-between gap-2 bg-card/90">
+      <div className="px-3.5 sm:px-4 py-2 border-b border-border/60 flex flex-wrap items-center justify-between gap-2 bg-card/90">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase tracking-wide shrink-0">
             <Layers className="h-3 w-3 shrink-0" />

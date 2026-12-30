@@ -218,7 +218,7 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     // Edit workflow -> fetches full record and opens z-[60] WorkflowEditorModal
     await user.click(screen.getByTestId("workflow-edit-btn-feature-ship"));
     expect(await screen.findByTestId("workflow-editor-modal")).toBeInTheDocument();
-    expect(api.getWorkflow).toHaveBeenCalledWith("repo:feature-ship", null);
+    expect(api.getWorkflow).toHaveBeenCalledWith("repo:feature-ship", "p1");
 
     // Save triggers catalog refresh and closes the editor modal automatically
     const listCallsBeforeSave = vi.mocked(api.listWorkflows).mock.calls.length;

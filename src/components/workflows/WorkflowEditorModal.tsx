@@ -692,9 +692,9 @@ export function WorkflowEditorModal({
         className="relative flex flex-col w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a] bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0"
       >
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
-        <header className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
+        <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
           {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
-          <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 xl:flex-initial">
             <button
               type="button"
               data-testid="workflow-editor-back-btn"
@@ -707,7 +707,7 @@ export function WorkflowEditorModal({
               </span>
             </button>
 
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <Zap
                 className="h-4 w-4 text-emerald-500 dark:text-emerald-300 shrink-0"
                 aria-hidden="true"
@@ -719,10 +719,10 @@ export function WorkflowEditorModal({
                   aria-label="Workflow name"
                   value={definition.name}
                   onChange={(e) => handleNameChange(e.target.value)}
-                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[110px] max-w-[180px] sm:max-w-[230px] truncate"
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[100px] max-w-[155px] xl:max-w-[180px] truncate"
                 />
               ) : (
-                <h2 className="text-sm font-bold tracking-tight truncate max-w-[180px] sm:max-w-[230px]">
+                <h2 className="text-sm font-bold tracking-tight truncate max-w-[155px] xl:max-w-[180px]">
                   {displayName}
                 </h2>
               )}
@@ -733,7 +733,7 @@ export function WorkflowEditorModal({
                 onClick={() => setShowMetaBar((v) => !v)}
                 title="Edit workflow slug & team defaults"
                 className={cn(
-                  "hidden md:inline-flex items-center gap-1 h-6 px-2 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[240px] truncate",
+                  "hidden md:inline-flex items-center gap-1 h-6 px-2 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[205px] truncate",
                   targetScope === "repo"
                     ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20"
                     : "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-500/20",
@@ -747,7 +747,7 @@ export function WorkflowEditorModal({
                 data-testid="workflow-editor-mode-chip"
                 onClick={handleToggleMode}
                 disabled={!definition}
-                className="hidden lg:inline-flex items-center h-6 px-2 rounded-full border border-border dark:border-[#2a3f62] bg-muted/60 dark:bg-[#132038] hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
+                className="hidden 2xl:inline-flex items-center h-6 px-2 rounded-full border border-border dark:border-[#2a3f62] bg-muted/60 dark:bg-[#132038] hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
               >
                 {modeLabel}
               </button>
@@ -799,7 +799,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-mode-split-btn"
               onClick={() => handleSwitchViewMode("split")}
               className={cn(
-                "hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                "hidden 2xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "split"
                   ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -811,7 +811,7 @@ export function WorkflowEditorModal({
           </div>
 
           {/* Right Cluster: Settings, Validate, Destination Split-Control, Save, Delete, Close */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="workflow-editor-settings-toggle"
@@ -856,7 +856,7 @@ export function WorkflowEditorModal({
 
             {/* Save Destination Split-Control */}
             <div className="inline-flex items-center gap-1 min-w-0">
-              <div className="w-[104px] sm:w-[136px]">
+              <div className="w-[96px] sm:w-[110px]">
                 <SearchableConfigSelect
                   dataTestId="workflow-destination-select"
                   ariaLabel={t("editor.destination.label")}

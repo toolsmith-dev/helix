@@ -480,12 +480,22 @@ export function WorkflowLibraryView({
 
   const projectChoices = useMemo<SelectChoice[]>(() => {
     if (!projects || projects.length === 0) return [];
-    return projects.map((proj) => ({
+    const mapped: SelectChoice[] = projects.map((proj) => ({
       value: proj.id,
       name: proj.name,
       description: proj.working_dir || undefined,
     }));
-  }, [projects]);
+    if (!projectId) {
+      return [
+        {
+          value: "",
+          name: tWf("library.tabs.all"),
+        },
+        ...mapped,
+      ];
+    }
+    return mapped;
+  }, [projects, projectId, tWf]);
 
   const sourceCounts = useMemo(() => {
     let repo = 0;
@@ -811,7 +821,8 @@ export function WorkflowLibraryView({
                     })
                   : tWf("library.title")}
               </h1>
-              {resolvedProjectName && (
+              {resolvedProjectName &&
+                !(projects && projects.length > 1 && onSelectProject) && (
                 <span
                   data-testid="workflow-library-project-badge"
                   className="inline-flex items-center gap-1 h-5 px-2 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/14 dark:text-emerald-300 text-[10.5px] font-medium max-w-full truncate"
@@ -1391,11 +1402,11 @@ export function WorkflowLibraryView({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-w-0">
                         <span
                           data-testid={`workflow-path-${workflow.slug}`}
                           title={formatProvenancePath(workflow, tWf)}
-                          className="font-mono text-[10.5px] text-muted-foreground/85 truncate min-w-0"
+                          className="font-mono text-[10.5px] text-muted-foreground/85 truncate min-w-[140px] flex-1"
                         >
                           {formatProvenancePath(workflow, tWf)}
                         </span>

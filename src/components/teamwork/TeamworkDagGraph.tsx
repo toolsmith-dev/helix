@@ -562,9 +562,19 @@ export default function TeamworkDagGraph({
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col bg-background">
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-10 space-y-5">
+      <div
+        className={cn(
+          "flex-1 overflow-y-auto pb-10",
+          workflowRun ? "p-2.5 sm:p-3 space-y-2.5" : "p-4 sm:p-6 space-y-5",
+        )}
+      >
       {/* Run summary bar */}
-      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3 text-xs">
+      <div
+        className={cn(
+          "max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-border/60 text-xs",
+          workflowRun ? "pb-1.5" : "pb-3",
+        )}
+      >
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-semibold text-foreground">
             Execution Graph (DAG)
@@ -1996,7 +2006,7 @@ export default function TeamworkDagGraph({
       <div
         aria-hidden="true"
         data-testid="dag-bottom-fade"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-background via-background/75 to-transparent z-20"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-background/90 to-transparent z-20"
       />
     </div>
   );

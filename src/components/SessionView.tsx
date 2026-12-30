@@ -15061,6 +15061,7 @@ export default function SessionView({
         data-centered={isCenteredEmptyChat ? "true" : "false"}
         className={cn(
           "bg-background helix-glass-canvas shrink-0",
+          Boolean(activeTeamworkRun) && teamworkCanvasTab === "dag" && "hidden",
           isReadOnlyChildSession
             ? "border-t border-border/50 px-3 sm:px-6 py-2"
             : isInactiveTile
@@ -15115,7 +15116,9 @@ export default function SessionView({
               </button>
             </div>
           )}
-        {isCaptainSession && !isReadOnlyChildSession && (
+        {isCaptainSession &&
+          !isReadOnlyChildSession &&
+          !(Boolean(activeTeamworkRun) && teamworkCanvasTab === "dag") && (
           <div className="mb-2 space-y-1.5 empty:hidden">
             <CaptainFocusTriageDeck
               sessionId={session.id}

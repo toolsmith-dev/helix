@@ -4881,9 +4881,22 @@ function App() {
       if (focusedSess?.project_id) return focusedSess.project_id;
       if (focusedProjectTabId) return focusedProjectTabId;
       if (selectedProjectId) return selectedProjectId;
-      return null;
+      const defaultGitProject = projects.find(
+        (p) => p.lifecycle_status !== "archived" && Boolean(p.working_dir),
+      );
+      if (defaultGitProject) return defaultGitProject.id;
+      const firstActiveProject = projects.find(
+        (p) => p.lifecycle_status !== "archived",
+      );
+      return firstActiveProject?.id ?? projects[0]?.id ?? null;
     },
-    [openSessions, focusedSessionId, focusedProjectTabId, selectedProjectId],
+    [
+      openSessions,
+      focusedSessionId,
+      focusedProjectTabId,
+      selectedProjectId,
+      projects,
+    ],
   );
 
   const refreshTeamPresetsForEditor = useCallback((projectId?: string | null) => {
@@ -4931,7 +4944,9 @@ function App() {
   const handleEditWorkflowFromLibrary = useCallback(
     async (workflow: WorkflowSummary) => {
       const activeProjId =
-        workflowsLibraryProjectId ?? resolveWorkflowProjectId();
+        workflow.projectId ??
+        workflowsLibraryProjectId ??
+        resolveWorkflowProjectId();
       refreshTeamPresetsForEditor(activeProjId);
       let record: WorkflowRecord | null = null;
       try {
