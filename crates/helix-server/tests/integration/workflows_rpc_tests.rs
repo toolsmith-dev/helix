@@ -935,3 +935,74 @@ async fn workflows_mcp_tools_end_to_end() {
     let bad_payload = parse_mcp_tool_text(&bad_mcp);
     assert_eq!(bad_payload["ok"], false);
 }
+
+#[tokio::test]
+async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_validates() {
+    let (base_url, token) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Wrapped { input: { ... } } with empty prompt fails fast with actionable error
+    let (status, body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "generate_workflow_with_ai",
+        json!({
+            "input": {
+                "prompt": "   ",
+                "format": "yaml"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("Describe the workflow"),
+        "Expected actionable empty prompt error, got: {}",
+        body
+    );
+
+    // 2. Flat payload (without outer "input" wrapper) with empty prompt is also accepted & validated
+    let (status, body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "generate_workflow_with_ai",
+        json!({
+            "prompt": "",
+            "currentYaml": null
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("Describe the workflow"),
+        "Expected actionable empty prompt error on flat payload, got: {}",
+        body
+    );
+
+    // 3. Valid wrapped payload with no configured agent connection returns clear no-agent error
+    let (status, body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "generate_workflow_with_ai",
+        json!({
+            "input": {
+                "prompt": "Create a CI checks and human approval gate workflow",
+                "currentYaml": null,
+                "format": "yaml",
+                "agentConnectionId": null,
+                "configOptions": { "model": "fast" }
+            }
+        }),
+    )
+    .await;
+    assert!(!status.is_success());
+    assert!(
+        body.contains("No agent connection configured"),
+        "Expected clear no-agent error, got ({}): {}",
+        status,
+        body
+    );
+}

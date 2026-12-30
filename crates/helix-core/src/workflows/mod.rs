@@ -1,6 +1,7 @@
 pub mod blueprints;
 pub mod compiler;
 pub mod discovery;
+pub mod generator;
 pub mod parser;
 pub mod schema;
 pub mod store;
@@ -18,6 +19,13 @@ pub use compiler::{
 pub use discovery::{
     detect_dirty_repo_workflow_paths, discover_workflows, make_builtin_workflow_id,
     make_repo_workflow_id, make_workspace_db_workflow_id, make_workspace_file_workflow_id,
+};
+pub use generator::{
+    build_workflow_generation_prompt, build_workflow_repair_prompt,
+    extract_workflow_from_model_reply, generate_workflow_with_ai, generate_workflow_with_runner,
+    inspect_repo_stack, ExtractedWorkflowReply, GenerateWorkflowWithAiInput,
+    GeneratedWorkflowResult, RepoStackContext, MAX_STACK_INSPECT_FILE_BYTES,
+    MAX_WORKFLOW_AI_PROMPT_LEN, MAX_WORKFLOW_AI_REPAIR_ATTEMPTS,
 };
 pub use parser::{
     detect_workflow_format, parse_workflow, parse_workflow_markdown, parse_workflow_yaml,

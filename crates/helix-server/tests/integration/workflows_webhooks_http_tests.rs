@@ -1586,6 +1586,7 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "/api/rpc/save_workflow",
         "/api/rpc/delete_workflow",
         "/api/rpc/fork_workflow",
+        "/api/rpc/generate_workflow_with_ai",
         "/api/rpc/start_workflow_run",
         "/api/rpc/resolve_workflow_gate",
         "/api/rpc/get_teamwork_run_snapshot",
@@ -1631,6 +1632,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "WorkflowSummary",
         "WorkflowRecord",
         "WorkflowValidationResult",
+        "GenerateWorkflowWithAiInput",
+        "GeneratedWorkflowResult",
         "StartWorkflowRunInput",
         "ResolveWorkflowGateInput",
         "ResolveWorkflowGateResult",
@@ -1759,6 +1762,44 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         );
     }
     assert!(!gate_res_props.contains_key("requeuedTaskKeys"));
+
+    let gen_in_props = schemas["GenerateWorkflowWithAiInput"]["properties"]
+        .as_object()
+        .expect("GenerateWorkflowWithAiInput.properties");
+    for key in [
+        "projectId",
+        "prompt",
+        "currentYaml",
+        "format",
+        "agentConnectionId",
+        "configOptions",
+    ] {
+        assert!(
+            gen_in_props.contains_key(key),
+            "GenerateWorkflowWithAiInput missing '{}'",
+            key
+        );
+    }
+
+    let gen_out_props = schemas["GeneratedWorkflowResult"]["properties"]
+        .as_object()
+        .expect("GeneratedWorkflowResult.properties");
+    for key in [
+        "rawContent",
+        "format",
+        "definition",
+        "diagnostics",
+        "valid",
+        "summary",
+        "repairAttempts",
+        "stackSignals",
+    ] {
+        assert!(
+            gen_out_props.contains_key(key),
+            "GeneratedWorkflowResult missing '{}'",
+            key
+        );
+    }
 
     let docs_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/openapi.json");
     if std::env::var("HELIX_UPDATE_OPENAPI").as_deref() == Ok("1") {
