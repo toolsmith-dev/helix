@@ -1379,6 +1379,15 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
             "quota",
         ),
         ("Your credits balance is too low to continue.", "credits"),
+        (
+            "Error: Your AI credits balance is too low to continue.",
+            "credits",
+        ),
+        ("Warning: Your credit balance is too low", "credits"),
+        (
+            "!!! Error: Your AI credits balance is too low to continue.",
+            "credits",
+        ),
         ("You have reached your usage limit.", "quota"),
         ("Failed to generate response.", "provider_error"),
         ("Request failed with status 500", "provider_error"),
@@ -1527,6 +1536,10 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Tool execution failed: tests failed and I fixed it.",
         "Rate limit exceeded; retry failed and I fixed it.",
         "Request failed: retry succeeded after it failed twice.",
+        "Request failed: retry failed once, then succeeded.",
+        "Rate limit exceeded; retry failed once, then succeeded.",
+        "Request failed: retry succeeded after the first attempt failed.",
+        "Request failed: retry succeeded after the initial attempt failed.",
         "Request failed: tests have not failed.",
     ] {
         assert!(
@@ -5055,6 +5068,10 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Tool execution failed: tests failed and I fixed it.",
         "Rate limit exceeded; retry failed and I fixed it.",
         "Request failed: retry succeeded after it failed twice.",
+        "Request failed: retry failed once, then succeeded.",
+        "Rate limit exceeded; retry failed once, then succeeded.",
+        "Request failed: retry succeeded after the first attempt failed.",
+        "Request failed: retry succeeded after the initial attempt failed.",
         "Request failed: tests have not failed.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
@@ -5072,6 +5089,21 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         ),
         (
             "Your credits balance is too low to continue.",
+            "credits_exceeded",
+            "credits",
+        ),
+        (
+            "Error: Your AI credits balance is too low to continue.",
+            "credits_exceeded",
+            "credits",
+        ),
+        (
+            "Warning: Your credit balance is too low",
+            "credits_exceeded",
+            "credits",
+        ),
+        (
+            "!!! Error: Your AI credits balance is too low to continue.",
             "credits_exceeded",
             "credits",
         ),

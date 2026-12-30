@@ -176,6 +176,8 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "retry worked",
   "retrying succeeded",
   "retries succeeded",
+  "succeeded",
+  "passed",
   "tests",
   "tested",
   "documented",
@@ -526,15 +528,18 @@ function isNegatedFailureToken(tokens: string[], index: number): boolean {
 }
 
 function isHistoricalFailureToken(tokens: string[], index: number): boolean {
-  if (
-    tokens
-      .slice(Math.max(0, index - 3), index)
-      .some((token) => token === "after")
-  ) {
-    return true;
-  }
   const next = tokens[index + 1] ?? "";
-  return BANNER_HISTORICAL_FAILURE_MARKERS[next] === true;
+  if (BANNER_HISTORICAL_FAILURE_MARKERS[next] === true) return true;
+  const start = Math.max(0, index - 8);
+  for (let afterPos = index - 1; afterPos >= start; afterPos -= 1) {
+    if (tokens[afterPos] !== "after") continue;
+    return tokens
+      .slice(start, afterPos)
+      .some((token) =>
+        ["succeeded", "passed", "worked", "fixed", "resolved"].includes(token),
+      );
+  }
+  return false;
 }
 
 function isObjectNounAfterFailure(tokens: string[], index: number): boolean {
@@ -802,14 +807,307 @@ function classifyBannerLine(
   return null;
 }
 
+const TERMINAL_BANNER_DECORATION_EXCLUDED_CHARS =
+  "\"'`“”‘’«»><[]{}|\\#~/$@%^&=+_";
+
+function isTerminalBannerDecoration(char: string): boolean {
+  if (/^\s$/u.test(char)) return true;
+  if (/[\p{L}\p{N}]/u.test(char)) return false;
+  return !TERMINAL_BANNER_DECORATION_EXCLUDED_CHARS.includes(char);
+}
+
+function trimTerminalBannerDecoration(text: string): string {
+  let end = 0;
+  for (const char of text) {
+    if (!isTerminalBannerDecoration(char)) break;
+    end += char.length;
+  }
+  return text.slice(end);
+}
+
+function normalizeTerminalContentForClassification(text: string): string {
+  let normalized = text.trim().toLowerCase();
+  for (;;) {
+    const before = normalized;
+    normalized = trimTerminalBannerDecoration(normalized);
+    for (const wrapper of [
+      "provider error:",
+      "provider error -",
+      "provider error –",
+      "provider error —",
+      "api error:",
+      "api error -",
+      "billing error:",
+      "billing error -",
+      "request error:",
+      "request error -",
+      "service error:",
+      "service error -",
+      "error:",
+      "error -",
+      "error –",
+      "error —",
+      "warning:",
+      "warning -",
+      "warning –",
+      "warning —",
+      "notice:",
+      "your ",
+      "you are ",
+      "you're ",
+      "youre ",
+    ]) {
+      if (normalized.startsWith(wrapper)) {
+        normalized = normalized.slice(wrapper.length).trimStart();
+        break;
+      }
+    }
+    if (normalized === before) break;
+  }
+  return normalized.split(/\s+/u).filter(Boolean).join(" ");
+}
+
+const TERMINAL_CREDIT_PHRASES: ReadonlyArray<string> = [
+  "ai credits balance is too low",
+  "ai credit balance is too low",
+  "credits balance is too low",
+  "credit balance is too low",
+  "insufficient credits",
+  "run out of credits",
+  "credits exhausted",
+  "no credits remaining",
+  "no credits available",
+  "no credits left",
+  "out of credits",
+  "no credits",
+];
+
+const TERMINAL_CREDIT_FAILURE_PREFIXES: ReadonlyArray<string> = [
+  "account is",
+  "account has",
+  "accounts are",
+  "accounts have",
+  "balance is",
+  "balances are",
+  "plan is",
+  "plan has",
+  "plans are",
+  "subscription is",
+  "subscription has",
+  "subscriptions are",
+  "workspace is",
+  "workspace has",
+  "team is",
+  "team has",
+  "organization is",
+  "organization has",
+  "organisation is",
+  "organisation has",
+  "org is",
+  "org has",
+  "provider is",
+  "provider has",
+  "service is",
+  "api is",
+  "api has",
+  "api key is",
+  "key is",
+  "key has",
+  "model is",
+  "model has",
+  "agent is",
+  "agent has",
+  "the account is",
+  "the account has",
+  "the accounts are",
+  "the accounts have",
+  "the balance is",
+  "the balance has",
+  "the balances are",
+  "the plan is",
+  "the plan has",
+  "the plans are",
+  "the subscription is",
+  "the subscription has",
+  "the subscriptions are",
+  "the workspace is",
+  "the workspace has",
+  "the team is",
+  "the team has",
+  "the organization is",
+  "the organization has",
+  "the organisation is",
+  "the organisation has",
+  "the org is",
+  "the org has",
+  "you have",
+  "you've",
+  "youve",
+  "you had",
+  "failed",
+  "failed:",
+  "failed due to",
+  "failed because of",
+  "failed with",
+  "failure",
+  "failure:",
+  "failure due to",
+  "failure because of",
+  "request failed",
+  "request failed:",
+  "request failed due to",
+  "request failed with",
+  "request failed because of",
+  "generation failed",
+  "generation failed:",
+  "generation failed due to",
+  "generation failed with",
+  "generation failed because of",
+];
+
+const TERMINAL_CREDIT_BANNER_TAILS: ReadonlyArray<string> = [
+  "to continue",
+  "on your account",
+  "top up",
+  "top up your account",
+  "add credits",
+  "add more credits",
+  "purchase credits",
+  "purchase more credits",
+  "buy credits",
+  "upgrade",
+  "upgrade your plan",
+  "try again",
+  "try again later",
+  "retry",
+  "retry later",
+  "contact support",
+  "check your billing",
+];
+
+const TERMINAL_CREDIT_FAILURE_ADVERBS: ReadonlyArray<string> = [
+  " currently",
+  " now",
+  " already",
+  " completely",
+  " entirely",
+];
+
+function terminalCreditSuffixIsCodeParenthetical(suffix: string): boolean {
+  const trimmed = suffix.trim();
+  if (!trimmed.startsWith("(") || !trimmed.endsWith(")")) return false;
+  const inner = trimmed.slice(1, -1).trim();
+  let code = inner.startsWith("code") ? inner.slice(4).trim() : inner;
+  if (code.startsWith(":")) code = code.slice(1).trim();
+  return code.length > 0 && Array.from(code).every((c) => /[0-9-]/.test(c));
+}
+
+function terminalCreditPhraseSuffixIsBanner(suffix: string): boolean {
+  const raw = suffix
+    .trim()
+    .replace(/[\s.!?:;,—–\-…]+$/u, "")
+    .trimEnd();
+  if (!raw) return true;
+  if (terminalCreditSuffixIsCodeParenthetical(raw)) return true;
+  const tail = raw.replace(/^[\s,;:.!?—–\-•…]+/u, "");
+  if (!tail) return true;
+  if (TERMINAL_CREDIT_BANNER_TAILS.includes(tail)) return true;
+  if (
+    tail.startsWith("please ") &&
+    TERMINAL_CREDIT_BANNER_TAILS.includes(tail.slice("please ".length))
+  ) {
+    return true;
+  }
+  if (tail.startsWith("in the ")) {
+    const rest = tail.slice("in the ".length);
+    let env: string | null = null;
+    if (rest.endsWith(" backend")) env = rest.slice(0, -8).trim();
+    else if (rest.endsWith(" environment")) env = rest.slice(0, -12).trim();
+    if (
+      env !== null &&
+      env.length > 0 &&
+      env.split(/\s+/u).length <= 4 &&
+      Array.from(env).every((c) => /[A-Za-z0-9 _-]/.test(c))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizedTerminalCreditPrefix(prefix: string): string {
+  let trimmed = prefix.trimEnd();
+  for (const adverb of TERMINAL_CREDIT_FAILURE_ADVERBS) {
+    if (trimmed.endsWith(adverb)) {
+      trimmed = trimmed.slice(0, -adverb.length).trimEnd();
+    }
+  }
+  return trimmed;
+}
+
+function terminalCreditPhraseMatches(normalized: string): boolean {
+  const rejectedPositions = new Set<number>();
+  for (const phrase of TERMINAL_CREDIT_PHRASES) {
+    let from = 0;
+    for (;;) {
+      const pos = normalized.indexOf(phrase, from);
+      if (pos < 0) break;
+      from = pos + 1;
+      if (rejectedPositions.has(pos)) continue;
+      const prefix = normalizedTerminalCreditPrefix(
+        normalized.slice(0, pos),
+      );
+      const suffix = normalized.slice(pos + phrase.length);
+      if (!terminalCreditPhraseSuffixIsBanner(suffix)) {
+        rejectedPositions.add(pos);
+        continue;
+      }
+      if (
+        prefix.length === 0 ||
+        TERMINAL_CREDIT_FAILURE_PREFIXES.includes(prefix)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function classifyDecoratedCreditBanner(
+  text: string,
+): PendingTurnFailureCategory | null {
+  const normalized = normalizeTerminalContentForClassification(text);
+  if (!normalized) return null;
+  const first = Array.from(normalized)[0] ?? "";
+  if (
+    !/[\p{L}\p{N}]/u.test(first) &&
+    !isTerminalBannerDecoration(first)
+  ) {
+    return null;
+  }
+  return terminalCreditPhraseMatches(normalized) ? "credits" : null;
+}
+
 /**
- * Classify assistant content that is a terminal failure banner. The first
- * non-empty line is anchored, while all following lines participate in
- * remediation detection so healthy multi-line replies return null.
+ * Classify assistant content that is a terminal failure banner. Uses the same
+ * decoration/wrapper-aware credit detection as the backend before anchoring the
+ * first non-empty line, while all following lines participate in remediation
+ * detection so healthy multi-line replies return null.
  */
 export function classifyTerminalFailureBanner(
   content: string,
 ): PendingTurnFailureCategory | null {
+  const credit = classifyDecoratedCreditBanner(content);
+  if (credit) return credit;
+  const normalized = normalizeTerminalContentForClassification(content);
+  if (!normalized) return null;
+  const first = Array.from(normalized)[0] ?? "";
+  if (
+    !/[\p{L}\p{N}]/u.test(first) &&
+    !isTerminalBannerDecoration(first)
+  ) {
+    return null;
+  }
   const lines = content.split(/\r?\n/);
   const firstIndex = lines.findIndex((line) => line.trim().length > 0);
   if (firstIndex < 0) return null;

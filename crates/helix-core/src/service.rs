@@ -1534,6 +1534,8 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "retry worked",
     "retrying succeeded",
     "retries succeeded",
+    "succeeded",
+    "passed",
     "tests",
     "tested",
     "documented",
@@ -1918,13 +1920,22 @@ fn is_negated_failure_token(tokens: &[String], index: usize) -> bool {
 }
 
 fn is_historical_failure_token(tokens: &[String], index: usize) -> bool {
-    let start = index.saturating_sub(3);
-    if tokens[start..index].iter().any(|token| token == "after") {
-        return true;
-    }
-    tokens
+    if tokens
         .get(index + 1)
         .is_some_and(|token| BANNER_HISTORICAL_FAILURE_MARKERS.contains(&token.as_str()))
+    {
+        return true;
+    }
+    let start = index.saturating_sub(8);
+    if let Some(after_pos) = (start..index).rev().find(|&pos| tokens[pos] == "after") {
+        return (start..after_pos).any(|pos| {
+            matches!(
+                tokens[pos].as_str(),
+                "succeeded" | "passed" | "worked" | "fixed" | "resolved"
+            )
+        });
+    }
+    false
 }
 
 fn is_object_noun_after_failure(tokens: &[String], index: usize) -> bool {
@@ -2618,6 +2629,24 @@ fn terminal_credit_phrase_matches(normalized: &str) -> bool {
         }
     }
     false
+}
+
+/// Decoration-aware credit-exhaustion detection shared by terminal-content
+/// classification and handoff-summary validation. Normalizes provider wrappers
+/// (`Error:`, `Warning:`, etc.) and leading punctuation but preserves quoted/fenced
+/// examples and reported speech so prose stays prose.
+fn classify_decorated_credit_banner(text: &str) -> Option<&'static str> {
+    let normalized = normalize_terminal_content_for_classification(text);
+    if normalized.is_empty() {
+        return None;
+    }
+    if let Some(first) = normalized.chars().next()
+        && !first.is_alphanumeric()
+        && !is_terminal_banner_decoration(first)
+    {
+        return None;
+    }
+    terminal_credit_phrase_matches(&normalized).then_some("credits")
 }
 
 /// Detect terminal error text that an agent emitted as ordinary assistant content
@@ -13570,6 +13599,9 @@ fn classify_summary_error_banner(text: &str) -> Option<&'static str> {
         if let Some(category) =
             classify_banner_line(trimmed, &following, BannerMatchMode::Summary)
         {
+            return Some(category);
+        }
+        if let Some(category) = classify_decorated_credit_banner(trimmed) {
             return Some(category);
         }
     }

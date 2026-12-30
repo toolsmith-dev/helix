@@ -141,6 +141,26 @@ describe("contextTransfer preflight detection", () => {
       ),
     ).toBeNull();
     expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry failed once, then succeeded.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry failed once, then succeeded.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry succeeded after the first attempt failed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry succeeded after the initial attempt failed.",
+      ),
+    ).toBeNull();
+    expect(
       classifyTerminalFailureBanner("Request failed: tests have not failed."),
     ).toBeNull();
     expect(
@@ -162,6 +182,19 @@ describe("contextTransfer preflight detection", () => {
     ).toBe("auth");
     expect(
       classifyTerminalFailureBanner("Your credits balance is too low to continue."),
+    ).toBe("credits");
+    expect(
+      classifyTerminalFailureBanner(
+        "Error: Your AI credits balance is too low to continue.",
+      ),
+    ).toBe("credits");
+    expect(
+      classifyTerminalFailureBanner("Warning: Your credit balance is too low"),
+    ).toBe("credits");
+    expect(
+      classifyTerminalFailureBanner(
+        "!!! Error: Your AI credits balance is too low to continue.",
+      ),
     ).toBe("credits");
     expect(
       classifyTerminalFailureBanner("You have reached your usage limit."),
@@ -262,6 +295,10 @@ describe("contextTransfer preflight detection", () => {
       "Rate limit exceeded; retry has succeeded.",
       "Rate limit exceeded; retry finally succeeded.",
       "Request failed: retry has succeeded.",
+      "Request failed: retry failed once, then succeeded.",
+      "Rate limit exceeded; retry failed once, then succeeded.",
+      "Request failed: retry succeeded after the first attempt failed.",
+      "Request failed: retry succeeded after the initial attempt failed.",
       "Request failed: I fixed the timeout bug.",
       "Request failed: I fixed the failing test.",
       "Rate limit exceeded for 3 requests; I fixed the failing test.",
