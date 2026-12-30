@@ -430,7 +430,9 @@ fn inspect_raw_yaml_schema(
                             &mut diags,
                         );
                     }
-                    if let Some(opt_val) = yaml_get(step_val, "optimizer") {
+                    if let Some(opt_val) =
+                        yaml_get(step_val, "optimizer").or_else(|| yaml_get(step_val, "fixer"))
+                    {
                         inspect_raw_outputs(
                             yaml_get(opt_val, "outputs"),
                             &format!("{}.optimizer.outputs", step_path),
@@ -643,11 +645,25 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
             Ctx::Step(si, ti) => {
                 let p = format!("stages[{}].steps[{}].{}", si, ti, key);
                 map.entry(p).or_insert(line_no);
+                if key == "fixer" {
+                    map.entry(format!("stages[{}].steps[{}].optimizer", si, ti))
+                        .or_insert(line_no);
+                } else if key == "pass_when" {
+                    map.entry(format!("stages[{}].steps[{}].passWhen", si, ti))
+                        .or_insert(line_no);
+                }
                 if matches!(
                     key,
-                    "onFail" | "actions" | "outputs" | "evaluator" | "optimizer" | "postFixCheck"
+                    "onFail"
+                        | "actions"
+                        | "outputs"
+                        | "evaluator"
+                        | "optimizer"
+                        | "fixer"
+                        | "postFixCheck"
                 ) {
-                    stack.push((indent, Ctx::StepChild(si, ti, key.to_string())));
+                    let child_key = if key == "fixer" { "optimizer" } else { key };
+                    stack.push((indent, Ctx::StepChild(si, ti, child_key.to_string())));
                 }
             }
             Ctx::StepChild(si, ti, ref child) => {
@@ -1170,6 +1186,7 @@ fn parse_markdown_step(
     let mut actions: Option<HumanGateActions> = None;
     let mut timeout_hours: Option<u32> = None;
     let mut max_iterations: Option<u32> = None;
+    let mut pass_when: Option<String> = None;
     let mut on_exhausted: Option<LoopExhaustedPolicy> = None;
     let mut evaluator: Option<LoopAgentSpec> = None;
     let mut optimizer: Option<LoopAgentSpec> = None;
@@ -1183,7 +1200,15 @@ fn parse_markdown_step(
             if let Some((k, _)) = split_yaml_kv(text.trim()) {
                 if indent == 0 {
                     line_map.insert(format!("{}.{}", step_path, k), *ln);
-                    current_parent = Some(k.to_string());
+                    if k == "fixer" {
+                        line_map.insert(format!("{}.optimizer", step_path), *ln);
+                        current_parent = Some("optimizer".to_string());
+                    } else if k == "pass_when" {
+                        line_map.insert(format!("{}.passWhen", step_path), *ln);
+                        current_parent = Some("passWhen".to_string());
+                    } else {
+                        current_parent = Some(k.to_string());
+                    }
                 } else if let Some(ref parent) = current_parent {
                     line_map
                         .entry(format!("{}.{}.{}", step_path, parent, k))
@@ -1360,6 +1385,9 @@ fn parse_markdown_step(
             }
             max_iterations = v.as_u64().and_then(|n| u32::try_from(n).ok());
         }
+        if let Some(v) = yaml_get(&val, "passWhen").or_else(|| yaml_get(&val, "pass_when")) {
+            pass_when = v.as_str().map(str::to_string);
+        }
         if let Some(v) = yaml_get(&val, "onExhausted") {
             on_exhausted = match v.as_str() {
                 Some("human_gate") => Some(LoopExhaustedPolicy::HumanGate),
@@ -1389,14 +1417,14 @@ fn parse_markdown_step(
                 }]
             })?;
         }
-        if let Some(v) = yaml_get(&val, "optimizer") {
+        if let Some(v) = yaml_get(&val, "optimizer").or_else(|| yaml_get(&val, "fixer")) {
             optimizer = serde_yaml::from_value(v.clone()).map_err(|e| {
                 vec![WorkflowValidationDiagnostic {
                     path: format!("{}.optimizer", step_path),
                     line: line_map.get(&format!("{}.optimizer", step_path)).copied(),
                     severity: WorkflowDiagnosticSeverity::Error,
                     code: "YAML_SCHEMA_ERROR".to_string(),
-                    message: format!("Invalid loop optimizer: {}", e),
+                    message: format!("Invalid loop optimizer/fixer: {}", e),
                 }]
             })?;
         }
@@ -1462,6 +1490,7 @@ fn parse_markdown_step(
         actions,
         timeout_hours,
         max_iterations,
+        pass_when,
         on_exhausted,
         evaluator,
         optimizer,
@@ -1497,9 +1526,12 @@ fn is_known_step_meta_key(key: &str) -> bool {
             | "actions"
             | "timeoutHours"
             | "maxIterations"
+            | "passWhen"
+            | "pass_when"
             | "onExhausted"
             | "evaluator"
             | "optimizer"
+            | "fixer"
             | "postFixCheck"
     )
 }

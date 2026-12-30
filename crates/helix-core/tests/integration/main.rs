@@ -141,6 +141,7 @@ mod worker_security_identity_tests;
 mod worker_settings_sync_and_skills_tests;
 mod worker_sync_and_tokens_tests;
 mod workflows_human_gate_tests;
+mod workflows_loop_stage_tests;
 mod workflows_runtime_compiler_tests;
 mod workflows_schema_discovery_tests;
 mod workspace_directory_tests;

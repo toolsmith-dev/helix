@@ -9,6 +9,7 @@ pub const MAX_WORKFLOW_SLUG_LEN: usize = 64;
 pub const MAX_WORKFLOW_FILE_BYTES: u64 = 256 * 1024;
 pub const MIN_LOOP_ITERATIONS: u32 = 1;
 pub const MAX_LOOP_ITERATIONS: u32 = 10;
+pub const DEFAULT_LOOP_ITERATIONS: u32 = 3;
 
 pub fn validate_workflow_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() {
@@ -415,11 +416,13 @@ pub struct WorkflowStep {
     // Loop fields
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_iterations: Option<u32>,
+    #[serde(default, alias = "pass_when", skip_serializing_if = "Option::is_none")]
+    pub pass_when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_exhausted: Option<LoopExhaustedPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator: Option<LoopAgentSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "fixer", skip_serializing_if = "Option::is_none")]
     pub optimizer: Option<LoopAgentSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_fix_check: Option<LoopCheckSpec>,

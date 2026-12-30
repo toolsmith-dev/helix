@@ -26,12 +26,12 @@ use helix_core::teamwork::{
 };
 use helix_core::worker_nodes::{create_worker_node, UpsertWorkerNodeInput};
 use helix_core::workflows::{
-    compile_and_persist_workflow_run, evaluate_when_expr, interpolate_template,
-    parse_workflow_node_config, save_workflow, validate_and_resolve_inputs, validate_step_outputs,
-    validate_workflow, CheckExpectation, SaveWorkflowInput, StartWorkflowRunInput,
-    TemplateContext, TemplateLoopContext, TemplateRunContext, WorkflowFormat, WorkflowOutputField,
-    WorkflowOutputType, WorkflowTargetScope, EXECUTION_MODE_GUIDED_WORKFLOW,
-    EXECUTION_MODE_STRICT_WORKFLOW,
+    clamp_loop_max_iterations, compile_and_persist_workflow_run, evaluate_when_expr,
+    interpolate_template, parse_workflow_node_config, save_workflow, validate_and_resolve_inputs,
+    validate_step_outputs, validate_workflow, CheckExpectation, LoopExhaustedPolicy,
+    SaveWorkflowInput, StartWorkflowRunInput, TemplateContext, TemplateLoopContext,
+    TemplateRunContext, WorkflowFormat, WorkflowOutputField, WorkflowOutputType,
+    WorkflowTargetScope, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 
 struct TempDir {
@@ -924,6 +924,7 @@ stages:
         max_iterations: 4,
         last_evaluator_outputs: BTreeMap::from([("verdict".into(), json!("needs_fix"))]),
         last_post_fix_check: BTreeMap::from([("exit_code".into(), json!(1))]),
+        ..Default::default()
     });
 
     let rendered = interpolate_template(
@@ -2682,4 +2683,334 @@ stages:
         "stale downstream outputs_json must be cleared to NULL on rework reset, got: {:?}",
         reset_verify.outputs_json
     );
+}
+
+#[tokio::test]
+async fn loop_compiler_resolves_fixer_pass_when_clamping_bindings_and_blueprints() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_proj = TempDir::new("helix-wf-loop-compile");
+    let secret_store = SecretStore::with_master_key([9u8; 32], SecretKeySource::Ephemeral);
+
+    let agent_default = create_dummy_agent(&db, "Loop Default Agent").await;
+    let agent_reviewer = create_dummy_agent(&db, "Loop Reviewer Agent").await;
+    let agent_fixer = create_dummy_agent(&db, "Loop Fixer Agent").await;
+
+    let remote_node = create_worker_node(
+        &db,
+        &secret_store,
+        UpsertWorkerNodeInput {
+            name: "loop-remote-1".into(),
+            kind: "remote_helix".into(),
+            url: "http://127.0.0.1:49998".into(),
+            auth_token: Some("tok-loop".into()),
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec!["linux".into()],
+            default_agent_connection_id: None,
+            config_json: "{}".into(),
+            propagate_skills: false,
+            enabled: true,
+        },
+    )
+    .await
+    .expect("create remote worker node");
+
+    let project = service::create_project(
+        &db,
+        "Loop Compile Project".into(),
+        String::new(),
+        String::new(),
+        temp_proj.path.to_string_lossy().to_string(),
+        Some(agent_default.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Loop Compile Session".into(),
+        Some(agent_default.clone()),
+    )
+    .await
+    .expect("create session");
+
+    let preset = create_team_preset(
+        &db,
+        TeamPresetInput {
+            name: "Loop Squad".into(),
+            description: "Role bindings for loop evaluator & fixer".into(),
+            project_id: Some(project.id.clone()),
+            roles: vec![
+                TeamRoleConfig {
+                    role: "reviewer".into(),
+                    label: "Reviewer".into(),
+                    agent_connection_id: Some(agent_reviewer.clone()),
+                    config_options: HashMap::from([(
+                        "model".to_string(),
+                        "reviewer-model".to_string(),
+                    )]),
+                    instructions: "Review carefully.".into(),
+                    enabled: true,
+                    target_node_id: Some(remote_node.id.clone()),
+                },
+                TeamRoleConfig {
+                    role: "implementer".into(),
+                    label: "Implementer".into(),
+                    agent_connection_id: Some(agent_fixer.clone()),
+                    config_options: HashMap::from([(
+                        "model".to_string(),
+                        "fixer-model".to_string(),
+                    )]),
+                    instructions: "Fix findings cleanly.".into(),
+                    enabled: true,
+                    target_node_id: None,
+                },
+            ],
+            max_parallel_workers: 3,
+            max_retries: 2,
+            auto_run_plan: true,
+            auto_approve_workers: true,
+            auto_merge_worktrees: true,
+            is_default: false,
+        },
+    )
+    .await
+    .expect("create loop preset");
+
+    let loop_yaml = r#"apiVersion: helix.workflow/v1
+id: bounded-loop-compile
+name: Bounded Loop Compile
+version: 1
+mode: strict
+team:
+  preset: loop-squad
+stages:
+  - id: review_stage
+    name: Review & Fix Loop
+    steps:
+      - id: review_fix_step
+        kind: loop
+        title: Review & Fix Cycle
+        maxIterations: 4
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'APPROVE' }}"
+        evaluator:
+          role: reviewer
+          configOptions:
+            thought_level: high
+          prompt: "Evaluate iter ${{ loop.iteration }}/${{ loop.maxIterations }} prev=${{ loop.previousFindings }}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          prompt: "Fix iter ${{ loop.iteration }}: ${{ loop.previousFindings }} stderr=${{ loop.previousCheckStderr }}"
+        postFixCheck:
+          title: Build Shell Check
+          command: "exit 0"
+          expect: exit_0
+          targetNodeId: "loop-remote-1"
+"#;
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: loop_yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save loop workflow");
+
+    let mut run_opts = BTreeMap::new();
+    run_opts.insert("effort".to_string(), "medium".to_string());
+
+    let (_run, tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: Some(preset.id.clone()),
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: Some(run_opts),
+        },
+    )
+    .await
+    .expect("compile loop workflow");
+
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(task.task_key, "review_fix_step");
+    assert_eq!(task.node_kind, "loop");
+    assert!(!task.use_worktree, "parent loop task must keep use_worktree = false");
+    assert_eq!(task.loop_group_id.as_deref(), Some("review_fix_step"));
+    assert_eq!(task.loop_iteration, 0);
+    assert_eq!(task.loop_max_iterations, Some(4));
+
+    let cfg = parse_workflow_node_config(task.node_config_json.as_deref())
+        .expect("parse loop WorkflowNodeConfig");
+    assert_eq!(cfg.loop_group_id.as_deref(), Some("review_fix_step"));
+    assert_eq!(cfg.max_iterations, Some(4));
+    assert_eq!(
+        cfg.pass_when.as_deref(),
+        Some("${{ loop.lastEvaluatorOutputs.verdict == 'APPROVE' }}")
+    );
+    assert_eq!(cfg.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+
+    let ev = cfg.evaluator.expect("resolved evaluator");
+    assert_eq!(ev.role.as_deref(), Some("reviewer"));
+    assert_eq!(ev.use_worktree, Some(false));
+    assert_eq!(ev.agent_connection_id.as_deref(), Some(agent_reviewer.as_str()));
+    assert_eq!(ev.target_node_id.as_deref(), Some(remote_node.id.as_str()));
+    assert_eq!(ev.config_options.get("model").map(String::as_str), Some("reviewer-model"));
+    assert_eq!(ev.config_options.get("thought_level").map(String::as_str), Some("high"));
+    assert_eq!(ev.config_options.get("effort").map(String::as_str), Some("medium"));
+
+    let fixer = cfg.optimizer.expect("resolved optimizer/fixer");
+    assert_eq!(fixer.role.as_deref(), Some("implementer"));
+    assert_eq!(fixer.use_worktree, Some(true));
+    assert_eq!(fixer.agent_connection_id.as_deref(), Some(agent_fixer.as_str()));
+    assert_eq!(fixer.target_node_id, None);
+    assert_eq!(fixer.config_options.get("model").map(String::as_str), Some("fixer-model"));
+    assert_eq!(fixer.config_options.get("effort").map(String::as_str), Some("medium"));
+
+    let pfc = cfg.post_fix_check.expect("resolved post_fix_check");
+    assert_eq!(pfc.target_node_id.as_deref(), Some(remote_node.id.as_str()));
+
+    // Verify WorkflowNodeConfig JSON deserializes `"fixer"` and `"pass_when"` aliases too
+    let aliased_cfg = parse_workflow_node_config(Some(
+        &json!({
+            "stageId": "s",
+            "stageName": "S",
+            "pass_when": "loop.lastEvaluatorOutputs.verdict == 'APPROVE'",
+            "fixer": { "prompt": "Fix it" }
+        })
+        .to_string(),
+    ))
+    .expect("aliased WorkflowNodeConfig");
+    assert_eq!(
+        aliased_cfg.pass_when.as_deref(),
+        Some("loop.lastEvaluatorOutputs.verdict == 'APPROVE'")
+    );
+    assert_eq!(
+        aliased_cfg.optimizer.as_ref().map(|o| o.prompt.as_str()),
+        Some("Fix it")
+    );
+
+    // Clamping invariants (1..=10, default 3)
+    assert_eq!(clamp_loop_max_iterations(None), 3);
+    assert_eq!(clamp_loop_max_iterations(Some(0)), 1);
+    assert_eq!(clamp_loop_max_iterations(Some(1)), 1);
+    assert_eq!(clamp_loop_max_iterations(Some(10)), 10);
+    assert_eq!(clamp_loop_max_iterations(Some(99)), 10);
+
+    // Built-in feature-ship & pr-review-fix blueprints compile with loop_max_iterations = Some(3)
+    let mut pr_inputs = BTreeMap::new();
+    pr_inputs.insert("pr_number".into(), json!("#369"));
+    let (_pr_run, pr_tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: "builtin:pr-review-fix".into(),
+            inputs: pr_inputs,
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile builtin:pr-review-fix");
+    let pr_loop = pr_tasks
+        .iter()
+        .find(|t| t.task_key == "resolve_findings")
+        .expect("pr-review-fix loop task");
+    assert_eq!(pr_loop.node_kind, "loop");
+    assert_eq!(pr_loop.loop_group_id.as_deref(), Some("resolve_findings"));
+    assert_eq!(pr_loop.loop_iteration, 0);
+    assert_eq!(pr_loop.loop_max_iterations, Some(3));
+    assert!(!pr_loop.use_worktree);
+    let pr_loop_cfg = parse_workflow_node_config(pr_loop.node_config_json.as_deref()).unwrap();
+    assert_eq!(pr_loop_cfg.max_iterations, Some(3));
+    assert_eq!(pr_loop_cfg.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+    assert_eq!(
+        pr_loop_cfg.evaluator.as_ref().and_then(|e| e.use_worktree),
+        Some(false)
+    );
+    assert_eq!(
+        pr_loop_cfg.optimizer.as_ref().and_then(|o| o.use_worktree),
+        Some(true)
+    );
+
+    // TemplateLoopContext iteration 1 defaults (empty array / empty string / null) vs iteration 2+
+    let mut iter1_ctx = TemplateContext::new(BTreeMap::new(), TemplateRunContext::default());
+    iter1_ctx.loop_ctx = Some(TemplateLoopContext {
+        iteration: 1,
+        max_iterations: 3,
+        ..Default::default()
+    });
+    let rendered_iter1 = interpolate_template(
+        "iter=${{ loop.iteration }}/${{ loop.maxIterations }} prev=[${{ loop.previousFindings }}] stderr=[${{ loop.previousCheckStderr }}] lastStderr=[${{ loop.lastCheckStderr }}] exit=[${{ loop.lastCheckExitCode }}] evFindings=[${{ loop.lastEvaluatorOutputs.findings }}] pfcStderr=[${{ loop.lastPostFixCheck.stderr_tail }}]",
+        &iter1_ctx,
+    )
+    .expect("iteration 1 loop context should interpolate cleanly without errors");
+    assert_eq!(
+        rendered_iter1,
+        "iter=1/3 prev=[] stderr=[] lastStderr=[] exit=[] evFindings=[] pfcStderr=[]"
+    );
+    assert!(!evaluate_when_expr("loop.previousFindings", &iter1_ctx).unwrap());
+    assert!(!evaluate_when_expr("loop.previousCheckStderr", &iter1_ctx).unwrap());
+    assert!(!evaluate_when_expr("loop.lastCheckExitCode != null", &iter1_ctx).unwrap());
+
+    // Iteration 2+ populates findings, stderr, exit code, and evaluates passWhen cleanly
+    let mut iter2_ctx = TemplateContext::new(BTreeMap::new(), TemplateRunContext::default());
+    iter2_ctx.loop_ctx = Some(TemplateLoopContext {
+        iteration: 2,
+        max_iterations: 3,
+        last_evaluator_outputs: BTreeMap::from([
+            ("verdict".into(), json!("APPROVE")),
+            ("findings".into(), json!(["src/lib.rs:10 missing check"])),
+        ]),
+        last_post_fix_check: BTreeMap::from([
+            ("exit_code".into(), json!(1)),
+            ("stderr_tail".into(), json!("error[E0308]: mismatched types")),
+        ]),
+        ..Default::default()
+    });
+    let rendered_iter2 = interpolate_template(
+        "prev=${{ loop.previousFindings }}|stderr=${{ loop.previousCheckStderr }}|lastStderr=${{ loop.lastCheckStderr }}|exit=${{ loop.lastCheckExitCode }}",
+        &iter2_ctx,
+    )
+    .expect("iteration 2 loop context interpolation");
+    assert_eq!(
+        rendered_iter2,
+        "prev=src/lib.rs:10 missing check|stderr=error[E0308]: mismatched types|lastStderr=error[E0308]: mismatched types|exit=1"
+    );
+    assert!(evaluate_when_expr(
+        "${{ loop.lastEvaluatorOutputs.verdict == 'APPROVE' }}",
+        &iter2_ctx
+    )
+    .unwrap());
+    assert!(evaluate_when_expr("loop.lastCheckExitCode == 1", &iter2_ctx).unwrap());
 }

@@ -593,12 +593,12 @@ pub async fn get_inbox_summary(
         });
     }
 
-    // 1b. Durable Workflow Human Approval Gates (`node_kind = 'human_gate' AND status = 'awaiting_gate'`)
+    // 1b. Durable Workflow Human Approval Gates (`node_kind IN ('human_gate', 'loop') AND status = 'awaiting_gate'`)
     let awaiting_gate_tasks = query_as::<_, crate::teamwork::TeamworkTask>(
         "SELECT t.*
          FROM teamwork_tasks t
          INNER JOIN teamwork_runs r ON r.id = t.run_id
-         WHERE t.node_kind = 'human_gate'
+         WHERE t.node_kind IN ('human_gate', 'loop')
            AND t.status = 'awaiting_gate'
            AND r.status NOT IN ('completed', 'cancelled', 'failed')
          ORDER BY t.updated_at DESC",

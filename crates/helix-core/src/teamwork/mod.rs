@@ -1770,6 +1770,29 @@ pub async fn list_teamwork_notes(db: &Db, run_id: &str) -> Result<Vec<TeamworkNo
     .map_err(|e| e.to_string())
 }
 
+fn extract_loop_task_stats_from_outputs(task: &TeamworkTask) -> Option<TeamworkTaskStats> {
+    let raw = task.outputs_json.as_deref()?;
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    let tel = val.get("telemetry").and_then(|v| v.as_object())?;
+    let get_i64 = |camel: &str, snake: &str| -> i64 {
+        tel.get(camel)
+            .or_else(|| tel.get(snake))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    };
+    Some(TeamworkTaskStats {
+        task_id: task.id.clone(),
+        turns: get_i64("turns", "turns"),
+        steps: get_i64("steps", "steps"),
+        input_tokens: get_i64("inputTokens", "input_tokens"),
+        output_tokens: get_i64("outputTokens", "output_tokens"),
+        cached_read_tokens: get_i64("cachedReadTokens", "cached_read_tokens"),
+        total_tokens: get_i64("totalTokens", "total_tokens"),
+        llm_ms: get_i64("llmMs", "llm_ms"),
+        tool_ms: get_i64("toolMs", "tool_ms"),
+    })
+}
+
 pub async fn get_teamwork_run_stats(
     db: &Db,
     run_id: &str,
@@ -1785,6 +1808,20 @@ pub async fn get_teamwork_run_stats(
     type MetricAggRow = (i64, i64, i64, i64, i64, i64, i64, i64);
 
     for t in &tasks {
+        if t.node_kind == "loop" {
+            if let Some(ts) = extract_loop_task_stats_from_outputs(t) {
+                stats.total_turns += ts.turns;
+                stats.total_steps += ts.steps;
+                stats.input_tokens += ts.input_tokens;
+                stats.output_tokens += ts.output_tokens;
+                stats.cached_read_tokens += ts.cached_read_tokens;
+                stats.total_tokens += ts.total_tokens;
+                stats.total_llm_ms += ts.llm_ms;
+                stats.total_tool_ms += ts.tool_ms;
+                stats.by_task.insert(t.id.clone(), ts);
+                continue;
+            }
+        }
         let Some(ref wsid) = t.worker_session_id else {
             if t.node_kind == "check" {
                 let tool_ms = t

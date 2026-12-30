@@ -9,9 +9,10 @@ pub mod validator;
 
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
-    compile_and_persist_workflow_run, compile_workflow_plan, parse_workflow_node_config,
-    persist_compiled_workflow_plan, start_workflow_run, CompiledWorkflowPlan, CompiledWorkflowTask,
-    WorkflowNodeConfig, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
+    clamp_loop_max_iterations, compile_and_persist_workflow_run, compile_workflow_plan,
+    parse_workflow_node_config, persist_compiled_workflow_plan, start_workflow_run,
+    CompiledWorkflowPlan, CompiledWorkflowTask, WorkflowNodeConfig,
+    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 pub use discovery::{
     detect_dirty_repo_workflow_paths, discover_workflows, make_builtin_workflow_id,
@@ -29,8 +30,8 @@ pub use schema::{
     WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord, WorkflowSourceKind,
     WorkflowStage, WorkflowStagePreview, WorkflowStep, WorkflowStepKind, WorkflowSummary,
     WorkflowTargetScope, WorkflowTeamDefaults, WorkflowTrigger, WorkflowValidationDiagnostic,
-    WorkflowValidationResult, MAX_LOOP_ITERATIONS, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
-    MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
+    WorkflowValidationResult, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS,
+    MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
