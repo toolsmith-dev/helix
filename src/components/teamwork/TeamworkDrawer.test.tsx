@@ -13,6 +13,20 @@ import type { TeamworkNote, TeamworkRun, TeamworkTask } from "../../types";
 
 vi.mock("../../api", () => ({
   listMessagesForSession: vi.fn().mockResolvedValue([]),
+  resolveWorkflowGate: vi.fn().mockResolvedValue({
+    runId: "run-1",
+    taskId: "t-gate",
+    taskKey: "merge_gate",
+    decision: "approve",
+    note: null,
+    routedToTaskKey: null,
+    resetTaskKeys: [],
+    alreadyResolved: false,
+    taskStatus: "completed",
+    runStatus: "running",
+    run: {},
+    task: {},
+  }),
 }));
 
 vi.mock("./TeamworkWorkerStream", () => ({
@@ -1275,5 +1289,82 @@ describe("TeamworkDrawer", () => {
     expect(
       within(cleanCard).getByTestId("worktree-merged-badge"),
     ).toHaveTextContent("Merged");
+  });
+
+  it("renders Save as Workflow CTA on completed runs, Outputs tab, and workflow node badges", () => {
+    const onSaveAsWorkflow = vi.fn();
+    const onOpenWorkspaceFile = vi.fn();
+    const completedRun: TeamworkRun = {
+      ...run,
+      status: "completed",
+      workflow_id: "repo:feature-ship",
+    };
+    const wfTasks: TeamworkTask[] = [
+      {
+        ...tasks[0],
+        id: "t-check",
+        task_key: "verify",
+        title: "Shell Check",
+        status: "completed",
+        node_kind: "check",
+        outputs_json: JSON.stringify({
+          exit_code: 0,
+          passed: true,
+          tests_passed: 180,
+          report_path: "artifacts/report.md",
+        }),
+      },
+      {
+        ...tasks[0],
+        id: "t-loop",
+        task_key: "review_fix",
+        title: "Review ⇄ Fix",
+        status: "completed",
+        node_kind: "loop",
+        loop_iteration: 2,
+        loop_max_iterations: 3,
+        outputs_json: JSON.stringify({
+          verdict: "APPROVE",
+          passed: true,
+          iterationsUsed: 2,
+          maxIterations: 3,
+        }),
+      },
+    ];
+
+    render(
+      <TeamworkDrawer
+        run={completedRun}
+        tasks={wfTasks}
+        notes={notes}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onSaveAsWorkflow={onSaveAsWorkflow}
+      />,
+    );
+
+    // Check and Loop badges in board list
+    expect(screen.getByText(/local check/i)).toBeInTheDocument();
+    expect(screen.getByText("EXIT 0")).toBeInTheDocument();
+    expect(screen.getByText("Pass 2/3")).toBeInTheDocument();
+
+    // Save as Workflow button invokes callback
+    fireEvent.click(screen.getByTestId("drawer-save-as-workflow-btn"));
+    expect(onSaveAsWorkflow).toHaveBeenCalledWith(completedRun, wfTasks, notes);
+
+    // Outputs tab renders structured outputs and opens workspace files
+    fireEvent.click(screen.getByRole("tab", { name: /outputs \(5\)/i }));
+    expect(screen.getByTestId("drawer-outputs-tab-panel")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /artifacts\/report\.md/i }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("artifacts/report.md");
   });
 });

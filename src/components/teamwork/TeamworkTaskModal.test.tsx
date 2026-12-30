@@ -340,4 +340,193 @@ describe("TeamworkTaskModal", () => {
       screen.getByRole("button", { name: /merge branch/i }),
     ).not.toBeDisabled();
   });
+
+  it("renders Shell Check output inspector with command, exit code, stdout/stderr, and zero 0-token jargon", () => {
+    const checkTask: TeamworkTask = {
+      ...task,
+      id: "t-check",
+      task_key: "verify",
+      title: "Shell Check",
+      assigned_role: "check",
+      status: "failed",
+      node_kind: "check",
+      node_config_json: JSON.stringify({
+        command: "pnpm exec tsc --noEmit && pnpm test",
+        expect: "exit_0",
+        onFail: { routeTo: "impl", maxIterations: 3 },
+      }),
+      outputs_json: JSON.stringify({
+        exit_code: 1,
+        duration_ms: 14200,
+        passed: false,
+        stdout_tail: "vitest: 120 passed, 1 failed",
+        stderr_tail: "Error: expected true to be false",
+      }),
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={checkTask}
+        allTasks={[checkTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "verify task details" });
+    expect(dialog.textContent).not.toMatch(/0-token/i);
+    expect(screen.getByTestId("task-modal-check-inspector")).toBeInTheDocument();
+    expect(screen.getByTestId("modal-check-exit-badge")).toHaveTextContent("EXIT 1");
+    expect(screen.getByTestId("modal-check-stdout")).toHaveTextContent(
+      "vitest: 120 passed, 1 failed",
+    );
+    expect(screen.getByTestId("modal-check-stderr")).toHaveTextContent(
+      "Error: expected true to be false",
+    );
+  });
+
+  it("renders Loop History inspector with per-iteration tabs, findings, fixer summary, and postFixCheck", () => {
+    const loopTask: TeamworkTask = {
+      ...task,
+      id: "t-loop",
+      task_key: "review_fix",
+      title: "Review ⇄ Fix",
+      assigned_role: "reviewer",
+      status: "completed",
+      node_kind: "loop",
+      loop_iteration: 2,
+      loop_max_iterations: 3,
+      node_config_json: JSON.stringify({
+        maxIterations: 3,
+        onExhausted: "human_gate",
+        evaluator: { role: "reviewer" },
+        optimizer: { role: "implementer" },
+      }),
+      outputs_json: JSON.stringify({
+        verdict: "APPROVE",
+        passed: true,
+        iterationsUsed: 2,
+        maxIterations: 3,
+        history: [
+          {
+            iteration: 1,
+            verdict: "needs_rework",
+            passed: false,
+            findings: ["Mobile chip overflows at 375px"],
+            evaluatorSummary: "Found mobile overflow.",
+            optimizerSummary: "Added min-w-0 truncate.",
+            optimizerWorktreeBranch: "helix/wf-fix-1",
+            optimizerDurationMs: 12000,
+            postFixCheck: {
+              command: "pnpm run build",
+              expect: "exit_0",
+              exitCode: 0,
+              passed: true,
+              timedOut: false,
+              durationMs: 4200,
+              stdoutTail: "dist/ ready",
+              stderrTail: "",
+              detail: "exit 0",
+            },
+          },
+          {
+            iteration: 2,
+            verdict: "APPROVE",
+            passed: true,
+            findings: [],
+            evaluatorSummary: "All checks green on pass 2.",
+          },
+        ],
+      }),
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={loopTask}
+        allTasks={[loopTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("modal-loop-pass-badge")).toHaveTextContent("Pass 2/3");
+    expect(screen.getByTestId("task-modal-loop-inspector")).toBeInTheDocument();
+    expect(screen.getByTestId("loop-iteration-panel-2")).toHaveTextContent(
+      "All checks green on pass 2.",
+    );
+
+    // Switch to Pass 1 tab
+    fireEvent.click(screen.getByTestId("loop-iteration-tab-1"));
+    expect(screen.getByTestId("loop-iteration-panel-1")).toHaveTextContent(
+      "Mobile chip overflows at 375px",
+    );
+    expect(screen.getByTestId("loop-iteration-panel-1")).toHaveTextContent(
+      "Added min-w-0 truncate.",
+    );
+    expect(screen.getByTestId("loop-postfix-check-card")).toHaveTextContent(
+      "pnpm run build",
+    );
+    expect(screen.getByTestId("loop-postfix-check-card")).toHaveTextContent(
+      "dist/ ready",
+    );
+  });
+
+  it("renders Outputs tab with typed structured outputs and clickable file & URL actions", () => {
+    const onOpenWorkspaceFile = vi.fn();
+    const onClose = vi.fn();
+    const outTask: TeamworkTask = {
+      ...task,
+      id: "t-out",
+      task_key: "impl",
+      title: "Implement Feature",
+      status: "completed",
+      outputs_json: JSON.stringify({
+        pr_number: 368,
+        pr_url: "https://github.com/toolsmith-dev/helix/pull/368",
+        plan_path: "artifacts/spec.md",
+      }),
+      output_schema_json: JSON.stringify({
+        pr_number: { type: "number", required: true },
+        pr_url: { type: "url", required: true },
+        plan_path: { type: "file_path", required: true },
+      }),
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={outTask}
+        allTasks={[outTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onClose={onClose}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /outputs \(3\)/i }));
+    expect(screen.getByTestId("task-modal-outputs-inspector")).toBeInTheDocument();
+    expect(screen.getByTestId("modal-output-entry-pr_number")).toHaveTextContent(
+      "368",
+    );
+    expect(
+      screen.getByRole("link", {
+        name: /github\.com\/toolsmith-dev\/helix\/pull\/368/i,
+      }),
+    ).toHaveAttribute("href", "https://github.com/toolsmith-dev/helix/pull/368");
+
+    fireEvent.click(screen.getByRole("button", { name: /artifacts\/spec\.md/i }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("artifacts/spec.md");
+    expect(onClose).toHaveBeenCalled();
+  });
 });
