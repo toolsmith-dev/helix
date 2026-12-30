@@ -153,6 +153,7 @@ describe("settingsSearchIndex", () => {
       ["captain", "captain", "setting-captain-auto-open-workstreams"],
       ["resource guard", "captain", "setting-resource-guard-max-ram-percent"],
       ["worktree", "worktrees", "setting-worktree-checkpoints-enabled"],
+      ["copilot", "agents", "setting-agents-list"],
       ["checkpoints", "worktrees", "setting-worktree-checkpoints-enabled"],
       ["about", "about", "setting-about-info"],
       ["voice", "voice", "helix-voice-mic-select"],

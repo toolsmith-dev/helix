@@ -71,6 +71,7 @@ export const ACP_AGENTS = [
   'Antigravity',
   'Claude Code',
   'Codex',
+  'GitHub Copilot CLI',
   'Devin Cloud',
   'Devin CLI',
   'Hermes',
@@ -116,7 +117,7 @@ export const SOLUTION_PILLARS: PillarItem[] = [
         text: 'Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (HTTP/REST v3 + ACP v2), local, remote, or cloud.',
       },
       {
-        label: '14 Built-in Presets & Auto-Detect',
+        label: '15 Built-in Presets & Auto-Detect',
         text: 'Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.',
       },
       {
@@ -339,7 +340,7 @@ export const QUICKSTART_DESKTOP_STEPS = [
   {
     step: '02',
     title: 'Connect Your ACP Agents',
-    detail: 'Pick from 14 built-in presets (or Auto-Detect installed agents) under Settings → ACP Agents and verify in one click.',
+    detail: 'Pick from 15 built-in presets (or Auto-Detect installed agents) under Settings → ACP Agents and verify in one click.',
   },
   {
     step: '03',
@@ -394,7 +395,7 @@ export const FAQS: FaqItem[] = [
   {
     question: 'Which AI coding agents work with Helix?',
     answer:
-      'Any agent that speaks the Agent Client Protocol (ACP) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.',
+      'Any agent that speaks the Agent Client Protocol (ACP) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 15 built-in presets: Antigravity, Claude Code, Codex, GitHub Copilot CLI, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.',
     docSlug: 'acp-agents',
     docLabel: 'ACP Agents guide',
   },
@@ -553,6 +554,23 @@ export const ACP_AGENT_CATALOG: AcpAgentProfile[] = [
     ring: 'inner',
     tagline: 'Massive context window & fast repo analysis',
     tiltDeg: 7,
+  },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot CLI',
+    shortName: 'Copilot',
+    icon: 'agents/copilot.svg',
+    monochrome: true,
+    color: '#8957e5',
+    transport: 'stdio',
+    transportCategory: 'stdio',
+    command: 'copilot --acp',
+    sampleModel: 'Copilot Auto Model',
+    sampleEffort: 'High',
+    latency: '12ms',
+    ring: 'outer',
+    tagline: 'GitHub Copilot subscription with native ACP stdio',
+    tiltDeg: -3,
   },
   {
     id: 'devin-cloud',

@@ -119,6 +119,12 @@ const ACP_PRESETS: AcpPreset[] = [
     config: { command: "npx", args: ["-y", "@agentclientprotocol/codex-acp"] },
   },
   {
+    id: "copilot",
+    label: "GitHub Copilot CLI",
+    transport: "stdio",
+    config: { command: "copilot", args: ["--acp"] },
+  },
+  {
     id: "hermes",
     label: "Hermes (Local)",
     transport: "stdio",
@@ -398,6 +404,9 @@ function inferPresetIdFromConnection(conn: AgentConnection): string | null {
     }
     if (full.includes("gemini-cli") || baseName === "gemini") {
       return "gemini-cli";
+    }
+    if (baseName === "copilot" || full.includes("@github/copilot")) {
+      return "copilot";
     }
     if (baseName === "omp") return "omp";
     if (baseName === "opencode") return "opencode";
@@ -1437,6 +1446,7 @@ export default function AgentConnectionPanel({
                           { id: "devin-cli", label: "Devin CLI" },
                           { id: "deepseek-harness", label: "DeepSeek Harness" },
                           { id: "claude-code", label: "Claude Code" },
+                          { id: "copilot", label: "GitHub Copilot CLI" },
                           { id: "custom", label: "Custom stdio" },
                         ]
                     ).map((chip) => {

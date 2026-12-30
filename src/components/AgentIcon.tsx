@@ -3,6 +3,7 @@ import type { AgentConnection } from "../types";
 import { cn } from "../lib/utils";
 import antigravityIcon from "../assets/agent-icons/antigravity.svg";
 import claudeIcon from "../assets/agent-icons/claude.svg";
+import copilotIcon from "../assets/agent-icons/copilot.svg";
 import deepseekIcon from "../assets/agent-icons/deepseek.svg";
 import devinIcon from "../assets/agent-icons/devin.svg";
 import geminiIcon from "../assets/agent-icons/gemini.svg";
@@ -15,6 +16,7 @@ export type AgentBrand =
   | "claude-code"
   | "codex"
   | "gemini-cli"
+  | "copilot"
   | "deepseek"
   | "devin"
   | "opencode"
@@ -29,6 +31,7 @@ const BRAND_ASSETS: Record<
   "claude-code": { src: claudeIcon, monochrome: false },
   codex: { src: openaiIcon, monochrome: true },
   "gemini-cli": { src: geminiIcon, monochrome: false },
+  copilot: { src: copilotIcon, monochrome: true },
   deepseek: { src: deepseekIcon, monochrome: false },
   devin: { src: devinIcon, monochrome: false },
   opencode: { src: opencodeIcon, monochrome: true },
@@ -45,6 +48,7 @@ export function resolveAgentBrand(
     if (pid === "claude-code") return "claude-code";
     if (pid === "codex") return "codex";
     if (pid === "gemini-cli") return "gemini-cli";
+    if (pid === "copilot") return "copilot";
     if (pid === "deepseek-harness") return "deepseek";
     if (pid === "devin-cli" || pid === "devin-desktop" || pid === "devin-cloud") return "devin";
     if (pid === "opencode") return "opencode";
@@ -62,6 +66,7 @@ export function resolveAgentBrand(
   }
   if (haystack.includes("claude")) return "claude-code";
   if (haystack.includes("codex")) return "codex";
+  if (haystack.includes("copilot")) return "copilot";
   if (haystack.includes("hermes")) return "hermes";
   if (haystack.includes("opencode")) return "opencode";
   if (haystack.includes("devin")) return "devin";

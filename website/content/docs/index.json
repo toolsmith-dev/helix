@@ -63,7 +63,7 @@
     {
       "slug": "acp-agents",
       "title": "Configuring ACP Agents & Transports",
-      "description": "Connect Antigravity, Claude Code, Codex, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
+      "description": "Connect Antigravity, Claude Code, Codex, GitHub Copilot CLI, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
       "category": "Agents",
       "order": 6,
       "readingTime": "5 min read",
