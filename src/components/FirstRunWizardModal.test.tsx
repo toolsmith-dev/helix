@@ -329,6 +329,24 @@ describe("FirstRunWizardModal", () => {
     expect(onCreateProject).not.toHaveBeenCalled();
   });
 
+  it("includes GitHub Copilot CLI in fallback connector cards when nothing is detected", async () => {
+    vi.mocked(api.detectInstalledAgents).mockResolvedValue([]);
+
+    render(
+      <FirstRunWizardModal
+        initialUiMode="simple"
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    const copilotCard = await screen.findByTestId(
+      "wizard-connector-card-copilot",
+    );
+    expect(within(copilotCard).getByText("GitHub Copilot CLI")).toBeInTheDocument();
+    expect(within(copilotCard).getByText("GitHub Copilot login")).toBeInTheDocument();
+  });
+
   it("invokes onSkip when clicking Skip setup or pressing Escape", async () => {
     const user = userEvent.setup();
     const onSkip = vi.fn();

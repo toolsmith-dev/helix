@@ -417,6 +417,18 @@ const PRESET_UPDATE_SPECS: &[PresetUpdateSpec] = &[
         manual_instructions: None,
     },
     PresetUpdateSpec {
+        preset_id: "copilot",
+        version_source: VersionSource::GitHub {
+            owner: "github",
+            repo: "copilot-cli",
+            fallback_npm: Some("@github/copilot"),
+        },
+        npm_package: Some("@github/copilot"),
+        self_update_args: Some(&["update"]),
+        default_release_url: Some("https://github.com/github/copilot-cli/releases/latest"),
+        manual_instructions: None,
+    },
+    PresetUpdateSpec {
         preset_id: "antigravity",
         version_source: VersionSource::LocalOnly,
         npm_package: None,

@@ -7,7 +7,7 @@
 <p align="center">
   <strong>The open-source, zero-telemetry Rust control plane for every AI coding agent.</strong><br />
   <em>Your subscriptions. Zero token markup. Zero telemetry.</em><br />
-  Connect Claude Code, Codex, Antigravity, Devin, Hermes, Gemini CLI, DeepSeek Harness, OpenCode, and any Agent Client Protocol (ACP) agent in a native Tauri v2 desktop app or self-hosted headless server &amp; mobile PWA.
+  Connect Claude Code, Codex, GitHub Copilot CLI, Antigravity, Devin, Hermes, Gemini CLI, DeepSeek Harness, OpenCode, and any Agent Client Protocol (ACP) agent in a native Tauri v2 desktop app or self-hosted headless server &amp; mobile PWA.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 | **Zero Telemetry & Local-First** | MIT-licensed, 100% local SQLite storage, zero analytics or phoning home, encrypted local Secrets vault, and zero machine caps. |
 | **Captains + Multi-Model Teamwork DAGs** | Autonomous **Captain** orchestrator plus visual **Execution Graph (DAG)** runs that route Planner, Implementer, Tester, and Reviewer roles across *different* models/agents in isolated git worktrees with crash-resilient resume. |
 | **Remote Linux Workers & Virtual Desktops** | Dispatch builds, tests, and Teamwork roles to peer machines, Proxmox/VPS VMs, SSH tunnels, or Docker/Podman containers with auto git-bundle sync and per-session X11 virtual displays (`helix-space`) streamed live inside Helix (**Screen** panel, zero extra open ports). |
-| **14 Built-in ACP Presets + Local Models** | Claude Code, Codex, Antigravity, Devin (Cloud / CLI / Desktop), Hermes, Gemini CLI, OpenCode, Oh My Pi (OMP), Jcode, DeepSeek Harness, and custom/local ACP agents — with live `/model` & `/effort` switching, mid-session handoff, and one-click history import from Claude Code, Codex, and Gemini CLI. |
+| **15 Built-in ACP Presets + Local Models** | Claude Code, Codex, GitHub Copilot CLI, Antigravity, Devin (Cloud / CLI / Desktop), Hermes, Gemini CLI, OpenCode, Oh My Pi (OMP), Jcode, DeepSeek Harness, and custom/local ACP agents — with live `/model` & `/effort` switching, mid-session handoff, and one-click history import from Claude Code, Codex, and Gemini CLI. |
 | **Mobile PWA + Telegram** | Self-host `helix-server` (or toggle Remote Access inside the desktop app), pair any phone via QR code for an installable Mobile PWA, and get **Telegram** notifications & remote control with disconnect-resilient background execution. |
 | **5 Full UI Languages** | First-class localization across **English (`en`)**, **简体中文 (`zh-CN`)**, **Español (`es`)**, **Deutsch (`de`)**, and **Français (`fr`)**. |
 
@@ -38,7 +38,7 @@
 
 ## Core Features at a Glance
 
-- **Unified Multi-Agent Harness**: Run 14 built-in ACP presets (Claude Code, Codex, Antigravity, Devin Cloud/CLI, Hermes, OpenCode, Gemini CLI, Jcode, OMP, DeepSeek Harness, and custom ACP agents) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud`, with live `/model` & `/effort` switching and mid-session agent handoff.
+- **Unified Multi-Agent Harness**: Run 15 built-in ACP presets (Claude Code, Codex, GitHub Copilot CLI, Antigravity, Devin Cloud/CLI, Hermes, OpenCode, Gemini CLI, Jcode, OMP, DeepSeek Harness, and custom ACP agents) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud`, with live `/model` & `/effort` switching and mid-session agent handoff.
 - **Multi-Model Agent Teamwork**: Orchestrate Planner, Implementer, Tester, and Reviewer roles across different models and agents in parallel with an interactive **Execution Graph (DAG)**, isolated git worktrees, and crash-resilient resume.
 - **Remote Workers & Embedded Virtual Displays**: Dispatch builds, tests, and Teamwork roles to peer `helix-server` machines (Linux, macOS, Windows), SSH tunnels, or Docker/Podman containers with automatic git bundle sync, per-session isolated Linux virtual displays (`helix-space`), `helix-desktop` MCP tools, and a live embedded **Screen** viewer inside Helix (Desktop & Mobile PWA, zero extra open ports).
 - **Headless Server & Mobile PWA**: Run `helix-server` standalone or toggle Remote Access inside the desktop app; pair any browser or phone via one-click URL or QR code with disconnect-resilient background execution and live-state reconnect.
@@ -68,7 +68,7 @@
 
 ### Multi-Agent ACP Orchestration
 - **Five ACP Transports**: Connect to any ACP-compatible agent over `stdio` (local subprocess or SSH), `http` (HTTP + SSE), `websocket`, `hermes-gateway` (HTTP/WS with login/token support), or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2).
-- **14 Built-in Presets & Auto-Detect**: Configure agents under **Settings → ACP Agents** with one-click Auto-Detect, in-app authentication flows, live connection tests, and presets for Antigravity, Claude Code, Codex, Devin Cloud, Devin CLI, Devin Desktop, Hermes (Local / Remote HTTP Gateway / Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Gemini CLI, DeepSeek Harness, or custom JSON.
+- **15 Built-in Presets & Auto-Detect**: Configure agents under **Settings → ACP Agents** with one-click Auto-Detect, in-app authentication flows, live connection tests, and presets for GitHub Copilot CLI, Antigravity, Claude Code, Codex, Devin Cloud, Devin CLI, Devin Desktop, Hermes (Local / Remote HTTP Gateway / Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Gemini CLI, DeepSeek Harness, or custom JSON.
 - **Live Session Controls & Context Transfer**: Switch models, reasoning effort, and modes dynamically via ACP `configOptions`, switch agents mid-session with automatic context handoff, and browse or resume external sessions via `/resume` (`session/list`, `session/resume`, `session/load`).
 
 ### Multi-Model Agent Teamwork & Remote Workers

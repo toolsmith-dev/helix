@@ -572,6 +572,7 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
         "hermes" => &["hermes"],
         "devin-cli" => &["devin"],
         "deepseek-harness" => &["dsh"],
+        "copilot" => &["copilot"],
         "claude-code" => &["claude-agent-acp", "npx"],
         "codex" => &["codex-acp", "npx"],
         "gemini-cli" => &["gemini", "npx"],
@@ -714,6 +715,7 @@ pub fn is_preset_already_configured(
             "gemini-cli" if joined_args.contains("gemini-cli") || existing_stem == "gemini" => {
                 return true
             }
+            "copilot" if joined_args.contains("@github/copilot") => return true,
             _ => {}
         }
     }
@@ -841,6 +843,16 @@ const PRESET_SCAN_SPECS: &[PresetScanSpec] = &[
         companion_cli: None,
         auth_hint: Some("api_key"),
         check_app_bundle: true,
+    },
+    PresetScanSpec {
+        preset_id: "copilot",
+        label: "GitHub Copilot CLI",
+        binary: "copilot",
+        args: &["--acp"],
+        npx_package: None,
+        companion_cli: None,
+        auth_hint: Some("cli_login"),
+        check_app_bundle: false,
     },
 ];
 

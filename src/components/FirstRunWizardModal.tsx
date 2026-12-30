@@ -111,6 +111,13 @@ const FALLBACK_CONNECTOR_PRESETS: Array<{
     authHint: "OpenAI login or API key",
   },
   {
+    presetId: "copilot",
+    label: "GitHub Copilot CLI",
+    command: "copilot",
+    args: ["--acp"],
+    authHint: "GitHub Copilot login",
+  },
+  {
     presetId: "opencode",
     label: "OpenCode",
     command: "opencode",

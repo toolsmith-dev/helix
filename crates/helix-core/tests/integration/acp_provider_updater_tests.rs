@@ -93,7 +93,7 @@ fn semver_extraction_and_comparison_handles_cli_formats() {
 }
 
 #[test]
-fn strategy_resolution_covers_all_eleven_presets() {
+fn strategy_resolution_covers_all_presets() {
     // 1. claude-code: binary -> npm_global, npx_companion -> npx_ephemeral
     let claude_bin = resolve_provider_update_plan(
         "claude-code",
@@ -175,7 +175,30 @@ fn strategy_resolution_covers_all_eleven_presets() {
     assert_eq!(hermes.strategy, AcpProviderUpdateStrategy::SelfUpdateCli);
     assert_eq!(hermes.args, vec!["update"]);
 
-    // 8-11. manual_only presets
+    // 8. copilot: dedicated CLI self-updates via `copilot update`; npx fallback uses npm
+    let copilot = resolve_provider_update_plan("copilot", "/path/copilot", "binary");
+    assert_eq!(copilot.strategy, AcpProviderUpdateStrategy::SelfUpdateCli);
+    assert!(copilot.can_auto_update);
+    assert_eq!(copilot.args, vec!["update"]);
+    assert_eq!(
+        copilot.update_command_preview.as_deref(),
+        Some("copilot update")
+    );
+    assert_eq!(
+        copilot.release_url.as_deref(),
+        Some("https://github.com/github/copilot-cli/releases/latest")
+    );
+    let copilot_npx = resolve_provider_update_plan("copilot", "/usr/local/bin/npx", "npx");
+    assert_eq!(
+        copilot_npx.strategy,
+        AcpProviderUpdateStrategy::NpxEphemeral
+    );
+    assert_eq!(
+        copilot_npx.update_command_preview.as_deref(),
+        Some("npx -y @github/copilot@latest --version")
+    );
+
+    // 9-12. manual_only presets
     for preset in ["antigravity", "devin-cli", "devin-desktop", "deepseek-harness"] {
         let plan = resolve_provider_update_plan(preset, "/path/to/bin", "binary");
         assert_eq!(plan.strategy, AcpProviderUpdateStrategy::ManualOnly);
@@ -261,6 +284,10 @@ async fn spawn_mock_registry_server() -> String {
                     "/repos/NousResearch/hermes-agent/releases/latest" => {
                         ("403 Forbidden", r#"{"message":"rate limited"}"#)
                     }
+                    "/repos/github/copilot-cli/releases/latest" => (
+                        "200 OK",
+                        r#"{"tag_name":"v1.0.130","html_url":"https://github.com/github/copilot-cli/releases/tag/v1.0.130"}"#,
+                    ),
                     _ => ("404 Not Found", r#"{"error":"not found"}"#),
                 };
 
@@ -291,10 +318,17 @@ async fn check_detected_provider_updates_queries_npm_github_fallback_and_manual(
         make_detected("jcode", "Jcode", "/usr/bin/jcode", "binary", Some("jcode 0.4.2")),
         make_detected("hermes", "Hermes (Local)", "/usr/bin/hermes", "binary", Some("0.1.0")),
         make_detected("antigravity", "Antigravity", "/usr/bin/agy", "binary", Some("1.0.0")),
+        make_detected(
+            "copilot",
+            "GitHub Copilot CLI",
+            "/usr/local/bin/copilot",
+            "binary",
+            Some("GitHub Copilot CLI 1.0.129"),
+        ),
     ];
 
     let checks = check_detected_provider_updates(&detected, None, &endpoints).await;
-    assert_eq!(checks.len(), 6);
+    assert_eq!(checks.len(), 7);
 
     let by_id = |id: &str| checks.iter().find(|c| c.preset_id == id).unwrap();
 
@@ -331,6 +365,14 @@ async fn check_detected_provider_updates_queries_npm_github_fallback_and_manual(
     assert_eq!(hermes.status, AcpProviderUpdateStatus::Error);
     assert!(!hermes.update_available);
     assert!(hermes.error.as_deref().unwrap_or("").contains("403"));
+
+    // copilot: GitHub release v1.0.130 > installed CLI 1.0.129, updated via self-update CLI
+    let copilot = by_id("copilot");
+    assert_eq!(copilot.installed_version.as_deref(), Some("1.0.129"));
+    assert_eq!(copilot.latest_version.as_deref(), Some("1.0.130"));
+    assert_eq!(copilot.status, AcpProviderUpdateStatus::UpdateAvailable);
+    assert!(copilot.update_available);
+    assert!(copilot.can_auto_update);
 
     // antigravity: manual_only without hitting network
     let agy = by_id("antigravity");

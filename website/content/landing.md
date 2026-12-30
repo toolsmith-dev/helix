@@ -48,8 +48,8 @@
 - **Poster**: `media/helix-promo-poster.png`
 - **Caption**: Watch the Helix launch promo: unified ACP agents, offline Parakeet v3 voice dictation, Tron Grid & AI custom themes, and multi-model Agent Teamwork.
 
-### Supported ACP Agents (14 Built-in Presets)
-`Antigravity` · `Claude Code` · `Codex` · `Devin Cloud` · `Devin CLI` · `Hermes` · `OpenCode` · `Jcode` · `Gemini CLI` · `Oh My Pi (OMP)` · `DeepSeek Harness` · `+ Custom ACP`
+### Supported ACP Agents (15 Built-in Presets)
+`Antigravity` · `Claude Code` · `Codex` · `GitHub Copilot CLI` · `Devin Cloud` · `Devin CLI` · `Hermes` · `OpenCode` · `Jcode` · `Gemini CLI` · `Oh My Pi (OMP)` · `DeepSeek Harness` · `+ Custom ACP`
 
 ---
 
@@ -71,7 +71,7 @@ SQLite-backed, ACP-native, and built for real engineering workflows, from solo e
 Connect any ACP-compatible agent under **Settings → ACP Agents** and work across all of them in a single, consistent UI.
 
 - **Five ACP Transports**: Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2), local, remote, or cloud.
-- **14 Built-in Presets & Auto-Detect**: Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.
+- **15 Built-in Presets & Auto-Detect**: Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.
 - **Live Session Controls, Forking & Search**: Switch agents mid-session with automatic context handoff, branch any turn with **Fork from here**, search full history via `Ctrl+K` FTS5 snippets, organize with tags, or import Claude Code, Codex, and Gemini CLI sessions.
 - **Rich Chat, PTY Terminal & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, interactive Mermaid diagrams, KaTeX math, a multi-tab PTY **Terminal** panel, `$` ACP Skills, `!` macros, `/btw` side questions, pop-out windows, and up to 4 tiled panes.
 - **Media**: `media/demo-unified-harness.mp4` (`media/demo-unified-harness-poster.png`)
@@ -146,7 +146,7 @@ Commit repeatable `helix.workflow/v1` YAML or Markdown pipelines under `.helix/w
 Yes. Create inbound webhook endpoints (`POST /api/webhooks/workflows/{slug}`) with HMAC-SHA256 signature verification, timestamp replay protection, atomic delivery idempotency, JSONPath input mapping, and filter rules, plus subscribe to signed outbound lifecycle events (`workflow.run.started`, `workflow.gate.awaiting`, `workflow.gate.resolved`, `workflow.run.completed`, `workflow.run.failed`). Every endpoint and schema is published in the live OpenAPI 3.1 specification at `GET /api/openapi.json` and our [Interactive API Reference](api/). See the [Workflow Webhooks & OpenAPI 3.1 API guide](docs/webhooks-and-api).
 
 ### Which AI coding agents work with Helix?
-Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness. See the [ACP Agents guide](docs/acp-agents).
+Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 15 built-in presets: Antigravity, Claude Code, Codex, GitHub Copilot CLI, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness. See the [ACP Agents guide](docs/acp-agents).
 
 ### Can I mix different models, agents, and remote machines inside Agent Teamwork?
 Yes. By default, **Auto Team** generates a role roster and plan in a single pass, or you can customize **Teamwork Setup** so each role (**Planner**, **Implementer**, **Tester**, **Reviewer**, or custom roles) targets a different ACP agent, model, reasoning effort, and even a pinned Remote Worker node (SSH, Remote Helix, or Docker). See the [Agent Teamwork guide](docs/agent-teamwork).

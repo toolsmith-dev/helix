@@ -45,6 +45,7 @@ const ACP_PRESET_PILLS: readonly AgentPresetItem[] = [
   { name: "Codex", transport: "stdio", color: BRAND.emerald },
   { name: "Gemini CLI", transport: "stdio", color: BRAND.cobalt },
   { name: "OpenCode", transport: "stdio", color: BRAND.cyan },
+  { name: "GitHub Copilot CLI", transport: "stdio", color: BRAND.violet },
   { name: "Devin Cloud", transport: "cloud", color: BRAND.violet },
   { name: "Devin CLI", transport: "stdio", color: BRAND.violet },
   { name: "Hermes Local", transport: "stdio", color: BRAND.amber },
@@ -110,7 +111,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
   const duration = ACT_TIMING.act3.duration; // 300 frames (10.0s)
   const beatImpulse = getBeatImpulse(frame, 5.5);
 
-  // Phase 1: 12 ACP presets orbit and converge into Helix (frames 0..104)
+  // Phase 1: 13 ACP presets orbit and converge into Helix (frames 0..104)
   const convergeProgress = spring({
     frame: Math.max(0, frame - 64),
     fps,
@@ -143,9 +144,9 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
     config: { damping: 14, stiffness: 220, mass: 0.65 },
   });
 
-  // Constellation geometry for 12 pills around center.
+  // Constellation geometry for 13 pills around center.
   // Landscape uses a wide horizontal ellipse; vertical 9:16 uses a curved 2-column
-  // constellation (6 left, 6 right) so all 12 pills have generous breathing room.
+  // constellation (7 right, 6 left) so all 13 pills have generous breathing room.
   const orbitRadiusX = 620;
   const orbitRadiusY = 255;
   const getPillPosition = (
@@ -153,10 +154,14 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
     rScale: number,
   ): { x: number; y: number } => {
     if (isVertical) {
-      const isRight = index < 6;
-      const row = isRight ? index : 11 - index; // 0..5 top to bottom
-      const yBase = -430 + row * 172;
-      const distFromMid = Math.abs(row - 2.5); // 0.5, 1.5, 2.5
+      const rightCount = Math.ceil(ACP_PRESET_PILLS.length / 2);
+      const leftCount = ACP_PRESET_PILLS.length - rightCount;
+      const isRight = index < rightCount;
+      const row = isRight ? index : leftCount - 1 - (index - rightCount);
+      const colCount = isRight ? rightCount : leftCount;
+      const spacing = Math.min(172, 930 / Math.max(1, rightCount - 1));
+      const yBase = -((colCount - 1) * spacing) / 2 + row * spacing;
+      const distFromMid = Math.abs(row - (colCount - 1) / 2);
       const xMag = distFromMid < 1 ? 325 : distFromMid < 2 ? 295 : 240;
       const floatY = Math.sin(frame * 0.07 + index * 0.9) * 5;
       return {
@@ -183,7 +188,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
         gridOpacity={0.13}
       >
         {/* ================================================================ */}
-        {/* PHASE 1: 12 ACP PRESETS CONVERGING INTO HELIX                    */}
+        {/* PHASE 1: 13 ACP PRESETS CONVERGING INTO HELIX                    */}
         {/* ================================================================ */}
         {phase1Opacity > 0.01 && (
           <AbsoluteFill
@@ -207,7 +212,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
               }}
             >
               <BadgePill
-                label="UNIFIED AGENT HUB · 12+ ACP PRESETS"
+                label="UNIFIED AGENT HUB · 13+ ACP PRESETS"
                 accentColor={BRAND.electricCyan}
                 delay={0}
               />
@@ -285,7 +290,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
                 />
               </div>
 
-              {/* 12 Orbiting & Converging ACP Preset Pills */}
+              {/* 13 Orbiting & Converging ACP Preset Pills */}
               {ACP_PRESET_PILLS.map((pill, i) => {
                 const enter = spring({
                   frame: Math.max(0, frame - 6 - i * 2),

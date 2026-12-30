@@ -8,6 +8,7 @@ describe("AgentIcon", () => {
     expect(resolveAgentBrand(null, "claude-code")).toBe("claude-code");
     expect(resolveAgentBrand(null, "codex")).toBe("codex");
     expect(resolveAgentBrand(null, "gemini-cli")).toBe("gemini-cli");
+    expect(resolveAgentBrand(null, "copilot")).toBe("copilot");
     expect(resolveAgentBrand(null, "deepseek-harness")).toBe("deepseek");
     expect(resolveAgentBrand(null, "devin-cli")).toBe("devin");
     expect(resolveAgentBrand(null, "devin-desktop")).toBe("devin");
@@ -37,6 +38,25 @@ describe("AgentIcon", () => {
 
     expect(
       resolveAgentBrand({
+        name: "GitHub Copilot CLI",
+        transport: "stdio",
+        config: JSON.stringify({ command: "copilot", args: ["--acp"] }),
+      }),
+    ).toBe("copilot");
+
+    expect(
+      resolveAgentBrand({
+        name: "Custom Wrapper",
+        transport: "stdio",
+        config: JSON.stringify({
+          command: "npx",
+          args: ["-y", "@github/copilot", "--acp"],
+        }),
+      }),
+    ).toBe("copilot");
+
+    expect(
+      resolveAgentBrand({
         name: "Custom Unknown",
         transport: "stdio",
         config: JSON.stringify({ command: "my-custom-bin" }),
@@ -56,6 +76,11 @@ describe("AgentIcon", () => {
     const hermesImg = container.querySelector('img[data-agent-brand="hermes"]');
     expect(hermesImg).toBeInTheDocument();
     expect(hermesImg).toHaveClass("dark:invert");
+
+    rerender(<AgentIcon presetId="copilot" />);
+    const copilotImg = container.querySelector('img[data-agent-brand="copilot"]');
+    expect(copilotImg).toBeInTheDocument();
+    expect(copilotImg).toHaveClass("dark:invert");
 
     rerender(<AgentIcon presetId="omp" />);
     expect(

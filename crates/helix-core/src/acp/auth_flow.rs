@@ -469,6 +469,7 @@ enum ProviderKind {
     Hermes,
     GeminiCli,
     Devin,
+    Copilot,
     Generic,
 }
 
@@ -539,6 +540,11 @@ fn classify_agent(conn: &AgentConnection) -> (ProviderKind, String, Vec<String>,
         ProviderKind::GeminiCli
     } else if stem == "devin" || name_lower.contains("devin") {
         ProviderKind::Devin
+    } else if stem == "copilot"
+        || joined_args.contains("@github/copilot")
+        || name_lower.contains("copilot")
+    {
+        ProviderKind::Copilot
     } else {
         ProviderKind::Generic
     };
@@ -789,6 +795,40 @@ pub async fn list_auth_methods_for_agent(
                 name: "API Key (Environment)".to_string(),
                 description: Some(
                     "Store a Devin API key in Helix Secrets and bind it to this agent.".to_string(),
+                ),
+                kind: "credentials".to_string(),
+            },
+        ],
+        ProviderKind::Copilot => vec![
+            AgentAuthMethodInfo {
+                id: "acp-verify".to_string(),
+                name: "Verify Existing Local Credentials".to_string(),
+                description: Some(
+                    "Check whether GitHub Copilot CLI is already signed in via ACP.".to_string(),
+                ),
+                kind: "acp_agent".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "copilot-terminal".to_string(),
+                name: "GitHub Account Login (CLI)".to_string(),
+                description: Some(
+                    "Runs `copilot login` in an interactive terminal with clickable sign-in URLs.".to_string(),
+                ),
+                kind: "terminal".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "copilot-device".to_string(),
+                name: "GitHub Device Login (Headless)".to_string(),
+                description: Some(
+                    "Runs `copilot login --device-code` for remote headless servers and local machines.".to_string(),
+                ),
+                kind: "terminal".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "generic-api-key".to_string(),
+                name: "API Key / Token (Environment)".to_string(),
+                description: Some(
+                    "Store GH_TOKEN or GITHUB_TOKEN in Helix Secrets and bind it to this agent.".to_string(),
                 ),
                 kind: "credentials".to_string(),
             },
@@ -1266,6 +1306,11 @@ async fn run_auth_driver(
         "omp-terminal" => (resolved_cmd, vec!["login".to_string()]),
         "jcode-terminal" => (resolved_cmd, vec!["login".to_string()]),
         "hermes-terminal" => (resolved_cmd, vec!["setup".to_string()]),
+        "copilot-terminal" => (resolved_cmd, vec!["login".to_string()]),
+        "copilot-device" => (
+            resolved_cmd,
+            vec!["login".to_string(), "--device-code".to_string()],
+        ),
         "gemini-terminal" => {
             let bin = resolve_executable_path("gemini")
                 .map(|p| p.to_string_lossy().to_string())

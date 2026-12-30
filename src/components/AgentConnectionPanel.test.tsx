@@ -277,6 +277,48 @@ describe("AgentConnectionPanel", () => {
     );
   });
 
+  it("offers GitHub Copilot CLI preset by default and auto-fills the detected executable", async () => {
+    const user = userEvent.setup();
+    const copilotPath = "C:\\nvm4w\\nodejs\\copilot.cmd";
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(copilotPath);
+    vi.mocked(api.createAgentConnection).mockResolvedValue(secondaryAgent);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    await user.click(
+      screen.getByRole("button", { name: "+ GitHub Copilot CLI" }),
+    );
+
+    await waitFor(() => {
+      expect(api.detectAgentExecutable).toHaveBeenCalledWith("copilot");
+    });
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
+      "GitHub Copilot CLI",
+    );
+    expect(
+      screen.queryByText(/Could not find GitHub Copilot CLI automatically/i),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Advanced JSON config/i }),
+    );
+    expect(screen.getByPlaceholderText(/"command": "agy"/)).toHaveValue(
+      JSON.stringify({ command: copilotPath, args: ["--acp"] }, null, 2),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenCalledWith(
+      "GitHub Copilot CLI",
+      "stdio",
+      JSON.stringify({ command: copilotPath, args: ["--acp"] }, null, 2),
+    );
+  });
+
   it("auto-fills DeepSeek Harness executable path when detected", async () => {
     const user = userEvent.setup();
     vi.mocked(api.detectAgentExecutable).mockResolvedValue(

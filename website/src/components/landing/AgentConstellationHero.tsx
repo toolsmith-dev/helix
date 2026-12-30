@@ -633,7 +633,7 @@ export function AgentConstellationHero({
                     <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-2 sm:inset-x-4 sm:bottom-4">
                       <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-[#060c18]/90 px-3 py-1.5 font-mono text-[11px] text-cyan-100 backdrop-blur-md">
                         <Sparkles className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-                        <span>All 14 ACP presets · One SQLite-backed native app</span>
+                        <span>All 15 ACP presets · One SQLite-backed native app</span>
                       </div>
                       <div className="flex items-center gap-2">
                         {onInspectWorkspace && (
