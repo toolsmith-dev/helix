@@ -135,6 +135,35 @@ fn format_retry_cap(retry_count: i64, max_retries: i64) -> String {
     }
 }
 
+/// Effective `onFail.routeTo` rework iteration cap for a Shell Check task.
+/// Shared by the check runner (enforcement) and the auto-routing note so both
+/// count iterations and caps identically.
+fn check_route_to_max_iterations(task: &TeamworkTask, on_fail_max_iterations: Option<u32>) -> i64 {
+    on_fail_max_iterations
+        .map(|v| v as i64)
+        .or(task.loop_max_iterations)
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Returns the effective routeTo rework cap when `reporting` is a Shell Check configured
+/// with `onFail.routeTo`, or `None` for other rework reporters (e.g. agent `needs_rework`).
+fn reporting_route_to_rework_cap(reporting: &TeamworkTask) -> Option<i64> {
+    if reporting.node_kind != "check" {
+        return None;
+    }
+    let node_cfg = parse_workflow_node_config(reporting.node_config_json.as_deref())?;
+    let on_fail = node_cfg.on_fail.as_ref()?;
+    let route_to = on_fail.route_to.as_deref()?.trim();
+    if route_to.is_empty() {
+        return None;
+    }
+    Some(check_route_to_max_iterations(
+        reporting,
+        on_fail.max_iterations,
+    ))
+}
+
 pub fn teamwork_run_artifacts_dir(run_id: &str) -> std::path::PathBuf {
     std::env::temp_dir().join("helix-teamwork").join(run_id)
 }
@@ -265,6 +294,10 @@ pub async fn handle_worker_rework_or_failure(
                     }
                 }
 
+                let (display_retry, display_max) = match reporting_route_to_rework_cap(&reporting) {
+                    Some(cap) => (reporting.loop_iteration.max(1), cap),
+                    None => (next_retry, target_task.max_retries),
+                };
                 let _ = add_teamwork_note(
                     db,
                     sink,
@@ -277,7 +310,7 @@ pub async fn handle_worker_rework_or_failure(
                         "Auto-routing {} back to {} (retry {}): {}",
                         reporting.task_key,
                         target_task.task_key,
-                        format_retry_cap(next_retry, target_task.max_retries),
+                        format_retry_cap(display_retry, display_max),
                         feedback
                     ),
                 )
@@ -4149,12 +4182,7 @@ async fn run_single_check_task(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let max_iters = on_fail
-                .max_iterations
-                .map(|v| v as i64)
-                .or(task.loop_max_iterations)
-                .unwrap_or(1)
-                .max(1);
+            let max_iters = check_route_to_max_iterations(&task, on_fail.max_iterations);
             if task.loop_iteration < max_iters {
                 let next_iter = task.loop_iteration + 1;
                 let feedback = format!(
