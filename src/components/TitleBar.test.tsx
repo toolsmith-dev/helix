@@ -92,7 +92,8 @@ describe("TitleBar", () => {
 
     const sidebarBtn = screen.getByRole("button", { name: "Toggle sidebar" });
     expect(sidebarBtn).toHaveAttribute("aria-pressed", "false");
-    expect(sidebarBtn).toHaveAttribute("title", "Show sidebar");
+    expect(sidebarBtn).not.toHaveAttribute("title");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Show sidebar");
     expect(
       sidebarBtn.querySelector('[data-sidebar-icon-state="closed"]'),
     ).toBeInTheDocument();
@@ -450,17 +451,48 @@ describe("TitleBar", () => {
     );
     const btn = screen.getByRole("button", { name: "Toggle sidebar" });
     expect(btn).toHaveAttribute("aria-pressed", "false");
-    expect(btn).toHaveAttribute("title", "Show sidebar");
+    expect(btn).not.toHaveAttribute("title");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Show sidebar");
     expect(
       btn.querySelector('[data-sidebar-icon-state="closed"]'),
     ).toBeInTheDocument();
 
     rerender(<TitleBar sidebarOpen={true} onToggleSidebar={vi.fn()} />);
     expect(btn).toHaveAttribute("aria-pressed", "true");
-    expect(btn).toHaveAttribute("title", "Hide sidebar");
+    expect(btn).not.toHaveAttribute("title");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Hide sidebar");
     expect(
       btn.querySelector('[data-sidebar-icon-state="open"]'),
     ).toBeInTheDocument();
+  });
+
+  it("shows a single sidebar tooltip without AppTooltipLayer duplicating it", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <>
+          <TitleBar sidebarOpen={false} onToggleSidebar={vi.fn()} />
+          <AppTooltipLayer />
+        </>,
+      );
+
+      const btn = screen.getByRole("button", { name: "Toggle sidebar" });
+      expect(btn).not.toHaveAttribute("title");
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Show sidebar");
+
+      fireEvent.mouseEnter(btn);
+      fireEvent.mouseOver(btn);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent("Show sidebar");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("places the Helix logo menu before the sidebar toggle and triggers menu actions + update check", async () => {
