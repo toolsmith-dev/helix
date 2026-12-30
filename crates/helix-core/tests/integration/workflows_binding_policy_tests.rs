@@ -2581,3 +2581,317 @@ stages:
         hard_err.message
     );
 }
+
+#[tokio::test]
+async fn fallback_unknown_model_diagnostic_is_bounded_across_validation_preview_notes_and_started_event() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let fx = setup_policy_fixture().await;
+    let big = seed_agent(&fx.db, "Big Catalog Agent", "big-catalog").await;
+    let choices: Vec<ConfigOptionChoice> = (0..120)
+        .map(|i| {
+            choice(
+                &format!("catalog-model-{:03}", i),
+                &format!("Catalog Model {}", i),
+            )
+        })
+        .collect();
+    let catalog = vec![SessionConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        kind: "select".to_string(),
+        current_value: "catalog-model-000".to_string(),
+        options: choices,
+    }];
+    seed_catalog(&fx.db, &big.id, &catalog).await;
+
+    let bounded_fragment = "Valid models: catalog-model-000, catalog-model-001, catalog-model-002, catalog-model-003, catalog-model-004, … and 115 more";
+    let full_catalog_marker = "catalog-model-119";
+
+    let roles = format!(
+        "  reviewer:\n    agentConnectionId: {}\n    model: not-a-model\n",
+        big.id
+    );
+    let yaml = workflow_yaml(
+        "",
+        &roles,
+        &agent_step("review", Some("reviewer"), ""),
+        Some("fallback"),
+    );
+
+    // 1. Validation diagnostics carry the bounded message.
+    let validation = validate_workflow_with_db(
+        &fx.db,
+        &yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    let diag = find_diag(&validation, "BINDING_WOULD_FALLBACK")
+        .expect("BINDING_WOULD_FALLBACK diagnostic");
+    assert!(
+        diag.message.contains(bounded_fragment),
+        "message={}",
+        diag.message
+    );
+    assert!(
+        !diag.message.contains(full_catalog_marker),
+        "message must not embed the full catalog: {}",
+        diag.message
+    );
+
+    // 2. Compiled plan warnings carry the bounded message.
+    let plan = compile_yaml(
+        &fx.db,
+        &yaml,
+        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+    )
+    .await
+    .expect("compile fallback workflow");
+    let plan_warning = plan
+        .binding_warnings
+        .iter()
+        .find(|w| w.code == "MODEL_FALLBACK")
+        .expect("MODEL_FALLBACK warning");
+    assert!(
+        plan_warning.reason.contains(bounded_fragment),
+        "reason={}",
+        plan_warning.reason
+    );
+    assert!(
+        !plan_warning.reason.contains(full_catalog_marker),
+        "reason={}",
+        plan_warning.reason
+    );
+    assert!(
+        plan_warning.reason.len() < 512,
+        "warning reason must stay compact, len={} reason={}",
+        plan_warning.reason.len(),
+        plan_warning.reason
+    );
+
+    // 3. Preview JSON carries the bounded message and stays small.
+    let saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml.clone(),
+        },
+    )
+    .await
+    .expect("save fallback workflow");
+    let start_input = |binding_policy_override: Option<WorkflowBindingPolicy>| StartWorkflowRunInput {
+        session_id: fx.session.id.clone(),
+        workflow_id: saved.summary.workflow_id.clone(),
+        inputs: BTreeMap::new(),
+        project_id: Some(fx.project.id.clone()),
+        preset_id: None,
+        worker_node_id: None,
+        goal_override: None,
+        agent_connection_id: None,
+        config_options: None,
+        binding_policy_override,
+    };
+    let preview = preview_workflow_run(&fx.db, &start_input(None)).await;
+    assert_eq!(preview.policy, WorkflowBindingPolicy::Fallback);
+    let preview_warning = preview
+        .binding_warnings
+        .iter()
+        .find(|w| w.code == "MODEL_FALLBACK")
+        .expect("preview MODEL_FALLBACK warning");
+    assert!(
+        preview_warning.reason.contains(bounded_fragment),
+        "reason={}",
+        preview_warning.reason
+    );
+    assert!(
+        !preview_warning.reason.contains(full_catalog_marker),
+        "reason={}",
+        preview_warning.reason
+    );
+    let preview_json = serde_json::to_string(&preview).expect("serialize preview");
+    assert!(preview_json.contains(bounded_fragment), "preview={}", preview_json);
+    assert!(
+        !preview_json.contains(full_catalog_marker),
+        "preview JSON must not embed the full catalog: {}",
+        preview_json
+    );
+    assert!(
+        preview_json.len() < 4096,
+        "preview JSON must stay compact, len={} preview={}",
+        preview_json.len(),
+        preview_json
+    );
+
+    // 4. Started run notes, persisted run config, and outbound started event all use
+    //    the bounded message.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock webhook receiver");
+    let addr = listener.local_addr().expect("local addr");
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let cap = Arc::clone(&captured_bg);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 2048];
+                let header_end = loop {
+                    match socket.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let mut content_len = 0usize;
+                for line in header_text.split("\r\n").skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let body_start = header_end + 4;
+                while buf.len() < body_start + content_len {
+                    match socket.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let body = String::from_utf8_lossy(
+                    &buf[body_start..(body_start + content_len).min(buf.len())],
+                )
+                .to_string();
+                cap.lock().unwrap().push(body);
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let acp = test_acp_manager();
+    create_workflow_outbound_webhook(
+        &fx.db,
+        &acp.secret_store,
+        CreateWorkflowOutboundWebhookInput {
+            project_id: Some(fx.project.id.clone()),
+            name: "Bounded Diagnostics Receiver".to_string(),
+            url: format!("http://127.0.0.1:{}/hook", addr.port()),
+            events: vec![WORKFLOW_EVENT_RUN_STARTED.to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create outbound webhook");
+
+    let started = start_workflow_run_detailed(
+        None,
+        fx.db.clone(),
+        Arc::clone(&acp),
+        start_input(None),
+    )
+    .await
+    .expect("start fallback workflow");
+    let started_warning = started
+        .binding_warnings
+        .iter()
+        .find(|w| w.code == "MODEL_FALLBACK")
+        .expect("started MODEL_FALLBACK warning");
+    assert!(
+        started_warning.reason.contains(bounded_fragment),
+        "reason={}",
+        started_warning.reason
+    );
+    assert!(
+        !started_warning.reason.contains(full_catalog_marker),
+        "reason={}",
+        started_warning.reason
+    );
+    let started_cfg: TeamworkRunConfig =
+        serde_json::from_str(&started.run.config_json).expect("parse started run config");
+    assert!(
+        started_cfg
+            .binding_warnings
+            .iter()
+            .any(|w| w.code == "MODEL_FALLBACK" && w.reason.contains(bounded_fragment)),
+        "config warnings={:?}",
+        started_cfg.binding_warnings
+    );
+    assert!(
+        !started.run.config_json.contains(full_catalog_marker),
+        "run config must not embed the full catalog: {}",
+        started.run.config_json
+    );
+
+    let notes = list_teamwork_notes(&fx.db, &started.run.id)
+        .await
+        .expect("list notes");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.content.contains(bounded_fragment)),
+        "notes must include the bounded model list: {:?}",
+        notes.iter().map(|n| n.content.clone()).collect::<Vec<_>>()
+    );
+    assert!(
+        notes.iter().all(|n| !n.content.contains(full_catalog_marker)),
+        "notes must not embed the full catalog: {:?}",
+        notes.iter().map(|n| n.content.clone()).collect::<Vec<_>>()
+    );
+
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    let body = loop {
+        if let Some(body) = captured.lock().unwrap().first().cloned() {
+            break body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for workflow.run.started outbound payload"
+        );
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+    };
+    let parsed: Value = serde_json::from_str(&body).expect("valid outbound json");
+    assert_eq!(parsed["event"], json!("workflow.run.started"));
+    let warnings = parsed["data"]["bindingWarnings"]
+        .as_array()
+        .expect("bindingWarnings array");
+    assert!(
+        warnings.iter().any(|w| {
+            w["code"] == json!("MODEL_FALLBACK")
+                && w["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(bounded_fragment))
+        }),
+        "payload={}",
+        parsed
+    );
+    assert!(
+        !body.contains(full_catalog_marker),
+        "outbound payload must not embed the full catalog: {}",
+        body
+    );
+    assert!(
+        body.len() < 4096,
+        "outbound payload must stay compact, len={} body={}",
+        body.len(),
+        body
+    );
+    handle.abort();
+}

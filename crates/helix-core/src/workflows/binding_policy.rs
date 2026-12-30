@@ -14,11 +14,12 @@ use crate::models::AgentConnection;
 use crate::service::{self, ConfigOptionValueMatchError};
 
 use super::bindings::{
-    build_binding_layers, config_options_from_json, is_uuid_shaped, normalize_agent_kind,
-    resolve_agent_ref_for_layer, resolve_global_default_agent, AgentBindingLayer,
-    AgentBindingReport, AgentRefKind, AgentResolutionContext,
-    BindingLayerRequest, BindingReportEntry, BindingSource, BindingWarning, ModelBindingReport,
-    ModelStatus, ResolvedAgentBinding, ResolvedAgentReference, DEFAULT_MODEL_OPTION_ID,
+    build_binding_layers, config_options_from_json, format_valid_models_diagnostic,
+    is_uuid_shaped, normalize_agent_kind, resolve_agent_ref_for_layer,
+    resolve_global_default_agent, AgentBindingLayer, AgentBindingReport, AgentRefKind,
+    AgentResolutionContext, BindingLayerRequest, BindingReportEntry, BindingSource,
+    BindingWarning, ModelBindingReport, ModelStatus, ResolvedAgentBinding,
+    ResolvedAgentReference, DEFAULT_MODEL_OPTION_ID,
 };
 use super::schema::{
     LoopAgentSpec, WorkflowBindingPolicy, WorkflowDefinition, WorkflowRoleBinding, WorkflowStep,
@@ -1276,11 +1277,7 @@ impl BindingPolicyResolver {
                         raw: raw.clone(),
                         valid_values: valid_values.clone(),
                     };
-                    let valid = if valid_values.is_empty() {
-                        "<none>".to_string()
-                    } else {
-                        valid_values.join(", ")
-                    };
+                    let valid = format_valid_models_diagnostic(&valid_values);
                     let reason = format!(
                         "model '{}' is not available on agent {}. Valid models: {}",
                         raw, agent_label, valid
@@ -1323,11 +1320,7 @@ impl BindingPolicyResolver {
                         raw: raw.clone(),
                         valid_values: valid_values.clone(),
                     };
-                    let valid = if valid_values.is_empty() {
-                        "<none>".to_string()
-                    } else {
-                        valid_values.join(", ")
-                    };
+                    let valid = format_valid_models_diagnostic(&valid_values);
                     let reason = format!(
                         "model '{}' is not available on agent {}. Valid models: {}",
                         raw, agent_label, valid

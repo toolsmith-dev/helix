@@ -3102,3 +3102,95 @@ async fn app_control_validate_workflow_honors_project_id_for_default_agent_conte
         diags
     );
 }
+
+#[tokio::test]
+async fn unknown_model_diagnostic_is_bounded_for_large_catalog_and_resolution_unchanged() {
+    let fx = setup_validation_fixture().await;
+    let big = seed_agent(&fx.db, "Big Catalog Agent").await;
+    let choices: Vec<ConfigOptionChoice> = (0..120)
+        .map(|i| {
+            choice(
+                &format!("catalog-model-{:03}", i),
+                &format!("Catalog Model {}", i),
+            )
+        })
+        .collect();
+    let catalog = vec![SessionConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        kind: "select".to_string(),
+        current_value: "catalog-model-000".to_string(),
+        options: choices,
+    }];
+    seed_catalog(&fx.db, &big.id, &catalog).await;
+
+    // Resolution behavior is unchanged: the full valid_values list is still kept and
+    // the unknown raw model is preserved.
+    let mut layer = AgentBindingLayer::new(BindingSource::Step);
+    layer.model = Some("not-a-model".to_string());
+    let resolved = resolve_binding_layers(&[layer], Some(&catalog));
+    match &resolved.model_status {
+        ModelStatus::Unknown { raw, valid_values } => {
+            assert_eq!(raw, "not-a-model");
+            assert_eq!(valid_values.len(), 120);
+            assert_eq!(
+                valid_values.first().map(String::as_str),
+                Some("catalog-model-000")
+            );
+            assert_eq!(
+                valid_values.last().map(String::as_str),
+                Some("catalog-model-119")
+            );
+        }
+        other => panic!("expected Unknown for 'not-a-model', got {:?}", other),
+    }
+    assert_eq!(resolved.resolved_model(), Some("not-a-model"));
+    assert_eq!(
+        resolved.config_options.get("model").map(String::as_str),
+        Some("not-a-model")
+    );
+
+    // Validation diagnostics list only a bounded sample in deterministic catalog order.
+    let steps = agent_step(
+        "do_work",
+        Some("implementer"),
+        &format!(
+            "        agentConnectionId: {}\n        model: not-a-model\n",
+            big.id
+        ),
+    );
+    let yaml = build_workflow_yaml("", "", &steps);
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_MODEL").expect("UNKNOWN_MODEL");
+    assert!(
+        diag.message.contains(
+            "Valid models: catalog-model-000, catalog-model-001, catalog-model-002, catalog-model-003, catalog-model-004, … and 115 more"
+        ),
+        "message={}",
+        diag.message
+    );
+    assert!(
+        !diag.message.contains("catalog-model-005"),
+        "message must not include models past the sample limit: {}",
+        diag.message
+    );
+    assert!(
+        !diag.message.contains("catalog-model-119"),
+        "message must not include the full catalog: {}",
+        diag.message
+    );
+    assert!(
+        diag.message.len() < 512,
+        "diagnostic must stay compact, len={} message={}",
+        diag.message.len(),
+        diag.message
+    );
+}
