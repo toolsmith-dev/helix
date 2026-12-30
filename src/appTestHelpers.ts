@@ -141,6 +141,7 @@ export function createAppApiMock() {
     }),
     dismissInterruptedSessions: vi.fn().mockResolvedValue(0),
     onInterruptedSessionsUpdated: vi.fn().mockResolvedValue(() => {}),
+    onWorkstreamQueueUpdated: vi.fn().mockResolvedValue(() => {}),
     listProjects: vi.fn(),
     listSessionsForProject: vi.fn(),
     listStandaloneSessions: vi.fn(),
