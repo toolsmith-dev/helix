@@ -1351,6 +1351,12 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         ("Invalid model: unknown-model", "model_error"),
         ("API error: could not complete request", "provider_error"),
         ("Tool execution failed: exit code 1", "provider_error"),
+        ("Rate limit exceeded; retries exhausted", "rate_limit"),
+        (
+            "Tool execution failed: tests failed with exit code 1",
+            "provider_error",
+        ),
+        ("Request failed: tests failed", "provider_error"),
     ] {
         let err = validate_handoff_summary(banner, Some("end_turn"), None)
             .expect_err("failure banner must be rejected");
@@ -1436,6 +1442,9 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Credits exhausted handling was improved with retries.",
         "Insufficient credits handling was improved with retry logic.",
         "Request failed due to a missing env var; I fixed it and reran the tests.",
+        "Rate limit exceeded for 3 requests.\nI added backoff.",
+        "HTTP 500 response was fixed by retrying.",
+        "Request failed: retry succeeded.",
     ] {
         assert!(
             validate_handoff_summary(legit, Some("end_turn"), None).is_ok(),
@@ -1482,6 +1491,16 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
     );
     let err = validate_handoff_summary(&poisoned_reason, None, None)
         .expect_err("degraded summary reason containing a banner must be rejected");
+    assert_eq!(err.code, "failure_text");
+    assert_eq!(err.category, Some("credits"));
+
+    // A banner embedded mid-line in metadata (not anchored at line start) is rejected too.
+    let embedded_poisoned_reason = format!(
+        "{}\nAutomatic handoff summary was unavailable: note: ⚠ Your AI credits balance is too low to continue. Deterministic transcript excerpt follows.\n\n[Recent Transcript Excerpt]\nUser: hello",
+        DEGRADED_HANDOFF_SUMMARY_HEADER
+    );
+    let err = validate_handoff_summary(&embedded_poisoned_reason, None, None)
+        .expect_err("embedded banner in degraded summary reason must be rejected");
     assert_eq!(err.code, "failure_text");
     assert_eq!(err.category, Some("credits"));
 
@@ -4788,6 +4807,11 @@ async fn raw_compact_persistence_replaces_poisoned_compaction_summary() {
     let compaction: PersistedCompaction =
         serde_json::from_str(&compaction_msgs[0].content).expect("parse persisted compaction");
     assert_eq!(compaction.status, "completed");
+    assert!(
+        compaction.error.is_none(),
+        "completed sanitized compaction must clear error: {:?}",
+        compaction.error
+    );
     let summary = compaction.summary.as_deref().expect("sanitized summary");
     assert!(
         summary.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER),
@@ -4930,7 +4954,12 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Quota exceeded handling now retries with exponential backoff.",
         "Request failed handling was improved with retries.",
         "Request failed due to a missing env var; I fixed it and reran the tests.",
+        "Request failed due to a missing env var.\nI fixed it and reran the tests.",
+        "Request failed due to a missing env var - I fixed it and reran the tests.",
         "Rate limit exceeded for 3 requests; I added backoff.",
+        "Rate limit exceeded for 3 requests.\nI added backoff.",
+        "HTTP 500 response was fixed by retrying.",
+        "Request failed: retry succeeded.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
         assert_eq!(classify_terminal_content(reply), None, "healthy reply: {}", reply);
@@ -4958,6 +4987,13 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
             "quota_exceeded",
             "quota",
         ),
+        ("Rate limit exceeded; retries exhausted", "failed", "rate_limit"),
+        (
+            "Tool execution failed: tests failed with exit code 1",
+            "failed",
+            "provider_error",
+        ),
+        ("Request failed: tests failed", "failed", "provider_error"),
     ] {
         assert_eq!(
             classify_terminal_content(reply),

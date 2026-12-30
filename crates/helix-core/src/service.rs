@@ -1430,6 +1430,11 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "is resolved",
     "are resolved",
     "now ",
+    "retry succeeded",
+    "retry was successful",
+    "retry worked",
+    "retrying succeeded",
+    "retries succeeded",
     "tests",
     "tested",
     "documented",
@@ -1440,6 +1445,77 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "improved",
     "updated",
     "middleware",
+];
+
+/// Completed-remediation phrases that may appear mid-clause after a subject/noun
+/// (for example "HTTP 500 response was fixed by retrying."). These indicate the
+/// message is a summary/report of work, not a terminal error banner.
+const BANNER_REMEDIATION_PHRASES: &[&str] = &[
+    "was fixed",
+    "were fixed",
+    "has been fixed",
+    "have been fixed",
+    "is fixed",
+    "are fixed",
+    "was handled",
+    "were handled",
+    "has been handled",
+    "have been handled",
+    "is handled",
+    "are handled",
+    "was added",
+    "were added",
+    "has been added",
+    "have been added",
+    "was implemented",
+    "were implemented",
+    "has been implemented",
+    "have been implemented",
+    "was resolved",
+    "were resolved",
+    "has been resolved",
+    "have been resolved",
+    "was improved",
+    "were improved",
+    "has been improved",
+    "have been improved",
+    "was patched",
+    "were patched",
+    "was mitigated",
+    "were mitigated",
+    "was updated",
+    "were updated",
+    "was retried",
+    "were retried",
+    "fixed by ",
+    "fixed with ",
+    "fixed in ",
+    "retry succeeded",
+    "retry was successful",
+    "retry worked",
+    "retry is working",
+    "retrying succeeded",
+    "retries succeeded",
+];
+
+/// Failure continuations that must never be treated as remediation, even when they
+/// follow a noun/prefix that also appears in `BANNER_REMEDIATION_PREFIXES`
+/// (for example "retries exhausted" or "tests failed").
+const BANNER_FAILURE_CONTINUATION_WORDS: &[&str] = &[
+    "failed",
+    "fail",
+    "failing",
+    "exhausted",
+    "error",
+    "errors",
+    "denied",
+    "unavailable",
+    "timeout",
+    "timed",
+    "refused",
+    "rejected",
+    "stopped",
+    "killed",
 ];
 
 /// Terminal credit/quota notices that are never legitimate handoff summaries.
@@ -1590,9 +1666,37 @@ const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
     ("mcp tool failed", "provider_error"),
 ];
 
+/// True when the beginning of a remediation remainder is actually a failure tail
+/// ("tests failed", "retries exhausted", "retry failed", "exit code 1").
+fn starts_with_failure_continuation(rest: &str) -> bool {
+    let lower = rest.trim_start().to_ascii_lowercase();
+    let mut words = lower
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+    let first = words.next().unwrap_or("");
+    let second = words.next().unwrap_or("");
+    if matches!(first, "exit" | "status" | "error") && second == "code" {
+        return true;
+    }
+    if first == "still" {
+        return BANNER_FAILURE_CONTINUATION_WORDS.contains(&second);
+    }
+    BANNER_FAILURE_CONTINUATION_WORDS.contains(&first)
+}
+
+/// True when a completed-remediation phrase appears anywhere in the clause
+/// ("response was fixed by retrying", "retry succeeded").
+fn contains_banner_remediation_phrase(candidate: &str) -> bool {
+    BANNER_REMEDIATION_PHRASES
+        .iter()
+        .any(|phrase| candidate.contains(phrase))
+}
+
 /// True when `rest` starts a remediation clause, optionally preceded by a conjunction
 /// ("and", "then", ...) and/or a subject ("I", "we", "it", ...), e.g. "handling was
-/// improved" or "I fixed it and reran the tests".
+/// improved", "I fixed it and reran the tests", or "response was fixed by retrying".
+/// Failure continuations such as "tests failed" or "retries exhausted" are never
+/// treated as remediation.
 fn is_banner_remediation_continuation(rest: &str) -> bool {
     let mut candidate = rest.trim_start().to_ascii_lowercase();
     for _ in 0..4 {
@@ -1624,17 +1728,29 @@ fn is_banner_remediation_continuation(rest: &str) -> bool {
             break;
         }
     }
-    BANNER_REMEDIATION_PREFIXES
+    if let Some(prefix) = BANNER_REMEDIATION_PREFIXES
         .iter()
-        .any(|prefix| candidate.starts_with(prefix))
+        .find(|prefix| candidate.starts_with(**prefix))
+    {
+        let remainder = candidate[prefix.len()..].trim_start();
+        if starts_with_failure_continuation(remainder) {
+            return false;
+        }
+        return true;
+    }
+    if starts_with_failure_continuation(&candidate) {
+        return false;
+    }
+    contains_banner_remediation_phrase(&candidate)
 }
 
 /// True when any clause of the remainder after an anchor reads like remediation work
-/// (for example "; I fixed it and reran the tests" or ", added backoff"). This keeps
-/// assistant replies that merely mention a failure phrase from being classified as
+/// (for example "; I fixed it and reran the tests", ", added backoff",
+/// "- I fixed it", or a following line "I added backoff"). This keeps assistant
+/// replies and summaries that merely mention a failure phrase from being classified as
 /// banners while real instruction-only banners still match.
 fn contains_banner_remediation_clause(rest: &str) -> bool {
-    rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '\n'))
+    rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '-' | '\n' | '\r'))
         .chain(rest.split(". "))
         .any(is_banner_remediation_continuation)
 }
@@ -1662,7 +1778,10 @@ fn banner_rest_looks_like_banner(rest: &str) -> bool {
     }
     if matches!(first, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-') {
         let after = trimmed.trim_start_matches(|c: char| {
-            matches!(c, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t')
+            matches!(
+                c,
+                '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t' | '\n' | '\r'
+            )
         });
         return !is_banner_remediation_continuation(after)
             && !contains_banner_remediation_clause(after);
@@ -1681,7 +1800,19 @@ fn banner_rest_looks_like_banner(rest: &str) -> bool {
     BANNER_TAIL_WORDS.contains(&first_word)
 }
 
-fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static str> {
+fn combine_anchor_rest(rest: &str, following: &str) -> String {
+    if following.trim().is_empty() {
+        rest.to_string()
+    } else {
+        format!("{}\n{}", rest, following)
+    }
+}
+
+fn classify_banner_line(
+    line: &str,
+    following: &str,
+    mode: BannerMatchMode,
+) -> Option<&'static str> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -1702,7 +1833,8 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
                 match mode {
                     BannerMatchMode::Summary => return Some(category),
                     BannerMatchMode::Assistant => {
-                        if banner_rest_looks_like_banner(rest) {
+                        let rest = combine_anchor_rest(rest, following);
+                        if banner_rest_looks_like_banner(&rest) {
                             return Some(category);
                         }
                         return None;
@@ -1717,7 +1849,8 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
             if let Some(rest) = candidate.strip_prefix(anchor)
                 && is_banner_anchor_boundary(rest)
             {
-                if banner_rest_looks_like_banner(rest) {
+                let rest = combine_anchor_rest(rest, following);
+                if banner_rest_looks_like_banner(&rest) {
                     return Some(category);
                 }
                 return None;
@@ -1730,7 +1863,8 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
             if let Some(rest) = candidate.strip_prefix(anchor)
                 && is_banner_anchor_boundary(rest)
             {
-                if banner_rest_looks_like_banner(rest) {
+                let rest = combine_anchor_rest(rest, following);
+                if banner_rest_looks_like_banner(&rest) {
                     return Some(category);
                 }
                 return None;
@@ -1741,12 +1875,15 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
 }
 
 /// Detect terminal error text that an agent emitted as ordinary assistant content
-/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply). Only the
-/// first non-empty line is inspected with boundary-aware anchored matching so healthy
-/// replies such as "Rate limit exceeded handling was added with backoff." stay completed.
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply). The first
+/// non-empty line is anchored, while all following lines participate in remediation
+/// detection so healthy multi-line replies such as "Request failed due to a missing env
+/// var.\nI fixed it and reran the tests." stay completed.
 pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
-    let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    classify_banner_line(first_line, BannerMatchMode::Assistant)
+    let mut lines = text.lines().skip_while(|line| line.trim().is_empty());
+    let first_line = lines.next()?;
+    let following = lines.collect::<Vec<_>>().join("\n");
+    classify_banner_line(first_line.trim(), &following, BannerMatchMode::Assistant)
 }
 
 /// Derive `(completionState, completionError, failureCategory)` for a finished turn.
@@ -11626,6 +11763,41 @@ fn is_degraded_handoff_summary(text: &str) -> bool {
     text.trim_start().starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER)
 }
 
+/// Detect an error banner embedded anywhere in degraded-summary metadata (for example
+/// "note: ⚠ Your AI credits balance is too low to continue."), where anchor-at-start
+/// matching alone would miss it. Only applied to metadata/reasons, not transcript bodies.
+fn embedded_error_banner_category(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    const EMBEDDED: &[(&str, &str)] = &[
+        ("ai credits balance is too low", "credits"),
+        ("credit balance is too low", "credits"),
+        ("credits balance is too low", "credits"),
+        ("you have exceeded your quota", "quota"),
+        ("you have reached your usage limit", "quota"),
+        ("you've reached your usage limit", "quota"),
+        ("rate limit exceeded", "rate_limit"),
+        ("too many requests", "rate_limit"),
+        ("service unavailable", "provider_unavailable"),
+        ("provider unavailable", "provider_unavailable"),
+        ("internal server error", "provider_unavailable"),
+        ("authentication failed", "auth"),
+        ("invalid api key", "auth"),
+        ("token expired", "auth"),
+        ("invalid model", "model_error"),
+        ("unknown model", "model_error"),
+        ("failed to generate", "provider_error"),
+        ("request failed", "provider_error"),
+    ];
+    EMBEDDED
+        .iter()
+        .find(|(needle, _)| lower.contains(needle))
+        .map(|(_, category)| *category)
+}
+
+fn degraded_reason_banner_category(reason: &str) -> Option<&'static str> {
+    classify_summary_error_banner(reason).or_else(|| embedded_error_banner_category(reason))
+}
+
 /// Validate the generated degraded-summary shape produced by
 /// `build_degraded_handoff_summary` and return its sanitized reason. Arbitrary text that
 /// merely starts with the marker prefix (for example a pasted error banner) is rejected.
@@ -11645,7 +11817,7 @@ fn validate_degraded_handoff_summary(text: &str) -> Result<String, &'static str>
     if reason.trim().is_empty() {
         return Err("empty degraded summary reason");
     }
-    if classify_summary_error_banner(reason).is_some() {
+    if degraded_reason_banner_category(reason).is_some() {
         return Err("degraded summary reason contained an error banner");
     }
     // Only unlabelled content before the excerpt/pending body is structural metadata.
@@ -11667,7 +11839,7 @@ fn validate_degraded_handoff_summary(text: &str) -> Result<String, &'static str>
         return Err("missing degraded summary excerpt header");
     }
     if !pre_excerpt_lines.is_empty()
-        && classify_summary_error_banner(&pre_excerpt_lines.join("\n")).is_some()
+        && degraded_reason_banner_category(&pre_excerpt_lines.join("\n")).is_some()
     {
         return Err("degraded summary contained an error banner");
     }
@@ -11692,7 +11864,7 @@ fn degraded_summary_pre_excerpt_banner_category(text: &str) -> Option<&'static s
     if pre_excerpt_lines.is_empty() {
         return None;
     }
-    classify_summary_error_banner(&pre_excerpt_lines.join("\n"))
+    degraded_reason_banner_category(&pre_excerpt_lines.join("\n"))
 }
 
 /// Recover the sanitized reason embedded in a degraded summary persisted earlier.
@@ -11762,12 +11934,20 @@ pub fn classify_summary_failure_text(text: &str) -> Option<&'static str> {
 /// rule, and ordinary sentences mentioning failure topics pass because the anchor is not
 /// followed by a banner-like tail.
 fn classify_summary_error_banner(text: &str) -> Option<&'static str> {
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if let Some(category) = classify_banner_line(line, BannerMatchMode::Summary) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let following = if idx + 1 < lines.len() {
+            lines[idx + 1..].join("\n")
+        } else {
+            String::new()
+        };
+        if let Some(category) =
+            classify_banner_line(trimmed, &following, BannerMatchMode::Summary)
+        {
             return Some(category);
         }
     }
@@ -11846,7 +12026,7 @@ pub fn validate_handoff_summary(
                 .map(str::trim)
                 .and_then(|line| line.strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX))
                 .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
-                .and_then(classify_summary_error_banner);
+                .and_then(degraded_reason_banner_category);
             let category =
                 degraded_summary_pre_excerpt_banner_category(trimmed).or(reason_category);
             let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();

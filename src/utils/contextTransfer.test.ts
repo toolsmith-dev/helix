@@ -69,8 +69,29 @@ describe("contextTransfer preflight detection", () => {
     ).toBeNull();
     expect(
       classifyTerminalFailureBanner(
+        "Request failed due to a missing env var.\nI fixed it and reran the tests.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed due to a missing env var - I fixed it and reran the tests.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
         "Rate limit exceeded for 3 requests; I added backoff.",
       ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded for 3 requests.\nI added backoff.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("HTTP 500 response was fixed by retrying."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: retry succeeded."),
     ).toBeNull();
     expect(
       classifyTerminalFailureBanner(
@@ -106,6 +127,17 @@ describe("contextTransfer preflight detection", () => {
         "You have exceeded your quota of 1000 requests.",
       ),
     ).toBe("quota");
+    expect(
+      classifyTerminalFailureBanner("Rate limit exceeded; retries exhausted"),
+    ).toBe("rate_limit");
+    expect(
+      classifyTerminalFailureBanner(
+        "Tool execution failed: tests failed with exit code 1",
+      ),
+    ).toBe("provider_unavailable");
+    expect(classifyTerminalFailureBanner("Request failed: tests failed")).toBe(
+      "provider_unavailable",
+    );
   });
 
   it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
@@ -117,7 +149,12 @@ describe("contextTransfer preflight detection", () => {
     for (const reply of [
       "Rate limit exceeded handling was added with backoff.",
       "Request failed due to a missing env var; I fixed it and reran the tests.",
+      "Request failed due to a missing env var.\nI fixed it and reran the tests.",
+      "Request failed due to a missing env var - I fixed it and reran the tests.",
       "Rate limit exceeded for 3 requests; I added backoff.",
+      "Rate limit exceeded for 3 requests.\nI added backoff.",
+      "HTTP 500 response was fixed by retrying.",
+      "Request failed: retry succeeded.",
     ]) {
       expect(
         detectPendingTurnPreflight(completed, [

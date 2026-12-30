@@ -168,6 +168,11 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "is resolved",
   "are resolved",
   "now ",
+  "retry succeeded",
+  "retry was successful",
+  "retry worked",
+  "retrying succeeded",
+  "retries succeeded",
   "tests",
   "tested",
   "documented",
@@ -179,6 +184,71 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "updated",
   "middleware",
 ];
+
+const BANNER_REMEDIATION_PHRASES: ReadonlyArray<string> = [
+  "was fixed",
+  "were fixed",
+  "has been fixed",
+  "have been fixed",
+  "is fixed",
+  "are fixed",
+  "was handled",
+  "were handled",
+  "has been handled",
+  "have been handled",
+  "is handled",
+  "are handled",
+  "was added",
+  "were added",
+  "has been added",
+  "have been added",
+  "was implemented",
+  "were implemented",
+  "has been implemented",
+  "have been implemented",
+  "was resolved",
+  "were resolved",
+  "has been resolved",
+  "have been resolved",
+  "was improved",
+  "were improved",
+  "has been improved",
+  "have been improved",
+  "was patched",
+  "were patched",
+  "was mitigated",
+  "were mitigated",
+  "was updated",
+  "were updated",
+  "was retried",
+  "were retried",
+  "fixed by ",
+  "fixed with ",
+  "fixed in ",
+  "retry succeeded",
+  "retry was successful",
+  "retry worked",
+  "retry is working",
+  "retrying succeeded",
+  "retries succeeded",
+];
+
+const BANNER_FAILURE_CONTINUATION_WORDS: Record<string, true> = {
+  failed: true,
+  fail: true,
+  failing: true,
+  exhausted: true,
+  error: true,
+  errors: true,
+  denied: true,
+  unavailable: true,
+  timeout: true,
+  timed: true,
+  refused: true,
+  rejected: true,
+  stopped: true,
+  killed: true,
+};
 
 const BANNER_TAIL_WORDS: Record<string, true> = {
   please: true,
@@ -306,6 +376,31 @@ function isFailedToolMessage(message: Message): boolean {
   return Boolean(tool && FAILED_TOOL_STATUSES[tool.status] === true);
 }
 
+function startsWithFailureContinuation(rest: string): boolean {
+  const lower = rest.trimStart().toLowerCase();
+  const words = lower
+    .split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
+  const first = words[0] ?? "";
+  const second = words[1] ?? "";
+  if (
+    (first === "exit" || first === "status" || first === "error") &&
+    second === "code"
+  ) {
+    return true;
+  }
+  if (first === "still") {
+    return BANNER_FAILURE_CONTINUATION_WORDS[second] === true;
+  }
+  return BANNER_FAILURE_CONTINUATION_WORDS[first] === true;
+}
+
+function containsBannerRemediationPhrase(candidate: string): boolean {
+  return BANNER_REMEDIATION_PHRASES.some((phrase) =>
+    candidate.includes(phrase),
+  );
+}
+
 function isBannerRemediationContinuation(rest: string): boolean {
   let candidate = rest.trimStart().toLowerCase();
   const conjunctions = ["and ", "then ", "but ", "so ", "plus ", "afterward "];
@@ -337,14 +432,21 @@ function isBannerRemediationContinuation(rest: string): boolean {
     }
     if (!changed) break;
   }
-  return BANNER_REMEDIATION_PREFIXES.some((prefix) =>
-    candidate.startsWith(prefix),
+  const prefix = BANNER_REMEDIATION_PREFIXES.find((item) =>
+    candidate.startsWith(item),
   );
+  if (prefix) {
+    const remainder = candidate.slice(prefix.length).trimStart();
+    if (startsWithFailureContinuation(remainder)) return false;
+    return true;
+  }
+  if (startsWithFailureContinuation(candidate)) return false;
+  return containsBannerRemediationPhrase(candidate);
 }
 
 function containsBannerRemediationClause(rest: string): boolean {
   const clauses = rest
-    .split(/[;,—–\n]/u)
+    .split(/[;,—–\-\n\r]/u)
     .concat(rest.split(". "));
   return clauses.some(isBannerRemediationContinuation);
 }
@@ -388,8 +490,13 @@ function bannerRestLooksLikeBanner(rest: string): boolean {
   return BANNER_TAIL_WORDS[firstWord] === true;
 }
 
+function combineAnchorRest(rest: string, following: string): string {
+  return following.trim().length > 0 ? `${rest}\n${following}` : rest;
+}
+
 function classifyBannerLine(
   line: string,
+  following: string,
 ): PendingTurnFailureCategory | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -402,8 +509,8 @@ function classifyBannerLine(
   for (const candidate of candidates) {
     for (const [anchor, category] of STRICT_BANNER_ANCHORS) {
       if (!candidate.startsWith(anchor)) continue;
-      const rest = candidate.slice(anchor.length);
-      if (!isBannerAnchorBoundary(rest)) continue;
+      const rest = combineAnchorRest(candidate.slice(anchor.length), following);
+      if (!isBannerAnchorBoundary(candidate.slice(anchor.length))) continue;
       return bannerRestLooksLikeBanner(rest) ? category : null;
     }
   }
@@ -411,8 +518,9 @@ function classifyBannerLine(
   for (const candidate of candidates) {
     for (const [anchor, category] of AMBIGUOUS_BANNER_ANCHORS) {
       if (!candidate.startsWith(anchor)) continue;
-      const rest = candidate.slice(anchor.length);
-      if (!isBannerAnchorBoundary(rest)) continue;
+      const rawRest = candidate.slice(anchor.length);
+      if (!isBannerAnchorBoundary(rawRest)) continue;
+      const rest = combineAnchorRest(rawRest, following);
       return bannerRestLooksLikeBanner(rest) ? category : null;
     }
   }
@@ -420,8 +528,9 @@ function classifyBannerLine(
   for (const candidate of candidates) {
     for (const [anchor, category] of WEAK_BANNER_ANCHORS) {
       if (!candidate.startsWith(anchor)) continue;
-      const rest = candidate.slice(anchor.length);
-      if (!isBannerAnchorBoundary(rest)) continue;
+      const rawRest = candidate.slice(anchor.length);
+      if (!isBannerAnchorBoundary(rawRest)) continue;
+      const rest = combineAnchorRest(rawRest, following);
       return bannerRestLooksLikeBanner(rest) ? category : null;
     }
   }
@@ -430,19 +539,18 @@ function classifyBannerLine(
 }
 
 /**
- * Classify assistant content that is a terminal failure banner. Only the first
- * non-empty line is inspected with boundary-aware anchored matching, so healthy
- * replies such as "Rate limit exceeded handling was added with backoff." return null.
+ * Classify assistant content that is a terminal failure banner. The first
+ * non-empty line is anchored, while all following lines participate in
+ * remediation detection so healthy multi-line replies return null.
  */
 export function classifyTerminalFailureBanner(
   content: string,
 ): PendingTurnFailureCategory | null {
-  const firstLine = content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (!firstLine) return null;
-  return classifyBannerLine(firstLine);
+  const lines = content.split(/\r?\n/);
+  const firstIndex = lines.findIndex((line) => line.trim().length > 0);
+  if (firstIndex < 0) return null;
+  const following = lines.slice(firstIndex + 1).join("\n");
+  return classifyBannerLine(lines[firstIndex].trim(), following);
 }
 
 function mapFailureCategory(
