@@ -198,6 +198,18 @@ pub struct RemoteAgentSummary {
     pub is_default: bool,
 }
 
+/// Worker-local agent connection summary returned by `list_worker_agent_connections`
+/// (and the peer `list_agent_connections` RPC) for remote-target pickers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerAgentConnectionSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub is_default: bool,
+}
+
 /// Live host + workstream telemetry reported by a `helix-server` worker node.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1524,6 +1536,154 @@ async fn probe_http_worker_agent_config_options(
             node.name, e
         )
     })
+}
+
+/// Lists the agent connections configured on a worker node by calling the worker's
+/// own `/api/rpc/list_agent_connections` endpoint. Supports `remote_helix` (direct
+/// bearer auth) and `ssh_remote` (loopback tunnel + bearer auth) nodes.
+pub async fn list_worker_agent_connections(
+    db: &Db,
+    secret_store: &SecretStore,
+    node_id: &str,
+) -> Result<Vec<WorkerAgentConnectionSummary>, String> {
+    let ssh_manager = crate::worker::SshTunnelManager::default();
+    list_worker_agent_connections_with_ssh_manager(db, secret_store, node_id, &ssh_manager).await
+}
+
+pub async fn list_worker_agent_connections_with_ssh_manager(
+    db: &Db,
+    secret_store: &SecretStore,
+    node_id: &str,
+    ssh_manager: &crate::worker::SshTunnelManager,
+) -> Result<Vec<WorkerAgentConnectionSummary>, String> {
+    let node = get_worker_node(db, node_id).await?;
+    if node.kind == WORKER_KIND_SSH_REMOTE {
+        let cfg = crate::worker::SshWorkerConfig::from_json(&node.config_json)?;
+        let stored_token = get_worker_node_token(db, secret_store, node_id).await?;
+        let tunnel_key = format!("list-agents-{}-{}", node.id, Uuid::new_v4());
+        let handle = ssh_manager
+            .ensure_tunnel(&tunnel_key, &cfg, stored_token, node.device_id.clone())
+            .await?;
+        let result = list_http_worker_agent_connections(
+            &node,
+            &handle.base_url,
+            Some(handle.token.as_str()),
+            Some(handle.device_id.as_str()),
+        )
+        .await;
+        let _ = ssh_manager.close_tunnel(&tunnel_key).await;
+        return result;
+    }
+    if node.kind != WORKER_KIND_REMOTE_HELIX {
+        return Err(format!(
+            "Listing remote agent connections is only supported for {} and {} nodes (node '{}' has kind '{}')",
+            WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE, node.name, node.kind
+        ));
+    }
+    let token = get_worker_node_token(db, secret_store, node_id).await?;
+    list_http_worker_agent_connections(
+        &node,
+        &node.url,
+        token.as_deref(),
+        node.device_id.as_deref(),
+    )
+    .await
+}
+
+async fn list_http_worker_agent_connections(
+    node: &WorkerNode,
+    base_url: &str,
+    token: Option<&str>,
+    device_id: Option<&str>,
+) -> Result<Vec<WorkerAgentConnectionSummary>, String> {
+    let clean_base = base_url.trim().trim_end_matches('/');
+    if clean_base.is_empty() {
+        return Err(format!("Worker node '{}' has an empty URL", node.name));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let endpoint = format!("{}/api/rpc/list_agent_connections", clean_base);
+    let mut req = client.post(&endpoint).json(&json!({}));
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", tok));
+    }
+    if let Some(dev_id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "Failed to connect to worker node '{}' at {}: {}",
+            node.name, endpoint, e
+        )
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or(body);
+        return Err(format!(
+            "Worker node '{}' failed to list agent connections (HTTP {}): {}",
+            node.name, status, detail
+        ));
+    }
+    let raw = resp
+        .json::<Vec<serde_json::Value>>()
+        .await
+        .map_err(|e| {
+            format!(
+                "Invalid agent connections payload from worker '{}': {}",
+                node.name, e
+            )
+        })?;
+    let mut out = Vec::with_capacity(raw.len());
+    for value in raw {
+        let id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "Worker '{}' returned an agent connection without an id",
+                    node.name
+                )
+            })?
+            .to_string();
+        let name = value
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let kind = value
+            .get("agentKind")
+            .or_else(|| value.get("agent_kind"))
+            .or_else(|| value.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(crate::workflows::normalize_agent_kind)
+            .filter(|k| !k.is_empty());
+        let is_default = value
+            .get("isDefault")
+            .or_else(|| value.get("is_default"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        out.push(WorkerAgentConnectionSummary {
+            id,
+            name,
+            kind,
+            is_default,
+        });
+    }
+    Ok(out)
 }
 
 pub async fn list_project_node_mappings(

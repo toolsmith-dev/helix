@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,11 +10,17 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::models::AgentConnection;
 use crate::service::{self, AcpSessionManager};
 use crate::teamwork::TeamworkSessionBinding;
 use crate::worker_nodes::{
     clamp_permission_mode, resolve_local_worker_max_permission_mode, PERMISSION_MODE_ALLOW_ALL,
     PERMISSION_MODE_ASK,
+};
+use crate::workflows::{
+    format_binding_failures, normalize_agent_name, normalize_agent_kind, BindingPolicyResolver,
+    BindingReportEntry, BindingWarning, RemoteTaskBindingInput, ResolvedAgentBinding,
+    WorkflowBindingPolicy, CODE_BINDING_UNRESOLVED, CODE_MODEL_APPLY_FAILED,
 };
 
 use super::git_sync::{
@@ -65,6 +71,10 @@ fn default_max_continuations() -> usize {
     2
 }
 
+fn default_binding_policy() -> String {
+    WorkflowBindingPolicy::Strict.as_str().to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteTaskSpec {
@@ -83,10 +93,24 @@ pub struct RemoteTaskSpec {
     pub sync: RemoteSyncSpec,
     #[serde(default = "default_true")]
     pub use_worktree: bool,
+    /// Explicit worker-side agent pin only (never a coordinator runtime/default id).
     #[serde(default)]
     pub agent_connection_id: Option<String>,
+    /// Logical agent kind (canonical discovery preset id) resolved on the worker host.
+    #[serde(default)]
+    pub agent_kind: Option<String>,
+    /// Optional logical connection-name disambiguator resolved on the worker host.
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    /// Logical model reference resolved against the worker-resolved agent's catalog.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Non-model config options (plus any worker-verified values) applied to the session.
     #[serde(default)]
     pub config_options: HashMap<String, String>,
+    /// Worker-side resolution policy: `strict` (default) or `fallback`.
+    #[serde(default = "default_binding_policy")]
+    pub binding_policy: String,
     #[serde(default)]
     pub coordinator_mcp_url: String,
     #[serde(default)]
@@ -134,6 +158,184 @@ pub fn resolve_effective_permission_mode(
 pub struct RemoteTaskAccepted {
     pub remote_task_id: String,
     pub status: String,
+}
+
+/// Resolved agent section of the `worker:binding_resolved` event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerResolvedAgent {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub is_default: bool,
+    pub source: String,
+}
+
+/// Resolved model section of the `worker:binding_resolved` event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerResolvedModel {
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// Payload of the `worker:binding_resolved` event emitted by a worker before/with
+/// `worker:session_created` (and again with `MODEL_APPLY_FAILED` warnings after config apply).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerBindingResolvedPayload {
+    #[serde(default)]
+    pub remote_task_id: String,
+    #[serde(default)]
+    pub task_key: String,
+    #[serde(default)]
+    pub binding_policy: String,
+    pub agent: WorkerResolvedAgent,
+    pub model: WorkerResolvedModel,
+    pub warnings: Vec<BindingWarning>,
+}
+
+/// Worker-side resolution outcome for a `RemoteTaskSpec`.
+#[derive(Debug, Clone)]
+pub struct WorkerTaskBindingResolution {
+    pub agent: AgentConnection,
+    pub binding: ResolvedAgentBinding,
+    pub report: BindingReportEntry,
+    pub warnings: Vec<BindingWarning>,
+    pub policy: WorkflowBindingPolicy,
+}
+
+impl WorkerTaskBindingResolution {
+    pub fn to_event_payload(
+        &self,
+        spec: &RemoteTaskSpec,
+        warnings: &[BindingWarning],
+    ) -> WorkerBindingResolvedPayload {
+        WorkerBindingResolvedPayload {
+            remote_task_id: spec.remote_task_id.clone(),
+            task_key: spec.task_key.clone(),
+            binding_policy: self.policy.as_str().to_string(),
+            agent: WorkerResolvedAgent {
+                id: self.agent.id.clone(),
+                name: self.agent.name.trim().to_string(),
+                kind: self.report.agent.resolved_kind.clone(),
+                is_default: self.agent.is_default,
+                source: self.report.agent.source.clone(),
+            },
+            model: WorkerResolvedModel {
+                value: self.report.model.resolved_value.clone(),
+                display_name: self.report.model.display_name.clone(),
+                status: self.report.model.status.clone(),
+                source: self.report.model.source.clone(),
+            },
+            warnings: warnings.to_vec(),
+        }
+    }
+}
+
+pub fn parse_worker_binding_policy(raw: &str) -> WorkflowBindingPolicy {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fallback" => WorkflowBindingPolicy::Fallback,
+        _ => WorkflowBindingPolicy::Strict,
+    }
+}
+
+async fn find_worker_project_id_for_working_dir(db: &Db, working_dir: &str) -> Option<String> {
+    let target = working_dir.trim().trim_end_matches(['/', '\\']);
+    if target.is_empty() {
+        return None;
+    }
+    service::list_projects(db)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|project| {
+            project.working_dir.trim().trim_end_matches(['/', '\\']) == target
+        })
+        .map(|project| project.id)
+}
+
+/// Resolves a `RemoteTaskSpec` binding on this worker using the worker's own
+/// `agent_connections.agent_kind`, persisted catalogs, project default (matched by
+/// working dir when present) and global default agent with the shared T1/T2 resolver
+/// semantics and policy. Strict failures return the structured `BINDING_UNRESOLVED: ...`
+/// error string; fallback returns warnings on the resolution.
+pub async fn resolve_remote_task_binding_on_worker(
+    db: &Db,
+    spec: &RemoteTaskSpec,
+) -> Result<WorkerTaskBindingResolution, String> {
+    let policy = parse_worker_binding_policy(&spec.binding_policy);
+    let effective_working_dir = expand_tilde(&spec.working_dir);
+    let project_id = find_worker_project_id_for_working_dir(db, &effective_working_dir).await;
+    let mut resolver = BindingPolicyResolver::load(db, project_id.as_deref(), None).await?;
+    let actor = {
+        let task_key = spec.task_key.trim();
+        if task_key.is_empty() {
+            format!("remoteTask:{}", spec.task_id.trim())
+        } else {
+            format!("remoteTask:{}", task_key)
+        }
+    };
+    let config_options: BTreeMap<String, String> = spec
+        .config_options
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let normalized_kind = spec
+        .agent_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_agent_kind);
+    let normalized_name = spec
+        .agent_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_agent_name);
+    let input = RemoteTaskBindingInput {
+        actor,
+        agent_connection_id: spec
+            .agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        agent_kind: normalized_kind.as_deref(),
+        agent_name: normalized_name.as_deref(),
+        model: spec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config_options: &config_options,
+        policy,
+    };
+    let resolution = resolver.resolve_remote_task_binding(db, &input).await;
+    if !resolution.failures.is_empty() {
+        return Err(format_binding_failures(&resolution.failures));
+    }
+    let Some((agent, binding)) = resolution
+        .resolved()
+        .map(|resolved| (resolved.agent.clone(), resolved.binding.clone()))
+    else {
+        return Err(format!(
+            "{}: NO_LOCAL_AGENT: no local agent connection is available on this worker; add an ACP agent in Settings or configure a default agent",
+            CODE_BINDING_UNRESOLVED
+        ));
+    };
+    Ok(WorkerTaskBindingResolution {
+        agent,
+        binding,
+        report: resolution.report,
+        warnings: resolution.binding_warnings,
+        policy,
+    })
 }
 
 struct ActiveRemoteTask {
@@ -406,6 +608,16 @@ pub fn expand_tilde(path: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+fn emit_worker_binding_resolved(
+    sink: &Arc<dyn EventSink>,
+    spec: &RemoteTaskSpec,
+    resolution: &WorkerTaskBindingResolution,
+    warnings: &[BindingWarning],
+) {
+    let payload = resolution.to_event_payload(spec, warnings);
+    sink.emit("worker:binding_resolved", json!(payload));
 }
 
 fn emit_worker_status(
@@ -957,25 +1169,11 @@ async fn run_remote_task(
             materialized_skills = Some(staged);
         }
 
-        let agent_id = match spec
-            .agent_connection_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(id) => Some(id.to_string()),
-            None => service::list_agent_connections(&db)
-                .await
-                .ok()
-                .and_then(|list| list.into_iter().next().map(|a| a.id)),
-        };
-
-        let Some(agent_id) = agent_id else {
-            return Err(
-                "No ACP agent is configured on this remote worker. Open this server's Settings → ACP Agents to add an agent, then retry."
-                    .to_string(),
-            );
-        };
+        // Authoritative worker-side resolution against this worker's own connections,
+        // catalogs, project/global defaults and the task's binding policy.
+        let resolved_binding = resolve_remote_task_binding_on_worker(&db, &spec).await?;
+        let mut binding_warnings = resolved_binding.warnings.clone();
+        let agent_id = resolved_binding.agent.id.clone();
 
         let proj_name = format!("__helix_remote_worker_{}", &remote_task_id[..8.min(remote_task_id.len())]);
         let server_ceiling = resolve_local_worker_max_permission_mode(&db).await;
@@ -1014,6 +1212,7 @@ async fn run_remote_task(
         .await?;
         created_session_id = Some(session.id.clone());
         *local_session_id_slot.lock().await = Some(session.id.clone());
+        emit_worker_binding_resolved(&event_sink, &spec, &resolved_binding, &binding_warnings);
         event_sink.emit(
             "worker:session_created",
             json!({
@@ -1179,8 +1378,14 @@ async fn run_remote_task(
             }
         }
 
-        if !spec.config_options.is_empty()
-            && service::connect_acp_session(
+        let should_apply_config = !spec.config_options.is_empty()
+            || spec
+                .model
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+        if should_apply_config
+            && service::ensure_acp_session_connected(
                 Some(Arc::clone(&worker_sink)),
                 &db,
                 &acp_manager,
@@ -1189,17 +1394,63 @@ async fn run_remote_task(
             .await
             .is_ok()
         {
-            for (k, v) in &spec.config_options {
-                if !v.trim().is_empty() {
-                    let _ = service::set_session_config_option(
-                        Some(Arc::clone(&worker_sink)),
-                        &db,
-                        &acp_manager,
-                        session.id.clone(),
-                        k.clone(),
-                        v.clone(),
-                    )
-                    .await;
+            let mut apply_warnings: Vec<BindingWarning> = Vec::new();
+            let declared_keys: std::collections::HashSet<String> = spec
+                .config_options
+                .keys()
+                .map(|k| service::normalized_config_key(k.trim()))
+                .filter(|k| !k.is_empty())
+                .collect();
+            for (k, v) in &resolved_binding.binding.config_options {
+                if v.trim().is_empty() {
+                    continue;
+                }
+                let normalized_key = service::normalized_config_key(k.trim());
+                let is_model_key = k.trim() == resolved_binding.binding.model_option_id
+                    || matches!(normalized_key.as_str(), "model" | "devinversion");
+                if !is_model_key && !declared_keys.contains(&normalized_key) {
+                    // Agent-connection defaults are applied by connect; only explicitly
+                    // declared options and the resolved model are re-applied here.
+                    continue;
+                }
+                if let Err(err) = service::set_session_config_option(
+                    Some(Arc::clone(&worker_sink)),
+                    &db,
+                    &acp_manager,
+                    session.id.clone(),
+                    k.clone(),
+                    v.clone(),
+                )
+                .await
+                {
+                    apply_warnings.push(BindingWarning {
+                        code: CODE_MODEL_APPLY_FAILED.to_string(),
+                        layer: "runtimeApply".to_string(),
+                        reference: format!("{}={}", k, v),
+                        reason: err,
+                    });
+                }
+            }
+            if !apply_warnings.is_empty() {
+                binding_warnings.extend(apply_warnings.iter().cloned());
+                emit_worker_binding_resolved(
+                    &event_sink,
+                    &spec,
+                    &resolved_binding,
+                    &binding_warnings,
+                );
+                if resolved_binding.policy == WorkflowBindingPolicy::Strict {
+                    let err = apply_warnings
+                        .iter()
+                        .map(|warning| {
+                            format!(
+                                "{}: failed to apply config option '{}': {}",
+                                warning.code, warning.reference, warning.reason
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(err);
                 }
             }
         }

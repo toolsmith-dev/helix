@@ -36,6 +36,7 @@ pub const CODE_NON_PORTABLE_TEAM_PRESET: &str = "NON_PORTABLE_TEAM_PRESET";
 pub const CODE_BINDING_WOULD_FALLBACK: &str = "BINDING_WOULD_FALLBACK";
 pub const CODE_MODEL_UNVERIFIED: &str = "MODEL_UNVERIFIED";
 pub const CODE_MODEL_FALLBACK: &str = "MODEL_FALLBACK";
+pub const CODE_MODEL_APPLY_FAILED: &str = "MODEL_APPLY_FAILED";
 
 /// One structured error detail carried by [`WorkflowLaunchError`] and returned by
 /// `preview_workflow_run` (`{code, path?, actor?, message, details?}`).
@@ -369,6 +370,37 @@ impl BindingFailure {
     }
 }
 
+/// Formats strict binding failures as the structured task/launch error string used by
+/// remote workers and worker-native team runs: `BINDING_UNRESOLVED: CODE: message; ...`.
+pub fn format_binding_failures(failures: &[BindingFailure]) -> String {
+    let parts: Vec<String> = failures
+        .iter()
+        .map(|failure| {
+            let context = if failure.actor.trim().is_empty() {
+                failure.path.trim().to_string()
+            } else if failure.path.trim().is_empty() {
+                failure.actor.trim().to_string()
+            } else {
+                format!("{} ({})", failure.actor.trim(), failure.path.trim())
+            };
+            let reason = failure.message.trim();
+            let reason = reason.strip_prefix(&format!("{}: ", context)).unwrap_or(reason);
+            let reference = failure.reference.trim();
+            let suffix = if reference.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}={}]", failure.layer, reference)
+            };
+            if context.is_empty() {
+                format!("{}: {}{}", failure.code, reason, suffix)
+            } else {
+                format!("{}: {}: {}{}", failure.code, context, reason, suffix)
+            }
+        })
+        .collect();
+    format!("{}: {}", CODE_BINDING_UNRESOLVED, parts.join("; "))
+}
+
 /// A non-fatal binding issue (fallback skip, unverified model, missing agent context).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorBindingIssue {
@@ -456,6 +488,19 @@ impl ActorResolution {
     pub fn is_failed(&self) -> bool {
         !self.failures.is_empty()
     }
+}
+
+/// Declared binding carried by a `RemoteTaskSpec` and resolved on the worker host
+/// against the worker's own connections/catalog/defaults.
+#[derive(Debug, Clone)]
+pub struct RemoteTaskBindingInput<'a> {
+    pub actor: String,
+    pub agent_connection_id: Option<&'a str>,
+    pub agent_kind: Option<&'a str>,
+    pub agent_name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub config_options: &'a BTreeMap<String, String>,
+    pub policy: WorkflowBindingPolicy,
 }
 
 /// Everything the shared resolver needs for one workflow actor (step, loop substep,
@@ -588,16 +633,91 @@ impl BindingPolicyResolver {
                 failures: Vec::new(),
             };
         }
-        self.resolve_actor_local(db, req).await
+        let layers = self.build_layers(req);
+        self.resolve_actor_local(db, req, layers).await
+    }
+
+    /// Resolves a `RemoteTaskSpec` declared binding on the worker host using the same
+    /// layered agent/model semantics/policy as workflow compilation and validation.
+    pub async fn resolve_remote_task_binding(
+        &mut self,
+        db: &Db,
+        input: &RemoteTaskBindingInput<'_>,
+    ) -> ActorResolution {
+        let actor = {
+            let trimmed = input.actor.trim();
+            if trimmed.is_empty() {
+                "remoteTask".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let global_default = self.global_default_agent_id();
+        let project_agent = self.project_default_agent_connection_id.clone();
+        let project_config_options = self.project_config_options.clone();
+        let req = ActorBindingInput {
+            actor,
+            actor_path: "remoteTask".to_string(),
+            step_path: None,
+            role: "worker".to_string(),
+            loop_spec: None,
+            step: None,
+            workflow_role: None,
+            preset_role: None,
+            run_agent_connection_id: None,
+            run_config_options: None,
+            team_defaults: None,
+            session_agent_connection_id: None,
+            project_agent_connection_id: project_agent.as_deref(),
+            project_config_options: (!project_config_options.is_empty())
+                .then_some(&project_config_options),
+            global_default_agent_connection_id: global_default.as_deref(),
+            policy: input.policy,
+            remote: false,
+            mode: ResolutionMode::Compile,
+            context: Some("Remote worker task".to_string()),
+        };
+        let mut layers = self.build_layers(&req);
+        let mut declared = AgentBindingLayer::new(BindingSource::RemoteTaskSpec);
+        declared.agent_connection_id = input
+            .agent_connection_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        declared.agent_kind = input
+            .agent_kind
+            .map(normalize_agent_kind)
+            .filter(|s| !s.is_empty());
+        declared.agent_name = input
+            .agent_name
+            .map(crate::workflows::normalize_agent_name)
+            .filter(|s| !s.is_empty());
+        declared.model = input
+            .model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        declared.config_options = input
+            .config_options
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim();
+                let value = v.trim();
+                (!key.is_empty() && !value.is_empty())
+                    .then(|| (key.to_string(), value.to_string()))
+            })
+            .collect();
+        layers.insert(0, declared);
+        self.resolve_actor_local(db, &req, layers).await
     }
 
     async fn resolve_actor_local(
         &mut self,
         db: &Db,
         req: &ActorBindingInput<'_>,
+        mut layers: Vec<AgentBindingLayer>,
     ) -> ActorResolution {
         let policy = req.policy;
-        let mut layers = self.build_layers(req);
 
         // 1. Agent resolution: explicit declared layers first (strict fails at first
         //    declaring layer that does not resolve; fallback skips + records each).

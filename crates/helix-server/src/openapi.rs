@@ -686,6 +686,36 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             json!({ "$ref": "#/components/schemas/TeamworkRun" }),
         ),
     );
+    paths.insert(
+        "/api/rpc/list_worker_agent_connections".to_string(),
+        rpc_post_operation(
+            "Worker Nodes",
+            "listWorkerAgentConnections",
+            "List a worker node's ACP agent connections",
+            "Lists the agent connections configured on a remote_helix or ssh_remote worker node (via the worker's own list_agent_connections RPC) for remote-target workflow pickers and validation.",
+            json!({
+                "type": "object",
+                "required": ["nodeId"],
+                "properties": {
+                    "nodeId": { "type": "string" }
+                }
+            }),
+            "Array of worker-local agent connection summaries",
+            json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "name", "isDefault"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "name": { "type": "string" },
+                        "kind": { "type": ["string", "null"] },
+                        "isDefault": { "type": "boolean" }
+                    }
+                }
+            }),
+        ),
+    );
 }
 
 fn insert_webhook_paths(paths: &mut serde_json::Map<String, Value>) {

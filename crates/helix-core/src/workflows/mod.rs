@@ -26,14 +26,14 @@ pub use bindings::{
     WORKFLOW_AGENT_BINDING_OVERRIDES_KEY,
 };
 pub use binding_policy::{
-    collect_portability_issues, ActorBindingIssue, ActorBindingInput, ActorBindingOutcome,
-    ActorResolution, BindingFailure, BindingPolicyResolver, DeclaredAgentBinding,
-    LocalResolvedActorBinding, PortabilityIssue, ResolutionMode, WorkflowBindingPreview,
-    WorkflowLaunchError, WorkflowLaunchErrorDetail, CODE_BINDING_UNRESOLVED,
-    CODE_BINDING_WOULD_FALLBACK, CODE_MODEL_FALLBACK, CODE_MODEL_UNVERIFIED,
-    CODE_NO_LOCAL_AGENT, CODE_NON_PORTABLE_AGENT_ID, CODE_NON_PORTABLE_TARGET_NODE,
-    CODE_NON_PORTABLE_TEAM_PRESET, CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND,
-    CODE_UNRESOLVED_TEAM_PRESET,
+    collect_portability_issues, format_binding_failures, ActorBindingIssue, ActorBindingInput,
+    ActorBindingOutcome, ActorResolution, BindingFailure, BindingPolicyResolver,
+    DeclaredAgentBinding, LocalResolvedActorBinding, PortabilityIssue, RemoteTaskBindingInput,
+    ResolutionMode, WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
+    CODE_BINDING_UNRESOLVED, CODE_BINDING_WOULD_FALLBACK, CODE_MODEL_APPLY_FAILED,
+    CODE_MODEL_FALLBACK, CODE_MODEL_UNVERIFIED, CODE_NO_LOCAL_AGENT,
+    CODE_NON_PORTABLE_AGENT_ID, CODE_NON_PORTABLE_TARGET_NODE, CODE_NON_PORTABLE_TEAM_PRESET,
+    CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND, CODE_UNRESOLVED_TEAM_PRESET,
 };
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{

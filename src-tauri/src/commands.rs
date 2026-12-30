@@ -5440,6 +5440,15 @@ pub async fn probe_worker_agent_config_options(
 }
 
 #[tauri::command]
+pub async fn list_worker_agent_connections(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    node_id: String,
+) -> Result<Vec<helix_core::worker_nodes::WorkerAgentConnectionSummary>, String> {
+    service::list_worker_agent_connections(&db, &acp_manager, node_id).await
+}
+
+#[tauri::command]
 pub async fn list_project_node_mappings(
     db: State<'_, Db>,
     project_id: Option<String>,

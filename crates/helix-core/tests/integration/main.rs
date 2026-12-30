@@ -150,6 +150,7 @@ mod workflows_binding_resolver_tests;
 mod workflows_generator_tests;
 mod workflows_human_gate_tests;
 mod workflows_loop_stage_tests;
+mod workflows_remote_worker_binding_tests;
 mod workflows_repo_pipelines_tests;
 mod workflows_runtime_compiler_tests;
 mod workflows_schema_discovery_tests;

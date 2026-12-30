@@ -23,8 +23,8 @@ use helix_core::teamwork::engine::{
     WorkerExecutor, WorkerExecutorLoopSubstepRunner,
 };
 use helix_core::teamwork::{
-    create_team_preset, find_role_config, get_teamwork_run, get_teamwork_task, TeamPreset,
-    TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
+    create_team_preset, find_role_config, get_teamwork_run, get_teamwork_task,
+    list_teamwork_notes, TeamPreset, TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
 };
 use helix_core::worker::RemoteTaskSpec;
 use helix_core::worker_nodes::UpsertProjectNodeMappingInput;
@@ -1471,6 +1471,7 @@ stages:
 struct MockAgentState {
     options: Vec<SessionConfigOption>,
     set_config_calls: StdMutex<Vec<(String, String, String)>>,
+    reject_config_ids: StdMutex<Vec<String>>,
     prompt_count: AtomicUsize,
 }
 
@@ -1479,12 +1480,20 @@ impl MockAgentState {
         Arc::new(Self {
             options,
             set_config_calls: StdMutex::new(Vec::new()),
+            reject_config_ids: StdMutex::new(Vec::new()),
             prompt_count: AtomicUsize::new(0),
         })
     }
 
     fn calls(&self) -> Vec<(String, String, String)> {
         self.set_config_calls.lock().unwrap().clone()
+    }
+
+    fn reject_config(&self, config_id: &str) {
+        self.reject_config_ids
+            .lock()
+            .unwrap()
+            .push(config_id.to_string());
     }
 }
 
@@ -1609,6 +1618,29 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                                 .lock()
                                 .unwrap()
                                 .push((sid, cfg.clone(), val.clone()));
+                            let rejected = state
+                                .reject_config_ids
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|id| id == &cfg);
+                            if rejected {
+                                if let Some(id_val) = id {
+                                    send_ws(
+                                        &mut ws,
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id_val,
+                                            "error": {
+                                                "code": -32603,
+                                                "message": format!("config option '{}' rejected by mock agent", cfg)
+                                            }
+                                        }),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
                             for opt in &mut current_options {
                                 if opt.id == cfg {
                                     opt.current_value = val.clone();
@@ -1924,6 +1956,169 @@ stages:
     );
     assert_eq!(state_a.prompt_count.load(Ordering::SeqCst), 0);
     assert!(state_b.prompt_count.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn local_worker_executor_records_config_apply_failure_under_strict_and_fallback() {
+    let (db, _tmp, _agent_a, agent_b, project, session, _state_a, state_b, acp) =
+        setup_dispatch_pair("helix-local-apply-failure").await;
+    state_b.reject_config("model");
+
+    let strict_yaml = r#"apiVersion: helix.workflow/v1
+id: local-apply-failure-strict
+name: Local Apply Failure Strict
+version: 1
+mode: strict
+team:
+  maxRetries: 0
+roles:
+  implementer:
+    agentConnectionId: Mock Agent B
+    model: Model B Opus
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement
+        role: implementer
+        prompt: "Implement the change"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        strict_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile strict apply-failure workflow");
+    let task = tasks[0].clone();
+    assert_eq!(task.agent_connection_id.as_deref(), Some(agent_b.id.as_str()));
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .expect("mark strict task in_progress");
+    let task = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
+    let cfg = run_team_cfg(&run);
+    assert_eq!(cfg.binding_policy.as_deref(), Some("strict"));
+
+    let outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: run.clone(),
+            cfg,
+            task: task.clone(),
+        })
+        .await;
+    assert_eq!(outcome.status, "failed");
+    let strict_err = outcome.error.clone().expect("strict apply failure error");
+    assert!(
+        strict_err.contains("MODEL_APPLY_FAILED"),
+        "err={}",
+        strict_err
+    );
+    assert!(strict_err.contains("model=b-opus"), "err={}", strict_err);
+
+    let task_after = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    assert_eq!(task_after.status, "failed");
+    let task_error = task_after.rework_feedback.as_deref().unwrap_or("");
+    assert!(
+        task_error.contains("MODEL_APPLY_FAILED"),
+        "task error={}",
+        task_error
+    );
+    let node_cfg: Value =
+        serde_json::from_str(task_after.node_config_json.as_deref().unwrap_or("{}"))
+            .expect("parse node config json");
+    assert_eq!(
+        node_cfg["bindingApplyWarnings"][0]["code"],
+        json!("MODEL_APPLY_FAILED")
+    );
+    let notes = list_teamwork_notes(&db, &run.id).await.expect("list notes");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.content.contains("MODEL_APPLY_FAILED") && n.task_id.as_deref() == Some(task.id.as_str())),
+        "notes={:?}",
+        notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        state_b.prompt_count.load(Ordering::SeqCst),
+        0,
+        "strict apply failure must stop before prompting"
+    );
+
+    // Fallback workflow: apply failure becomes a warning/run note and execution continues.
+    let fallback_yaml = strict_yaml
+        .replace("id: local-apply-failure-strict", "id: local-apply-failure-fallback")
+        .replace("mode: strict\n", "mode: strict\nbindingPolicy: fallback\n");
+    let (fb_run, fb_tasks, _fb_plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        &fallback_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile fallback apply-failure workflow");
+    let fb_task = fb_tasks[0].clone();
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&fb_task.id)
+        .execute(&db)
+        .await
+        .expect("mark fallback task in_progress");
+    let fb_task = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let fb_run = get_teamwork_run(&db, &fb_run.id).await.expect("reload run");
+    let fb_cfg = run_team_cfg(&fb_run);
+    assert_eq!(fb_cfg.binding_policy.as_deref(), Some("fallback"));
+
+    let fb_outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: fb_run.clone(),
+            cfg: fb_cfg,
+            task: fb_task.clone(),
+        })
+        .await;
+    let fb_error = fb_outcome.error.clone().unwrap_or_default();
+    assert!(
+        !fb_error.contains("MODEL_APPLY_FAILED"),
+        "fallback must continue past apply failure, err={}",
+        fb_error
+    );
+    assert!(
+        state_b.prompt_count.load(Ordering::SeqCst) >= 1,
+        "fallback task must still run after apply warning"
+    );
+    let fb_task_after = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let fb_rework = fb_task_after.rework_feedback.as_deref().unwrap_or("");
+    assert!(
+        !fb_rework.contains("MODEL_APPLY_FAILED"),
+        "fallback task error must not be apply failure: {}",
+        fb_rework
+    );
+    let fb_notes = list_teamwork_notes(&db, &fb_run.id).await.expect("list notes");
+    assert!(
+        fb_notes.iter().any(|n| {
+            n.content.contains("MODEL_APPLY_FAILED")
+                && n.content.contains("b-opus")
+                && n.task_id.as_deref() == Some(fb_task.id.as_str())
+        }),
+        "notes={:?}",
+        fb_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
 }
 
 fn loop_context(iteration: u32, max_iterations: u32) -> TemplateLoopContext {
@@ -2416,15 +2611,24 @@ stages:
         .expect("reload run");
     let cfg = run_team_cfg(&run);
 
-    // Direct helper proof: compiled task agent/model beat the role fallback values.
+    // Direct helper proof: a locally compiled task dispatched remotely never carries a
+    // coordinator-local UUID; it translates to logical refs + model for worker-side resolution.
+    let coordinator_agents = service::list_agent_connections(&fx.db).await.unwrap();
     let role_cfg = find_role_config(&cfg.roles, "implementer");
-    let (helper_agent, helper_opts) =
-        resolve_remote_task_spec_binding(&task, role_cfg, None, None);
-    assert_eq!(helper_agent.as_deref(), Some(fx.gemini.id.as_str()));
-    assert_eq!(
-        helper_opts.get("model").map(String::as_str),
-        Some("gemini-2.5-pro")
+    let helper_binding = resolve_remote_task_spec_binding(
+        &task,
+        role_cfg,
+        None,
+        None,
+        &coordinator_agents,
+        helix_core::workflows::WorkflowBindingPolicy::Strict,
     );
+    assert_eq!(helper_binding.agent_connection_id, None);
+    assert_eq!(helper_binding.agent_kind.as_deref(), None);
+    assert_eq!(helper_binding.agent_name.as_deref(), Some("Gemini CLI"));
+    assert_eq!(helper_binding.model.as_deref(), Some("gemini-2.5-pro"));
+    assert!(helper_binding.config_options.is_empty());
+    assert_eq!(helper_binding.binding_policy, "strict");
 
     let exec = RemoteHelixWorkerExecutor::with_peer_override(
         node.id.clone(),
@@ -2463,23 +2667,18 @@ stages:
         serde_json::from_value(captured_spec.clone()).expect("deserialize RemoteTaskSpec");
     assert_eq!(spec.task_key, "implement");
     assert_eq!(
-        spec.agent_connection_id.as_deref(),
-        Some(fx.gemini.id.as_str()),
-        "RemoteTaskSpec must carry the canonical resolved agent connection id"
+        spec.agent_connection_id, None,
+        "RemoteTaskSpec must not carry a coordinator-local agent id"
     );
-    assert_eq!(
-        spec.config_options.get("model").map(String::as_str),
-        Some("gemini-2.5-pro"),
-        "RemoteTaskSpec must carry the canonical resolved model config"
-    );
-    assert_eq!(
-        captured_spec["agentConnectionId"],
-        json!(fx.gemini.id.clone())
-    );
-    assert_eq!(
-        captured_spec["configOptions"]["model"],
-        json!("gemini-2.5-pro")
-    );
+    assert_eq!(spec.agent_name.as_deref(), Some("Gemini CLI"));
+    assert_eq!(spec.model.as_deref(), Some("gemini-2.5-pro"));
+    assert_eq!(spec.binding_policy, "strict");
+    assert!(spec.config_options.is_empty());
+    assert_eq!(captured_spec["agentConnectionId"], json!(null));
+    assert_eq!(captured_spec["agentName"], json!("Gemini CLI"));
+    assert_eq!(captured_spec["model"], json!("gemini-2.5-pro"));
+    assert_eq!(captured_spec["bindingPolicy"], json!("strict"));
+    assert!(!captured_spec["configOptions"].as_object().unwrap().contains_key("model"));
 
     handle.abort();
     let _ = handle.await;

@@ -90,6 +90,10 @@ pub struct TeamworkRunConfig {
     pub auto_roles: bool,
     #[serde(default)]
     pub inherited_config_options: HashMap<String, String>,
+    /// Effective workflow binding policy for this run (`strict` | `fallback`).
+    /// Absent for classic Teamwork runs (legacy lenient runtime behavior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_policy: Option<String>,
     /// Per-run binding audit surface persisted in `teamwork_runs.config_json`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub binding_report: Vec<crate::workflows::BindingReportEntry>,
@@ -108,6 +112,7 @@ impl Default for TeamworkRunConfig {
             auto_merge_worktrees: default_auto_merge_worktrees(),
             auto_roles: false,
             inherited_config_options: HashMap::new(),
+            binding_policy: None,
             binding_report: Vec::new(),
             binding_warnings: Vec::new(),
         }

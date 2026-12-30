@@ -873,6 +873,7 @@ pub fn run() {
             commands::check_fleet_updates,
             commands::run_fleet_update,
             commands::probe_worker_agent_config_options,
+            commands::list_worker_agent_connections,
             commands::list_project_node_mappings,
             commands::upsert_project_node_mapping,
             commands::delete_project_node_mapping,
