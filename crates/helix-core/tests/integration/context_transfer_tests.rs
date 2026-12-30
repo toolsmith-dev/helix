@@ -1447,6 +1447,12 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
             "Rate limit exceeded; retry failed with exit code 1",
             "rate_limit",
         ),
+        ("Request failed: retry eventually failed.", "provider_error"),
+        (
+            "Request failed: retry eventually passed 0 tests.",
+            "provider_error",
+        ),
+        ("Request failed: retry passed zero tests.", "provider_error"),
     ] {
         let err = validate_handoff_summary(banner, Some("end_turn"), None)
             .expect_err("failure banner must be rejected");
@@ -1557,6 +1563,21 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Request failed: second attempt succeeded.",
         "Request failed: the second attempt succeeded.",
         "Request failed: retry completed successfully.",
+        "HTTP 500 response was fixed after an earlier attempt failed.",
+        "HTTP 500 response was fixed after a previous retry failed.",
+        "HTTP 500 response was fixed after an initial attempt failed.",
+        "Request failed: response was fixed after an earlier attempt failed.",
+        "Request failed: retry eventually passed.",
+        "Request failed: retry eventually worked.",
+        "Request failed: retry eventually completed successfully.",
+        "Request failed: attempt eventually passed.",
+        "Request failed: second attempt eventually passed.",
+        "Request failed: retry has eventually succeeded.",
+        "Rate limit exceeded; retry eventually passed.",
+        "tests passed zero errors",
+        "retry passed zero errors",
+        "tests passed no errors",
+        "Request failed: retry passed not only unit tests but also integration tests.",
         "Request failed: tests have not failed.",
     ] {
         assert!(
@@ -5096,6 +5117,21 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Request failed: second attempt succeeded.",
         "Request failed: the second attempt succeeded.",
         "Request failed: retry completed successfully.",
+        "HTTP 500 response was fixed after an earlier attempt failed.",
+        "HTTP 500 response was fixed after a previous retry failed.",
+        "HTTP 500 response was fixed after an initial attempt failed.",
+        "Request failed: response was fixed after an earlier attempt failed.",
+        "Request failed: retry eventually passed.",
+        "Request failed: retry eventually worked.",
+        "Request failed: retry eventually completed successfully.",
+        "Request failed: attempt eventually passed.",
+        "Request failed: second attempt eventually passed.",
+        "Request failed: retry has eventually succeeded.",
+        "Rate limit exceeded; retry eventually passed.",
+        "tests passed zero errors",
+        "retry passed zero errors",
+        "tests passed no errors",
+        "Request failed: retry passed not only unit tests but also integration tests.",
         "Request failed: tests have not failed.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
@@ -5200,6 +5236,13 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
             "failed",
             "rate_limit",
         ),
+        ("Request failed: retry eventually failed.", "failed", "provider_error"),
+        (
+            "Request failed: retry eventually passed 0 tests.",
+            "failed",
+            "provider_error",
+        ),
+        ("Request failed: retry passed zero tests.", "failed", "provider_error"),
     ] {
         assert_eq!(
             classify_terminal_content(reply),

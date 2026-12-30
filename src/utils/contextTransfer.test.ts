@@ -112,6 +112,67 @@ describe("contextTransfer preflight detection", () => {
       classifyTerminalFailureBanner("Request failed: retry has succeeded."),
     ).toBeNull();
     expect(
+      classifyTerminalFailureBanner(
+        "HTTP 500 response was fixed after an earlier attempt failed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "HTTP 500 response was fixed after a previous retry failed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "HTTP 500 response was fixed after an initial attempt failed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: response was fixed after an earlier attempt failed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: retry eventually passed."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: retry eventually worked."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry eventually completed successfully.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: attempt eventually passed."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: second attempt eventually passed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry has eventually succeeded.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry eventually passed.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("tests passed zero errors"),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("retry passed zero errors"),
+    ).toBeNull();
+    expect(classifyTerminalFailureBanner("tests passed no errors")).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry passed not only unit tests but also integration tests.",
+      ),
+    ).toBeNull();
+    expect(
       classifyTerminalFailureBanner("Request failed: I fixed the timeout bug."),
     ).toBeNull();
     expect(
@@ -299,6 +360,17 @@ describe("contextTransfer preflight detection", () => {
         "Request failed: tests passed earlier after the retry the tool ultimately failed.",
       ),
     ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner("Request failed: retry eventually failed."),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry eventually passed 0 tests.",
+      ),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner("Request failed: retry passed zero tests."),
+    ).toBe("provider_unavailable");
   });
 
   it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
@@ -331,6 +403,21 @@ describe("contextTransfer preflight detection", () => {
       "Request failed: second attempt succeeded.",
       "Request failed: the second attempt succeeded.",
       "Request failed: retry completed successfully.",
+      "HTTP 500 response was fixed after an earlier attempt failed.",
+      "HTTP 500 response was fixed after a previous retry failed.",
+      "HTTP 500 response was fixed after an initial attempt failed.",
+      "Request failed: response was fixed after an earlier attempt failed.",
+      "Request failed: retry eventually passed.",
+      "Request failed: retry eventually worked.",
+      "Request failed: retry eventually completed successfully.",
+      "Request failed: attempt eventually passed.",
+      "Request failed: second attempt eventually passed.",
+      "Request failed: retry has eventually succeeded.",
+      "Rate limit exceeded; retry eventually passed.",
+      "tests passed zero errors",
+      "retry passed zero errors",
+      "tests passed no errors",
+      "Request failed: retry passed not only unit tests but also integration tests.",
       "Request failed: I fixed the timeout bug.",
       "Request failed: I fixed the failing test.",
       "Rate limit exceeded for 3 requests; I fixed the failing test.",

@@ -171,6 +171,12 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "retry succeeded",
   "retry has succeeded",
   "retry eventually succeeded",
+  "retry eventually passed",
+  "retry eventually worked",
+  "retry eventually completed successfully",
+  "retry has eventually succeeded",
+  "retry has eventually passed",
+  "retry has eventually completed successfully",
   "retry finally succeeded",
   "retry was successful",
   "retry worked",
@@ -192,6 +198,11 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "attempt now successful",
   "attempt finally worked",
   "attempt completed successfully",
+  "attempt eventually passed",
+  "attempt eventually worked",
+  "attempt eventually completed successfully",
+  "attempt has eventually succeeded",
+  "attempt has eventually passed",
   "retrying succeeded",
   "retries succeeded",
   "tests",
@@ -249,6 +260,12 @@ const BANNER_REMEDIATION_PHRASES: ReadonlyArray<string> = [
   "retry succeeded",
   "retry has succeeded",
   "retry eventually succeeded",
+  "retry eventually passed",
+  "retry eventually worked",
+  "retry eventually completed successfully",
+  "retry has eventually succeeded",
+  "retry has eventually passed",
+  "retry has eventually completed successfully",
   "retry finally succeeded",
   "retry was successful",
   "retry worked",
@@ -271,6 +288,12 @@ const BANNER_REMEDIATION_PHRASES: ReadonlyArray<string> = [
   "attempt was successful",
   "attempt finally succeeded",
   "attempt eventually succeeded",
+  "attempt eventually passed",
+  "attempt eventually worked",
+  "attempt eventually completed successfully",
+  "attempt has eventually succeeded",
+  "attempt has eventually passed",
+  "attempt has eventually completed successfully",
   "retrying succeeded",
   "retries succeeded",
 ];
@@ -579,6 +602,13 @@ function isHistoricalFailureToken(tokens: string[], index: number): boolean {
     const descriptorOnly = between.every((token) =>
       [
         "the",
+        "a",
+        "an",
+        "my",
+        "our",
+        "some",
+        "this",
+        "another",
         "first",
         "initial",
         "previous",
@@ -726,7 +756,21 @@ function bannerSuccessClaimIsNegative(candidate: string): boolean {
     }
     const next = tokens[index + 1];
     if (!next) continue;
-    if (["false", "no", "none", "zero", "not", "never"].includes(next)) {
+    if (next === "no" || next === "zero") {
+      const after = tokens[index + 2];
+      if (
+        !["failures", "errors", "warnings", "issues"].includes(after ?? "")
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (next === "not") {
+      const after = tokens[index + 2];
+      if (after !== "only") return true;
+      continue;
+    }
+    if (["false", "none", "never"].includes(next)) {
       return true;
     }
     if (/^\d+$/u.test(next) && Number(next) === 0) {

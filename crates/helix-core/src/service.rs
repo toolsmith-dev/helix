@@ -1529,6 +1529,12 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "retry succeeded",
     "retry has succeeded",
     "retry eventually succeeded",
+    "retry eventually passed",
+    "retry eventually worked",
+    "retry eventually completed successfully",
+    "retry has eventually succeeded",
+    "retry has eventually passed",
+    "retry has eventually completed successfully",
     "retry finally succeeded",
     "retry was successful",
     "retry worked",
@@ -1550,6 +1556,11 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "attempt now successful",
     "attempt finally worked",
     "attempt completed successfully",
+    "attempt eventually passed",
+    "attempt eventually worked",
+    "attempt eventually completed successfully",
+    "attempt has eventually succeeded",
+    "attempt has eventually passed",
     "retrying succeeded",
     "retries succeeded",
     "tests",
@@ -1610,6 +1621,12 @@ const BANNER_REMEDIATION_PHRASES: &[&str] = &[
     "retry succeeded",
     "retry has succeeded",
     "retry eventually succeeded",
+    "retry eventually passed",
+    "retry eventually worked",
+    "retry eventually completed successfully",
+    "retry has eventually succeeded",
+    "retry has eventually passed",
+    "retry has eventually completed successfully",
     "retry finally succeeded",
     "retry was successful",
     "retry worked",
@@ -1632,6 +1649,12 @@ const BANNER_REMEDIATION_PHRASES: &[&str] = &[
     "attempt was successful",
     "attempt finally succeeded",
     "attempt eventually succeeded",
+    "attempt eventually passed",
+    "attempt eventually worked",
+    "attempt eventually completed successfully",
+    "attempt has eventually succeeded",
+    "attempt has eventually passed",
+    "attempt has eventually completed successfully",
     "retrying succeeded",
     "retries succeeded",
 ];
@@ -1985,6 +2008,13 @@ fn is_historical_failure_token(tokens: &[String], index: usize) -> bool {
             matches!(
                 token.as_str(),
                 "the"
+                    | "a"
+                    | "an"
+                    | "my"
+                    | "our"
+                    | "some"
+                    | "this"
+                    | "another"
                     | "first"
                     | "initial"
                     | "previous"
@@ -2141,7 +2171,21 @@ fn banner_success_claim_is_negative(candidate: &str) -> bool {
         let Some(next) = tokens.get(index + 1).map(String::as_str) else {
             continue;
         };
-        if matches!(next, "false" | "no" | "none" | "zero" | "not" | "never") {
+        if matches!(next, "no" | "zero") {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if !matches!(after, Some("failures" | "errors" | "warnings" | "issues")) {
+                return true;
+            }
+            continue;
+        }
+        if next == "not" {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if after != Some("only") {
+                return true;
+            }
+            continue;
+        }
+        if matches!(next, "false" | "none" | "never") {
             return true;
         }
         if next.chars().all(|c| c.is_ascii_digit()) && next.parse::<u64>().ok() == Some(0) {
