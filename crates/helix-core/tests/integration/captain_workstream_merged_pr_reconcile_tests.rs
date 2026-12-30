@@ -4,7 +4,8 @@ use std::sync::Mutex as StdMutex;
 use async_trait::async_trait;
 use chrono::Utc;
 use helix_core::captain::{
-    list_captain_workstreams, parse_pr_number_from_url, reconcile_merged_workstream_prs_with_lookup,
+    dismiss_captain_workstream, list_captain_workstreams, parse_pr_number_from_url,
+    reconcile_merged_workstream_prs_with_lookup, set_captain_workstream_status,
     workstream_pr_urls_match, CaptainWorkstreamState, CaptainWorkstreamSummary, WorkstreamPrLookup,
     WorkstreamPrSnapshot,
 };
@@ -464,6 +465,132 @@ async fn reconcile_skips_dismissed_terminal_running_queued_and_malformed_workstr
     ] {
         assert_eq!(db_workstream_status(&db, id).await, None);
     }
+}
+
+#[tokio::test]
+async fn manual_reopen_suppresses_auto_merge_until_manual_mark_done() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let (project_id, captain_id) = setup_captain(&db).await;
+
+    let ws_reopened =
+        create_workstream(&db, &project_id, &captain_id, "Reopened merged PR").await;
+    let ws_control =
+        create_workstream(&db, &project_id, &captain_id, "Auto-merged control PR").await;
+    let ws_ready =
+        create_workstream(&db, &project_id, &captain_id, "Unrelated ready clear").await;
+    let ws_dismissed =
+        create_workstream(&db, &project_id, &captain_id, "Dismissed after reopen").await;
+
+    for id in [&ws_reopened, &ws_dismissed] {
+        set_captain_workstream_status(
+            &db,
+            &acp,
+            None,
+            id,
+            Some(WORKSTREAM_STATUS_MERGED),
+        )
+        .await
+        .unwrap();
+        let reopened = set_captain_workstream_status(&db, &acp, None, id, None)
+            .await
+            .unwrap();
+        assert_eq!(reopened.workstream_status, None);
+        assert!(reopened.workstream_auto_merge_suppressed_at.is_some());
+    }
+
+    // Clearing a non-merged status must not suppress auto-reconciliation.
+    set_captain_workstream_status(&db, &acp, None, &ws_ready, Some(WORKSTREAM_STATUS_READY))
+        .await
+        .unwrap();
+    let ready_cleared = set_captain_workstream_status(&db, &acp, None, &ws_ready, None)
+        .await
+        .unwrap();
+    assert_eq!(ready_cleared.workstream_status, None);
+    assert!(ready_cleared.workstream_auto_merge_suppressed_at.is_none());
+
+    // Dismissing a reopened workstream keeps suppression persisted.
+    let dismissed = dismiss_captain_workstream(&db, &acp, None, &ws_dismissed)
+        .await
+        .unwrap();
+    assert!(dismissed.workstream_dismissed_at.is_some());
+    assert!(dismissed.workstream_auto_merge_suppressed_at.is_some());
+
+    let mut summaries = summaries_for(&db, &acp, &captain_id).await;
+    summary_mut(&mut summaries, &ws_reopened).pr_url =
+        Some("https://github.com/acme/app/pull/31".to_string());
+    summary_mut(&mut summaries, &ws_control).pr_url =
+        Some("https://github.com/acme/app/pull/32".to_string());
+    assert!(summary_mut(&mut summaries, &ws_reopened).auto_merge_suppressed);
+    assert!(!summary_mut(&mut summaries, &ws_control).auto_merge_suppressed);
+    assert!(!summary_mut(&mut summaries, &ws_ready).auto_merge_suppressed);
+    assert!(summary_mut(&mut summaries, &ws_dismissed).dismissed_at.is_some());
+
+    let lookup = MockPrLookup::new(vec![
+        (
+            &ws_reopened,
+            merged_pr("https://github.com/acme/app/pull/31"),
+        ),
+        (
+            &ws_control,
+            merged_pr("https://github.com/acme/app/pull/32"),
+        ),
+    ]);
+    let marked =
+        reconcile_merged_workstream_prs_with_lookup(&db, &acp, &mut summaries, &lookup).await;
+    assert_eq!(marked, vec![ws_control.clone()]);
+    // Suppressed/dismissed sessions are not even queried; the control PR merges.
+    assert_eq!(lookup.called_session_ids(), vec![ws_control.clone()]);
+    assert_eq!(db_workstream_status(&db, &ws_reopened).await, None);
+    assert_eq!(
+        db_workstream_status(&db, &ws_control).await.as_deref(),
+        Some(WORKSTREAM_STATUS_MERGED)
+    );
+    let reopened_summary = summaries
+        .iter()
+        .find(|summary| summary.session_id == ws_reopened)
+        .unwrap();
+    assert_eq!(reopened_summary.workstream_status, None);
+    assert!(reopened_summary.auto_merge_suppressed);
+
+    // Even after a fresh lookup (simulating throttle expiry), suppression keeps it reopened.
+    let lookup_again = MockPrLookup::new(vec![(
+        &ws_reopened,
+        merged_pr("https://github.com/acme/app/pull/31"),
+    )]);
+    let marked_again =
+        reconcile_merged_workstream_prs_with_lookup(&db, &acp, &mut summaries, &lookup_again)
+            .await;
+    assert!(marked_again.is_empty());
+    assert!(lookup_again.called_session_ids().is_empty());
+    assert_eq!(db_workstream_status(&db, &ws_reopened).await, None);
+
+    // Explicit manual Mark done clears suppression and persists merged.
+    let marked_done = set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_reopened,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        marked_done.workstream_status.as_deref(),
+        Some(WORKSTREAM_STATUS_MERGED)
+    );
+    assert!(marked_done.workstream_auto_merge_suppressed_at.is_none());
+    let after_mark_done = summaries_for(&db, &acp, &captain_id).await;
+    let reopened_after = after_mark_done
+        .iter()
+        .find(|summary| summary.session_id == ws_reopened)
+        .unwrap();
+    assert_eq!(
+        reopened_after.workstream_status.as_deref(),
+        Some(WORKSTREAM_STATUS_MERGED)
+    );
+    assert_eq!(reopened_after.state, CaptainWorkstreamState::Merged);
+    assert!(!reopened_after.auto_merge_suppressed);
 }
 
 #[tokio::test]

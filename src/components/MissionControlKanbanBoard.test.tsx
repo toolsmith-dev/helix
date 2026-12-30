@@ -293,6 +293,71 @@ describe("MissionControlKanbanBoard helpers", () => {
         makeWorkstream({ state: "ready", dismissedAt: hoursAgo(1) }),
       ),
     ).toBe("landed");
+
+    // Explicit merged status wins over derived needs_you/running/failed states.
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          hasPendingPermission: true,
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "running",
+          isRunning: true,
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "failed",
+          teamworkStatus: "failed",
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          hasPendingPermission: true,
+          workstreamStatus: null,
+        }),
+      ),
+    ).toBe("ready");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "running",
+          isRunning: true,
+          workstreamStatus: null,
+        }),
+      ),
+    ).toBe("in_progress");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "failed",
+          teamworkStatus: "failed",
+          workstreamStatus: "failed",
+        }),
+      ),
+    ).toBe("ready");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          workstreamStatus: "merged",
+          dismissedAt: hoursAgo(1),
+        }),
+      ),
+    ).toBe("landed");
   });
 
   it("distinguishes merged PR workstreams from non-git/non-PR done tasks", () => {
@@ -984,6 +1049,94 @@ describe("MissionControlView Board | List toggle & persistence", () => {
       "data-kanban-column",
       "ready",
     );
+  });
+
+  it("moves a Ready needs_you card to Done on Mark done across optimistic update and reload", async () => {
+    const user = userEvent.setup();
+    const needsYouWorkstream = makeWorkstream({
+      sessionId: "ws-needs-you-done",
+      title: "Approve database migration",
+      state: "needs_you",
+      workstreamStatus: null,
+      hasPendingPermission: true,
+      hasPendingQuestion: false,
+      isRunning: false,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/404",
+      worktreeBranch: "chore/db-mig",
+    });
+    let serverWorkstreams: CaptainWorkstreamSummary[] = [needsYouWorkstream];
+    vi.mocked(api.listAllWorkstreams).mockImplementation(async () =>
+      serverWorkstreams.map((ws) => ({ ...ws })),
+    );
+    const markDeferred = deferred<never>();
+    vi.mocked(api.setCaptainWorkstreamStatus).mockReturnValueOnce(
+      markDeferred.promise,
+    );
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-kanban-card-ws-needs-you-done");
+    expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+      "data-kanban-column",
+      "ready",
+    );
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done"),
+    ).toHaveTextContent("Needs you");
+    const callsBeforeMark = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+
+    await user.click(screen.getByTestId("mc-kanban-mark-done-ws-needs-you-done"));
+    await waitFor(() => {
+      expect(api.setCaptainWorkstreamStatus).toHaveBeenCalledWith(
+        "ws-needs-you-done",
+        "merged",
+      );
+    });
+    // Optimistic update moves even a needs_you Ready card into Done immediately.
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done").textContent,
+    ).toMatch(/Merged|Done/);
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(
+      callsBeforeMark,
+    );
+
+    // Reload can still carry a stale derived needs_you state; explicit merged wins.
+    serverWorkstreams = [
+      {
+        ...needsYouWorkstream,
+        state: "needs_you",
+        workstreamStatus: "merged",
+        hasPendingPermission: true,
+      },
+    ];
+    markDeferred.resolve(undefined as never);
+    await waitFor(() => {
+      expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBeGreaterThan(
+        callsBeforeMark,
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done").textContent,
+    ).toMatch(/Merged|Done/);
   });
 });
 

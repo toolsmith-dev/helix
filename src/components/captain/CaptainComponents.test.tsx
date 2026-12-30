@@ -1130,6 +1130,29 @@ describe("CaptainWorkstreamsDrawer", () => {
       },
       {
         ...base,
+        sessionId: "ws-running",
+        title: "Running PR",
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+      },
+      {
+        ...base,
+        sessionId: "ws-needs",
+        title: "Needs input PR",
+        state: "needs_you",
+        workstreamStatus: null,
+        hasPendingPermission: true,
+      },
+      {
+        ...base,
+        sessionId: "ws-idle",
+        title: "Idle draft PR",
+        state: "idle",
+        workstreamStatus: null,
+      },
+      {
+        ...base,
         sessionId: "ws-merged",
         title: "Merged PR",
         state: "merged",
@@ -1168,6 +1191,21 @@ describe("CaptainWorkstreamsDrawer", () => {
     fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-queued"));
     expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-queued")).toBeNull();
     expect(screen.queryByTestId("captain-workstream-menu-reopen-ws-queued")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Running card never offers Mark as done.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-running"));
+    expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-running")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Needs-you and idle active cards offer Mark as done.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-needs"));
+    const needsMarkDone = screen.getByTestId("captain-workstream-menu-mark-done-ws-needs");
+    fireEvent.click(needsMarkDone);
+    expect(onMarkWorkstreamMerged).toHaveBeenCalledWith("ws-needs");
+
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-idle"));
+    expect(screen.getByTestId("captain-workstream-menu-mark-done-ws-idle")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
 
     // Active merged workstream is hidden by default until the Merged filter pill is toggled on.
@@ -1555,6 +1593,45 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(
       resolveWorkstreamState({ ...base, teamworkStatus: "blocked" }),
     ).toBe("failed");
+  });
+
+  it("resolveWorkstreamState lets explicit merged status win over needs_you/running/failed", () => {
+    const base: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "needs_you",
+      workstreamStatus: "merged",
+    };
+
+    expect(resolveWorkstreamState(base)).toBe("merged");
+    expect(
+      resolveWorkstreamState({ ...base, hasPendingPermission: true }),
+    ).toBe("merged");
+    expect(
+      resolveWorkstreamState({ ...base, state: "running", isRunning: true }),
+    ).toBe("merged");
+    expect(
+      resolveWorkstreamState({
+        ...base,
+        state: "failed",
+        teamworkStatus: "failed",
+      }),
+    ).toBe("merged");
+
+    // Non-merged statuses keep derived precedence.
+    expect(resolveWorkstreamState({ ...base, workstreamStatus: null })).toBe(
+      "needs_you",
+    );
+    expect(
+      resolveWorkstreamState({
+        ...base,
+        state: "running",
+        isRunning: true,
+        workstreamStatus: null,
+      }),
+    ).toBe("running");
   });
 
   it("renders delegated Project Captain cards with Project Captain badge, project pill, nested workstream counts, and click-to-open alongside regular workstreams", () => {

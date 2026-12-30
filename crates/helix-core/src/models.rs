@@ -297,6 +297,8 @@ pub struct Session {
     #[serde(default)]
     pub workstream_dismissed_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    pub workstream_auto_merge_suppressed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub completion_state: Option<String>,
     #[serde(default)]
     pub completion_error: Option<String>,

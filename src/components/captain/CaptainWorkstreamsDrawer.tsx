@@ -279,6 +279,11 @@ function resolveTeamworkFallbackState(
 export function resolveWorkstreamState(
   ws: CaptainWorkstreamSummary,
 ): CaptainWorkstreamState {
+  const explicit = ws.workstreamStatus?.trim().toLowerCase();
+  // Explicit merged beats derived needs_you/running/failed just like the backend
+  // derivation, so the workstream classifies as Done/Merged after "Mark done" or
+  // merged-PR auto-reconciliation even if pending flags or active runs remain.
+  if (explicit === "merged") return "merged";
   const teamworkFallback = resolveTeamworkFallbackState(ws.teamworkStatus);
   if (ws.state) {
     if (ws.state === "idle" && teamworkFallback) {
@@ -295,9 +300,7 @@ export function resolveWorkstreamState(
   if (ws.isRunning || teamworkFallback === "running") {
     return "running";
   }
-  const explicit = ws.workstreamStatus?.trim().toLowerCase();
   if (explicit === "failed" || teamworkFallback === "failed") return "failed";
-  if (explicit === "merged") return "merged";
   if (explicit === "ready") return "ready";
   return "idle";
 }
@@ -348,7 +351,13 @@ export function isWatchingWorkstream(ws: CaptainWorkstreamSummary): boolean {
 export function resolveWorkstreamFilterKey(
   ws: CaptainWorkstreamSummary,
 ): WorkstreamFilterKey {
-  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+  const explicitMerged = ws.workstreamStatus?.trim().toLowerCase() === "merged";
+  if (
+    !explicitMerged &&
+    ws.isQueued &&
+    !ws.hasPendingPermission &&
+    !ws.hasPendingQuestion
+  ) {
     return "queued";
   }
   const state = resolveWorkstreamState(ws);
@@ -526,7 +535,13 @@ function getWorkstreamStatusMeta(
   dotClassName: string;
   pulse?: boolean;
 } {
-  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+  const explicitMerged = ws.workstreamStatus?.trim().toLowerCase() === "merged";
+  if (
+    !explicitMerged &&
+    ws.isQueued &&
+    !ws.hasPendingPermission &&
+    !ws.hasPendingQuestion
+  ) {
     const label = t("workstreams.status.queuedWaiting");
     return {
       state: "idle",
@@ -1591,6 +1606,7 @@ export default function CaptainWorkstreamsDrawer({
     const showMarkDone =
       !isDismissed &&
       !ws.isQueued &&
+      !isRunning &&
       !isMerged &&
       Boolean(onMarkWorkstreamMerged);
     const showReopen = isMerged && Boolean(onReopenWorkstream);

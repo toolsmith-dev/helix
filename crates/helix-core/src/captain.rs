@@ -774,6 +774,8 @@ pub struct CaptainWorkstreamSummary {
     pub has_pending_question: bool,
     pub state: CaptainWorkstreamState,
     pub workstream_status: Option<String>,
+    #[serde(default)]
+    pub auto_merge_suppressed: bool,
     pub dismissed_at: Option<String>,
     #[serde(default)]
     pub is_queued: bool,
@@ -3748,26 +3750,30 @@ pub(crate) async fn derive_workstreams_for_sessions(
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
 
-        let state =
-            if has_pending_permission || has_pending_question || latest_tw_awaiting_approval {
-                CaptainWorkstreamState::NeedsYou
-            } else if is_running {
-                CaptainWorkstreamState::Running
-            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED)
-                || latest_tw_failed_or_blocked
-            {
-                CaptainWorkstreamState::Failed
-            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
-                CaptainWorkstreamState::Merged
-            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_READY)
-                || latest_tw_completed
-                || milestone_referenced_ids.contains(&child.id)
-                || last_message_preview.is_some()
-            {
-                CaptainWorkstreamState::Ready
-            } else {
-                CaptainWorkstreamState::Idle
-            };
+        let explicit_merged =
+            explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED);
+        let state = if explicit_merged {
+            // An explicit user "Mark done" / auto-merged PR status wins over derived
+            // needs_you/running/failed so the workstream classifies as Done. Raw
+            // pending-permission/question flags stay populated for action surfaces.
+            CaptainWorkstreamState::Merged
+        } else if has_pending_permission || has_pending_question || latest_tw_awaiting_approval {
+            CaptainWorkstreamState::NeedsYou
+        } else if is_running {
+            CaptainWorkstreamState::Running
+        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED)
+            || latest_tw_failed_or_blocked
+        {
+            CaptainWorkstreamState::Failed
+        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_READY)
+            || latest_tw_completed
+            || milestone_referenced_ids.contains(&child.id)
+            || last_message_preview.is_some()
+        {
+            CaptainWorkstreamState::Ready
+        } else {
+            CaptainWorkstreamState::Idle
+        };
 
         let started_at = if is_running {
             active_turn_started_ms
@@ -3839,6 +3845,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             has_pending_question,
             state,
             workstream_status: child.workstream_status,
+            auto_merge_suppressed: child.workstream_auto_merge_suppressed_at.is_some(),
             dismissed_at: if has_active_wakeup {
                 None
             } else {
@@ -3951,7 +3958,16 @@ pub async fn list_captain_workstreams(
             ws.is_project_captain = true;
             ws.delegation_id = Some(del.id.clone());
             ws.delegation_status = Some(del.status.clone());
-            if !ws.has_pending_permission && !ws.has_pending_question && !ws.is_running {
+            let explicit_merged = ws
+                .workstream_status
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|status| status.eq_ignore_ascii_case(crate::models::WORKSTREAM_STATUS_MERGED));
+            if !explicit_merged
+                && !ws.has_pending_permission
+                && !ws.has_pending_question
+                && !ws.is_running
+            {
                 if del.status == CAPTAIN_DELEGATION_STATUS_FAILED {
                     ws.state = CaptainWorkstreamState::Failed;
                 } else if del.status == CAPTAIN_DELEGATION_STATUS_COMPLETED
@@ -4158,7 +4174,8 @@ pub fn workstream_pr_urls_match(left: &str, right: &str) -> bool {
 }
 
 fn is_merged_pr_reconcile_candidate(ws: &CaptainWorkstreamSummary) -> bool {
-    if ws.dismissed_at.is_some()
+    if ws.auto_merge_suppressed
+        || ws.dismissed_at.is_some()
         || ws.is_running
         || ws.is_queued
         || ws.has_pending_permission
@@ -4342,6 +4359,7 @@ where
             summary.workstream_status =
                 Some(crate::models::WORKSTREAM_STATUS_MERGED.to_string());
             summary.state = CaptainWorkstreamState::Merged;
+            summary.auto_merge_suppressed = false;
         }
         marked_session_ids.push(candidate.session_id);
     }
@@ -4565,6 +4583,14 @@ pub async fn clear_completed_captain_workstreams(
     Ok(dismissed_ids)
 }
 
+/// Set or clear a workstream's explicit lifecycle status.
+///
+/// Reopen semantics: clearing `workstream_status` when it was previously `"merged"`
+/// persists `workstream_auto_merge_suppressed_at` (if not already set) so list-time
+/// merged-PR auto-reconciliation will not re-mark the workstream. Suppression is
+/// permanent until an explicit `"merged"` status clears it; explicit `"ready"` /
+/// `"failed"` updates and dismiss/restore leave it untouched. Clearing a non-merged
+/// status never sets suppression.
 pub async fn set_captain_workstream_status(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -4573,12 +4599,43 @@ pub async fn set_captain_workstream_status(
     status: Option<&str>,
 ) -> Result<Session, String> {
     let normalized = crate::models::normalize_workstream_status(status)?;
-    let res = sqlx::query("UPDATE sessions SET workstream_status = ? WHERE id = ?")
+    let res = if normalized.is_none() {
+        sqlx::query(
+            "UPDATE sessions
+             SET workstream_status = NULL,
+                 workstream_auto_merge_suppressed_at = CASE
+                     WHEN LOWER(TRIM(COALESCE(workstream_status, ''))) = ?
+                     THEN COALESCE(workstream_auto_merge_suppressed_at, ?)
+                     ELSE workstream_auto_merge_suppressed_at
+                 END
+             WHERE id = ?",
+        )
+        .bind(crate::models::WORKSTREAM_STATUS_MERGED)
+        .bind(Utc::now())
+        .bind(session_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+    } else if normalized.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
+        sqlx::query(
+            "UPDATE sessions
+             SET workstream_status = ?,
+                 workstream_auto_merge_suppressed_at = NULL
+             WHERE id = ?",
+        )
         .bind(&normalized)
         .bind(session_id)
         .execute(db)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+    } else {
+        sqlx::query("UPDATE sessions SET workstream_status = ? WHERE id = ?")
+            .bind(&normalized)
+            .bind(session_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+    };
 
     if res.rows_affected() == 0 {
         return Err(format!("Session '{}' not found", session_id));

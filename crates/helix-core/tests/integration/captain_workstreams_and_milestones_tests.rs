@@ -179,6 +179,7 @@ async fn migration_adds_workstream_columns_cleanly() {
         .unwrap();
     assert!(cols.contains(&"workstream_status".to_string()));
     assert!(cols.contains(&"workstream_dismissed_at".to_string()));
+    assert!(cols.contains(&"workstream_auto_merge_suppressed_at".to_string()));
 
     // Verify captain_post_message MCP tool definition includes the new parameters
     let defs = captain_tool_definitions();
@@ -205,6 +206,7 @@ async fn migration_adds_workstream_columns_cleanly() {
     .unwrap();
     assert!(sess.workstream_status.is_none());
     assert!(sess.workstream_dismissed_at.is_none());
+    assert!(sess.workstream_auto_merge_suppressed_at.is_none());
 }
 
 #[tokio::test]
@@ -433,6 +435,230 @@ async fn workstream_state_derivation_priority_and_teamwork_rollups() {
         CaptainWorkstreamState::NeedsYou
     );
     assert!(by_id[&ws_needs_you_q.id].has_pending_question);
+}
+
+#[tokio::test]
+async fn explicit_merged_status_overrides_needs_you_running_and_failed() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+
+    let project = service::create_project(
+        &db,
+        "Merged Precedence".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "/tmp/merged-precedence".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let mk_child = |title: &str| {
+        let db = db.clone();
+        let pid = project.id.clone();
+        let cap_id = captain.id.clone();
+        let title = title.to_string();
+        async move {
+            let s = service::create_session_with_worker_and_kind(
+                &db,
+                Some(pid),
+                title,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+                .bind(&cap_id)
+                .bind(&s.id)
+                .execute(&db)
+                .await
+                .unwrap();
+            s
+        }
+    };
+
+    // Merged + pending permission (needs_you) stays Merged while retaining the flag.
+    let ws_perm = mk_child("Merged Pending Permission").await;
+    insert_pending_permission(&acp, "req-merged-perm", &ws_perm.id, Some(&project.id)).await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_perm.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+
+    // Merged + pending question + active turn stays Merged with both raw flags.
+    let ws_question = mk_child("Merged Pending Question").await;
+    acp.active_turns
+        .lock()
+        .unwrap()
+        .insert(ws_question.id.clone(), make_active_turn_entry());
+    insert_pending_question(&db, &ws_question.id, "Which branch?").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_question.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+
+    // Merged + active ACP turn (running) stays Merged.
+    let ws_running_acp = mk_child("Merged Running ACP").await;
+    acp.active_turns
+        .lock()
+        .unwrap()
+        .insert(ws_running_acp.id.clone(), make_active_turn_entry());
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_running_acp.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+
+    // Merged + active Teamwork run (running) stays Merged.
+    let ws_running_tw = mk_child("Merged Running Teamwork").await;
+    insert_teamwork_run(&db, "run-merged-active", &ws_running_tw.id, "running").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_running_tw.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+
+    // Merged + failed Teamwork run stays Merged.
+    let ws_failed_tw = mk_child("Merged Failed Teamwork").await;
+    insert_teamwork_run(&db, "run-merged-failed", &ws_failed_tw.id, "failed").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_failed_tw.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+
+    // Merged + dismissed + pending question keeps dismissed_at and pending flag.
+    let ws_dismissed = mk_child("Merged Dismissed").await;
+    insert_pending_question(&db, &ws_dismissed.id, "Still pending?").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_dismissed.id,
+        Some(WORKSTREAM_STATUS_MERGED),
+    )
+    .await
+    .unwrap();
+    dismiss_captain_workstream(&db, &acp, None, &ws_dismissed.id)
+        .await
+        .unwrap();
+
+    // Non-merged precedence is unchanged: running / needs_you still beat explicit failed.
+    let ws_failed_running = mk_child("Failed Running").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_failed_running.id,
+        Some(WORKSTREAM_STATUS_FAILED),
+    )
+    .await
+    .unwrap();
+    acp.active_turns
+        .lock()
+        .unwrap()
+        .insert(ws_failed_running.id.clone(), make_active_turn_entry());
+
+    let ws_failed_pending = mk_child("Failed Pending").await;
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        None,
+        &ws_failed_pending.id,
+        Some(WORKSTREAM_STATUS_FAILED),
+    )
+    .await
+    .unwrap();
+    insert_pending_question(&db, &ws_failed_pending.id, "Blocked?").await;
+
+    let list = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+    let by_id: HashMap<String, _> = list
+        .into_iter()
+        .map(|w| (w.session_id.clone(), w))
+        .collect();
+
+    for (
+        id,
+        expect_pending_permission,
+        expect_pending_question,
+        expect_running,
+        expect_dismissed,
+    ) in [
+        (&ws_perm.id, true, false, false, false),
+        (&ws_question.id, false, true, true, false),
+        (&ws_running_acp.id, false, false, true, false),
+        (&ws_running_tw.id, false, false, true, false),
+        (&ws_failed_tw.id, false, false, false, false),
+        (&ws_dismissed.id, false, true, false, true),
+    ] {
+        let summary = &by_id[id];
+        assert_eq!(summary.state, CaptainWorkstreamState::Merged, "state for {id}");
+        assert_eq!(
+            summary.workstream_status.as_deref(),
+            Some(WORKSTREAM_STATUS_MERGED)
+        );
+        assert_eq!(
+            summary.has_pending_permission, expect_pending_permission,
+            "pending permission for {id}"
+        );
+        assert_eq!(
+            summary.has_pending_question, expect_pending_question,
+            "pending question for {id}"
+        );
+        assert_eq!(summary.is_running, expect_running, "running for {id}");
+        assert_eq!(
+            summary.dismissed_at.is_some(),
+            expect_dismissed,
+            "dismissed for {id}"
+        );
+    }
+    assert_eq!(
+        by_id[&ws_failed_running.id].state,
+        CaptainWorkstreamState::Running
+    );
+    assert_eq!(
+        by_id[&ws_failed_pending.id].state,
+        CaptainWorkstreamState::NeedsYou
+    );
 }
 
 #[tokio::test]
