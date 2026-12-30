@@ -20,9 +20,9 @@ use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
-    AgentConnection, ContextTransferMode, ForkSessionResult, HandoffDividerPayload, Message,
-    PermissionRule, Project, SecretMetadata, SecretStoreInfo, SecretSummary, Session,
-    SessionSearchHit, SessionTagAssignment, Skill, Tag,
+    AgentConnection, ContextTransferMode, FallbackSkipReason, ForkSessionResult,
+    HandoffDividerPayload, Message, PermissionRule, Project, SecretMetadata, SecretStoreInfo,
+    SecretSummary, Session, SessionSearchHit, SessionTagAssignment, Skill, Tag,
 };
 
 pub use crate::desktop::screen::{
@@ -1316,28 +1316,130 @@ fn truncate_completion_error(text: &str) -> String {
     }
 }
 
+/// Normalize terminal assistant content before failure classification: lowercase,
+/// strip leading non-alphanumeric decoration (emoji, bullets, punctuation,
+/// whitespace), and peel common error wrappers (`error:`, `warning:`, `your `).
+fn normalize_terminal_content_for_classification(text: &str) -> String {
+    let mut normalized = text.trim().to_lowercase();
+    loop {
+        let before = normalized.clone();
+        normalized = normalized
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_string();
+        for wrapper in [
+            "error:",
+            "error -",
+            "error –",
+            "error —",
+            "warning:",
+            "warning -",
+            "warning –",
+            "warning —",
+            "notice:",
+            "your ",
+            "you are ",
+            "you're ",
+            "youre ",
+        ] {
+            if let Some(rest) = normalized.strip_prefix(wrapper) {
+                normalized = rest.trim_start().to_string();
+                break;
+            }
+        }
+        if normalized == before {
+            break;
+        }
+    }
+    normalized
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Unambiguous credit-exhaustion phrases. These are matched as substrings (not
+/// bare "credits") so provider decorations/wrappers/suffixes cannot hide them.
+const TERMINAL_CREDIT_PHRASES: &[&str] = &[
+    "ai credits balance is too low",
+    "credits balance is too low",
+    "credit balance is too low",
+    "run out of credits",
+    "out of credits",
+    "insufficient credits",
+    "credits exhausted",
+];
+
+/// True when a credit phrase occurs in an error-statement position: at the start
+/// of the normalized content or framed as a failure report ("... is out of
+/// credits", "provider error: insufficient credits"). Rejects ordinary prose
+/// such as "If you run out of credits, you can top up in Settings."
+fn terminal_credit_phrase_matches(normalized: &str) -> bool {
+    for phrase in TERMINAL_CREDIT_PHRASES {
+        let Some(pos) = normalized.find(phrase) else {
+            continue;
+        };
+        if pos == 0 {
+            return true;
+        }
+        let prefix = &normalized[..pos];
+        let clause = prefix
+            .rsplit(['.', '!', '?', '\n', ';'])
+            .next()
+            .unwrap_or(prefix)
+            .trim();
+        if clause.is_empty()
+            || clause.ends_with(':')
+            || clause.ends_with('-')
+            || clause.ends_with('—')
+            || clause.ends_with('–')
+            || [
+                " is",
+                " are",
+                " was",
+                " were",
+                " am",
+                " has",
+                " have",
+                " had",
+                " failed",
+                " failure",
+                " error",
+                " errors",
+                " because",
+                " due to",
+                " with",
+                " warning",
+                " alert",
+            ]
+            .iter()
+            .any(|suffix| clause.ends_with(suffix))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Detect terminal error text that an agent emitted as ordinary assistant content
 /// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
-/// Only anchored/unambiguous error messages are accepted so normal replies
-/// mentioning "rate limit", "quota limit", or "tool error" stay completed.
+/// Only terminal assistant content should be passed here; tool/code output must
+/// never be classified. Decoration-insensitive unambiguous error phrases are
+/// accepted so normal replies mentioning "rate limit", "quota limit", or
+/// "credits" stay completed.
 pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
-    let lower = text.trim().to_ascii_lowercase();
+    let lower = normalize_terminal_content_for_classification(text);
     if lower.is_empty() {
         return None;
     }
+    if terminal_credit_phrase_matches(&lower) {
+        return Some("credits");
+    }
     const ANCHORS: &[(&str, &str)] = &[
-        ("ai credits balance is too low to continue", "credits"),
-        ("credit balance is too low to continue", "credits"),
-        ("credits balance is too low", "credits"),
         ("you have exceeded your quota for this plan", "quota"),
         ("you have exceeded your quota", "quota"),
         ("quota exceeded", "quota"),
         ("quota has been exceeded", "quota"),
         ("insufficient quota", "quota"),
         ("out of quota", "quota"),
-        ("insufficient credits", "credits"),
-        ("out of credits", "credits"),
-        ("credits exhausted", "credits"),
         ("rate limit exceeded", "rate_limit"),
         ("too many requests", "rate_limit"),
         ("service unavailable", "provider_unavailable"),
@@ -1471,7 +1573,9 @@ pub fn is_fallback_recoverable_category(
     match category {
         "credits" | "quota" => settings.auto_fallback_on_credits,
         "rate_limit" => settings.auto_fallback_on_rate_limit,
-        "provider_unavailable" => settings.auto_fallback_on_provider_unavailable,
+        // Model-unavailable errors ("model not found", "invalid model", ...) are a
+        // provider-side failure and share the provider-unavailable trigger.
+        "provider_unavailable" | "model_error" => settings.auto_fallback_on_provider_unavailable,
         "auth" => settings.auto_fallback_on_auth,
         _ => false,
     }
@@ -1615,12 +1719,169 @@ pub async fn clear_session_model_fallback(
     active_model: Option<&str>,
 ) {
     let _ = query(
-        "UPDATE sessions SET active_model = COALESCE(?, active_model), fallback_used = 0, fallback_reason = NULL, original_model = NULL WHERE id = ?",
+        "UPDATE sessions SET active_model = COALESCE(?, active_model), fallback_used = 0, fallback_reason = NULL, original_model = NULL, original_agent_connection_id = NULL, fallback_skipped_reason = NULL, fallback_skipped_detail = NULL WHERE id = ?",
     )
     .bind(active_model)
     .bind(session_id)
     .execute(db)
     .await;
+}
+
+/// Clear fallback episode and skipped-fallback diagnostics on a manual or context
+/// handoff. Preserves the user's fallback configuration (`fallback_disabled`,
+/// `fallback_models_override`).
+pub async fn clear_session_fallback_state_on_handoff(db: &Db, session_id: &str) {
+    let _ = query(
+        "UPDATE sessions SET active_model = NULL, fallback_used = 0, fallback_reason = NULL, original_model = NULL, original_agent_connection_id = NULL, fallback_skipped_reason = NULL, fallback_skipped_detail = NULL WHERE id = ?",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Compute why automatic model fallback did not run (or ran out of candidates) on
+/// a failed turn. Returns `None` when fallback is eligible and an unattempted
+/// candidate remains, i.e. the caller should have attempted it.
+///
+/// Precedence: session opt-out -> global toggle off -> remote-worker bound ->
+/// unclassified/unrecoverable failure -> trigger disabled -> no chain for the
+/// current agent -> chain present but no candidate left.
+pub fn resolve_fallback_skip_reason(
+    session: &Session,
+    current_agent_id: &str,
+    settings: &crate::ui_preferences::UiSettings,
+    failure_category: Option<&str>,
+    has_unattempted_candidate: bool,
+    remote_worker_bound: bool,
+) -> Option<(FallbackSkipReason, Option<String>)> {
+    if session.fallback_disabled {
+        return Some((FallbackSkipReason::SessionFallbackDisabled, None));
+    }
+    if !settings.auto_fallback_enabled {
+        return Some((FallbackSkipReason::AutoFallbackDisabled, None));
+    }
+    if remote_worker_bound {
+        // Remote-worker-bound sessions keep executing on the worker; fallback is
+        // not available there, so surface the limitation instead of silently
+        // bypassing it.
+        return Some((FallbackSkipReason::RemoteWorkerSession, None));
+    }
+    let category = failure_category.map(str::trim).filter(|s| !s.is_empty());
+    let Some(category) = category else {
+        return Some((FallbackSkipReason::FailureNotClassified, None));
+    };
+    let recoverable_category = matches!(
+        category,
+        "credits" | "quota" | "rate_limit" | "provider_unavailable" | "model_error" | "auth"
+    );
+    if !recoverable_category {
+        return Some((FallbackSkipReason::FailureNotClassified, None));
+    }
+    if !is_fallback_recoverable_category(category, settings) {
+        return Some((
+            FallbackSkipReason::TriggerDisabled,
+            Some(category.to_string()),
+        ));
+    }
+    let chain = resolve_fallback_chain_for_session(session, current_agent_id, settings);
+    if chain.is_empty() {
+        return Some((
+            FallbackSkipReason::NoChainForAgent,
+            Some(current_agent_id.to_string()),
+        ));
+    }
+    if has_unattempted_candidate {
+        return None;
+    }
+    Some((FallbackSkipReason::CandidatesExhausted, None))
+}
+
+/// Human-readable line for the session console when automatic fallback is skipped.
+pub fn format_fallback_skipped_log(reason: FallbackSkipReason, detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("Automatic model fallback skipped ({}) [{}]", reason, detail),
+        None => format!("Automatic model fallback skipped ({})", reason),
+    }
+}
+
+/// Persist why automatic fallback was skipped for a failed turn and notify
+/// listeners via `session-updated` and a `modelFallbackSkipped` prompt update.
+/// Sticky fallback state (`fallback_used`, `fallback_reason`, `original_model`,
+/// `original_agent_connection_id`) is intentionally left untouched.
+pub async fn record_session_fallback_skipped(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    session_id: &str,
+    reason: FallbackSkipReason,
+    detail: Option<&str>,
+) {
+    let detail = detail.map(str::trim).filter(|s| !s.is_empty());
+    let now = Utc::now();
+    let _ = query(
+        "UPDATE sessions SET fallback_skipped_reason = ?, fallback_skipped_detail = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(reason.as_str())
+    .bind(detail)
+    .bind(&now)
+    .bind(session_id)
+    .execute(db)
+    .await;
+    if let Ok(updated) = get_session(db, session_id.to_string()).await {
+        emit_event(sink, "session-updated", updated);
+    }
+    emit_event(
+        sink,
+        "prompt-update",
+        PromptUpdateEvent {
+            session_id: session_id.to_string(),
+            update: PromptUpdate::ModelFallbackSkipped {
+                reason: reason.as_str().to_string(),
+                detail: detail.map(ToString::to_string),
+            },
+        },
+    );
+}
+
+/// Clear skipped-fallback diagnostics at the start of a new turn or whenever
+/// fallback actually runs. Sticky fallback state is intentionally left untouched.
+pub async fn clear_session_fallback_skipped(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    session_id: &str,
+) {
+    let changed = query(
+        "UPDATE sessions SET fallback_skipped_reason = NULL, fallback_skipped_detail = NULL WHERE id = ? AND (fallback_skipped_reason IS NOT NULL OR fallback_skipped_detail IS NOT NULL)",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() > 0)
+    .unwrap_or(false);
+    if changed {
+        if let Ok(updated) = get_session(db, session_id.to_string()).await {
+            emit_event(sink, "session-updated", updated);
+        }
+    }
+}
+
+/// Log and record a skipped-fallback reason for a failed turn.
+async fn report_fallback_skipped(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    reason: FallbackSkipReason,
+    detail: Option<&str>,
+) {
+    emit_console(
+        sink,
+        Some(&acp_manager.session_console_logs),
+        session_id,
+        "info",
+        Some("model-fallback".to_string()),
+        format_fallback_skipped_log(reason, detail),
+    );
+    record_session_fallback_skipped(sink, db, session_id, reason, detail).await;
 }
 
 /// Update per-session fallback override settings (opt-out toggle and optional custom model chain).
@@ -3792,7 +4053,7 @@ pub async fn update_session_agent(
 
     let now = Utc::now();
     query(
-        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, active_model = NULL, fallback_used = 0, fallback_reason = NULL, original_model = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, active_model = NULL, fallback_used = 0, fallback_reason = NULL, original_model = NULL, original_agent_connection_id = NULL, fallback_skipped_reason = NULL, fallback_skipped_detail = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&agent_connection_id)
     .bind(&now)
@@ -11516,6 +11777,10 @@ pub async fn switch_session_context(
                     cached.config_options.clone()
                 };
 
+                // A context handoff ends any prior fallback episode: clear stale
+                // banner/skipped state while preserving user fallback settings.
+                clear_session_fallback_state_on_handoff(db, &session_id).await;
+
                 let divider = HandoffDividerPayload {
                     handoff_id: Uuid::new_v4().to_string(),
                     from_agent_name,
@@ -11601,6 +11866,10 @@ pub async fn switch_session_context(
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+    // A manual/context handoff ends any prior fallback episode: clear stale
+    // banner/skipped state while preserving user fallback settings
+    // (`fallback_disabled`, `fallback_models_override`).
+    clear_session_fallback_state_on_handoff(db, &session_id).await;
 
     let divider = HandoffDividerPayload {
         handoff_id: Uuid::new_v4().to_string(),
@@ -12711,6 +12980,10 @@ async fn send_prompt_inner(
     if session.workstream_dismissed_at.is_some() {
         let _ = crate::captain::clear_workstream_dismissed_if_needed(db, &session_id).await;
     }
+    // Every new prompt turn starts without stale skipped-fallback diagnostics.
+    // Sticky fallback state (fallback_used, fallback_reason, original_model,
+    // original_agent_connection_id) is intentionally preserved.
+    clear_session_fallback_skipped(sink.as_ref(), db, &session_id).await;
     if allow_remote_routing
         && session
             .worker_node_id
@@ -12719,17 +12992,58 @@ async fn send_prompt_inner(
             .filter(|s| !s.is_empty())
             .is_some()
     {
+        // Remote-worker-bound sessions do not run automatic model fallback: the turn
+        // executes on the bound worker instead of the local ACP executor below.
+        // Failures still surface an explicit `remote_worker_session` skip reason
+        // (subject to the standard precedence) rather than silently bypassing.
         match crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
-            sink,
+            sink.clone(),
             db,
             acp_manager,
-            session,
+            session.clone(),
             content,
             attachments,
         )
         .await
         {
             Ok(cancelled) => {
+                if !cancelled {
+                    // A remote turn can fail via a classified provider terminal reply
+                    // while still returning Ok (normal stopReason); surface the remote
+                    // skip for those classified failures too.
+                    if let Ok(updated_session) = get_session(db, session_id.clone()).await {
+                        let remote_failed = matches!(
+                            updated_session.completion_state.as_deref(),
+                            Some("failed") | Some("credits_exceeded") | Some("quota_exceeded")
+                        );
+                        if remote_failed {
+                            let ui_settings =
+                                crate::ui_preferences::get_ui_preferences(db).await.settings;
+                            let current_agent_id = updated_session
+                                .agent_connection_id
+                                .clone()
+                                .unwrap_or_default();
+                            if let Some((reason, detail)) = resolve_fallback_skip_reason(
+                                &updated_session,
+                                &current_agent_id,
+                                &ui_settings,
+                                updated_session.failure_category.as_deref(),
+                                false,
+                                true,
+                            ) {
+                                report_fallback_skipped(
+                                    sink.as_ref(),
+                                    db,
+                                    acp_manager,
+                                    &session_id,
+                                    reason,
+                                    detail.as_deref(),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
                 return Ok(TurnCompletion {
                     cancelled,
                     final_content: String::new(),
@@ -12737,7 +13051,7 @@ async fn send_prompt_inner(
             }
             Err(err) => {
                 // Covers failures that abort before the remote turn loop starts
-                // (e.g. missing/disabled worker node).
+                // (e.g. missing/disabled worker node) and remote turn failures.
                 let (state, category) = completion_state_for_failure_text(&err);
                 record_session_completion(
                     acp_manager,
@@ -12748,6 +13062,29 @@ async fn send_prompt_inner(
                     category,
                 )
                 .await;
+                let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
+                let current_agent_id = session
+                    .agent_connection_id
+                    .clone()
+                    .unwrap_or_default();
+                if let Some((reason, detail)) = resolve_fallback_skip_reason(
+                    &session,
+                    &current_agent_id,
+                    &ui_settings,
+                    category,
+                    false,
+                    true,
+                ) {
+                    report_fallback_skipped(
+                        sink.as_ref(),
+                        db,
+                        acp_manager,
+                        &session_id,
+                        reason,
+                        detail.as_deref(),
+                    )
+                    .await;
+                }
                 return Err(err);
             }
         }
@@ -14962,7 +15299,7 @@ async fn send_prompt_inner(
         .await;
 
         let mut retry_candidate: Option<(String, String)> = None;
-        let mut attempt_err_info: Option<(bool, String, Option<&'static str>)> = None;
+        let mut attempt_err_info: Option<(bool, String, Option<String>)> = None;
 
         match attempt_res {
             Ok(res) => {
@@ -15092,9 +15429,13 @@ async fn send_prompt_inner(
                             }
                         }
                     }
-                    attempt_err_info = Some((false, err_msg, category));
+                    attempt_err_info = Some((
+                        false,
+                        err_msg,
+                        category.map(ToString::to_string),
+                    ));
                 } else {
-                    attempt_err_info = Some((true, err_msg, Some("user_cancel")));
+                    attempt_err_info = Some((true, err_msg, Some("user_cancel".to_string())));
                 }
             }
         }
@@ -15141,6 +15482,8 @@ async fn send_prompt_inner(
                 let from_model = current_model.clone();
                 current_model = Some(next_model.clone());
                 active_fallback_retry = true;
+                // Fallback actually ran: any stale skipped reason must be cleared.
+                clear_session_fallback_skipped(sink.as_ref(), db, &session_id).await;
                 record_session_model_fallback(
                     db,
                     &session_id,
@@ -15222,7 +15565,7 @@ async fn send_prompt_inner(
             }
             // All candidates in the chain failed during switch; fall through to terminal error.
             let combined = format_exhausted_fallback_error(&fallback_failures);
-            attempt_err_info = Some((false, combined, None));
+            attempt_err_info = Some((false, combined, Some(cat.clone())));
         }
 
         let (force_cancelled, mut err_msg, err_cat) = attempt_err_info
@@ -15253,15 +15596,16 @@ async fn send_prompt_inner(
             )
             .await;
         } else {
-            let (state, category) = if let Some(cat) = err_cat {
-                let s = match cat {
+            let (state, category) = if let Some(cat) = err_cat.clone() {
+                let s = match cat.as_str() {
                     "credits" => "credits_exceeded",
                     "quota" => "quota_exceeded",
                     _ => "failed",
                 };
                 (s, Some(cat))
             } else {
-                completion_state_for_failure_text(&err_msg)
+                let (s, c) = completion_state_for_failure_text(&err_msg);
+                (s, c.map(ToString::to_string))
             };
             record_session_completion(
                 acp_manager,
@@ -15269,9 +15613,32 @@ async fn send_prompt_inner(
                 &session_id,
                 state,
                 Some(&err_msg),
-                category,
+                category.as_deref(),
             )
             .await;
+            // The turn failed without an applied fallback (or after exhausting every
+            // candidate): surface why automatic fallback did not rescue it.
+            let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
+            let chain = resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
+            let has_unattempted = chain.iter().any(|m| !attempted_models.contains(m));
+            if let Some((reason, detail)) = resolve_fallback_skip_reason(
+                &session,
+                &cached.agent_id,
+                &ui_settings,
+                category.as_deref(),
+                has_unattempted,
+                false,
+            ) {
+                report_fallback_skipped(
+                    sink.as_ref(),
+                    db,
+                    acp_manager,
+                    &session_id,
+                    reason,
+                    detail.as_deref(),
+                )
+                .await;
+            }
         }
         let mut recorded_calls = turn_tool_calls
             .lock()
@@ -15895,6 +16262,32 @@ async fn send_prompt_inner(
         failure_category.as_deref(),
     )
     .await;
+    if completion_state != "completed" && completion_state != "cancelled" {
+        // The turn returned through the normal path but classified as a provider
+        // failure (e.g. terminal credit error text). Surface why automatic
+        // fallback did not rescue it.
+        let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
+        let chain = resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
+        let has_unattempted = chain.iter().any(|m| !attempted_models.contains(m));
+        if let Some((reason, detail)) = resolve_fallback_skip_reason(
+            &session,
+            &cached.agent_id,
+            &ui_settings,
+            failure_category.as_deref(),
+            has_unattempted,
+            false,
+        ) {
+            report_fallback_skipped(
+                sink.as_ref(),
+                db,
+                acp_manager,
+                &session_id,
+                reason,
+                detail.as_deref(),
+            )
+            .await;
+        }
+    }
 
     drop(active_turn_guard);
 
