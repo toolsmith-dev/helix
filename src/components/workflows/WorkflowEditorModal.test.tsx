@@ -10,6 +10,7 @@ import {
 import type {
   AgentConnection,
   GeneratedWorkflowResult,
+  SessionConfigOption,
   TeamPreset,
   WorkflowDefinition,
   WorkflowRecord,
@@ -27,6 +28,8 @@ const validateWorkflowMock = vi.fn();
 const saveWorkflowMock = vi.fn();
 const deleteWorkflowMock = vi.fn();
 const generateWorkflowWithAiMock = vi.fn();
+const probeAgentConfigOptionsMock = vi.fn();
+const probeWorkerAgentConfigOptionsMock = vi.fn();
 
 vi.mock("../../api", () => ({
   validateWorkflow: (...args: unknown[]) => validateWorkflowMock(...args),
@@ -34,6 +37,10 @@ vi.mock("../../api", () => ({
   deleteWorkflow: (...args: unknown[]) => deleteWorkflowMock(...args),
   generateWorkflowWithAi: (...args: unknown[]) =>
     generateWorkflowWithAiMock(...args),
+  probeAgentConfigOptions: (...args: unknown[]) =>
+    probeAgentConfigOptionsMock(...args),
+  probeWorkerAgentConfigOptions: (...args: unknown[]) =>
+    probeWorkerAgentConfigOptionsMock(...args),
 }));
 
 const sampleDefinition: WorkflowDefinition = {
@@ -291,6 +298,89 @@ const sampleAgents: AgentConnection[] = [
   },
 ];
 
+function makeModelCatalog(
+  choices: Array<{ value: string; name: string }>,
+): SessionConfigOption[] {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: choices[0]?.value ?? "",
+      options: choices.map((choice) => ({
+        value: choice.value,
+        name: choice.name,
+      })),
+    },
+  ];
+}
+
+const claudeModelCatalog = makeModelCatalog([
+  { value: "claude-opus-4-5", name: "Claude Opus 4.5" },
+  { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+]);
+const codexModelCatalog = makeModelCatalog([
+  { value: "gpt-5-codex", name: "GPT-5 Codex" },
+  { value: "gpt-5-mini", name: "GPT-5 Mini" },
+]);
+const remoteModelCatalog = makeModelCatalog([
+  { value: "remote-model-a", name: "Remote Model A" },
+  { value: "remote-model-b", name: "Remote Model B" },
+]);
+
+const bindingPreset: TeamPreset = {
+  ...samplePresets[0],
+  id: "preset-agents",
+  name: "Agent Preset",
+  roles_json: JSON.stringify([
+    {
+      role: "reviewer",
+      agentConnectionId: "agent-codex",
+      configOptions: { model: "gpt-5-codex" },
+      instructions: "",
+    },
+    {
+      role: "implementer",
+      agentConnectionId: "agent-claude",
+      configOptions: {},
+      instructions: "",
+    },
+  ]),
+};
+
+function makeBindingRecord(def: WorkflowDefinition): WorkflowRecord {
+  return {
+    summary: {
+      ...repoRecord.summary,
+      workflowId: `repo:${def.id}`,
+      slug: def.id,
+      name: def.name,
+      format: "yaml",
+      relativePath: `.helix/workflows/${def.id}.yaml`,
+      valid: true,
+      diagnostics: [],
+    },
+    rawContent: serializeWorkflowDefinitionToYaml(def),
+    definition: def,
+  };
+}
+
+function chooseSelectOption(testId: string, optionText: string): void {
+  fireEvent.click(screen.getByTestId(testId));
+  const listbox = document.querySelector(
+    '[data-searchable-select-popover="true"] [role="listbox"]',
+  ) as HTMLElement | null;
+  if (!listbox) throw new Error(`Popover did not open for ${testId}`);
+  fireEvent.click(within(listbox).getByText(optionText));
+}
+
+function getEditorYaml(): string {
+  fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+  return (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
+    .value;
+}
+
 function createMockHistoryController(): {
   controller: BrowserHistoryController;
   registered: Map<string, () => void>;
@@ -322,6 +412,14 @@ describe("WorkflowEditorModal", () => {
     } satisfies WorkflowValidationResult);
     saveWorkflowMock.mockResolvedValue(repoRecord);
     deleteWorkflowMock.mockResolvedValue(undefined);
+    probeAgentConfigOptionsMock.mockImplementation(
+      async (agentId: unknown) => {
+        if (agentId === "agent-claude") return claudeModelCatalog;
+        if (agentId === "agent-codex") return codexModelCatalog;
+        return [];
+      },
+    );
+    probeWorkerAgentConfigOptionsMock.mockResolvedValue(remoteModelCatalog);
   });
 
   afterEach(() => {
@@ -780,7 +878,11 @@ describe("WorkflowEditorModal", () => {
     );
 
     await waitFor(() => {
-      expect(validateWorkflowMock).toHaveBeenCalledWith(sampleYaml, "yaml");
+      expect(validateWorkflowMock).toHaveBeenCalledWith(
+        sampleYaml,
+        "yaml",
+        "proj-1",
+      );
     });
 
     // Hydrated stages appear in Visual canvas
@@ -872,6 +974,7 @@ describe("WorkflowEditorModal", () => {
     expect(validateWorkflowMock).toHaveBeenCalledWith(
       markdownRecord.rawContent,
       "markdown",
+      "proj-1",
     );
     expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
       ".helix/workflows/feature-ship.md",
@@ -904,7 +1007,11 @@ describe("WorkflowEditorModal", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(validateWorkflowMock).toHaveBeenCalledWith(brokenText, "markdown");
+    expect(validateWorkflowMock).toHaveBeenCalledWith(
+      brokenText,
+      "markdown",
+      "proj-1",
+    );
 
     // Out-of-sync banner shown, Format YAML disabled, rawYaml preserved intact
     expect(
@@ -932,7 +1039,11 @@ describe("WorkflowEditorModal", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(validateWorkflowMock).toHaveBeenCalledWith(fixedMd, "markdown");
+    expect(validateWorkflowMock).toHaveBeenCalledWith(
+      fixedMd,
+      "markdown",
+      "proj-1",
+    );
 
     // Saving preserves markdown format
     fireEvent.click(screen.getByTestId("workflow-save-btn"));
@@ -1458,5 +1569,991 @@ describe("WorkflowEditorModal", () => {
     expect(roleBadge.className).toContain("max-w-[45%]");
     expect(roleBadge.className).toContain("overflow-hidden");
     expect(roleBadge.firstElementChild?.className).toContain("truncate");
+  });
+
+  it("lets authors pick an agent connection + catalog model for an agent step and previews the effective binding", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "agent-step-bindings",
+      name: "Agent Step Bindings",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "impl",
+          name: "Implement",
+          steps: [
+            {
+              id: "spec",
+              kind: "agent",
+              title: "Spec",
+              role: "implementer",
+              prompt: "Draft the spec.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    expect(screen.getByTestId("inspector-agent-select")).toHaveAttribute(
+      "aria-label",
+      "Agent Connection",
+    );
+    expect(screen.getByTestId("inspector-model-select")).toHaveAttribute(
+      "aria-label",
+      "Model",
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    chooseSelectOption("inspector-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Claude Code",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Step");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Claude Opus 4.5",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Step");
+      expect(screen.getByTestId("dag-step-model-spec")).toHaveTextContent(
+        "Claude Opus 4.5",
+      );
+    });
+
+    const yaml = getEditorYaml();
+    expect(yaml).toContain("agentConnectionId: agent-claude");
+    expect(yaml).toContain("model: claude-opus-4-5");
+    expect(document.body.querySelectorAll("select").length).toBe(0);
+  });
+
+  it("persists per-substep agent + model overrides for loop evaluator and optimizer", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "loop-binding",
+      name: "Loop Binding",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "quality",
+          name: "Quality",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review & Fix",
+              maxIterations: 3,
+              onExhausted: "human_gate",
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                prompt: "Evaluate the change.",
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                prompt: "Fix the findings.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Evaluator tab
+    chooseSelectOption("inspector-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+
+    // Optimizer tab
+    fireEvent.click(screen.getByTestId("inspector-loop-tab-optimizer"));
+    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption("inspector-model-select", "GPT-5 Codex");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+      expect(
+        screen.getByTestId("dag-step-evaluator-model-review_fix"),
+      ).toHaveTextContent("Claude Opus 4.5");
+      expect(
+        screen.getByTestId("dag-step-optimizer-model-review_fix"),
+      ).toHaveTextContent("GPT-5 Codex");
+    });
+
+    const yaml = getEditorYaml();
+    const evaluatorIdx = yaml.indexOf("evaluator:");
+    const optimizerIdx = yaml.indexOf("optimizer:");
+    expect(evaluatorIdx).toBeGreaterThan(-1);
+    expect(optimizerIdx).toBeGreaterThan(evaluatorIdx);
+    const evaluatorBlock = yaml.slice(evaluatorIdx, optimizerIdx);
+    expect(evaluatorBlock).toContain("agentConnectionId: agent-claude");
+    expect(evaluatorBlock).toContain("model: claude-opus-4-5");
+    const optimizerBlock = yaml.slice(optimizerIdx);
+    expect(optimizerBlock).toContain("agentConnectionId: agent-codex");
+    expect(optimizerBlock).toContain("model: gpt-5-codex");
+  });
+
+  it("edits workflow-level role bindings (agent, model, config options), supports custom roles, and clears keys", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "role-bindings",
+      name: "Role Bindings",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: {
+        defaultAgentConnectionId: "agent-codex",
+        defaultModel: "gpt-5-codex",
+      },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "reviewer",
+              prompt: "Review changes.",
+            },
+            {
+              id: "audit",
+              kind: "agent",
+              title: "Audit",
+              role: "security_auditor",
+              prompt: "Audit security.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Workflow default");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Workflow default");
+    });
+
+    expect(screen.getByTestId("workflow-role-bindings")).toBeInTheDocument();
+    expect(screen.getByTestId("role-binding-row-reviewer")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("role-binding-row-security_auditor"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("role-binding-expand-reviewer"));
+    expect(
+      screen.getByTestId("role-binding-reviewer-agent-select"),
+    ).toHaveAttribute("aria-label", "Agent Connection");
+    expect(
+      screen.getByTestId("role-binding-reviewer-model-select"),
+    ).toHaveAttribute("aria-label", "Model");
+    chooseSelectOption("role-binding-reviewer-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("role-binding-reviewer-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption(
+      "role-binding-reviewer-model-select",
+      "Claude Opus 4.5",
+    );
+
+    fireEvent.change(
+      screen.getByTestId("role-binding-option-key-input-reviewer"),
+      { target: { value: "effort" } },
+    );
+    fireEvent.change(
+      screen.getByTestId("role-binding-option-value-input-reviewer"),
+      { target: { value: "high" } },
+    );
+    fireEvent.click(screen.getByTestId("role-binding-option-add-reviewer"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("role-binding-effective-reviewer"),
+      ).toHaveTextContent("Claude Code");
+      expect(
+        screen.getByTestId("role-binding-effective-reviewer"),
+      ).toHaveTextContent("Claude Opus 4.5");
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Role");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Claude Opus 4.5",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Role");
+      expect(
+        screen.getByTestId("role-binding-option-value-reviewer-effort"),
+      ).toHaveValue("high");
+    });
+
+    // Custom role not present in any preset.
+    fireEvent.click(screen.getByTestId("role-binding-expand-security_auditor"));
+    chooseSelectOption(
+      "role-binding-security_auditor-agent-select",
+      "Codex CLI",
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("role-binding-security_auditor-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption(
+      "role-binding-security_auditor-model-select",
+      "GPT-5 Codex",
+    );
+
+    let yaml = getEditorYaml();
+    expect(yaml).toMatch(
+      /^roles:\n(?:.*\n)*  reviewer:\n    agentConnectionId: agent-claude\n    model: claude-opus-4-5\n    configOptions:\n      effort: high$/m,
+    );
+    expect(yaml).toContain("  security_auditor:");
+    expect(yaml).toContain("agentConnectionId: agent-codex");
+    expect(yaml).toContain("model: gpt-5-codex");
+
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    fireEvent.click(screen.getByTestId("role-binding-clear-reviewer"));
+    yaml = getEditorYaml();
+    const rolesBlock = yaml.slice(
+      yaml.indexOf("roles:"),
+      yaml.indexOf("stages:"),
+    );
+    expect(rolesBlock).not.toContain("reviewer:");
+    expect(rolesBlock).toContain("security_auditor:");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Workflow default");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+    });
+  });
+
+  it("previews preset-role, default-agent, and workflow-default sources and edits workflow defaults from the meta bar", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "source-previews",
+      name: "Source Previews",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: { preset: "preset-agents" },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "reviewer",
+              prompt: "Review changes.",
+            },
+            {
+              id: "audit",
+              kind: "agent",
+              title: "Audit",
+              role: "auditor",
+              prompt: "Audit changes.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[bindingPreset, ...samplePresets]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Preset");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Preset");
+      expect(screen.getByTestId("dag-step-model-review")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("dag-step-card-audit"));
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Claude Code",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Default");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Runtime default",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Default");
+      expect(screen.getByTestId("dag-step-model-audit")).toHaveTextContent(
+        "Default model",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
+    chooseSelectOption("workflow-meta-default-agent-select", "Codex CLI");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("workflow-meta-default-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption(
+      "workflow-meta-default-model-select",
+      "GPT-5 Codex",
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-agent-source"),
+      ).toHaveTextContent("Workflow default");
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+      expect(
+        screen.getByTestId("inspector-effective-model-source"),
+      ).toHaveTextContent("Workflow default");
+    });
+
+    const yaml = getEditorYaml();
+    expect(yaml).toContain("defaultAgentConnectionId: agent-codex");
+    expect(yaml).toContain("defaultModel: gpt-5-codex");
+  });
+
+  it("passes projectId to validateWorkflow and surfaces catalog errors + warnings in diagnostics and the selected step inspector", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "catalog-diagnostics",
+      name: "Catalog Diagnostics",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: {
+        defaultAgentConnectionId: "agent-claude",
+        defaultModel: "claude-opus-4-5",
+      },
+      roles: {
+        reviewer: { model: "claude-opus-4-5" },
+      },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "reviewer",
+              model: "claude-missing",
+              prompt: "Review changes.",
+            },
+          ],
+        },
+      ],
+    };
+
+    validateWorkflowMock.mockResolvedValue({
+      valid: false,
+      diagnostics: [
+        {
+          path: "stages[0].steps[0].model",
+          line: 21,
+          severity: "error",
+          code: "UNKNOWN_MODEL",
+          message:
+            "Model 'claude-missing' is not available on agent Claude Code (agent-claude).",
+        },
+        {
+          path: "roles.reviewer.model",
+          line: 6,
+          severity: "warning",
+          code: "AGENT_CATALOG_UNAVAILABLE",
+          message:
+            "Agent Claude Code (agent-claude) has no cached model catalog yet.",
+        },
+        {
+          path: "team.defaultModel",
+          line: 3,
+          severity: "warning",
+          code: "AGENT_CATALOG_UNAVAILABLE",
+          message:
+            "Agent Claude Code (agent-claude) has no cached model catalog yet.",
+        },
+      ],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(validateWorkflowMock).toHaveBeenCalledWith(
+        expect.any(String),
+        "yaml",
+        "proj-1",
+      );
+      expect(
+        screen.getByTestId("inspector-step-diagnostics"),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("inspector-step-diagnostic-0")).toHaveTextContent(
+      "Model 'claude-missing' is not available on agent Claude Code",
+    );
+    expect(screen.getByTestId("inspector-step-diagnostic-0")).toHaveAttribute(
+      "data-severity",
+      "error",
+    );
+    expect(screen.getByTestId("inspector-step-diagnostic-1")).toHaveTextContent(
+      "no cached model catalog yet",
+    );
+    expect(screen.getByTestId("inspector-step-diagnostic-1")).toHaveAttribute(
+      "data-severity",
+      "warning",
+    );
+    expect(screen.getByTestId("inspector-model-diagnostic-0")).toHaveTextContent(
+      "Model 'claude-missing' is not available",
+    );
+    expect(screen.getByTestId("role-binding-diagnostic-count-reviewer")).toHaveTextContent(
+      "1",
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("workflow-diagnostics-list"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("workflow-diagnostic-item-0")).toHaveTextContent(
+      "Model 'claude-missing' is not available",
+    );
+    expect(screen.getByTestId("workflow-diagnostic-item-0")).toHaveAttribute(
+      "data-severity",
+      "error",
+    );
+    expect(screen.getByTestId("workflow-diagnostic-item-1")).toHaveAttribute(
+      "data-severity",
+      "warning",
+    );
+    expect(screen.getByTestId("workflow-diagnostic-item-2")).toHaveAttribute(
+      "data-severity",
+      "warning",
+    );
+    expect(screen.getByTestId("yaml-validation-error-badge")).toHaveTextContent(
+      "1 error",
+    );
+    expect(
+      screen.getByTestId("yaml-validation-warning-badge"),
+    ).toHaveTextContent("2 warnings");
+    expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
+  });
+
+  it("shows model probe loading/empty states and recovers from probe errors via retry", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "probe-states",
+      name: "Probe States",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Step",
+              role: "implementer",
+              agentConnectionId: "agent-claude",
+              prompt: "Do it.",
+            },
+          ],
+        },
+      ],
+    };
+
+    let resolveFirst: ((opts: SessionConfigOption[]) => void) | null = null;
+    probeAgentConfigOptionsMock.mockImplementationOnce(
+      () =>
+        new Promise<SessionConfigOption[]>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const first = render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId={null}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("inspector-model-loading"),
+    ).toBeInTheDocument();
+    await act(async () => {
+      resolveFirst?.([]);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-model-empty")).toHaveTextContent(
+        "no model option",
+      );
+    });
+    first.unmount();
+
+    probeAgentConfigOptionsMock.mockReset();
+    probeAgentConfigOptionsMock
+      .mockRejectedValueOnce(new Error("ACP probe failed"))
+      .mockResolvedValueOnce(claudeModelCatalog);
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId={null}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-model-error")).toHaveTextContent(
+        "ACP probe failed",
+      );
+    });
+    fireEvent.click(screen.getByTestId("inspector-model-retry"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-error"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("inspector-effective-model"),
+      ).toHaveTextContent("Claude Opus 4.5");
+    });
+  });
+
+  it("probes remote worker catalogs and switches between remote and local catalogs without losing unrelated fields", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "remote-local-probe",
+      name: "Remote Local Probe",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Remote Step",
+              role: "implementer",
+              agentConnectionId: "agent-claude",
+              targetNodeId: "node-linux-1",
+              prompt: "Keep this prompt.",
+            },
+          ],
+        },
+      ],
+    };
+    const nonDefaultAgents: AgentConnection[] = [
+      { ...sampleAgents[0], is_default: false },
+      sampleAgents[1],
+    ];
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        workerNodes={sampleWorkers}
+        agentConnections={nonDefaultAgents}
+        defaultAgentConnectionId={null}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+        "agent-claude",
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseSelectOption("inspector-model-select", "Remote Model A");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Remote Model A",
+      );
+      expect(screen.getByTestId("dag-step-model-step")).toHaveTextContent(
+        "Remote Model A",
+      );
+    });
+
+    probeAgentConfigOptionsMock.mockClear();
+    chooseSelectOption("inspector-worker-select", "Local");
+    await waitFor(() => {
+      expect(probeAgentConfigOptionsMock).toHaveBeenCalledWith("agent-claude");
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("inspector-model-reconciled")).toHaveTextContent(
+        /not available on Claude Code/,
+      );
+    });
+
+    // Unrelated fields survive the remote -> local switch; the invalid remote model
+    // is reconciled to inherit instead of being silently persisted.
+    expect(screen.getByTestId("inspector-step-title-input")).toHaveValue(
+      "Remote Step",
+    );
+    expect(screen.getByTestId("inspector-prompt-textarea")).toHaveValue(
+      "Keep this prompt.",
+    );
+    expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
+      "Claude Code",
+    );
+    expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+      "Runtime default",
+    );
+    fireEvent.click(screen.getByTestId("inspector-model-select"));
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement;
+    expect(within(listbox).getByText("Claude Sonnet 4.5")).toBeInTheDocument();
+    expect(
+      within(listbox).queryByText("Remote Model A"),
+    ).not.toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+  });
+
+  it("ignores stale probe responses after switching agents back and forth", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "stale-probe",
+      name: "Stale Probe",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Step",
+              role: "implementer",
+              agentConnectionId: "agent-codex",
+              prompt: "Do it.",
+            },
+          ],
+        },
+      ],
+    };
+    const pending = new Map<
+      string,
+      Array<(opts: SessionConfigOption[]) => void>
+    >();
+    probeAgentConfigOptionsMock.mockImplementation(
+      (agentId: unknown) =>
+        new Promise<SessionConfigOption[]>((resolve) => {
+          const key = String(agentId);
+          const resolvers = pending.get(key) ?? [];
+          resolvers.push(resolve);
+          pending.set(key, resolvers);
+        }),
+    );
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-codex"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(pending.get("agent-codex")?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    chooseSelectOption("inspector-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(pending.get("agent-claude")?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    await waitFor(() => {
+      expect(pending.get("agent-codex")?.length ?? 0).toBeGreaterThan(1);
+    });
+    const codexResolvers = pending.get("agent-codex") ?? [];
+    const latestCodexResolver = codexResolvers[codexResolvers.length - 1];
+    await act(async () => {
+      latestCodexResolver(codexModelCatalog);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Late response from the superseded probe must not overwrite the fresh catalog.
+    await act(async () => {
+      codexResolvers[0](
+        makeModelCatalog([{ value: "stale-model", name: "Stale Model" }]),
+      );
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId("inspector-model-select"));
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement;
+    expect(within(listbox).getByText("GPT-5 Codex")).toBeInTheDocument();
+    expect(within(listbox).queryByText("Stale Model")).not.toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+  });
+
+  it("reconciles an explicit model when changing to an agent whose catalog lacks it", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "model-reconcile",
+      name: "Model Reconcile",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Reconcile",
+              role: "implementer",
+              agentConnectionId: "agent-claude",
+              model: "claude-opus-4-5",
+              prompt: "Do it.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Claude Opus 4.5",
+      );
+    });
+
+    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-model-reconciled")).toHaveTextContent(
+        /not available on Codex CLI/,
+      );
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "Runtime default",
+      );
+    });
+
+    let yaml = getEditorYaml();
+    expect(yaml).toContain("agentConnectionId: agent-codex");
+    expect(yaml).not.toContain("model: claude-opus-4-5");
+
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    chooseSelectOption("inspector-model-select", "GPT-5 Codex");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
+        "GPT-5 Codex",
+      );
+      expect(
+        screen.queryByTestId("inspector-model-reconciled"),
+      ).not.toBeInTheDocument();
+    });
+    yaml = getEditorYaml();
+    expect(yaml).toContain("model: gpt-5-codex");
   });
 });

@@ -10,7 +10,10 @@ import type {
   WorkflowStep,
   WorkflowTeamDefaults,
 } from "../types";
-import { parseTeamworkRunConfig } from "./teamworkConfig";
+import {
+  parseTaskConfigOptions,
+  parseTeamworkRunConfig,
+} from "./teamworkConfig";
 import {
   getTaskNodeKind,
   parseTaskOutputSchema,
@@ -372,6 +375,35 @@ function buildStepOutputs(
   return undefined;
 }
 
+function normalizeConfigOptionKey(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+}
+
+/**
+ * Splits a persisted `config_options_json` map into a first-class `model` value and
+ * the remaining config options (matching the backend's model option detection).
+ */
+function splitTaskModelConfigOptions(
+  task: TeamworkTask,
+): { model: string | null; configOptions: Record<string, string> | undefined } {
+  const parsed = parseTaskConfigOptions(task.config_options_json);
+  let model: string | null = null;
+  const rest: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    const trimmedValue = value.trim();
+    if (!trimmedValue) continue;
+    if (normalizeConfigOptionKey(key) === "model" && !model) {
+      model = trimmedValue;
+      continue;
+    }
+    rest[key] = trimmedValue;
+  }
+  return {
+    model,
+    configOptions: Object.keys(rest).length > 0 ? rest : undefined,
+  };
+}
+
 function convertTaskToWorkflowStep(
   task: TeamworkTask,
   stepId: string,
@@ -523,6 +555,9 @@ function convertTaskToWorkflowStep(
         ...(cfg?.evaluator?.agentConnectionId
           ? { agentConnectionId: cfg.evaluator.agentConnectionId }
           : {}),
+        ...(cfg?.evaluator?.model
+          ? { model: cfg.evaluator.model }
+          : {}),
         ...(cfg?.evaluator?.targetNodeId
           ? { targetNodeId: cfg.evaluator.targetNodeId }
           : {}),
@@ -558,6 +593,9 @@ function convertTaskToWorkflowStep(
         useWorktree: cfg?.optimizer?.useWorktree ?? task.use_worktree,
         ...(cfg?.optimizer?.agentConnectionId
           ? { agentConnectionId: cfg.optimizer.agentConnectionId }
+          : {}),
+        ...(cfg?.optimizer?.model
+          ? { model: cfg.optimizer.model }
           : {}),
         ...(cfg?.optimizer?.targetNodeId
           ? { targetNodeId: cfg.optimizer.targetNodeId }
@@ -606,6 +644,7 @@ function convertTaskToWorkflowStep(
   if (taskExperiencedRework(task, notes)) {
     convertedReworkStepIds.push(stepId);
     const implRole = task.assigned_role?.trim() || "implementer";
+    const taskModelConfig = splitTaskModelConfigOptions(task);
     return {
       id: stepId,
       kind: "loop",
@@ -641,6 +680,13 @@ function convertTaskToWorkflowStep(
         kind: "agent",
         role: implRole,
         useWorktree: task.use_worktree,
+        ...(task.agent_connection_id
+          ? { agentConnectionId: task.agent_connection_id }
+          : {}),
+        ...(taskModelConfig.model ? { model: taskModelConfig.model } : {}),
+        ...(taskModelConfig.configOptions
+          ? { configOptions: taskModelConfig.configOptions }
+          : {}),
         prompt: [
           fullPrompt,
           "",
@@ -651,6 +697,7 @@ function convertTaskToWorkflowStep(
     };
   }
 
+  const taskModelConfig = splitTaskModelConfigOptions(task);
   return {
     id: stepId,
     kind: "agent",
@@ -659,6 +706,13 @@ function convertTaskToWorkflowStep(
     role: task.assigned_role?.trim() || "implementer",
     ...(cfg?.skills && cfg.skills.length > 0 ? { skills: cfg.skills } : {}),
     useWorktree: task.use_worktree,
+    ...(task.agent_connection_id
+      ? { agentConnectionId: task.agent_connection_id }
+      : {}),
+    ...(taskModelConfig.model ? { model: taskModelConfig.model } : {}),
+    ...(taskModelConfig.configOptions
+      ? { configOptions: taskModelConfig.configOptions }
+      : {}),
     ...(task.target_node_id ? { targetNodeId: task.target_node_id } : {}),
     prompt: fullPrompt,
     ...(parameterizedCriteria ? { acceptanceCriteria: parameterizedCriteria } : {}),
@@ -1012,6 +1066,9 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
     if (step.agentConnectionId) {
       pushYamlField(lines, inner, "agentConnectionId", step.agentConnectionId);
     }
+    if (step.model?.trim()) {
+      pushYamlField(lines, inner, "model", step.model);
+    }
     if (step.targetNodeId) {
       pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
     }
@@ -1097,6 +1154,9 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.evaluator.agentConnectionId,
         );
       }
+      if (step.evaluator.model?.trim()) {
+        pushYamlField(lines, inner + 2, "model", step.evaluator.model);
+      }
       if (step.evaluator.targetNodeId) {
         pushYamlField(
           lines,
@@ -1149,6 +1209,9 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           "agentConnectionId",
           step.optimizer.agentConnectionId,
         );
+      }
+      if (step.optimizer.model?.trim()) {
+        pushYamlField(lines, inner + 2, "model", step.optimizer.model);
       }
       if (step.optimizer.targetNodeId) {
         pushYamlField(
@@ -1229,6 +1292,46 @@ export function serializeWorkflowDefinitionToYaml(
   if (definition.team) {
     lines.push("");
     pushYamlField(lines, 0, "team", definition.team);
+  }
+
+  if (definition.roles && Object.keys(definition.roles).length > 0) {
+    const roleLines: string[] = [];
+    for (const [roleKey, binding] of Object.entries(definition.roles)) {
+      if (!binding) continue;
+      const agentRef =
+        typeof binding.agentConnectionId === "string" &&
+        binding.agentConnectionId.trim()
+          ? binding.agentConnectionId
+          : "";
+      const model =
+        typeof binding.model === "string" && binding.model.trim()
+          ? binding.model
+          : "";
+      const configOptions: Record<string, string> = {};
+      for (const [key, value] of Object.entries(binding.configOptions ?? {})) {
+        if (key.trim() && typeof value === "string" && value.trim()) {
+          configOptions[key] = value;
+        }
+      }
+      if (!agentRef && !model && Object.keys(configOptions).length === 0) {
+        continue;
+      }
+      roleLines.push(`  ${formatYamlKey(roleKey)}:`);
+      if (agentRef) {
+        pushYamlField(roleLines, 4, "agentConnectionId", agentRef);
+      }
+      if (model) {
+        pushYamlField(roleLines, 4, "model", model);
+      }
+      if (Object.keys(configOptions).length > 0) {
+        pushYamlField(roleLines, 4, "configOptions", configOptions);
+      }
+    }
+    if (roleLines.length > 0) {
+      lines.push("");
+      lines.push("roles:");
+      lines.push(...roleLines);
+    }
   }
 
   if (definition.inputs && Object.keys(definition.inputs).length > 0) {
