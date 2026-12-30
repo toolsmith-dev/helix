@@ -111,7 +111,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
   const duration = ACT_TIMING.act3.duration; // 300 frames (10.0s)
   const beatImpulse = getBeatImpulse(frame, 5.5);
 
-  // Phase 1: 13 ACP presets orbit and converge into Helix (frames 0..104)
+  // Phase 1: ACP presets orbit and converge into Helix (frames 0..104)
   const convergeProgress = spring({
     frame: Math.max(0, frame - 64),
     fps,
@@ -144,9 +144,9 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
     config: { damping: 14, stiffness: 220, mass: 0.65 },
   });
 
-  // Constellation geometry for 13 pills around center.
+  // Constellation geometry for ACP_PRESET_PILLS around center.
   // Landscape uses a wide horizontal ellipse; vertical 9:16 uses a curved 2-column
-  // constellation (7 right, 6 left) so all 13 pills have generous breathing room.
+  // constellation so all pills have generous breathing room.
   const orbitRadiusX = 620;
   const orbitRadiusY = 255;
   const getPillPosition = (
@@ -188,7 +188,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
         gridOpacity={0.13}
       >
         {/* ================================================================ */}
-        {/* PHASE 1: 13 ACP PRESETS CONVERGING INTO HELIX                    */}
+        {/* PHASE 1: ACP PRESETS CONVERGING INTO HELIX                       */}
         {/* ================================================================ */}
         {phase1Opacity > 0.01 && (
           <AbsoluteFill
@@ -212,7 +212,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
               }}
             >
               <BadgePill
-                label="UNIFIED AGENT HUB · 13+ ACP PRESETS"
+                label={`UNIFIED AGENT HUB · ${ACP_PRESET_PILLS.length}+ ACP PRESETS`}
                 accentColor={BRAND.electricCyan}
                 delay={0}
               />
@@ -290,7 +290,7 @@ export const AgentHubScene: React.FC<AgentHubSceneProps> = ({ format }) => {
                 />
               </div>
 
-              {/* 13 Orbiting & Converging ACP Preset Pills */}
+              {/* Orbiting & Converging ACP Preset Pills */}
               {ACP_PRESET_PILLS.map((pill, i) => {
                 const enter = spring({
                   frame: Math.max(0, frame - 6 - i * 2),

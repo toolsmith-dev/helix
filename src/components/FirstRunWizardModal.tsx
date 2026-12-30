@@ -132,6 +132,16 @@ function folderBasename(dirPath: string): string {
   return parts[parts.length - 1] ?? "";
 }
 
+function formatConnectorVersion(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed) return "";
+  const match = trimmed.match(
+    /(?:^|[^0-9A-Za-z._])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[^0-9A-Za-z.]|\.(?!\d))/i,
+  );
+  if (!match?.[1]) return trimmed;
+  return `v${match[1].replace(/[.-]+$/, "")}`;
+}
+
 function extractCommandFromAgent(agent: AgentConnection): string {
   try {
     const parsed = JSON.parse(agent.config || "{}") as Record<string, unknown>;
@@ -1445,7 +1455,7 @@ export default function FirstRunWizardModal({
                               </div>
                               <div className="text-[11px] text-muted-foreground truncate">
                                 {card.version
-                                  ? `v${card.version}`
+                                  ? formatConnectorVersion(card.version)
                                   : card.authHint ?? card.command}
                               </div>
                             </div>

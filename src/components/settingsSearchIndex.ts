@@ -153,8 +153,8 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
     id: "agents",
     group: "agents_orchestration",
     label: "ACP Agents",
-    description: "Configure ACP agent connections, executables, transports, defaults, and provider updates.",
-    keywords: ["acp", "agent", "agents", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
+    description: "Configure ACP agent connections (Claude Code, Codex, GitHub Copilot CLI, and more), executables, transports, defaults, and provider updates.",
+    keywords: ["acp", "agent", "agents", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
   },
   {
     id: "captain",
@@ -336,8 +336,8 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     tab: "agents",
     section: "ACP Agents",
     label: "Manage ACP Agent Connections",
-    description: "Add, edit, test, sign in, set default, or remove ACP agents (Claude Code, Codex, Gemini CLI, Hermes, OpenCode, Devin, Antigravity).",
-    keywords: ["acp", "agent", "agents", "connection", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "default", "executable"],
+    description: "Add, edit, test, sign in, set default, or remove ACP agents (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, Hermes, OpenCode, Devin, Antigravity).",
+    keywords: ["acp", "agent", "agents", "connection", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "default", "executable"],
     anchorId: "setting-agents-list",
   }),
   makeSetting({

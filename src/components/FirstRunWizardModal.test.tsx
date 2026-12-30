@@ -329,6 +329,37 @@ describe("FirstRunWizardModal", () => {
     expect(onCreateProject).not.toHaveBeenCalled();
   });
 
+  it("normalizes raw CLI version output when rendering detected connector cards", async () => {
+    vi.mocked(api.detectInstalledAgents).mockResolvedValue([
+      {
+        presetId: "copilot",
+        label: "GitHub Copilot CLI",
+        command: "copilot",
+        args: ["--acp"],
+        source: "binary",
+        version: "GitHub Copilot CLI 1.0.129.",
+        alreadyConfigured: false,
+        authHint: "GitHub Copilot login",
+      },
+    ]);
+
+    render(
+      <FirstRunWizardModal
+        initialUiMode="simple"
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    const copilotCard = await screen.findByTestId(
+      "wizard-connector-card-copilot",
+    );
+    expect(within(copilotCard).getByText("v1.0.129")).toBeInTheDocument();
+    expect(
+      within(copilotCard).queryByText(/vGitHub Copilot CLI/),
+    ).not.toBeInTheDocument();
+  });
+
   it("includes GitHub Copilot CLI in fallback connector cards when nothing is detected", async () => {
     vi.mocked(api.detectInstalledAgents).mockResolvedValue([]);
 

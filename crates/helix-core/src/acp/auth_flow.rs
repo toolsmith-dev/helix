@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
-use crate::acp::discovery::resolve_executable_path;
+use crate::acp::discovery::{normalized_command_stem, resolve_executable_path};
 use crate::acp::transports::enriched_process_path;
 use crate::db::Db;
 use crate::events::EventSink;
@@ -432,6 +431,7 @@ pub fn extract_marked_auth_url(line: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn resolve_linux_ca_bundle() -> Option<String> {
+    use std::path::Path;
     if std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some() {
         return None;
     }
@@ -499,11 +499,7 @@ fn classify_agent(conn: &AgentConnection) -> (ProviderKind, String, Vec<String>,
         })
         .unwrap_or_default();
 
-    let stem = Path::new(&command)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&command)
-        .to_ascii_lowercase();
+    let stem = normalized_command_stem(&command);
     let joined_args = args.join(" ").to_ascii_lowercase();
     let name_lower = conn.name.to_ascii_lowercase();
 

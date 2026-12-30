@@ -612,7 +612,7 @@ export function AgentConstellationHero({
                         ))}
                       </div>
                       <span className="rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-cyan-300">
-                        14 CONNECTED
+                        15 CONNECTED
                       </span>
                     </div>
                   </div>

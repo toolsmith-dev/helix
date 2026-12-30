@@ -79,7 +79,16 @@ fn semver_extraction_and_comparison_handles_cli_formats() {
         extract_semver("jcode V0.14.0-rc.1"),
         Some("0.14.0-rc.1".to_string())
     );
+    assert_eq!(
+        extract_semver("GitHub Copilot CLI 1.0.129."),
+        Some("1.0.129".to_string())
+    );
+    assert_eq!(
+        extract_semver("Version 1.2.3. Next sentence"),
+        Some("1.2.3".to_string())
+    );
     assert_eq!(extract_semver("listening on 127.0.0.1"), None);
+    assert_eq!(extract_semver("1.0.129.4"), None);
     assert_eq!(extract_semver("no version here"), None);
 
     assert_eq!(parse_semver_tuple("v1.2.3"), Some(((1, 2, 3), false)));
@@ -323,7 +332,7 @@ async fn check_detected_provider_updates_queries_npm_github_fallback_and_manual(
             "GitHub Copilot CLI",
             "/usr/local/bin/copilot",
             "binary",
-            Some("GitHub Copilot CLI 1.0.129"),
+            Some("GitHub Copilot CLI 1.0.129."),
         ),
     ];
 
@@ -369,6 +378,10 @@ async fn check_detected_provider_updates_queries_npm_github_fallback_and_manual(
     // copilot: GitHub release v1.0.130 > installed CLI 1.0.129, updated via self-update CLI
     let copilot = by_id("copilot");
     assert_eq!(copilot.installed_version.as_deref(), Some("1.0.129"));
+    assert_eq!(
+        copilot.installed_raw_version.as_deref(),
+        Some("GitHub Copilot CLI 1.0.129.")
+    );
     assert_eq!(copilot.latest_version.as_deref(), Some("1.0.130"));
     assert_eq!(copilot.status, AcpProviderUpdateStatus::UpdateAvailable);
     assert!(copilot.update_available);

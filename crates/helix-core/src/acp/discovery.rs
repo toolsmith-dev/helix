@@ -642,7 +642,7 @@ pub async fn probe_cli_version(executable: &str) -> Option<String> {
     }
 }
 
-fn normalized_command_stem(cmd: &str) -> String {
+pub(crate) fn normalized_command_stem(cmd: &str) -> String {
     let trimmed = cmd.trim().trim_end_matches(['/', '\\']);
     let base = trimmed
         .rsplit(['/', '\\'])
