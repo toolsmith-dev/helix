@@ -23,25 +23,27 @@ use crate::service::{
 };
 use crate::workflows::{
     clamp_loop_max_iterations, evaluate_template_value, evaluate_when_expr, interpolate_template,
-    parse_output_schema_json, parse_workflow_node_config, validate_step_outputs, CheckExpectation,
-    LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext, WorkflowNodeConfig,
-    WorkflowOutputType, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
-    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    normalize_role_key, parse_output_schema_json, parse_workflow_node_config, validate_step_outputs,
+    CheckExpectation, LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext,
+    WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
+    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW, MAX_LOOP_ITERATIONS,
+    MIN_LOOP_ITERATIONS,
 };
 
 pub use super::executor::{
     bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
     prepare_local_worker_workspace, resolve_effective_target_node_id,
-    resolve_remote_agent_connection_id, select_worker_executor, select_worker_executor_for_task,
-    EphemeralContainerExecutor, LocalWorkerExecutor, PeerStreamBridgeState,
-    RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor, WorkerExecContext,
-    WorkerExecOutcome, WorkerExecutor,
+    resolve_remote_agent_connection_id, resolve_remote_task_spec_binding, select_worker_executor,
+    select_worker_executor_for_task, EphemeralContainerExecutor, LocalWorkerExecutor,
+    PeerStreamBridgeState, RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor,
+    WorkerExecContext, WorkerExecOutcome, WorkerExecutor,
 };
 
 use super::{
     add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
     default_team_roles, dependency_would_cycle, emit_run_updated, emit_stats_updated,
-    emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, get_team_preset,
+    emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, find_role_config,
+    get_team_preset,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
     list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
@@ -1757,6 +1759,241 @@ pub async fn start_teamwork_run(
     Ok(run)
 }
 
+const PLANNER_FAILURE_EXCERPT_MAX_CHARS: usize = 300;
+
+/// Collapse whitespace/control characters to a single line and scrub common token-shaped
+/// secrets before embedding planner output in run errors/notes.
+fn sanitize_planner_failure_excerpt(raw: &str) -> Option<String> {
+    let mut single_line = String::with_capacity(raw.len());
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !single_line.is_empty() && !last_was_space {
+                single_line.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        single_line.push(ch);
+        last_was_space = false;
+    }
+    let mut scrubbed = String::with_capacity(single_line.len());
+    let mut redact_next = false;
+    for token in single_line.trim().split_whitespace() {
+        if !scrubbed.is_empty() {
+            scrubbed.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        let looks_like_secret = redact_next
+            || lower.starts_with("sk-")
+            || lower.starts_with("sk_")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("github_pat_")
+            || lower.starts_with("xoxb-")
+            || lower.starts_with("xoxp-")
+            || lower.starts_with("akia");
+        if looks_like_secret {
+            scrubbed.push_str("[REDACTED]");
+        } else {
+            scrubbed.push_str(token);
+        }
+        redact_next = lower == "bearer" || lower.ends_with(":bearer");
+    }
+    let trimmed = scrubbed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let mut out: String = chars
+        .by_ref()
+        .take(PLANNER_FAILURE_EXCERPT_MAX_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn format_planner_failure_message(
+    base_message: &str,
+    planner_agent_name: Option<&str>,
+    planner_model: Option<&str>,
+    excerpt: Option<&str>,
+) -> String {
+    let base = base_message.trim();
+    let Some(excerpt) = excerpt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base.to_string();
+    };
+    let agent_name = planner_agent_name.map(str::trim).filter(|s| !s.is_empty());
+    let model = planner_model.map(str::trim).filter(|s| !s.is_empty());
+    let subject = match (agent_name, model) {
+        (Some(name), Some(model)) => format!("planner agent '{}' ({})", name, model),
+        (Some(name), None) => format!("planner agent '{}'", name),
+        (None, Some(model)) => format!("planner (model '{}')", model),
+        (None, None) => "planner".to_string(),
+    };
+    let base = if base.ends_with('.') || base.ends_with('!') || base.ends_with('?') {
+        base.to_string()
+    } else {
+        format!("{}.", base)
+    };
+    format!("{} {} reported: \"{}\"", base, sentence_start(&subject), excerpt)
+}
+
+fn sentence_start(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// Build an enriched failure message for the planner phase, preserving the generic lead phrase
+/// while attaching the planner agent identity and a bounded excerpt of the underlying error.
+pub async fn build_planner_failure_message(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+    session_id: &str,
+    base_message: &str,
+    explicit_cause: Option<&str>,
+) -> String {
+    let session = service::get_session(db, session_id.to_string()).await.ok();
+    let run = get_teamwork_run(db, run_id).await.ok();
+    let cfg: TeamworkRunConfig = run
+        .as_ref()
+        .and_then(|r| serde_json::from_str::<TeamworkRunConfig>(&r.config_json).ok())
+        .unwrap_or_default();
+    let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+
+    let since = run.as_ref().map(|r| r.started_at.unwrap_or(r.created_at));
+    let last_assistant = match service::list_messages_for_session(db, session_id.to_string()).await {
+        Ok(msgs) => msgs
+            .into_iter()
+            .rev()
+            .find(|m| {
+                m.role.eq_ignore_ascii_case("assistant")
+                    && !m.content.trim().is_empty()
+                    && since.map(|t| m.created_at >= t).unwrap_or(true)
+            })
+            .map(|m| m.content),
+        Err(_) => None,
+    };
+
+    let raw_cause = explicit_cause
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            last_assistant
+                .map(|c| c.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            session
+                .as_ref()
+                .and_then(|s| s.completion_error.clone())
+                .map(|c| c.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let agent_id = session
+        .as_ref()
+        .and_then(|s| s.agent_connection_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| planner_role.and_then(|r| r.agent_connection_id.clone()));
+
+    let (agent_name, agent_secrets) = match agent_id.as_deref() {
+        Some(aid) => match service::get_agent_connection(db, aid.to_string()).await {
+            Ok(agent) => {
+                let secrets = match serde_json::from_str::<Value>(&agent.config) {
+                    Ok(config_val) => acp_manager
+                        .secret_store
+                        .resolve_json_strings(db, &config_val)
+                        .await
+                        .map(|(_, values)| values)
+                        .unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                (Some(agent.name), secrets)
+            }
+            Err(_) => (None, Vec::new()),
+        },
+        None => (None, Vec::new()),
+    };
+
+    let session_model = session.as_ref().and_then(|s| {
+        s.resolved_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                s.active_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            })
+            .map(ToString::to_string)
+    });
+    let model = session_model.or_else(|| {
+        planner_role
+            .and_then(|r| r.config_options.get("model"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+
+    let excerpt = raw_cause.and_then(|raw| {
+        let redacted = crate::secrets::redact_secrets(&raw, &agent_secrets);
+        sanitize_planner_failure_excerpt(&redacted)
+    });
+
+    format_planner_failure_message(
+        base_message,
+        agent_name.as_deref(),
+        model.as_deref(),
+        excerpt.as_deref(),
+    )
+}
+
+/// Persist a planner failure across run status, board notes, and Captain notifications.
+pub async fn record_teamwork_planning_failure(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+    run_id: &str,
+    session_id: &str,
+    message: &str,
+) {
+    let _ = set_run_status(db, sink, run_id, "failed", Some(message.to_string())).await;
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        run_id.to_string(),
+        None,
+        "system".to_string(),
+        "Orchestrator".to_string(),
+        "status".to_string(),
+        message.to_string(),
+    )
+    .await;
+    crate::captain::notify_captain_teamwork_run_event(
+        db,
+        acp_manager,
+        sink,
+        session_id,
+        run_id,
+        "failed",
+        Some(message.to_string()),
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_planner_phase(
     sink: Option<Arc<dyn EventSink>>,
@@ -1769,7 +2006,7 @@ async fn run_planner_phase(
     run_notify: Arc<tokio::sync::Notify>,
     cancel_rx: watch::Receiver<bool>,
 ) {
-    let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+    let planner_role = find_role_config(&cfg.roles, "planner");
     apply_role_agent_and_config(
         sink.as_ref(),
         &db,
@@ -1831,15 +2068,22 @@ async fn run_planner_phase(
                 .map(|r| r.status == "cancelled")
                 .unwrap_or(false);
         if !cancelled {
-            let _ = set_run_status(&db, sink.as_ref(), &run_id, "failed", Some(err.clone())).await;
-            crate::captain::notify_captain_teamwork_run_event(
+            let err_msg = build_planner_failure_message(
                 &db,
                 &acp_manager,
-                sink.as_ref(),
-                &session_id,
                 &run_id,
-                "failed",
-                Some(format!("Teamwork planning failed: {}", err)),
+                &session_id,
+                "Teamwork planning failed.",
+                Some(err.as_str()),
+            )
+            .await;
+            record_teamwork_planning_failure(
+                &db,
+                sink.as_ref(),
+                &acp_manager,
+                &run_id,
+                &session_id,
+                &err_msg,
             )
             .await;
         }
@@ -1903,26 +2147,28 @@ async fn run_planner_phase(
     }
 
     if tasks.is_empty() {
-        let err_msg = "Planner did not produce any tasks on the teamwork board.".to_string();
-        let _ = set_run_status(
-            &db,
-            sink.as_ref(),
-            &run_id,
-            "failed",
-            Some(err_msg.clone()),
-        )
-        .await;
-        crate::captain::notify_captain_teamwork_run_event(
+        let err_msg = build_planner_failure_message(
             &db,
             &acp_manager,
-            sink.as_ref(),
-            &session_id,
             &run_id,
-            "failed",
-            Some(err_msg),
+            &session_id,
+            "Planner did not produce any tasks on the teamwork board.",
+            None,
+        )
+        .await;
+        record_teamwork_planning_failure(
+            &db,
+            sink.as_ref(),
+            &acp_manager,
+            &run_id,
+            &session_id,
+            &err_msg,
         )
         .await;
         release_active_run(&acp_manager, &run_id, &run_notify).await;
+        acp_manager
+            .workstream_governor
+            .trigger_drain(sink, db, Arc::clone(&acp_manager));
         return;
     }
 
@@ -3982,6 +4228,15 @@ async fn load_session_telemetry(db: &Db, session_id: &str) -> LoopSubstepTelemet
     }
 }
 
+/// Returns true when a config option id maps to the model selection (key-level
+/// equivalent of `service::is_model_config_option`).
+fn is_model_config_key(key: &str) -> bool {
+    matches!(
+        service::normalized_config_key(key).as_str(),
+        "model" | "devinversion"
+    )
+}
+
 #[async_trait]
 impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
     async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
@@ -3989,8 +4244,8 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
         let before_task = get_teamwork_task(&self.db, &req.parent_task.id).await?;
 
         let default_role = match req.phase {
-            LoopSubstepPhase::Evaluator => "reviewer",
-            LoopSubstepPhase::Optimizer => "implementer",
+            LoopSubstepPhase::Evaluator => DEFAULT_REVIEWER_ROLE,
+            LoopSubstepPhase::Optimizer => DEFAULT_IMPLEMENTER_ROLE,
         };
         let sub_role = req
             .spec
@@ -3998,8 +4253,9 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
+            .map(normalize_role_key)
             .unwrap_or_else(|| default_role.to_string());
+        let parent_role = normalize_role_key(&before_task.assigned_role);
         let sub_title = req
             .spec
             .title
@@ -4016,20 +4272,59 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
                     req.max_iterations
                 )
             });
-        let sub_agent = req
-            .spec
-            .agent_connection_id
-            .clone()
-            .or_else(|| before_task.agent_connection_id.clone());
-        let sub_target_node = req
-            .spec
-            .target_node_id
-            .clone()
-            .or_else(|| before_task.target_node_id.clone());
-        let sub_config_opts_json = if req.spec.config_options.is_empty() {
-            before_task.config_options_json.clone()
+        let clean_opt = |raw: Option<&str>| {
+            raw.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
+            .or_else(|| clean_opt(before_task.agent_connection_id.as_deref()));
+        let sub_target_node = clean_opt(req.spec.target_node_id.as_deref())
+            .or_else(|| clean_opt(before_task.target_node_id.as_deref()));
+        // Merge parent loop-task options (low precedence) with the resolved loop-substep
+        // options (high precedence) so parent step/run options are never dropped while the
+        // resolved spec agent/model always win. A parent model from a different role must
+        // not leak into this substep's role binding.
+        let mut sub_config_opts: BTreeMap<String, String> = BTreeMap::new();
+        if let Ok(parent_opts) =
+            serde_json::from_str::<BTreeMap<String, String>>(&before_task.config_options_json)
+        {
+            let keep_model_keys = parent_role == sub_role;
+            for (k, v) in parent_opts {
+                let key = k.trim();
+                let value = v.trim();
+                if key.is_empty() || value.is_empty() {
+                    continue;
+                }
+                if !keep_model_keys && is_model_config_key(key) {
+                    continue;
+                }
+                sub_config_opts.insert(key.to_string(), value.to_string());
+            }
+        }
+        for (k, v) in &req.spec.config_options {
+            let key = k.trim();
+            let value = v.trim();
+            if !key.is_empty() && !value.is_empty() {
+                sub_config_opts.insert(key.to_string(), value.to_string());
+            }
+        }
+        // First-class spec.model wins over any legacy configOptions model key in the same layer.
+        if let Some(model) = clean_opt(req.spec.model.as_deref()) {
+            if let Some(existing_key) = sub_config_opts
+                .keys()
+                .find(|key| is_model_config_key(key))
+                .cloned()
+            {
+                sub_config_opts.insert(existing_key, model);
+            } else {
+                sub_config_opts.insert("model".to_string(), model);
+            }
+        }
+        let sub_config_opts_json = if sub_config_opts.is_empty() {
+            "{}".to_string()
         } else {
-            serde_json::to_string(&req.spec.config_options).unwrap_or_else(|_| "{}".to_string())
+            serde_json::to_string(&sub_config_opts).unwrap_or_else(|_| "{}".to_string())
         };
         let sub_node_cfg_json = if req.spec.skills.is_empty() {
             None
@@ -10492,7 +10787,7 @@ impl MergeConflictResolver for AcpMergeConflictResolver {
         let task = get_teamwork_task(&self.db, &req.task_id).await.ok();
         let role_cfg = task
             .as_ref()
-            .and_then(|t| cfg.roles.iter().find(|r| r.role == t.assigned_role));
+            .and_then(|t| find_role_config(&cfg.roles, &t.assigned_role));
         let agent_id = task
             .as_ref()
             .and_then(|t| t.agent_connection_id.clone())

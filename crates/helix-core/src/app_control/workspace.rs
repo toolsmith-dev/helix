@@ -1781,6 +1781,33 @@ fn find_option_for_saved_key<'a>(
     None
 }
 
+/// Resolve the calling Captain session's current agent for child-session inheritance.
+/// Returns `None` when the caller is not a Captain, has no agent, or the agent connection
+/// no longer exists (so callers fall back to project/global default instead of a dangling id).
+async fn resolve_inherited_captain_agent(
+    ctx: &WorkspaceContext<'_>,
+    caller_is_captain: bool,
+    calling_session: Option<&Session>,
+) -> Option<String> {
+    if !caller_is_captain {
+        return None;
+    }
+    let agent_id = calling_session
+        .and_then(|s| s.agent_connection_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    match service::get_agent_connection(ctx.db, agent_id.to_string()).await {
+        Ok(agent) => Some(agent.id),
+        Err(_) => {
+            eprintln!(
+                "[helix] Warning: Captain session agent '{}' no longer exists; falling back to project/global default agent.",
+                agent_id
+            );
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn resolve_child_spawn_agent_and_config(
     ctx: &WorkspaceContext<'_>,
@@ -1855,19 +1882,10 @@ async fn resolve_child_spawn_agent_and_config(
         .as_ref()
         .and_then(|s| s.captain_default_child_agent_id.clone());
 
-    let inherit_from_captain = || -> Option<String> {
-        if caller_is_captain
-            && resolved_project
-                .and_then(|p| p.default_agent_connection_id.as_ref())
-                .is_none()
-        {
-            calling_session.and_then(|s| s.agent_connection_id.clone())
-        } else {
-            None
-        }
-    };
-
-    // Precedence: Explicit ad-hoc args > Settings -> Captain child default > Inherit from Captain.
+    // Precedence for Captain callers: Explicit ad-hoc args > Settings -> Captain child default
+    // > Inherit from Captain's current agent > project default > global default.
+    // Inherit is always eligible for Captain callers (even when the project has a default agent),
+    // but only when the Captain's agent connection still exists.
     let (resolved_agent_id, saved_defaults_eligible) = if let Some(aid) = agent_id_arg {
         let resolved = resolve_agent_connection(ctx.db, aid).await?.id;
         let eligible = if !caller_is_captain {
@@ -1895,7 +1913,7 @@ async fn resolve_child_spawn_agent_and_config(
         };
         (Some(resolved), eligible)
     } else if caller_is_captain {
-        if let Some(ref saved_aid) = saved_default_agent_id {
+        if let Some(saved_aid) = &saved_default_agent_id {
             match service::get_agent_connection(ctx.db, saved_aid.clone()).await {
                 Ok(agent) => (Some(agent.id), true),
                 Err(_) => {
@@ -1903,11 +1921,18 @@ async fn resolve_child_spawn_agent_and_config(
                         "[helix] Warning: saved captainDefaultChildAgentId '{}' no longer exists; falling back to Inherit from Captain.",
                         saved_aid
                     );
-                    (inherit_from_captain(), false)
+                    (
+                        resolve_inherited_captain_agent(ctx, caller_is_captain, calling_session)
+                            .await,
+                        false,
+                    )
                 }
             }
         } else {
-            (inherit_from_captain(), true)
+            (
+                resolve_inherited_captain_agent(ctx, caller_is_captain, calling_session).await,
+                true,
+            )
         }
     } else {
         (None, false)
@@ -7261,7 +7286,7 @@ pub async fn handle_get_workflow(
 }
 
 pub async fn handle_validate_workflow(
-    _ctx: &WorkspaceContext<'_>,
+    ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
 ) -> Result<Value, AppControlError> {
     let raw_content = args
@@ -7269,7 +7294,14 @@ pub async fn handle_validate_workflow(
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppControlError::invalid_params("Missing required 'rawContent'."))?;
     let format = parse_optional_workflow_format(args)?;
-    let result = crate::workflows::validate_workflow(raw_content, format);
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+    let result = crate::workflows::validate_workflow_with_db(
+        ctx.db,
+        raw_content,
+        format,
+        project_id.as_deref(),
+    )
+    .await;
     serde_json::to_value(result).map_err(|e| AppControlError::internal(e.to_string()))
 }
 

@@ -44,7 +44,7 @@ export function WorkflowActiveChip({
       data-workflow-chip="true"
       data-workflow-id={workflow.workflowId}
       className={cn(
-        "inline-flex items-center h-6 rounded-lg border border-emerald-500/45 bg-gradient-to-r from-emerald-500/15 to-indigo-500/18 dark:from-emerald-500/16 dark:to-indigo-500/20 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        "inline-flex items-center h-6 rounded-lg border border-primary/40 bg-primary/12 text-primary text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
         disabled && "opacity-50",
       )}
     >
@@ -60,12 +60,12 @@ export function WorkflowActiveChip({
           onConfigure();
         }}
         className={cn(
-          "inline-flex items-center h-full min-w-0 max-w-full hover:bg-emerald-500/15 dark:hover:bg-emerald-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/50",
+          "inline-flex items-center h-full min-w-0 max-w-full hover:bg-primary/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50",
           compact ? "gap-1 pl-1.5 pr-1" : "gap-1.5 pl-2 pr-1.5",
         )}
       >
         <Zap
-          className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-300"
+          className="h-3 w-3 shrink-0 text-primary"
           aria-hidden="true"
         />
         <span className="truncate min-w-0">
@@ -86,7 +86,7 @@ export function WorkflowActiveChip({
           onClear();
         }}
         className={cn(
-          "inline-flex items-center justify-center h-full border-l border-emerald-500/30 text-current opacity-80 hover:opacity-100 hover:bg-emerald-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/50",
+          "inline-flex items-center justify-center h-full border-l border-primary/30 text-current opacity-80 hover:opacity-100 hover:bg-primary/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50",
           compact ? "w-5" : "w-[22px]",
         )}
       >

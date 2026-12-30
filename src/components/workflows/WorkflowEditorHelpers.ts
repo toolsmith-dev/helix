@@ -5,6 +5,7 @@ import type {
   WorkflowDefinition,
   WorkflowMode,
   WorkflowOutputField,
+  WorkflowRoleBinding,
   WorkflowStage,
   WorkflowStep,
   WorkflowStepKind,
@@ -14,6 +15,10 @@ import {
   sanitizeWorkflowIdentifier,
   slugifyWorkflowId,
 } from "../../utils/extractWorkflowFromRun";
+import {
+  findWorkflowRoleBindingKey,
+  sanitizeRoleBinding,
+} from "./workflowAgentBinding";
 
 export interface SelectedStepLocation {
   stageIndex: number;
@@ -393,6 +398,32 @@ export function updateStageNameInDefinition(
   return next;
 }
 
+export function updateRoleBindingInDefinition(
+  def: WorkflowDefinition,
+  roleKey: string,
+  binding: WorkflowRoleBinding | null,
+): WorkflowDefinition {
+  const next = cloneWorkflowDefinition(def);
+  const existingKey = findWorkflowRoleBindingKey(next.roles, roleKey);
+  const targetKey = existingKey ?? roleKey.trim();
+  if (!targetKey) return next;
+  const nextRoles: Record<string, WorkflowRoleBinding> = {
+    ...(next.roles ?? {}),
+  };
+  const cleaned = binding ? sanitizeRoleBinding(binding) : null;
+  if (cleaned) {
+    nextRoles[targetKey] = cleaned;
+  } else {
+    delete nextRoles[targetKey];
+  }
+  if (Object.keys(nextRoles).length > 0) {
+    next.roles = nextRoles;
+  } else {
+    delete next.roles;
+  }
+  return next;
+}
+
 export function updateWorkflowMeta(
   def: WorkflowDefinition,
   patch: {
@@ -401,13 +432,20 @@ export function updateWorkflowMeta(
     mode?: WorkflowMode;
     preset?: string | null;
     maxParallelWorkers?: number;
+    defaultAgentConnectionId?: string | null;
+    defaultModel?: string | null;
   },
 ): WorkflowDefinition {
   const next = cloneWorkflowDefinition(def);
   if (patch.id !== undefined) next.id = patch.id;
   if (patch.name !== undefined) next.name = patch.name;
   if (patch.mode !== undefined) next.mode = patch.mode;
-  if (patch.preset !== undefined || patch.maxParallelWorkers !== undefined) {
+  const hasTeamPatch =
+    patch.preset !== undefined ||
+    patch.maxParallelWorkers !== undefined ||
+    patch.defaultAgentConnectionId !== undefined ||
+    patch.defaultModel !== undefined;
+  if (hasTeamPatch) {
     next.team = { ...(next.team ?? {}) };
     if (patch.preset !== undefined) {
       if (patch.preset) {
@@ -421,6 +459,16 @@ export function updateWorkflowMeta(
         8,
         Math.max(1, Math.round(patch.maxParallelWorkers)),
       );
+    }
+    if (patch.defaultAgentConnectionId !== undefined) {
+      const value = patch.defaultAgentConnectionId?.trim();
+      if (value) next.team.defaultAgentConnectionId = value;
+      else delete next.team.defaultAgentConnectionId;
+    }
+    if (patch.defaultModel !== undefined) {
+      const value = patch.defaultModel?.trim();
+      if (value) next.team.defaultModel = value;
+      else delete next.team.defaultModel;
     }
   }
   return next;

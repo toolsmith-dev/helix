@@ -166,7 +166,13 @@
       "copyRefTitle": "Copier la référence du flux de travail",
       "copiedRef": "Copié !",
       "moreActions": "Plus d'actions",
-      "moreActionsAria": "Plus d'actions pour le flux de travail {{title}}"
+      "moreActionsAria": "Plus d'actions pour le flux de travail {{title}}",
+      "markMerged": "Marquer comme terminé",
+      "markMergedAria": "Marquer le flux de travail {{title}} comme terminé",
+      "markMergedTitle": "Marquer comme terminé (déplace vers Terminé)",
+      "reopen": "Rouvrir",
+      "reopenAria": "Rouvrir le flux de travail {{title}}",
+      "reopenTitle": "Rouvrir en tant que flux de travail actif"
     },
     "stopConfirm": {
       "title": "Arrêter le flux de travail ?",

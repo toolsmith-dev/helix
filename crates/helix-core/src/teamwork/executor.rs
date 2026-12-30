@@ -28,8 +28,8 @@ use crate::worker_nodes::{
 use super::engine::{build_worker_prompt_checked, mark_task_failed};
 use super::{
     add_teamwork_note, emit_stats_updated, emit_task_updated, emit_worker_stream,
-    get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, TeamRoleConfig, TeamworkRun,
-    TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
+    find_role_config, get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, TeamRoleConfig,
+    TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
 };
 
 #[derive(Clone)]
@@ -73,9 +73,7 @@ pub fn resolve_effective_target_node_id(
     {
         return Some(id.to_string());
     }
-    cfg.roles
-        .iter()
-        .find(|r| r.role == task.assigned_role)
+    find_role_config(&cfg.roles, &task.assigned_role)
         .and_then(|r| r.target_node_id.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -148,12 +146,33 @@ fn resolve_effective_config_options(
         serde_json::from_str::<HashMap<String, String>>(&task.config_options_json)
     {
         for (k, v) in task_opts {
-            if !v.trim().is_empty() {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
                 effective_config_options.insert(k, v);
             }
         }
     }
     effective_config_options
+}
+
+/// Resolves the effective remote agent connection + config options carried by
+/// `RemoteTaskSpec` for a task dispatched to a remote worker node. The compiled
+/// task/role values are authoritative: task overrides beat role config, and the
+/// resolved model canonical value is passed through unchanged.
+pub fn resolve_remote_task_spec_binding(
+    task: &TeamworkTask,
+    role_cfg: Option<&TeamRoleConfig>,
+    mapping_remote_agent_connection_id: Option<&str>,
+    node_default_agent_connection_id: Option<&str>,
+) -> (Option<String>, HashMap<String, String>) {
+    (
+        resolve_remote_agent_connection_id(
+            task,
+            role_cfg,
+            mapping_remote_agent_connection_id,
+            node_default_agent_connection_id,
+        ),
+        resolve_effective_config_options(task, role_cfg),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -424,12 +443,15 @@ impl WorkerExecutor for LocalWorkerExecutor {
             }
         };
 
-        let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
-        let agent_id = task
-            .agent_connection_id
-            .clone()
-            .or_else(|| role_cfg.and_then(|r| r.agent_connection_id.clone()))
-            .or_else(|| parent_session.agent_connection_id.clone());
+        let role_cfg = find_role_config(&cfg.roles, &task.assigned_role);
+        let clean_agent = |raw: Option<&str>| {
+            raw.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let agent_id = clean_agent(task.agent_connection_id.as_deref())
+            .or_else(|| clean_agent(role_cfg.and_then(|r| r.agent_connection_id.as_deref())))
+            .or_else(|| clean_agent(parent_session.agent_connection_id.as_deref()));
 
         let child_title = format!("[{}] {}", task.task_key, task.title);
         let child_session = match service::create_session(
@@ -1678,7 +1700,7 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
         };
 
         // 8. Build RemoteTaskSpec and dispatch POST /api/worker/tasks
-        let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
+        let role_cfg = find_role_config(&cfg.roles, &task.assigned_role);
         let prompt = match build_worker_prompt_checked(&db, &run, &task, role_cfg).await {
             Ok(p) => p,
             Err(err) => {
@@ -1691,8 +1713,7 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
                 };
             }
         };
-        let effective_config_options = resolve_effective_config_options(&task, role_cfg);
-        let remote_agent_id = resolve_remote_agent_connection_id(
+        let (remote_agent_id, effective_config_options) = resolve_remote_task_spec_binding(
             &task,
             role_cfg,
             mapping.remote_agent_connection_id.as_deref(),

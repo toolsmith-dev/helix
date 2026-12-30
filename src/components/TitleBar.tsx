@@ -31,6 +31,7 @@ import {
   FALLBACK_APP_VERSION,
   getAppVersion,
   type UpdateInfo,
+  type UpdateInstallStage,
 } from "../updater";
 import { formatShortcut } from "../utils/platform";
 import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
@@ -41,6 +42,8 @@ import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
 import type { UiMode } from "../settings";
 
 export type LayoutMode = "single" | "split" | "grid";
+
+const UPDATE_POPOVER_ID = "titlebar-update-popover";
 
 interface TitleBarProps {
   showWorkspaceControls?: boolean;
@@ -62,6 +65,8 @@ interface TitleBarProps {
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
+  updateStage?: UpdateInstallStage | null;
+  updateError?: string | null;
   onInstallUpdate?: () => void;
   onCheckForUpdates?: () => Promise<UpdateInfo | null>;
   onQuitApp?: () => void;
@@ -124,6 +129,8 @@ export default function TitleBar({
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
+  updateStage = null,
+  updateError = null,
   onInstallUpdate,
   onCheckForUpdates,
   onQuitApp,
@@ -144,6 +151,7 @@ export default function TitleBar({
   const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
   const { isMaximized, syncMaximized } = useWindowMaximized(isTauri);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
   const [updateCheckStatus, setUpdateCheckStatus] = useState<
     "idle" | "checking" | "up_to_date" | "error"
@@ -151,6 +159,8 @@ export default function TitleBar({
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const updatePillRef = useRef<HTMLButtonElement | null>(null);
+  const updatePopoverRef = useRef<HTMLDivElement | null>(null);
 
   const menuPosition = useAnchoredPopoverPosition({
     open: menuOpen,
@@ -161,8 +171,22 @@ export default function TitleBar({
     offset: 6,
     margin: 6,
   });
+  const updatePopoverPosition = useAnchoredPopoverPosition({
+    open: updatePopoverOpen,
+    anchorRef: updatePillRef,
+    popoverRef: updatePopoverRef,
+    preferredWidth: 340,
+    align: "end",
+    offset: 6,
+    margin: 8,
+  });
 
   useHistoryOverlay("titlebar:helix-menu", menuOpen, () => setMenuOpen(false));
+  useHistoryOverlay(
+    "titlebar:update-popover",
+    updatePopoverOpen,
+    () => setUpdatePopoverOpen(false),
+  );
 
   useEffect(() => {
     let active = true;
@@ -212,6 +236,55 @@ export default function TitleBar({
     };
   }, [menuOpen]);
 
+  useEffect(() => {
+    if (!availableUpdate || isInstallingUpdate) {
+      setUpdatePopoverOpen(false);
+    }
+  }, [availableUpdate, isInstallingUpdate]);
+
+  useEffect(() => {
+    if (!updatePopoverOpen) return;
+    updatePopoverRef.current?.focus();
+    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !updatePillRef.current?.contains(target) &&
+        !updatePopoverRef.current?.contains(target)
+      ) {
+        setUpdatePopoverOpen(false);
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !updatePillRef.current?.contains(target) &&
+        !updatePopoverRef.current?.contains(target)
+      ) {
+        setUpdatePopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setUpdatePopoverOpen(false);
+        updatePillRef.current?.focus();
+      }
+    };
+    window.addEventListener("mousedown", onPointerOutside);
+    window.addEventListener("touchstart", onPointerOutside, { passive: true });
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerOutside);
+      window.removeEventListener("touchstart", onPointerOutside);
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [updatePopoverOpen]);
+
   const runMenuAction = (fn?: () => void) => {
     setMenuOpen(false);
     fn?.();
@@ -232,6 +305,36 @@ export default function TitleBar({
       setUpdateCheckStatus("error");
     }
   };
+
+  const updateTargetName =
+    availableUpdate?.target === "server" ? "Helix Server" : "Helix";
+  const updateReleaseNotes = availableUpdate?.notes?.trim() ?? "";
+  const updatePillTitle = availableUpdate
+    ? isInstallingUpdate
+      ? updateStage === "restarting"
+        ? `Restarting ${updateTargetName}…`
+        : `Updating ${updateTargetName} v${availableUpdate.version}…`
+      : updateError
+        ? `${updateTargetName} v${availableUpdate.version} update failed: ${updateError} — click to view details and retry`
+        : `${updateTargetName} v${availableUpdate.version} is available — click to view release notes and install`
+    : "";
+  const updatePillLabel = availableUpdate
+    ? isInstallingUpdate
+      ? updateStage === "restarting"
+        ? t("navigation:titleBar.restarting")
+        : updateStage === "installing"
+          ? t("navigation:titleBar.installing")
+          : updateStage === "verifying"
+            ? t("navigation:titleBar.verifying")
+            : updateProgress != null
+              ? t("navigation:titleBar.updatingProgress", {
+                  progress: updateProgress,
+                })
+              : t("navigation:titleBar.updating")
+      : t("navigation:titleBar.updateVersion", {
+          version: availableUpdate.version,
+        })
+    : "";
 
   const hasQuickActions =
     showWorkspaceControls && Boolean(onNewQuickChat || onNewProject);
@@ -617,26 +720,138 @@ export default function TitleBar({
           </button>
         )}
         {availableUpdate && onInstallUpdate && (
-          <button
-            type="button"
-            aria-label={`Install update v${availableUpdate.version}`}
-            title={`Helix v${availableUpdate.version} is available — click to install and restart`}
-            disabled={isInstallingUpdate}
-            onClick={onInstallUpdate}
-            className="h-10 md:h-7 px-2 sm:px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
-          >
-            {!isInstallingUpdate && (
-              <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
-            )}
-            <Download className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">
-              {isInstallingUpdate
-                ? updateProgress != null
-                  ? `Updating… ${updateProgress}%`
-                  : "Updating…"
-                : `Update v${availableUpdate.version}`}
-            </span>
-          </button>
+          <>
+            <button
+              ref={updatePillRef}
+              type="button"
+              data-testid="titlebar-update-pill"
+              aria-label={updatePillLabel}
+              aria-haspopup="dialog"
+              aria-expanded={updatePopoverOpen}
+              aria-controls={
+                updatePopoverOpen ? UPDATE_POPOVER_ID : undefined
+              }
+              title={updatePillTitle}
+              disabled={isInstallingUpdate}
+              onClick={() => setUpdatePopoverOpen((v) => !v)}
+              className={`h-10 md:h-7 px-2 sm:px-2.5 rounded-md border text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                updatePopoverOpen
+                  ? "border-primary/60 bg-primary/25"
+                  : "border-primary/40 bg-primary/15 hover:bg-primary/25"
+              }`}
+            >
+              {!isInstallingUpdate && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                    updateError ? "bg-destructive" : "bg-primary animate-pulse"
+                  }`}
+                />
+              )}
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{updatePillLabel}</span>
+            </button>
+            {updatePopoverOpen &&
+              (() => {
+                const updatePopoverContent = (
+                  <div
+                    ref={updatePopoverRef}
+                    id={UPDATE_POPOVER_ID}
+                    role="dialog"
+                    aria-label={t("navigation:titleBar.updatePopoverAria")}
+                    data-testid="titlebar-update-popover"
+                    tabIndex={-1}
+                    style={{
+                      position: "fixed",
+                      left: updatePopoverPosition?.left ?? 8,
+                      width: updatePopoverPosition?.width ?? 340,
+                      maxHeight: updatePopoverPosition?.maxHeight,
+                      ...(updatePopoverPosition?.top !== undefined
+                        ? { top: updatePopoverPosition.top }
+                        : updatePopoverPosition?.bottom !== undefined
+                          ? { bottom: updatePopoverPosition.bottom }
+                          : { top: 44 }),
+                    }}
+                    className="fixed z-[49] flex flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div className="flex items-start justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Download
+                          className="h-3.5 w-3.5 text-primary shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-semibold text-foreground break-words">
+                          {t("navigation:titleBar.updatePopoverTitle", {
+                            target: updateTargetName,
+                            version: availableUpdate.version,
+                          })}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={t(
+                          "navigation:titleBar.closeUpdatePopover",
+                        )}
+                        onClick={() => {
+                          setUpdatePopoverOpen(false);
+                          updatePillRef.current?.focus();
+                        }}
+                        className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="px-3 py-2.5 min-h-0 flex-1 overflow-y-auto space-y-1.5">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        {t("navigation:titleBar.releaseNotes")}
+                      </div>
+                      {updateReleaseNotes ? (
+                        <p
+                          data-testid="titlebar-update-release-notes"
+                          className="text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words"
+                        >
+                          {updateReleaseNotes}
+                        </p>
+                      ) : (
+                        <p
+                          data-testid="titlebar-update-release-notes"
+                          className="text-xs leading-relaxed text-muted-foreground"
+                        >
+                          {t("navigation:titleBar.releaseNotesUnavailable")}
+                        </p>
+                      )}
+                      {updateError && (
+                        <p
+                          role="alert"
+                          className="text-xs text-destructive whitespace-pre-wrap break-words"
+                        >
+                          {updateError}
+                        </p>
+                      )}
+                    </div>
+                    <div className="px-3 py-2 border-t border-border/70 flex items-center justify-end shrink-0">
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={isInstallingUpdate}
+                        onClick={() => {
+                          setUpdatePopoverOpen(false);
+                          onInstallUpdate();
+                        }}
+                      >
+                        <Download
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        {t("navigation:titleBar.updateAndRestart")}
+                      </Button>
+                    </div>
+                  </div>
+                );
+                return typeof document !== "undefined"
+                  ? createPortal(updatePopoverContent, document.body)
+                  : updatePopoverContent;
+              })()}
+          </>
         )}
         {showWorkspaceControls &&
           uiMode !== "simple" &&

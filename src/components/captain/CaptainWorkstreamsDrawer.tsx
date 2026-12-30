@@ -16,6 +16,7 @@ import {
   Archive,
   ArrowUpRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -57,6 +58,21 @@ interface CaptainStopWorkstreamConfirmModalProps {
   onConfirm: () => void;
 }
 
+function resolveStopConfirmFocusTarget(
+  trigger: HTMLButtonElement | null,
+  fallbackTarget: HTMLElement | null,
+): HTMLElement | null {
+  // Inline quick-action triggers are hover/focus-only: once the modal moves
+  // focus into itself the trigger becomes display:none (zero client rects)
+  // and can no longer receive focus. Only restore to the trigger when it is
+  // connected and rendered; otherwise restore to the card's always-visible
+  // overflow menu trigger (or the card itself) captured when the modal opened.
+  if (trigger?.isConnected && trigger.getClientRects().length > 0) {
+    return trigger;
+  }
+  return fallbackTarget?.isConnected ? fallbackTarget : null;
+}
+
 function CaptainStopWorkstreamConfirmModal({
   target,
   onCancel,
@@ -71,11 +87,16 @@ function CaptainStopWorkstreamConfirmModal({
 
   useEffect(() => {
     const previousFocus = target.trigger;
+    const card = previousFocus?.closest<HTMLElement>('[role="button"]');
+    const fallbackFocus =
+      card?.querySelector<HTMLElement>(
+        '[data-testid^="captain-workstream-menu-trigger-"]',
+      ) ??
+      card ??
+      null;
     cancelButtonRef.current?.focus();
     return () => {
-      if (previousFocus && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
+      resolveStopConfirmFocusTarget(previousFocus, fallbackFocus)?.focus();
     };
   }, [target]);
 
@@ -228,6 +249,8 @@ interface CaptainWorkstreamsDrawerProps {
   onCancelWorkstream?: (sessionId: string) => void;
   onDismissWorkstream?: (sessionId: string) => void;
   onRestoreWorkstream?: (sessionId: string) => void;
+  onMarkWorkstreamMerged?: (sessionId: string) => void | Promise<void>;
+  onReopenWorkstream?: (sessionId: string) => void | Promise<void>;
   onClearCompleted?: () => void;
   onForceStartWorkstream?: (sessionId: string) => void;
   onRefresh?: () => void;
@@ -256,6 +279,11 @@ function resolveTeamworkFallbackState(
 export function resolveWorkstreamState(
   ws: CaptainWorkstreamSummary,
 ): CaptainWorkstreamState {
+  const explicit = ws.workstreamStatus?.trim().toLowerCase();
+  // Explicit merged beats derived needs_you/running/failed just like the backend
+  // derivation, so the workstream classifies as Done/Merged after "Mark done" or
+  // merged-PR auto-reconciliation even if pending flags or active runs remain.
+  if (explicit === "merged") return "merged";
   const teamworkFallback = resolveTeamworkFallbackState(ws.teamworkStatus);
   if (ws.state) {
     if (ws.state === "idle" && teamworkFallback) {
@@ -272,9 +300,7 @@ export function resolveWorkstreamState(
   if (ws.isRunning || teamworkFallback === "running") {
     return "running";
   }
-  const explicit = ws.workstreamStatus?.trim().toLowerCase();
   if (explicit === "failed" || teamworkFallback === "failed") return "failed";
-  if (explicit === "merged") return "merged";
   if (explicit === "ready") return "ready";
   return "idle";
 }
@@ -325,7 +351,13 @@ export function isWatchingWorkstream(ws: CaptainWorkstreamSummary): boolean {
 export function resolveWorkstreamFilterKey(
   ws: CaptainWorkstreamSummary,
 ): WorkstreamFilterKey {
-  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+  const explicitMerged = ws.workstreamStatus?.trim().toLowerCase() === "merged";
+  if (
+    !explicitMerged &&
+    ws.isQueued &&
+    !ws.hasPendingPermission &&
+    !ws.hasPendingQuestion
+  ) {
     return "queued";
   }
   const state = resolveWorkstreamState(ws);
@@ -503,7 +535,13 @@ function getWorkstreamStatusMeta(
   dotClassName: string;
   pulse?: boolean;
 } {
-  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+  const explicitMerged = ws.workstreamStatus?.trim().toLowerCase() === "merged";
+  if (
+    !explicitMerged &&
+    ws.isQueued &&
+    !ws.hasPendingPermission &&
+    !ws.hasPendingQuestion
+  ) {
     const label = t("workstreams.status.queuedWaiting");
     return {
       state: "idle",
@@ -612,6 +650,8 @@ export default function CaptainWorkstreamsDrawer({
   onCancelWorkstream,
   onDismissWorkstream,
   onRestoreWorkstream,
+  onMarkWorkstreamMerged,
+  onReopenWorkstream,
   onClearCompleted,
   onForceStartWorkstream,
   onRefresh,
@@ -1327,7 +1367,7 @@ export default function CaptainWorkstreamsDrawer({
           </span>
 
           <span
-            className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary transition-colors truncate flex-1 min-w-0"
+            className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary transition-colors line-clamp-2 break-words flex-1 min-w-0"
             title={ws.title}
           >
             {ws.title}
@@ -1347,9 +1387,9 @@ export default function CaptainWorkstreamsDrawer({
                 })}
                 title={t("workstreams.actions.referenceTitle")}
                 className={cn(
-                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all cursor-pointer",
-                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                  isMenuOpen && "opacity-100",
+                  "hidden group-hover:inline-flex group-focus-within:inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "inline-flex",
                 )}
               >
                 <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
@@ -1373,9 +1413,9 @@ export default function CaptainWorkstreamsDrawer({
                 })}
                 title={t("workstreams.actions.stopTitle")}
                 className={cn(
-                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all cursor-pointer",
-                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                  isMenuOpen && "opacity-100",
+                  "hidden group-hover:inline-flex group-focus-within:inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "inline-flex",
                 )}
               >
                 <Square className="h-2.5 w-2.5 fill-current shrink-0" />
@@ -1557,9 +1597,19 @@ export default function CaptainWorkstreamsDrawer({
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isWatching = !isDismissed && isWatchingWorkstream(ws);
     const isCopied = copiedSessionId === ws.sessionId;
+    const isMerged =
+      status.state === "merged" ||
+      ws.workstreamStatus?.trim().toLowerCase() === "merged";
 
     const showForceStart =
       !isDismissed && Boolean(ws.isQueued) && Boolean(onForceStartWorkstream);
+    const showMarkDone =
+      !isDismissed &&
+      !ws.isQueued &&
+      !isRunning &&
+      !isMerged &&
+      Boolean(onMarkWorkstreamMerged);
+    const showReopen = isMerged && Boolean(onReopenWorkstream);
     const showDismiss =
       !isDismissed &&
       !ws.isQueued &&
@@ -1655,6 +1705,52 @@ export default function CaptainWorkstreamsDrawer({
             {t("workstreams.actions.openSession")}
           </span>
         </button>
+
+        {showMarkDone && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-mark-done-${ws.sessionId}`}
+            aria-label={t("workstreams.actions.markMergedAria", {
+              title: ws.title,
+            })}
+            title={t("workstreams.actions.markMergedTitle")}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onMarkWorkstreamMerged?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.markMerged")}
+            </span>
+          </button>
+        )}
+
+        {showReopen && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-reopen-${ws.sessionId}`}
+            aria-label={t("workstreams.actions.reopenAria", {
+              title: ws.title,
+            })}
+            title={t("workstreams.actions.reopenTitle")}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onReopenWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.reopen")}
+            </span>
+          </button>
+        )}
 
         {showForceStart && (
           <button

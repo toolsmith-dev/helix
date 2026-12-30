@@ -701,6 +701,11 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
     expect(onOpenSession).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Inline quick-action Stop is hidden once the modal takes focus, so focus
+    // returns to the always-visible overflow menu trigger.
+    expect(document.activeElement).toBe(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-1"),
+    );
   });
 
   it("handles cancel, backdrop, X, Escape, and focus for the Stop confirmation modal", () => {
@@ -720,6 +725,9 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     const stopButton = screen.getByTestId("captain-workstream-stop-ws-1");
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
     stopButton.focus();
     fireEvent.click(stopButton);
 
@@ -734,11 +742,13 @@ describe("CaptainWorkstreamsDrawer", () => {
     });
     expect(document.activeElement).toBe(keepRunningButton);
 
+    // The inline Stop trigger is hidden while the modal is open, so closing
+    // restores focus to the card's always-visible overflow menu trigger.
     fireEvent.click(keepRunningButton);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     fireEvent.click(
@@ -748,13 +758,14 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     fireEvent.click(screen.getByRole("dialog", { name: "Stop workstream?" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     const escapeDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
@@ -765,7 +776,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     // Once the modal is closed, Escape still closes the drawer as before.
     fireEvent.keyDown(window, { key: "Escape" });
@@ -784,6 +795,9 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
 
     const stopButton = screen.getByTestId("captain-workstream-stop-ws-1");
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
     stopButton.focus();
     fireEvent.click(stopButton);
 
@@ -831,7 +845,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     const secondDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
@@ -840,7 +854,123 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
+  });
+
+  it("falls back to the overflow menu trigger when the inline Stop trigger has zero client rects", () => {
+    const onCancelWorkstream = vi.fn();
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={onCancelWorkstream}
+      />,
+    );
+
+    const stopButton = screen.getByTestId(
+      "captain-workstream-stop-ws-1",
+    ) as HTMLButtonElement;
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
+    // Simulates the browser state while the modal is open: the inline
+    // quick-action is display:none, so it has no client rects and cannot
+    // receive focus.
+    const rectsSpy = vi
+      .spyOn(stopButton, "getClientRects")
+      .mockReturnValue([] as unknown as DOMRectList);
+
+    stopButton.focus();
+    fireEvent.click(stopButton);
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    ).toBe(document.activeElement);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(menuTrigger);
+    expect(document.activeElement).not.toBe(stopButton);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Confirm also leaves focus on the visible overflow trigger.
+    fireEvent.click(stopButton);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop workstream" }),
+    );
+    expect(onCancelWorkstream).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(menuTrigger);
+    expect(document.activeElement).not.toBe(document.body);
+
+    rectsSpy.mockRestore();
+  });
+
+  it("restores focus to the inline Stop trigger when it is still rendered on close", () => {
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={vi.fn()}
+      />,
+    );
+
+    const stopButton = screen.getByTestId(
+      "captain-workstream-stop-ws-1",
+    ) as HTMLButtonElement;
+    const rectsSpy = vi
+      .spyOn(stopButton, "getClientRects")
+      .mockReturnValue([
+        { width: 24, height: 24 } as DOMRect,
+      ] as unknown as DOMRectList);
+
+    stopButton.focus();
+    fireEvent.click(stopButton);
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(stopButton);
+
+    rectsSpy.mockRestore();
+  });
+
+  it("restores focus to the ⋮ trigger after closing the overflow-menu Stop confirmation", () => {
+    const onCancelWorkstream = vi.fn();
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={onCancelWorkstream}
+      />,
+    );
+
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    ) as HTMLButtonElement;
+    const rectsSpy = vi
+      .spyOn(menuTrigger, "getClientRects")
+      .mockReturnValue([
+        { width: 24, height: 24 } as DOMRect,
+      ] as unknown as DOMRectList);
+
+    menuTrigger.focus();
+    fireEvent.click(menuTrigger);
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-stop-ws-1"));
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    ).toBe(document.activeElement);
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
+
+    rectsSpy.mockRestore();
   });
 
   it("renders all 6 state badges, active header state counts, and Clear completed button when ready/merged exist", () => {
@@ -968,6 +1098,173 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(clearBtn.textContent).toBe("Clear completed");
     fireEvent.click(clearBtn);
     expect(onClearCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Mark as done for active non-merged workstreams and Reopen for merged workstreams in the overflow menu", () => {
+    const onOpenSession = vi.fn();
+    const onMarkWorkstreamMerged = vi.fn();
+    const onReopenWorkstream = vi.fn();
+    const base = {
+      ...sampleWorkstreams[0],
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      isQueued: false,
+      dismissedAt: null,
+    };
+    const workstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...base,
+        sessionId: "ws-ready",
+        title: "Ready PR",
+        state: "ready",
+        workstreamStatus: "ready",
+      },
+      {
+        ...base,
+        sessionId: "ws-queued",
+        title: "Queued PR",
+        state: "idle",
+        workstreamStatus: null,
+        isQueued: true,
+      },
+      {
+        ...base,
+        sessionId: "ws-running",
+        title: "Running PR",
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+      },
+      {
+        ...base,
+        sessionId: "ws-needs",
+        title: "Needs input PR",
+        state: "needs_you",
+        workstreamStatus: null,
+        hasPendingPermission: true,
+      },
+      {
+        ...base,
+        sessionId: "ws-idle",
+        title: "Idle draft PR",
+        state: "idle",
+        workstreamStatus: null,
+      },
+      {
+        ...base,
+        sessionId: "ws-merged",
+        title: "Merged PR",
+        state: "merged",
+        workstreamStatus: "merged",
+      },
+      {
+        ...base,
+        sessionId: "ws-done-merged",
+        title: "Dismissed merged PR",
+        state: "merged",
+        workstreamStatus: "merged",
+        dismissedAt: "2026-12-25T01:00:00Z",
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={workstreams}
+        onOpenSession={onOpenSession}
+        onMarkWorkstreamMerged={onMarkWorkstreamMerged}
+        onReopenWorkstream={onReopenWorkstream}
+      />,
+    );
+
+    // Ready card overflow menu offers Mark as done and triggers the handler without opening the card.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-ready"));
+    const markDone = screen.getByTestId("captain-workstream-menu-mark-done-ws-ready");
+    expect(markDone.textContent).toContain("Mark as done");
+    expect(markDone.getAttribute("title")).toBe("Mark as done (moves to Done)");
+    expect(screen.queryByTestId("captain-workstream-menu-reopen-ws-ready")).toBeNull();
+    fireEvent.click(markDone);
+    expect(onMarkWorkstreamMerged).toHaveBeenCalledWith("ws-ready");
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    // Queued card never offers Mark as done or Reopen.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-queued"));
+    expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-queued")).toBeNull();
+    expect(screen.queryByTestId("captain-workstream-menu-reopen-ws-queued")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Running card never offers Mark as done.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-running"));
+    expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-running")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Needs-you and idle active cards offer Mark as done.
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-needs"));
+    const needsMarkDone = screen.getByTestId("captain-workstream-menu-mark-done-ws-needs");
+    fireEvent.click(needsMarkDone);
+    expect(onMarkWorkstreamMerged).toHaveBeenCalledWith("ws-needs");
+
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-idle"));
+    expect(screen.getByTestId("captain-workstream-menu-mark-done-ws-idle")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Active merged workstream is hidden by default until the Merged filter pill is toggled on.
+    fireEvent.click(screen.getByTestId("captain-workstreams-filter-merged"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-merged"));
+    const reopen = screen.getByTestId("captain-workstream-menu-reopen-ws-merged");
+    expect(reopen.textContent).toContain("Reopen");
+    expect(reopen.getAttribute("title")).toBe("Reopen as active workstream");
+    expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-merged")).toBeNull();
+    fireEvent.click(reopen);
+    expect(onReopenWorkstream).toHaveBeenCalledWith("ws-merged");
+
+    // Dismissed merged workstream inside Completed also offers Reopen.
+    fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-done-merged"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-reopen-ws-done-merged"));
+    expect(onReopenWorkstream).toHaveBeenCalledWith("ws-done-merged");
+  });
+
+  it("omits Mark as done and Reopen menu items when handlers are not provided", () => {
+    const workstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-ready",
+        title: "Ready PR",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        workstreamStatus: "ready",
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged",
+        title: "Merged PR",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "merged",
+        workstreamStatus: "merged",
+        dismissedAt: null,
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={workstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-ready"));
+    expect(screen.queryByTestId("captain-workstream-menu-mark-done-ws-ready")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    fireEvent.click(screen.getByTestId("captain-workstreams-filter-merged"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-merged"));
+    expect(screen.queryByTestId("captain-workstream-menu-reopen-ws-merged")).toBeNull();
   });
 
   it("hides Clear completed when no active Ready/Merged workstreams exist and collapses/expands Completed (N) with Restore and Open", () => {
@@ -1296,6 +1593,45 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(
       resolveWorkstreamState({ ...base, teamworkStatus: "blocked" }),
     ).toBe("failed");
+  });
+
+  it("resolveWorkstreamState lets explicit merged status win over needs_you/running/failed", () => {
+    const base: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "needs_you",
+      workstreamStatus: "merged",
+    };
+
+    expect(resolveWorkstreamState(base)).toBe("merged");
+    expect(
+      resolveWorkstreamState({ ...base, hasPendingPermission: true }),
+    ).toBe("merged");
+    expect(
+      resolveWorkstreamState({ ...base, state: "running", isRunning: true }),
+    ).toBe("merged");
+    expect(
+      resolveWorkstreamState({
+        ...base,
+        state: "failed",
+        teamworkStatus: "failed",
+      }),
+    ).toBe("merged");
+
+    // Non-merged statuses keep derived precedence.
+    expect(resolveWorkstreamState({ ...base, workstreamStatus: null })).toBe(
+      "needs_you",
+    );
+    expect(
+      resolveWorkstreamState({
+        ...base,
+        state: "running",
+        isRunning: true,
+        workstreamStatus: null,
+      }),
+    ).toBe("running");
   });
 
   it("renders delegated Project Captain cards with Project Captain badge, project pill, nested workstream counts, and click-to-open alongside regular workstreams", () => {

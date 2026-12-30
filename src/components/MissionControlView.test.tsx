@@ -24,6 +24,7 @@ vi.mock("../api", () => ({
   listAllWorkstreams: vi.fn().mockResolvedValue([]),
   dismissCaptainWorkstream: vi.fn(),
   restoreCaptainWorkstream: vi.fn(),
+  setCaptainWorkstreamStatus: vi.fn(),
   getGlobalTaskQueueState: vi.fn(),
   pauseAllTaskQueues: vi.fn(),
   resumeAllTaskQueues: vi.fn(),

@@ -4,7 +4,6 @@ import {
   ArrowRightLeft,
   Bot,
   Check,
-  ChevronDown,
   Loader2,
   Plus,
   Search,
@@ -971,7 +970,8 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border border-border/70 bg-muted/40 hover:border-primary/40 hover:bg-accent/70 text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0"
+        className="inline-flex items-center gap-1.5 h-7 px-1.5 sm:px-2 rounded-lg hover:bg-accent/70 text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0"
+        data-testid="unified-model-picker-trigger"
         data-telemetry-tooltip={telemetryTooltip || undefined}
         title={(() => {
           const base = isRemoteWorkerMode
@@ -1033,7 +1033,6 @@ export default function UnifiedModelPicker({
             {reasoningLabel}
           </span>
         )}
-        <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
       </button>
 
       {open && (

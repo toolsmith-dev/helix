@@ -36,6 +36,40 @@ describe("SessionView (composer)", () => {
     resetSessionViewMocks(api, listen);
   });
 
+  it("right-aligns the borderless model picker inside the toolbar right cluster ahead of voice and send", async () => {
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await screen.findByPlaceholderText("Type a message...");
+    const toolbar = screen.getByTestId("composer-bottom-toolbar");
+    const rightCluster = within(toolbar).getByTestId(
+      "composer-toolbar-right",
+    );
+    const modelCluster = within(rightCluster).getByTestId(
+      "composer-model-cluster",
+    );
+    const pickerTrigger = within(modelCluster).getByTestId(
+      "unified-model-picker-trigger",
+    );
+    expect(rightCluster.firstElementChild).toBe(modelCluster);
+    expect(pickerTrigger.querySelector("svg.lucide-chevron-down")).toBeNull();
+
+    const voiceBtn = within(rightCluster).getByRole("button", {
+      name: "Voice input",
+    });
+    const sendBtn = within(rightCluster).getByRole("button", {
+      name: "Send",
+    });
+    expect(
+      pickerTrigger.compareDocumentPosition(voiceBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      voiceBtn.compareDocumentPosition(sendBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(rightCluster.lastElementChild).toContainElement(sendBtn);
+  });
+
   it("supports keyboard navigation and search filtering in @file mention popup", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
@@ -1826,6 +1860,20 @@ describe("SessionView (composer)", () => {
         expect(
           screen.queryByRole("button", { name: "Voice input" }),
         ).not.toBeInTheDocument();
+
+        // Without a voice button, the picker is the last interactive control before submit
+        const rightCluster = screen.getByTestId("composer-toolbar-right");
+        const modelCluster = within(rightCluster).getByTestId(
+          "composer-model-cluster",
+        );
+        const pickerTrigger = within(modelCluster).getByTestId(
+          "unified-model-picker-trigger",
+        );
+        expect(pickerTrigger.querySelector("svg.lucide-chevron-down")).toBeNull();
+        expect(within(rightCluster).getAllByRole("button")).toEqual([
+          pickerTrigger,
+          within(rightCluster).getByRole("button", { name: "Send" }),
+        ]);
       } finally {
         Object.defineProperty(navigator, "mediaDevices", {
           configurable: true,

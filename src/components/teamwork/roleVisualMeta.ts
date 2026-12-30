@@ -19,43 +19,35 @@ export function getRoleVisualMeta(roleKey: string): RoleVisualMeta {
   const key = roleKey.toLowerCase();
   const plannerStyle: RoleVisualMeta = {
     Icon: Compass,
-    dotClass: "bg-violet-500 ring-violet-500/25",
-    dotColorClass: "bg-violet-500",
-    iconBgClass:
-      "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/30",
-    activeCardClass: "border-violet-500/50 bg-violet-500/5",
-    activePillClass:
-      "border-violet-500/60 bg-violet-500/15 text-violet-700 dark:text-violet-300",
+    dotClass: "bg-loop ring-loop/25",
+    dotColorClass: "bg-loop",
+    iconBgClass: "bg-loop/15 text-loop border-loop/30",
+    activeCardClass: "border-loop/50 bg-loop/5",
+    activePillClass: "border-loop/60 bg-loop/15 text-loop",
   };
   const implementerStyle: RoleVisualMeta = {
     Icon: Code2,
-    dotClass: "bg-sky-500 ring-sky-500/25",
-    dotColorClass: "bg-sky-500",
-    iconBgClass:
-      "bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30",
-    activeCardClass: "border-sky-500/50 bg-sky-500/5",
-    activePillClass:
-      "border-sky-500/60 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+    dotClass: "bg-info ring-info/25",
+    dotColorClass: "bg-info",
+    iconBgClass: "bg-info/15 text-info border-info/30",
+    activeCardClass: "border-info/50 bg-info/5",
+    activePillClass: "border-info/60 bg-info/15 text-info",
   };
   const testerStyle: RoleVisualMeta = {
     Icon: ShieldCheck,
-    dotClass: "bg-emerald-500 ring-emerald-500/25",
-    dotColorClass: "bg-emerald-500",
-    iconBgClass:
-      "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
-    activeCardClass: "border-emerald-500/50 bg-emerald-500/5",
-    activePillClass:
-      "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    dotClass: "bg-success ring-success/25",
+    dotColorClass: "bg-success",
+    iconBgClass: "bg-success/15 text-success border-success/30",
+    activeCardClass: "border-success/50 bg-success/5",
+    activePillClass: "border-success/60 bg-success/15 text-success",
   };
   const reviewerStyle: RoleVisualMeta = {
     Icon: ScanSearch,
-    dotClass: "bg-amber-500 ring-amber-500/25",
-    dotColorClass: "bg-amber-500",
-    iconBgClass:
-      "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30",
-    activeCardClass: "border-amber-500/50 bg-amber-500/5",
-    activePillClass:
-      "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    dotClass: "bg-warning ring-warning/25",
+    dotColorClass: "bg-warning",
+    iconBgClass: "bg-warning/15 text-warning border-warning/30",
+    activeCardClass: "border-warning/50 bg-warning/5",
+    activePillClass: "border-warning/60 bg-warning/15 text-warning",
   };
 
   switch (key) {

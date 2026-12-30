@@ -3,12 +3,14 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
   Check,
+  Cpu,
   Plus,
   RefreshCw,
   Shield,
   Terminal,
 } from "lucide-react";
 import type {
+  AgentConnection,
   TeamPreset,
   WorkflowDefinition,
   WorkflowStage,
@@ -21,6 +23,23 @@ import {
   humanizeRoleLabel,
   resolveWorkerLabel,
 } from "./WorkflowEditorHelpers";
+import {
+  BINDING_SOURCE_KEYS,
+  displayModelName,
+  findModelConfigOption,
+  resolveLoopEffectiveBinding,
+  resolveStepEffectiveBinding,
+  type EffectiveAgentModelBinding,
+} from "./workflowAgentBinding";
+import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+
+const NO_CATALOG_PROBE = (): CatalogProbeView => ({
+  key: "unavailable",
+  status: "unavailable",
+  options: [],
+  error: null,
+  reason: "agent",
+});
 
 export interface WorkflowEditorDagCanvasProps {
   definition: WorkflowDefinition | null;
@@ -30,6 +49,12 @@ export interface WorkflowEditorDagCanvasProps {
   onAddParallelStep: (stageIndex: number) => void;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
+  agentConnections?: AgentConnection[];
+  defaultAgentConnectionId?: string | null;
+  getCatalogProbe?: (
+    targetNodeId?: string | null,
+    agentConnectionId?: string | null,
+  ) => CatalogProbeView;
   isReadOnly?: boolean;
 }
 
@@ -64,9 +89,42 @@ export function WorkflowEditorDagCanvas({
   onAddParallelStep,
   teamPresets,
   workerNodes,
+  agentConnections = [],
+  defaultAgentConnectionId = null,
+  getCatalogProbe = NO_CATALOG_PROBE,
   isReadOnly = false,
 }: WorkflowEditorDagCanvasProps) {
   const { t } = useTranslation("workflows");
+
+  const effectiveContext = definition
+    ? { definition, teamPresets, agentConnections, defaultAgentConnectionId }
+    : null;
+
+  const describeEffectiveModel = (
+    binding: EffectiveAgentModelBinding,
+    targetNodeId: string | null | undefined,
+  ) => {
+    const probe = getCatalogProbe(targetNodeId, binding.agentConnectionId);
+    const modelOption =
+      probe.status === "ready"
+        ? findModelConfigOption(probe.options)
+        : null;
+    const label = binding.model
+      ? (displayModelName(binding.model, modelOption) ?? binding.model)
+      : t("editor.canvas.defaultModelBadge");
+    return {
+      label,
+      modelSource: binding.modelSource,
+      title: t("editor.canvas.effectiveModelTitle", {
+        model: label,
+        agent:
+          binding.agentName ??
+          binding.agentConnectionId ??
+          t("editor.inspector.effectiveDefaultAgent"),
+        source: t(BINDING_SOURCE_KEYS[binding.modelSource] as never),
+      }),
+    };
+  };
 
   const stageRows = useMemo(
     () => chunkStages(definition?.stages ?? [], STAGES_PER_ROW),
@@ -105,52 +163,74 @@ export function WorkflowEditorDagCanvas({
       t("editor.canvas.localBadge"),
     );
 
+    const agentModelChip =
+      effectiveContext && step.kind === "agent"
+        ? describeEffectiveModel(
+            resolveStepEffectiveBinding(effectiveContext, step),
+            step.targetNodeId,
+          )
+        : null;
+    const evaluatorModelChip =
+      effectiveContext && step.kind === "loop"
+        ? describeEffectiveModel(
+            resolveLoopEffectiveBinding(effectiveContext, step, "evaluator"),
+            step.evaluator?.targetNodeId ?? step.targetNodeId,
+          )
+        : null;
+    const optimizerModelChip =
+      effectiveContext && step.kind === "loop"
+        ? describeEffectiveModel(
+            resolveLoopEffectiveBinding(effectiveContext, step, "optimizer"),
+            step.optimizer?.targetNodeId ?? step.targetNodeId,
+          )
+        : null;
+
     const outputKeys = Object.keys(step.outputs ?? {});
     const promptSnippet = summarizePromptSnippet(step.prompt);
 
     const cardToneClasses = (() => {
       if (step.kind === "human_gate") {
         return cn(
-          "border-l-[3px] border-l-amber-500",
-          "bg-gradient-to-br from-amber-500/[0.08] via-card to-card dark:from-amber-500/[0.10] dark:via-[#0f182c] dark:to-[#0f182c]",
+          "border-l-[3px] border-l-warning",
+          "bg-card",
           isSelected
-            ? "border-amber-500 ring-2 ring-amber-500/25 shadow-md"
-            : "border-border/90 dark:border-[#223656] hover:border-amber-500/60",
+            ? "border-warning ring-2 ring-warning/25 shadow-md"
+            : "border-border/90 hover:border-warning/60",
         );
       }
       if (step.kind === "check") {
         return cn(
-          "border-l-[3px] border-l-emerald-500",
-          "bg-gradient-to-br from-emerald-500/[0.08] via-card to-card dark:from-emerald-500/[0.10] dark:via-[#0f182c] dark:to-[#0f182c]",
+          "border-l-[3px] border-l-success",
+          "bg-card",
           isSelected
-            ? "border-emerald-500 ring-2 ring-emerald-500/25 shadow-md"
-            : "border-border/90 dark:border-[#223656] hover:border-emerald-500/60",
+            ? "border-success ring-2 ring-success/25 shadow-md"
+            : "border-border/90 hover:border-success/60",
         );
       }
       if (step.kind === "loop") {
         return cn(
-          "border-[1.5px] border-l-[3px] border-l-violet-500",
-          "bg-gradient-to-br from-violet-500/[0.10] via-card to-card dark:from-violet-500/[0.14] dark:via-[#10182d] dark:to-[#10182d]",
+          "border border-l-[3px] border-l-loop",
+          "bg-card",
           isSelected
-            ? "border-solid border-violet-500 ring-2 ring-violet-500/30 shadow-lg shadow-violet-500/15"
-            : "border-dashed border-violet-500/50 hover:border-violet-500/80",
+            ? "border-solid border-loop ring-2 ring-loop/30 shadow-lg shadow-loop/15"
+            : "border-dashed border-loop/50 hover:border-loop/80",
         );
       }
       if (isParallelLane || isLastStageShip) {
         return cn(
-          "border-l-[3px] border-l-cyan-500 dark:border-l-cyan-400",
-          "bg-card dark:bg-[#0f182c]",
+          "border-l-[3px] border-l-info",
+          "bg-card",
           isSelected
-            ? "border-cyan-500 ring-2 ring-cyan-500/25 shadow-md"
-            : "border-border/90 dark:border-[#223656] hover:border-cyan-500/60",
+            ? "border-info ring-2 ring-info/25 shadow-md"
+            : "border-border/90 hover:border-info/60",
         );
       }
       return cn(
-        "border-l-[3px] border-l-indigo-500",
-        "bg-card dark:bg-[#0f182c]",
+        "border-l-[3px] border-l-agent",
+        "bg-card",
         isSelected
-          ? "border-indigo-500 ring-2 ring-indigo-500/25 shadow-md"
-          : "border-border/90 dark:border-[#223656] hover:border-indigo-500/60",
+          ? "border-agent ring-2 ring-agent/25 shadow-md"
+          : "border-border/90 hover:border-agent/60",
       );
     })();
 
@@ -181,17 +261,17 @@ export function WorkflowEditorDagCanvas({
                   : undefined
               }
               className={cn(
-                "inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider min-w-0 max-w-full overflow-hidden",
+                "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider min-w-0 max-w-full overflow-hidden",
                 step.kind === "human_gate" &&
-                  "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                  "bg-warning/15 text-warning",
                 step.kind === "check" &&
-                  "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-mono",
+                  "bg-success/15 text-success font-mono",
                 step.kind === "loop" &&
-                  "bg-violet-500/15 text-violet-800 dark:text-violet-300",
+                  "bg-loop/15 text-loop",
                 step.kind === "agent" &&
                   (isLastStageShip
-                    ? "bg-cyan-500/15 text-cyan-800 dark:text-cyan-300"
-                    : "bg-indigo-500/15 text-indigo-800 dark:text-indigo-300"),
+                    ? "bg-info/15 text-info"
+                    : "bg-agent/15 text-agent"),
               )}
             >
               {step.kind === "human_gate" && (
@@ -221,23 +301,23 @@ export function WorkflowEditorDagCanvas({
             <span
               data-testid={`dag-step-role-${step.id}`}
               title={humanizeRoleLabel(step.role)}
-              className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/70 dark:border-[#385c8a]/50 dark:bg-[#192642]/90 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/85 shrink-0 max-w-[45%] overflow-hidden"
+              className="inline-flex items-center rounded-md border border-border/80 bg-muted/70 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/85 shrink-0 max-w-[45%] overflow-hidden"
             >
               <span className="truncate">{humanizeRoleLabel(step.role)}</span>
             </span>
           )}
           {step.kind === "human_gate" && (
-            <span className="inline-flex items-center rounded-[5px] border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+            <span className="inline-flex items-center rounded-md border border-warning/35 bg-warning/12 px-1.5 py-0.5 text-[10px] font-semibold text-warning shrink-0">
               {t("editor.canvas.pausesRunBadge")}
             </span>
           )}
           {step.kind === "check" && (
-            <span className="inline-flex items-center rounded-[5px] border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold font-mono text-emerald-800 dark:text-emerald-300 shrink-0">
+            <span className="inline-flex items-center rounded-md border border-success/35 bg-success/12 px-1.5 py-0.5 text-[10px] font-semibold font-mono text-success shrink-0">
               {formatExpectBadge(step.expect)}
             </span>
           )}
           {step.kind === "loop" && (
-            <span className="inline-flex items-center rounded-[5px] border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 dark:text-violet-300 shrink-0">
+            <span className="inline-flex items-center rounded-md border border-loop/35 bg-loop/12 px-1.5 py-0.5 text-[10px] font-semibold text-loop shrink-0">
               {t("editor.canvas.maxPasses", {
                 count: step.maxIterations ?? 3,
               })}
@@ -254,13 +334,13 @@ export function WorkflowEditorDagCanvas({
 
         {/* Kind-specific Body */}
         {step.kind === "check" && step.command && (
-          <div className="font-mono text-[10px] text-emerald-800 dark:text-emerald-300 bg-emerald-950/[0.06] dark:bg-[#050b16]/85 border border-emerald-500/25 rounded-md px-2 py-1 truncate">
+          <div className="font-mono text-[10px] text-success bg-success/[0.06] border border-success/25 rounded-md px-2 py-1 truncate">
             {step.command}
           </div>
         )}
 
         {step.kind === "loop" && (
-          <div className="flex items-center justify-between gap-1 rounded-md border border-violet-500/30 bg-violet-500/[0.06] dark:bg-[#090e1a]/75 px-2 py-1 text-[10.5px] font-semibold text-violet-800 dark:text-violet-200 min-w-0">
+          <div className="flex items-center justify-between gap-1 rounded-md border border-loop/30 bg-loop/[0.06] px-2 py-1 text-[10.5px] font-semibold text-loop min-w-0">
             <span className="truncate">
               {humanizeRoleLabel(step.evaluator?.role ?? "reviewer")}
             </span>
@@ -271,7 +351,7 @@ export function WorkflowEditorDagCanvas({
               {humanizeRoleLabel(step.optimizer?.role ?? "implementer")}
             </span>
             <Check
-              className="h-3 w-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+              className="h-3 w-3 text-success shrink-0"
               aria-hidden="true"
             />
           </div>
@@ -291,16 +371,30 @@ export function WorkflowEditorDagCanvas({
             <>
               <span
                 className={cn(
-                  "inline-flex items-center rounded-[5px] border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
+                  "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
                   worker.isRemote
-                    ? "border-cyan-500/35 bg-cyan-500/12 text-cyan-800 dark:text-cyan-300"
-                    : "border-border/80 bg-muted/60 dark:border-[#385c8a]/45 dark:bg-[#192642]/80 text-foreground/80",
+                    ? "border-info/35 bg-info/12 text-info"
+                    : "border-border/80 bg-muted/60 text-foreground/80",
                 )}
               >
                 {worker.label}
               </span>
+              {agentModelChip && (
+                <span
+                  data-testid={`dag-step-model-${step.id}`}
+                  data-model-source={agentModelChip.modelSource}
+                  title={agentModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-success/35 bg-success/10 px-1.5 py-0.5 text-[10px] font-semibold text-success whitespace-nowrap max-w-[150px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{agentModelChip.label}</span>
+                </span>
+              )}
               {step.useWorktree && (
-                <span className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/60 dark:border-[#385c8a]/45 dark:bg-[#192642]/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
+                <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
                   {t("editor.canvas.worktreeBadge")}
                 </span>
               )}
@@ -308,10 +402,10 @@ export function WorkflowEditorDagCanvas({
                 <span
                   key={key}
                   className={cn(
-                    "inline-flex items-center rounded-[5px] border px-1.5 py-0.5 text-[10px] font-semibold font-mono whitespace-nowrap",
+                    "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold font-mono whitespace-nowrap",
                     isLastStageShip
-                      ? "border-cyan-500/35 bg-cyan-500/12 text-cyan-800 dark:text-cyan-300"
-                      : "border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300",
+                      ? "border-info/35 bg-info/12 text-info"
+                      : "border-success/35 bg-success/12 text-success",
                   )}
                 >
                   out: {key}
@@ -322,11 +416,11 @@ export function WorkflowEditorDagCanvas({
 
           {step.kind === "human_gate" && (
             <>
-              <span className="inline-flex items-center rounded-[5px] border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
+              <span className="inline-flex items-center rounded-md border border-warning/35 bg-warning/12 px-1.5 py-0.5 text-[10px] font-semibold text-warning whitespace-nowrap">
                 {t("editor.canvas.inboxSyncBadge")}
               </span>
               {step.actions?.rework?.routeTo && (
-                <span className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/60 dark:border-[#385c8a]/45 dark:bg-[#192642]/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
+                <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
                   Revise → {step.actions.rework.routeTo}
                 </span>
               )}
@@ -335,11 +429,11 @@ export function WorkflowEditorDagCanvas({
 
           {step.kind === "check" && (
             <>
-              <span className="inline-flex items-center rounded-[5px] border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
+              <span className="inline-flex items-center rounded-md border border-success/35 bg-success/12 px-1.5 py-0.5 text-[10px] font-semibold text-success whitespace-nowrap">
                 {t("editor.canvas.deterministicCheckBadge")}
               </span>
               {step.onFail?.routeTo && (
-                <span className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/60 dark:border-[#385c8a]/45 dark:bg-[#192642]/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
+                <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
                   {t("editor.canvas.failRoute", {
                     target: step.onFail.routeTo,
                   })}
@@ -349,24 +443,54 @@ export function WorkflowEditorDagCanvas({
           )}
 
           {step.kind === "loop" && (
-            <span
-              className={cn(
-                "inline-flex items-center rounded-[5px] border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
-                step.onExhausted === "fail"
-                  ? "border-rose-500/35 bg-rose-500/12 text-rose-800 dark:text-rose-300"
-                  : "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300",
+            <>
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
+                  step.onExhausted === "fail"
+                    ? "border-danger/35 bg-danger/12 text-danger"
+                    : "border-warning/35 bg-warning/12 text-warning",
+                )}
+              >
+                {step.onExhausted === "fail"
+                  ? t("editor.canvas.escalateFail")
+                  : t("editor.canvas.escalateGate")}
+              </span>
+              {evaluatorModelChip && (
+                <span
+                  data-testid={`dag-step-evaluator-model-${step.id}`}
+                  data-model-source={evaluatorModelChip.modelSource}
+                  title={evaluatorModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[10px] font-semibold text-loop whitespace-nowrap max-w-[140px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{evaluatorModelChip.label}</span>
+                </span>
               )}
-            >
-              {step.onExhausted === "fail"
-                ? t("editor.canvas.escalateFail")
-                : t("editor.canvas.escalateGate")}
-            </span>
+              {optimizerModelChip && (
+                <span
+                  data-testid={`dag-step-optimizer-model-${step.id}`}
+                  data-model-source={optimizerModelChip.modelSource}
+                  title={optimizerModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[10px] font-semibold text-loop whitespace-nowrap max-w-[140px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{optimizerModelChip.label}</span>
+                </span>
+              )}
+            </>
           )}
 
           {step.when && (
             <span
               data-testid={`dag-step-when-${step.id}`}
-              className="inline-flex items-center rounded-[5px] border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-sky-800 dark:text-sky-300 max-w-full truncate"
+              className="inline-flex items-center rounded-md border border-info/35 bg-info/12 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-info max-w-full truncate"
             >
               {t("editor.canvas.whenCondition", { expr: step.when })}
             </span>
@@ -379,12 +503,7 @@ export function WorkflowEditorDagCanvas({
   return (
     <div
       data-testid="workflow-editor-dag-canvas"
-      className="flex flex-col justify-between gap-3.5 h-full min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 bg-muted/20 dark:bg-[#080f1e]"
-      style={{
-        backgroundImage:
-          "radial-gradient(circle at 1px 1px, rgba(127, 155, 184, 0.14) 1px, transparent 0)",
-        backgroundSize: "20px 20px",
-      }}
+      className="helix-dag-canvas-grid flex flex-col justify-between gap-3.5 h-full min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 bg-muted/20"
     >
       {/* Top Toolbar: Legend + Add Stage */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -393,23 +512,23 @@ export function WorkflowEditorDagCanvas({
           aria-label="Step kind legend"
         >
           <span className="inline-flex items-center gap-1.5">
-            <i className="h-2 w-2 rounded-full bg-indigo-500" />
+            <i className="h-2 w-2 rounded-full bg-agent" />
             {t("editor.legend.agent")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <i className="h-2 w-2 rounded-full bg-amber-500" />
+            <i className="h-2 w-2 rounded-full bg-warning" />
             {t("editor.legend.humanGate")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <i className="h-2 w-2 rounded-full bg-emerald-500" />
+            <i className="h-2 w-2 rounded-full bg-success" />
             {t("editor.legend.shellCheck")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <i className="h-2 w-2 rounded-full bg-violet-500" />
+            <i className="h-2 w-2 rounded-full bg-loop" />
             {t("editor.legend.boundedLoop")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <i className="h-2 w-2 rounded-full bg-cyan-400" />
+            <i className="h-2 w-2 rounded-full bg-info" />
             {t("editor.legend.parallelWorktrees")}
           </span>
         </div>
@@ -479,7 +598,7 @@ export function WorkflowEditorDagCanvas({
                               className={cn(
                                 "text-[10.5px] font-bold uppercase tracking-[0.06em] truncate",
                                 hasSelectedStep
-                                  ? "text-violet-600 dark:text-violet-300"
+                                  ? "text-loop"
                                   : "text-muted-foreground",
                               )}
                             >
@@ -507,7 +626,7 @@ export function WorkflowEditorDagCanvas({
                                 className={cn(
                                   "font-mono text-[10.5px] font-bold",
                                   hasSelectedStep
-                                    ? "text-violet-600 dark:text-violet-300"
+                                    ? "text-loop"
                                     : "text-muted-foreground/60",
                                 )}
                               >
@@ -519,7 +638,7 @@ export function WorkflowEditorDagCanvas({
                           {isParallel ? (
                             <div
                               data-testid={`dag-parallel-stack-${stage.id}`}
-                              className="flex flex-col gap-1.5 p-2 rounded-[13px] border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] dark:bg-[#0f182c]/60 min-w-0"
+                              className="flex flex-col gap-1.5 p-2 rounded-xl border border-dashed border-info/40 bg-info/[0.04] min-w-0"
                             >
                               {stage.steps.map((step, sIdx) => (
                                 <div
@@ -527,12 +646,12 @@ export function WorkflowEditorDagCanvas({
                                   className="flex flex-col gap-1.5 min-w-0"
                                 >
                                   {sIdx > 0 && (
-                                    <div className="flex items-center gap-1.5 px-1 text-[9.5px] font-bold uppercase tracking-[0.06em] text-cyan-700 dark:text-cyan-300">
-                                      <span className="h-px flex-1 bg-cyan-500/25" />
+                                    <div className="flex items-center gap-1.5 px-1 text-[9.5px] font-bold uppercase tracking-[0.06em] text-info">
+                                      <span className="h-px flex-1 bg-info/25" />
                                       <span>
                                         ∥ {t("editor.canvas.parallelLanes")}
                                       </span>
-                                      <span className="h-px flex-1 bg-cyan-500/25" />
+                                      <span className="h-px flex-1 bg-info/25" />
                                     </div>
                                   )}
                                   {renderStepCard(step, globalStageIdx, true)}
@@ -550,7 +669,7 @@ export function WorkflowEditorDagCanvas({
                         {colIdx < row.stages.length - 1 && (
                           <div
                             aria-hidden="true"
-                            className="hidden md:flex items-center justify-center pt-16 text-muted-foreground/60 dark:text-[#3b5984]"
+                            className="hidden md:flex items-center justify-center pt-16 text-muted-foreground/60"
                           >
                             <ArrowRight className="h-4 w-4" />
                           </div>
@@ -574,17 +693,17 @@ export function WorkflowEditorDagCanvas({
                       <path
                         d="M 690 0 L 690 10 Q 690 15 680 15 L 140 15 Q 130 15 130 20 L 130 27"
                         fill="none"
-                        className="stroke-border dark:stroke-[#2f4c76]"
+                        className="stroke-border"
                         strokeWidth="1.8"
                         strokeDasharray="4 3"
                       />
                       <polygon
                         points="126,23 134,23 130,28"
-                        className="fill-sky-500 dark:fill-sky-400"
+                        className="fill-info"
                       />
                     </svg>
                     {hasParallelBeforeBridge && (
-                      <span className="absolute inline-flex items-center h-5 px-2.5 rounded-full border border-cyan-500/40 bg-card dark:bg-[#0b1528] text-[10px] font-semibold text-cyan-700 dark:text-cyan-300 shadow-sm">
+                      <span className="absolute inline-flex items-center h-5 px-2.5 rounded-full border border-info/40 bg-card text-[10px] font-semibold text-info shadow-sm">
                         {t("editor.canvas.autoMergeBridge")}
                       </span>
                     )}
@@ -597,7 +716,7 @@ export function WorkflowEditorDagCanvas({
       )}
 
       {/* Canvas Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 dark:border-[#1e2e4a]/70 text-[11px] text-muted-foreground shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-[11px] text-muted-foreground shrink-0">
         <span>{t("editor.canvas.footerHint")}</span>
         <span className="font-mono text-foreground/80">
           {presetLabel ? `Team Preset: ${presetLabel} · ` : ""}

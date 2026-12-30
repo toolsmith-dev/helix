@@ -36,6 +36,19 @@ fn default_role_enabled() -> bool {
     true
 }
 
+/// Finds a role config by normalized role key (`-`→`_`, lowercase), matching the
+/// workflow compiler's role normalization so task `assigned_role` values agree with
+/// preset and synthesized role keys.
+pub fn find_role_config<'a>(
+    roles: &'a [TeamRoleConfig],
+    role_key: &str,
+) -> Option<&'a TeamRoleConfig> {
+    let normalized = crate::workflows::normalize_role_key(role_key);
+    roles
+        .iter()
+        .find(|role| crate::workflows::normalize_role_key(&role.role) == normalized)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct TeamPreset {
     pub id: String,
@@ -841,7 +854,7 @@ pub fn merge_auto_generated_roles(
             } else {
                 raw_label.to_string()
             };
-            let existing = cfg.roles.iter().find(|r| r.role == key);
+            let existing = find_role_config(&cfg.roles, &key);
             let explicit_target_node = value_str(
                 item,
                 &[

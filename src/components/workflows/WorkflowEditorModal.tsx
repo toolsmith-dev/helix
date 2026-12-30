@@ -30,6 +30,7 @@ import type {
   WorkflowFormat,
   WorkflowMode,
   WorkflowRecord,
+  WorkflowRoleBinding,
   WorkflowStep,
   WorkflowTargetScope,
   WorkflowValidationDiagnostic,
@@ -62,10 +63,29 @@ import {
   moveStageInDefinition,
   removeStageFromDefinition,
   removeStepFromDefinition,
+  updateRoleBindingInDefinition,
   updateStageNameInDefinition,
   updateStepInDefinition,
   updateWorkflowMeta,
 } from "./WorkflowEditorHelpers";
+import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
+import {
+  collectActorFieldDiagnostics,
+  collectReferencedRoleKeys,
+  resolveDefaultAgentConnection,
+  resolveLoopEffectiveBinding,
+  resolveRoleEffectiveBinding,
+  resolveStepEffectiveBinding,
+  resolveTeamDefaultsEffectiveBinding,
+} from "./workflowAgentBinding";
+import {
+  useWorkflowAgentCatalogs,
+  type CatalogProbeRequest,
+} from "./useWorkflowAgentCatalogs";
+
+const EMPTY_TEAM_PRESETS: TeamPreset[] = [];
+const EMPTY_WORKER_NODES: WorkerNode[] = [];
+const EMPTY_AGENT_CONNECTIONS: AgentConnection[] = [];
 
 export interface WorkflowEditorModalProps {
   open: boolean;
@@ -127,9 +147,9 @@ export function WorkflowEditorModal({
   initialTitle = null,
   projectId = null,
   hasGitProject = false,
-  teamPresets = [],
-  workerNodes = [],
-  agentConnections = [],
+  teamPresets = EMPTY_TEAM_PRESETS,
+  workerNodes = EMPTY_WORKER_NODES,
+  agentConnections = EMPTY_AGENT_CONNECTIONS,
   defaultAgentConnectionId = null,
   initialAiBuilderOpen = false,
   onSaved,
@@ -189,6 +209,106 @@ export function WorkflowEditorModal({
   useEffect(() => {
     workflowFormatRef.current = workflowFormat;
   }, [workflowFormat]);
+
+  const probeRequests = useMemo<CatalogProbeRequest[]>(() => {
+    if (!definition) return [];
+    const context = {
+      definition,
+      teamPresets,
+      agentConnections,
+      defaultAgentConnectionId,
+    };
+    const requests: CatalogProbeRequest[] = [];
+    const add = (
+      targetNodeId: string | null | undefined,
+      agentConnectionId: string | null | undefined,
+    ) => {
+      const agent = agentConnectionId?.trim();
+      if (!agent) return;
+      requests.push({
+        targetNodeId: targetNodeId ?? null,
+        agentConnectionId: agent,
+      });
+    };
+
+    const defaultAgent = resolveDefaultAgentConnection(
+      agentConnections,
+      defaultAgentConnectionId,
+    );
+    add(null, defaultAgent?.id ?? defaultAgentConnectionId);
+
+    add(null, resolveTeamDefaultsEffectiveBinding(context).agentConnectionId);
+    add(
+      null,
+      resolveTeamDefaultsEffectiveBinding(context, {
+        ignoreAgent: true,
+        ignoreModel: true,
+      }).agentConnectionId,
+    );
+
+    for (const stage of definition.stages ?? []) {
+      for (const step of stage.steps ?? []) {
+        if (step.kind === "agent") {
+          add(
+            step.targetNodeId,
+            resolveStepEffectiveBinding(context, step).agentConnectionId,
+          );
+          add(
+            step.targetNodeId,
+            resolveStepEffectiveBinding(context, step, {
+              ignoreAgent: true,
+              ignoreModel: true,
+            }).agentConnectionId,
+          );
+        } else if (step.kind === "loop") {
+          for (const actor of ["evaluator", "optimizer"] as const) {
+            const spec = actor === "evaluator" ? step.evaluator : step.optimizer;
+            const targetNodeId =
+              spec?.targetNodeId ?? step.targetNodeId ?? null;
+            add(
+              targetNodeId,
+              resolveLoopEffectiveBinding(context, step, actor)
+                .agentConnectionId,
+            );
+            add(
+              targetNodeId,
+              resolveLoopEffectiveBinding(context, step, actor, {
+                ignoreAgent: true,
+                ignoreModel: true,
+              }).agentConnectionId,
+            );
+          }
+        }
+      }
+    }
+
+    const roleKeys = new Set<string>([
+      ...collectReferencedRoleKeys(definition),
+      ...Object.keys(definition.roles ?? {}),
+    ]);
+    for (const roleKey of roleKeys) {
+      add(
+        null,
+        resolveRoleEffectiveBinding(context, roleKey).agentConnectionId,
+      );
+      add(
+        null,
+        resolveRoleEffectiveBinding(context, roleKey, {
+          ignoreAgent: true,
+          ignoreModel: true,
+        }).agentConnectionId,
+      );
+    }
+    return requests;
+  }, [definition, teamPresets, agentConnections, defaultAgentConnectionId]);
+
+  const { getProbe: getCatalogProbe, retry: retryCatalogProbe } =
+    useWorkflowAgentCatalogs({
+      enabled: open,
+      requests: probeRequests,
+      workerNodes,
+      defaultAgentConnectionId,
+    });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -267,7 +387,11 @@ export function WorkflowEditorModal({
 
       setIsValidating(true);
       try {
-        const result = await validateWorkflow(yamlText, effectiveFormat);
+        const result = await validateWorkflow(
+          yamlText,
+          effectiveFormat,
+          projectId ?? null,
+        );
         if (!mountedRef.current || seq !== validationSeqRef.current) {
           return false;
         }
@@ -336,7 +460,7 @@ export function WorkflowEditorModal({
         return false;
       }
     },
-    [definition?.stages?.length, t],
+    [definition?.stages?.length, projectId, t],
   );
 
   const scheduleValidation = useCallback(
@@ -592,6 +716,15 @@ export function WorkflowEditorModal({
         stepIndex,
         updater,
       );
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleUpdateRoleBinding = useCallback(
+    (roleKey: string, binding: WorkflowRoleBinding | null) => {
+      if (!definition) return;
+      const nextDef = updateRoleBindingInDefinition(definition, roleKey, binding);
       applyVisualDefinition(nextDef);
     },
     [applyVisualDefinition, definition],
@@ -922,6 +1055,29 @@ export function WorkflowEditorModal({
 
   if (!open) return null;
 
+  const teamDefaultsContext = definition
+    ? { definition, teamPresets, agentConnections, defaultAgentConnectionId }
+    : null;
+  const teamDefaultsEffective = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext)
+    : null;
+  const teamDefaultsInheritedAgent = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext, {
+        ignoreAgent: true,
+        ignoreModel: true,
+      })
+    : null;
+  const teamDefaultsInheritedModel = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext, {
+        ignoreModel: true,
+      })
+    : null;
+  const teamDefaultsDiagnostics = collectActorFieldDiagnostics(
+    diagnostics,
+    "team",
+    { agent: "defaultAgentConnectionId", model: "defaultModel" },
+  );
+
   const displayName =
     definition?.name ||
     initialRecord?.summary.name ||
@@ -969,21 +1125,21 @@ export function WorkflowEditorModal({
         data-testid="workflow-editor-modal"
         data-maximized={isMaximized ? "true" : "false"}
         className={cn(
-          "relative flex flex-col bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0",
+          "relative flex flex-col bg-background text-foreground shadow-2xl overflow-hidden min-w-0",
           isMaximized
             ? "w-screen h-screen max-w-none max-h-none rounded-none border-0"
-            : "w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a]",
+            : "w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border",
         )}
       >
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
-        <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
+        <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border bg-card shrink-0 min-w-0">
           {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
           <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto sm:flex-1 xl:flex-initial">
             <button
               type="button"
               data-testid="workflow-editor-back-btn"
               onClick={handleClose}
-              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border dark:border-[#243858] bg-muted/50 dark:bg-[#111c33] hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors shrink-0"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border bg-muted/50 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors shrink-0"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
@@ -993,7 +1149,7 @@ export function WorkflowEditorModal({
 
             <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
               <Zap
-                className="h-4 w-4 text-emerald-500 dark:text-emerald-300 shrink-0"
+                className="h-4 w-4 text-primary shrink-0"
                 aria-hidden="true"
               />
               {definition ? (
@@ -1020,8 +1176,8 @@ export function WorkflowEditorModal({
                 className={cn(
                   "hidden md:inline-flex items-center gap-1 h-6 px-2 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[205px] truncate",
                   targetScope === "repo"
-                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20"
-                    : "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-500/20",
+                    ? "border-success/40 bg-success/12 text-success hover:bg-success/20"
+                    : "border-agent/40 bg-agent/12 text-agent hover:bg-agent/20",
                 )}
               >
                 <span className="truncate">{pathChipText}</span>
@@ -1032,7 +1188,7 @@ export function WorkflowEditorModal({
                 data-testid="workflow-editor-mode-chip"
                 onClick={handleToggleMode}
                 disabled={!definition || yamlOutOfSync}
-                className="hidden 2xl:inline-flex items-center h-6 px-2 rounded-full border border-border dark:border-[#2a3f62] bg-muted/60 dark:bg-[#132038] hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
+                className="hidden 2xl:inline-flex items-center h-6 px-2 rounded-full border border-border bg-muted/60 hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
               >
                 {modeLabel}
               </button>
@@ -1043,7 +1199,7 @@ export function WorkflowEditorModal({
           <div
             role="tablist"
             aria-label={t("editor.modeToggle.ariaLabel")}
-            className="hidden lg:inline-flex items-center p-0.5 rounded-lg border border-border dark:border-[#243858] bg-muted/60 dark:bg-[#091020] shrink-0"
+            className="hidden lg:inline-flex items-center p-0.5 rounded-lg border border-border bg-muted/60 shrink-0"
           >
             <button
               type="button"
@@ -1054,7 +1210,7 @@ export function WorkflowEditorModal({
               className={cn(
                 "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "visual"
-                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1070,7 +1226,7 @@ export function WorkflowEditorModal({
               className={cn(
                 "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "yaml"
-                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1086,7 +1242,7 @@ export function WorkflowEditorModal({
               className={cn(
                 "hidden 2xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "split"
-                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1115,8 +1271,8 @@ export function WorkflowEditorModal({
               className={cn(
                 "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0",
                 aiBuilderOpen
-                  ? "border-violet-500/60 bg-violet-500/18 text-violet-800 dark:border-violet-400/60 dark:bg-violet-500/22 dark:text-violet-200"
-                  : "border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/18 text-violet-700 dark:border-violet-400/35 dark:bg-violet-500/12 dark:hover:bg-violet-500/20 dark:text-violet-300",
+                  ? "border-loop/60 bg-loop/18 text-loop"
+                  : "border-loop/35 bg-loop/10 hover:bg-loop/18 text-loop",
               )}
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1132,7 +1288,7 @@ export function WorkflowEditorModal({
               aria-label="Workflow metadata and slug"
               title="Workflow metadata and slug"
               className={cn(
-                "inline-flex items-center justify-center h-8 w-8 rounded-lg border border-border bg-background dark:bg-[#111c33] hover:bg-accent text-muted-foreground hover:text-foreground transition-colors",
+                "inline-flex items-center justify-center h-8 w-8 rounded-lg border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors",
                 showMetaBar && "border-primary text-primary",
               )}
             >
@@ -1153,7 +1309,7 @@ export function WorkflowEditorModal({
                   showToastNote: true,
                 });
               }}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] hover:bg-accent text-xs font-semibold text-foreground transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground transition-colors disabled:opacity-50"
             >
               {isValidating ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1177,7 +1333,7 @@ export function WorkflowEditorModal({
                   choices={destinationChoices}
                   value={targetScope}
                   variant="compact"
-                  triggerClassName="h-8 rounded-lg border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] text-xs font-semibold"
+                  triggerClassName="h-8 rounded-lg border-border bg-background text-xs font-semibold"
                   onChange={(val) => {
                     const nextScope = val as WorkflowTargetScope;
                     if (nextScope === "repo" && !hasGitProject) return;
@@ -1200,7 +1356,7 @@ export function WorkflowEditorModal({
                     ? t("editor.validation.fixErrorsBeforeSave")
                     : primarySaveLabel
                 }
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-400 dark:from-cyan-400 dark:to-sky-400 text-slate-950 font-bold text-xs shadow-sm hover:brightness-105 transition-all disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
               >
                 {isSaving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1221,7 +1377,7 @@ export function WorkflowEditorModal({
                 onClick={() => setConfirmingDelete(true)}
                 aria-label={t("editor.destination.delete")}
                 title={t("editor.destination.delete")}
-                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 transition-colors disabled:opacity-50"
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-danger/35 bg-danger/10 hover:bg-danger/20 text-danger transition-colors disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -1234,7 +1390,7 @@ export function WorkflowEditorModal({
                   data-testid="workflow-confirm-delete-btn"
                   disabled={isDeleting}
                   onClick={() => void handleDelete()}
-                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold disabled:opacity-50"
                 >
                   {isDeleting ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -1314,10 +1470,10 @@ export function WorkflowEditorModal({
           <div
             role="alert"
             data-testid="workflow-editor-unsaved-banner"
-            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-500/45 bg-amber-500/15 text-amber-950 dark:text-amber-100 text-xs shrink-0"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-warning/45 bg-warning/15 text-warning text-xs shrink-0"
           >
             <div className="inline-flex items-center gap-2 min-w-0 font-semibold">
-              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
               <span>{t("editor.unsaved.prompt")}</span>
             </div>
             <div className="inline-flex items-center gap-1.5 shrink-0">
@@ -1333,7 +1489,7 @@ export function WorkflowEditorModal({
                 type="button"
                 data-testid="workflow-confirm-discard-btn"
                 onClick={handleForceDiscardClose}
-                className="inline-flex items-center h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                className="inline-flex items-center h-7 px-2.5 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold"
               >
                 {t("editor.unsaved.discard")}
               </button>
@@ -1346,10 +1502,10 @@ export function WorkflowEditorModal({
           <div
             role="status"
             data-testid="workflow-editor-yaml-out-of-sync-banner"
-            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-rose-500/35 bg-rose-500/10 text-rose-900 dark:text-rose-200 text-xs shrink-0"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-danger/35 bg-danger/10 text-danger text-xs shrink-0"
           >
             <div className="inline-flex items-center gap-2 min-w-0">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-danger" />
               <span>{t("editor.validation.yamlOutOfSync")}</span>
             </div>
             {viewMode !== "yaml" && (
@@ -1360,7 +1516,7 @@ export function WorkflowEditorModal({
                   setViewMode("yaml");
                   setMobileTab("yaml");
                 }}
-                className="inline-flex items-center h-6 px-2 rounded-md border border-rose-500/40 bg-background/80 hover:bg-background text-[11px] font-semibold text-rose-700 dark:text-rose-300 shrink-0"
+                className="inline-flex items-center h-6 px-2 rounded-md border border-danger/40 bg-background/80 hover:bg-background text-[11px] font-semibold text-danger shrink-0"
               >
                 {t("editor.modeToggle.yaml")}
               </button>
@@ -1372,13 +1528,13 @@ export function WorkflowEditorModal({
         {isReadOnlyBlueprint && (
           <div
             data-testid="workflow-editor-readonly-notice"
-            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs shrink-0"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-warning/35 bg-warning/10 text-warning text-xs shrink-0"
           >
             <div className="inline-flex items-center gap-2 min-w-0">
-              <Info className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <Info className="h-4 w-4 shrink-0 text-warning" />
               <span>{t("editor.destination.forkNotice")}</span>
             </div>
-            <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">
+            <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-warning/15 border border-warning/30">
               {pathChipText}
             </span>
           </div>
@@ -1388,7 +1544,7 @@ export function WorkflowEditorModal({
         {showMetaBar && (
           <div
             data-testid="workflow-editor-meta-bar"
-            className="flex flex-wrap items-end gap-3 px-4 py-2.5 border-b border-border dark:border-[#1e2e4a] bg-muted/40 dark:bg-[#0b1324] text-xs shrink-0"
+            className="flex flex-wrap items-end gap-3 px-4 py-2.5 border-b border-border bg-muted/40 text-xs shrink-0"
           >
             <label className="flex flex-col gap-1 min-w-[160px] flex-1 max-w-[260px]">
               <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -1402,7 +1558,7 @@ export function WorkflowEditorModal({
                 aria-label="Workflow slug"
                 value={slug}
                 onChange={(e) => handleSlugChange(e.target.value)}
-                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] font-mono text-xs"
+                className="h-8 px-2.5 rounded-lg border border-input bg-background font-mono text-xs"
               />
             </label>
 
@@ -1421,12 +1577,60 @@ export function WorkflowEditorModal({
                   emptyOptionLabel={t("editor.inspector.noneOption")}
                   value={definition.team?.preset ?? ""}
                   variant="compact"
-                  triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                  triggerClassName="h-8 rounded-lg"
                   onChange={(val) =>
                     applyVisualDefinition(
                       updateWorkflowMeta(definition, { preset: val || null }),
                     )
                   }
+                />
+              </div>
+            )}
+
+            {definition && teamDefaultsEffective && (
+              <div className="flex flex-col gap-1 min-w-[260px] flex-1 max-w-[420px]">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.toolbar.workflowDefaultsLabel")}
+                </span>
+                <WorkflowAgentModelFields
+                  idPrefix="workflow-meta-default"
+                  actorKey="team-defaults"
+                  resetKey={`${definition.id}:${definition.version}:team`}
+                  agentConnections={agentConnections}
+                  explicitAgentConnectionId={
+                    definition.team?.defaultAgentConnectionId ?? null
+                  }
+                  explicitModel={definition.team?.defaultModel ?? null}
+                  targetNodeId={null}
+                  effectiveBinding={teamDefaultsEffective}
+                  inheritedAgentName={
+                    teamDefaultsInheritedAgent?.agentName ??
+                    teamDefaultsInheritedAgent?.agentConnectionId ??
+                    null
+                  }
+                  inheritedAgentSource={
+                    teamDefaultsInheritedAgent?.agentSource ?? "default"
+                  }
+                  inheritedModelBinding={teamDefaultsInheritedModel}
+                  getCatalogProbe={getCatalogProbe}
+                  retryCatalogProbe={retryCatalogProbe}
+                  onChangeAgent={(value) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, {
+                        defaultAgentConnectionId: value,
+                      }),
+                    )
+                  }
+                  onChangeModel={(value) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, {
+                        defaultModel: value,
+                      }),
+                    )
+                  }
+                  diagnostics={teamDefaultsDiagnostics}
+                  isReadOnly={yamlOutOfSync}
+                  compact
                 />
               </div>
             )}
@@ -1438,7 +1642,7 @@ export function WorkflowEditorModal({
                     count: definition.team?.maxParallelWorkers ?? 2,
                   })}
                 </span>
-                <div className="inline-flex items-center gap-2 h-8 px-2 rounded-lg border border-input bg-background dark:bg-[#111c33] font-mono font-bold">
+                <div className="inline-flex items-center gap-2 h-8 px-2 rounded-lg border border-input bg-background font-mono font-bold">
                   <button
                     type="button"
                     aria-label="Decrease max parallel workers"
@@ -1482,7 +1686,7 @@ export function WorkflowEditorModal({
         <div
           role="tablist"
           aria-label="Mobile editor panels"
-          className="flex lg:hidden items-center gap-1 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-muted/40 dark:bg-[#0a1222] shrink-0"
+          className="flex lg:hidden items-center gap-1 px-3 py-2 border-b border-border bg-muted/40 shrink-0"
         >
           <button
             type="button"
@@ -1496,7 +1700,7 @@ export function WorkflowEditorModal({
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
               mobileTab === "visual"
-                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                ? "bg-card text-foreground shadow-sm border border-border"
                 : "text-muted-foreground",
             )}
           >
@@ -1514,7 +1718,7 @@ export function WorkflowEditorModal({
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
               mobileTab === "inspector"
-                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                ? "bg-card text-foreground shadow-sm border border-border"
                 : "text-muted-foreground",
             )}
           >
@@ -1529,13 +1733,13 @@ export function WorkflowEditorModal({
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1",
               mobileTab === "yaml"
-                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                ? "bg-card text-foreground shadow-sm border border-border"
                 : "text-muted-foreground",
             )}
           >
             <span>{t("editor.modeToggle.yaml")}</span>
             {errorCount > 0 && (
-              <span className="inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+              <span className="inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-destructive text-destructive-foreground text-[10px] font-bold">
                 {errorCount}
               </span>
             )}
@@ -1569,6 +1773,9 @@ export function WorkflowEditorModal({
               onAddParallelStep={handleAddParallelStep}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              agentConnections={agentConnections}
+              defaultAgentConnectionId={defaultAgentConnectionId}
+              getCatalogProbe={getCatalogProbe}
               isReadOnly={yamlOutOfSync}
             />
           </div>
@@ -1581,7 +1788,7 @@ export function WorkflowEditorModal({
               viewMode === "yaml" && "lg:block",
               viewMode === "visual" && "lg:hidden",
               viewMode === "split" &&
-                "lg:hidden xl:block xl:border-l xl:border-border dark:xl:border-[#1e2e4a]",
+                "lg:hidden xl:block xl:border-l xl:border-border",
             )}
           >
             <WorkflowEditorYamlPane
@@ -1608,6 +1815,11 @@ export function WorkflowEditorModal({
               hasValidationErrors={hasValidationErrors}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              agentConnections={agentConnections}
+              defaultAgentConnectionId={defaultAgentConnectionId}
+              diagnostics={diagnostics}
+              getCatalogProbe={getCatalogProbe}
+              retryCatalogProbe={retryCatalogProbe}
               isReadOnly={yamlOutOfSync}
               onUpdateStep={handleUpdateStep}
               onUpdateStageName={handleUpdateStageName}
@@ -1615,6 +1827,7 @@ export function WorkflowEditorModal({
               onRemoveStage={handleRemoveStage}
               onMoveStage={handleMoveStage}
               onSelectStepId={setSelectedStepId}
+              onUpdateRoleBinding={handleUpdateRoleBinding}
             />
           </div>
         </div>
@@ -1622,14 +1835,14 @@ export function WorkflowEditorModal({
         {/* BOTTOM STATUS & DIAGNOSTICS SUMMARY BAR */}
         <footer
           data-testid="workflow-editor-status-bar"
-          className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] text-xs shrink-0"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-border bg-card text-xs shrink-0"
         >
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             {saveError ? (
               <span
                 role="alert"
                 data-testid="workflow-editor-save-error"
-                className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-medium"
+                className="inline-flex items-center gap-1.5 text-danger font-medium"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="break-words">{saveError}</span>
@@ -1642,7 +1855,7 @@ export function WorkflowEditorModal({
                   setViewMode("yaml");
                   setMobileTab("yaml");
                 }}
-                className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-semibold hover:underline text-left"
+                className="inline-flex items-center gap-1.5 text-danger font-semibold hover:underline text-left"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>
@@ -1654,7 +1867,7 @@ export function WorkflowEditorModal({
             ) : hasValidatedOnce ? (
               <span
                 data-testid="workflow-editor-valid-summary"
-                className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium"
+                className="inline-flex items-center gap-1.5 text-success font-medium"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                 <span>
@@ -1673,7 +1886,7 @@ export function WorkflowEditorModal({
 
           <div className="hidden sm:flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
             {definition && (
-              <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-semibold text-violet-700 dark:text-violet-300">
+              <span className="inline-flex items-center rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 font-semibold text-primary">
                 {t("editor.toolbar.stageCount", {
                   count: definition.stages.length,
                 })}{" "}

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::Utc;
 use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
 use helix_core::app_control::workspace::{call_workspace_tool, WorkspaceContext};
 use helix_core::app_control::AppControlManager;
@@ -8,9 +9,12 @@ use helix_core::db::init_memory_db;
 use helix_core::models::{AgentConnection, SESSION_KIND_CAPTAIN};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
+use helix_core::teamwork::engine::{
+    build_planner_failure_message, record_teamwork_planning_failure,
+};
 use helix_core::teamwork::{
-    create_team_preset, get_teamwork_run, merge_auto_generated_roles, TeamPresetInput,
-    TeamRoleConfig, TeamworkRunConfig,
+    create_team_preset, get_teamwork_run, list_teamwork_notes, merge_auto_generated_roles,
+    TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
 };
 use helix_core::ui_preferences::{save_ui_settings, UiSettings};
 use helix_core::worker_nodes::{
@@ -102,6 +106,82 @@ async fn seed_captain(
     )
     .await
     .expect("create captain session")
+}
+
+async fn save_captain_child_defaults(
+    db: &helix_core::db::Db,
+    agent_id: Option<String>,
+    options: HashMap<String, String>,
+) {
+    save_ui_settings(
+        db,
+        UiSettings {
+            captain_default_child_agent_id: agent_id,
+            captain_default_child_config_options: options,
+            max_concurrent_local_workstreams: 8,
+            resource_guard_max_ram_percent: 0,
+            resource_guard_max_cpu_percent: 0,
+            resource_guard_min_free_disk_gb: 0,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save ui settings");
+}
+
+async fn init_no_fk_memory_db() -> helix_core::db::Db {
+    let db = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(":memory:")
+                .in_memory(true)
+                .foreign_keys(false),
+        )
+        .await
+        .expect("in-memory sqlite without FK enforcement");
+    sqlx::migrate!("./migrations")
+        .run(&db)
+        .await
+        .expect("run migrations");
+    db
+}
+
+async fn insert_planner_run(
+    db: &helix_core::db::Db,
+    session_id: &str,
+    agent_id: &str,
+) -> String {
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let cfg = TeamworkRunConfig {
+        roles: vec![TeamRoleConfig {
+            role: "planner".to_string(),
+            label: "Planner".to_string(),
+            agent_connection_id: Some(agent_id.to_string()),
+            config_options: HashMap::from([("model".to_string(), "gemini-4-neon".to_string())]),
+            instructions: "Plan".to_string(),
+            enabled: true,
+            target_node_id: None,
+        }],
+        ..Default::default()
+    };
+    let cfg_json = serde_json::to_string(&cfg).expect("serialize teamwork cfg");
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, started_at, completed_at, created_at, updated_at) VALUES (?, ?, NULL, ?, 'planning', ?, ?, NULL, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(session_id)
+    .bind("Investigate child agent inheritance")
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .expect("insert teamwork run");
+    run_id
 }
 
 #[test]
@@ -837,5 +917,565 @@ async fn teamwork_inherits_captain_child_defaults_for_host_planner_and_workers_a
     assert!(
         preset_reviewer.config_options.is_empty(),
         "child_agent's saved options must not leak onto specialist_agent preset role"
+    );
+}
+
+#[tokio::test]
+async fn captain_child_inherits_captain_agent_over_project_default_for_session_and_teamwork() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let app_control = Arc::new(AppControlManager::default());
+
+    let captain_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "OMP",
+        make_catalog(&["omp-model", "omp-fast"], "omp-model", &["low", "high"]),
+    )
+    .await;
+    let project_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Antigravity",
+        make_catalog(&["gemini-4-neon"], "gemini-4-neon", &["low"]),
+    )
+    .await;
+    let project = service::create_project(
+        &db,
+        "Inherit Project".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/inherit-project".to_string(),
+        Some(project_agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project with default agent");
+    assert_eq!(
+        project.default_agent_connection_id.as_deref(),
+        Some(project_agent.id.as_str())
+    );
+    save_captain_child_defaults(&db, None, HashMap::new()).await;
+
+    let captain = seed_captain(&db, Some(project.id.clone()), Some(captain_agent.id.clone())).await;
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(captain.id.as_str()),
+    };
+
+    // 1. app_create_session child inherits Captain's agent (and model catalog), not project default.
+    let create_res = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        json!({
+            "title": "Inherited Child",
+            "model": "omp-fast"
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("create inherited child");
+    let child_sid = create_res["session"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        create_res["session"]["agentConnectionId"].as_str(),
+        Some(captain_agent.id.as_str()),
+        "child must inherit Captain agent even when project has a default agent"
+    );
+    assert_eq!(
+        create_res["session"]["resolvedModel"].as_str(),
+        Some("omp-fast")
+    );
+    let child = service::get_session(&db, child_sid.clone()).await.unwrap();
+    assert_eq!(
+        child.agent_connection_id.as_deref(),
+        Some(captain_agent.id.as_str())
+    );
+    assert_eq!(child.resolved_model.as_deref(), Some("omp-fast"));
+    let overrides = service::get_session_config_overrides(&db, &acp_manager, &child_sid).await;
+    assert_eq!(
+        overrides.get("model").map(String::as_str),
+        Some("omp-fast")
+    );
+
+    // 2. app_start_teamwork (new session) inherits Captain's agent, not project default.
+    let teamwork_res = call_workspace_tool(
+        &ctx,
+        "app_start_teamwork",
+        json!({
+            "goal": "Investigate inheritance",
+            "autoTeam": true,
+            "model": "omp-model"
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("start teamwork");
+    assert_eq!(teamwork_res["queued"].as_bool(), Some(false));
+    let teamwork_sid = teamwork_res["sessionId"].as_str().unwrap().to_string();
+    let run_id = teamwork_res["runId"].as_str().unwrap().to_string();
+    let teamwork_session = service::get_session(&db, teamwork_sid).await.unwrap();
+    assert_eq!(
+        teamwork_session.agent_connection_id.as_deref(),
+        Some(captain_agent.id.as_str())
+    );
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap();
+    let planner = cfg
+        .roles
+        .iter()
+        .find(|r| r.role == "planner")
+        .expect("planner role");
+    assert_eq!(
+        planner.agent_connection_id.as_deref(),
+        Some(captain_agent.id.as_str())
+    );
+    assert_eq!(
+        planner.config_options.get("model").map(String::as_str),
+        Some("omp-model")
+    );
+}
+
+#[tokio::test]
+async fn captain_child_agent_precedence_settings_explicit_noncaptain_and_missing_fallback() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let app_control = Arc::new(AppControlManager::default());
+
+    let captain_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Captain Agent X",
+        make_catalog(&["x-model"], "x-model", &["low"]),
+    )
+    .await;
+    let project_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Project Agent Y",
+        make_catalog(&["y-model"], "y-model", &["low"]),
+    )
+    .await;
+    let saved_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Saved Child Agent Z",
+        make_catalog(&["z-model"], "z-model", &["low"]),
+    )
+    .await;
+    let explicit_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Explicit Agent W",
+        make_catalog(&["w-model"], "w-model", &["low"]),
+    )
+    .await;
+    let missing_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Deleted Agent M",
+        make_catalog(&["m-model"], "m-model", &["low"]),
+    )
+    .await;
+
+    let project = service::create_project(
+        &db,
+        "Precedence Project".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/precedence-project".to_string(),
+        Some(project_agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let captain = seed_captain(&db, Some(project.id.clone()), Some(captain_agent.id.clone())).await;
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(captain.id.as_str()),
+    };
+
+    // Saved captainDefaultChildAgentId Z wins over Captain X (and project default Y).
+    let mut saved_opts = HashMap::new();
+    saved_opts.insert("model".to_string(), "z-model".to_string());
+    save_captain_child_defaults(&db, Some(saved_agent.id.clone()), saved_opts).await;
+
+    let saved_res = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        json!({ "title": "Saved Child" }).as_object().unwrap(),
+    )
+    .await
+    .expect("create saved-default child");
+    let saved_sid = saved_res["session"]["id"].as_str().unwrap().to_string();
+    let saved_child = service::get_session(&db, saved_sid.clone()).await.unwrap();
+    assert_eq!(
+        saved_child.agent_connection_id.as_deref(),
+        Some(saved_agent.id.as_str())
+    );
+    assert_eq!(saved_child.resolved_model.as_deref(), Some("z-model"));
+
+    let teamwork_res = call_workspace_tool(
+        &ctx,
+        "app_start_teamwork",
+        json!({
+            "goal": "Run saved-default teamwork",
+            "autoTeam": true
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("start teamwork with saved default");
+    let teamwork_run_id = teamwork_res["runId"].as_str().unwrap().to_string();
+    let teamwork_run = get_teamwork_run(&db, &teamwork_run_id).await.unwrap();
+    let teamwork_cfg: TeamworkRunConfig =
+        serde_json::from_str(&teamwork_run.config_json).unwrap();
+    let planner = teamwork_cfg
+        .roles
+        .iter()
+        .find(|r| r.role == "planner")
+        .expect("planner role");
+    assert_eq!(
+        planner.agent_connection_id.as_deref(),
+        Some(saved_agent.id.as_str())
+    );
+    assert_eq!(
+        planner.config_options.get("model").map(String::as_str),
+        Some("z-model")
+    );
+
+    // Explicit agentId W wins over saved setting and Captain X; saved Z config options must not leak.
+    let explicit_res = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        json!({
+            "title": "Explicit Child",
+            "agentId": explicit_agent.id
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("create explicit-agent child");
+    let explicit_sid = explicit_res["session"]["id"].as_str().unwrap().to_string();
+    let explicit_child = service::get_session(&db, explicit_sid.clone()).await.unwrap();
+    assert_eq!(
+        explicit_child.agent_connection_id.as_deref(),
+        Some(explicit_agent.id.as_str())
+    );
+    assert!(
+        service::get_session_config_overrides(&db, &acp_manager, &explicit_sid)
+            .await
+            .is_empty(),
+        "saved agent Z config options must not leak onto explicitly selected agent W"
+    );
+
+    // Non-Captain caller with project default Y gets Y (no settings/inherit).
+    let non_captain = service::create_session_with_worker(
+        &db,
+        Some(project.id.clone()),
+        "Non-Captain".to_string(),
+        Some(captain_agent.id.clone()),
+        None,
+    )
+    .await
+    .expect("create non-captain session");
+    let non_captain_ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(non_captain.id.as_str()),
+    };
+    let non_captain_res = call_workspace_tool(
+        &non_captain_ctx,
+        "app_create_session",
+        json!({
+            "title": "Non-Captain Child",
+            "projectId": project.id
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("create non-captain child");
+    let non_captain_sid = non_captain_res["session"]["id"].as_str().unwrap().to_string();
+    let non_captain_child = service::get_session(&db, non_captain_sid).await.unwrap();
+    assert_eq!(
+        non_captain_child.agent_connection_id.as_deref(),
+        Some(project_agent.id.as_str())
+    );
+
+    // Captain whose agent connection was deleted falls back to project default Y without error.
+    save_captain_child_defaults(&db, None, HashMap::new()).await;
+    let deleted_captain =
+        seed_captain(&db, Some(project.id.clone()), Some(missing_agent.id.clone())).await;
+    service::delete_agent_connection(&db, &acp_manager, missing_agent.id.clone())
+        .await
+        .expect("delete captain agent connection");
+    let deleted_ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(deleted_captain.id.as_str()),
+    };
+    let fallback_res = call_workspace_tool(
+        &deleted_ctx,
+        "app_create_session",
+        json!({ "title": "Fallback Child" }).as_object().unwrap(),
+    )
+    .await
+    .expect("missing Captain agent must fall back cleanly");
+    let fallback_sid = fallback_res["session"]["id"].as_str().unwrap().to_string();
+    let fallback_child = service::get_session(&db, fallback_sid).await.unwrap();
+    assert_eq!(
+        fallback_child.agent_connection_id.as_deref(),
+        Some(project_agent.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn captain_with_dangling_agent_id_falls_back_to_project_default() {
+    let db = init_no_fk_memory_db().await;
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let app_control = Arc::new(AppControlManager::default());
+
+    let project_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Project Agent Y",
+        make_catalog(&["y-model"], "y-model", &["low"]),
+    )
+    .await;
+    let ghost_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Deleted Captain Agent",
+        make_catalog(&["ghost-model"], "ghost-model", &["low"]),
+    )
+    .await;
+    let project = service::create_project(
+        &db,
+        "Dangling Agent Project".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/dangling-agent-project".to_string(),
+        Some(project_agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    save_captain_child_defaults(&db, None, HashMap::new()).await;
+    let captain = seed_captain(&db, Some(project.id.clone()), Some(ghost_agent.id.clone())).await;
+    service::delete_agent_connection(&db, &acp_manager, ghost_agent.id.clone())
+        .await
+        .expect("delete captain agent connection");
+    let reloaded_captain = service::get_session(&db, captain.id.clone()).await.unwrap();
+    assert_eq!(
+        reloaded_captain.agent_connection_id.as_deref(),
+        Some(ghost_agent.id.as_str()),
+        "fixture must leave a dangling agent id on the Captain session"
+    );
+
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(captain.id.as_str()),
+    };
+    let res = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        json!({ "title": "Dangling Fallback Child" }).as_object().unwrap(),
+    )
+    .await
+    .expect("dangling Captain agent must fall back cleanly");
+    let child_sid = res["session"]["id"].as_str().unwrap().to_string();
+    let child = service::get_session(&db, child_sid).await.unwrap();
+    assert_eq!(
+        child.agent_connection_id.as_deref(),
+        Some(project_agent.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn planner_no_tasks_failure_surfaces_error_excerpt_and_planner_identity() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+
+    let planner_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Antigravity",
+        make_catalog(&["gemini-4-neon"], "gemini-4-neon", &["low"]),
+    )
+    .await;
+    let planner_session = service::create_session_with_worker(
+        &db,
+        None,
+        "Teamwork: Credits Test".to_string(),
+        Some(planner_agent.id.clone()),
+        None,
+    )
+    .await
+    .expect("create planner session");
+    sqlx::query("UPDATE sessions SET resolved_model = ? WHERE id = ?")
+        .bind("gemini-4-neon")
+        .bind(&planner_session.id)
+        .execute(&db)
+        .await
+        .expect("set resolved model");
+    let run_id = insert_planner_run(&db, &planner_session.id, &planner_agent.id).await;
+
+    service::create_message(
+        &db,
+        planner_session.id.clone(),
+        "assistant".to_string(),
+        "⚠ Your AI credits balance is too low to continue.\nPlease top up credits.".to_string(),
+        None,
+    )
+    .await
+    .expect("insert planner assistant message");
+
+    let generic = "Planner did not produce any tasks on the teamwork board.";
+    let msg = build_planner_failure_message(
+        &db,
+        &acp_manager,
+        &run_id,
+        &planner_session.id,
+        generic,
+        None,
+    )
+    .await;
+    assert!(msg.starts_with(generic), "unexpected message: {msg}");
+    assert!(msg.contains("Antigravity"), "missing planner agent name: {msg}");
+    assert!(msg.contains("gemini-4-neon"), "missing planner model: {msg}");
+    assert!(
+        msg.contains("⚠ Your AI credits balance is too low to continue."),
+        "missing planner error excerpt: {msg}"
+    );
+    assert!(!msg.contains('\n'), "failure message must be single-line: {msg}");
+
+    record_teamwork_planning_failure(
+        &db,
+        None,
+        &acp_manager,
+        &run_id,
+        &planner_session.id,
+        &msg,
+    )
+    .await;
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(msg.as_str()));
+    let notes = list_teamwork_notes(&db, &run_id).await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, "status");
+    assert_eq!(notes[0].content, msg);
+}
+
+#[tokio::test]
+async fn planner_no_tasks_failure_falls_back_generic_and_uses_bounded_sanitized_completion_error() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+
+    let planner_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Planner Agent",
+        make_catalog(&["gemini-4-neon"], "gemini-4-neon", &["low"]),
+    )
+    .await;
+    let planner_session = service::create_session_with_worker(
+        &db,
+        None,
+        "Teamwork: No Message".to_string(),
+        Some(planner_agent.id.clone()),
+        None,
+    )
+    .await
+    .expect("create planner session");
+    let run_id = insert_planner_run(&db, &planner_session.id, &planner_agent.id).await;
+
+    // No assistant message and no completion error -> exact generic fallback.
+    let generic = "Planner did not produce any tasks on the teamwork board.";
+    let msg = build_planner_failure_message(
+        &db,
+        &acp_manager,
+        &run_id,
+        &planner_session.id,
+        generic,
+        None,
+    )
+    .await;
+    assert_eq!(msg, generic);
+    record_teamwork_planning_failure(
+        &db,
+        None,
+        &acp_manager,
+        &run_id,
+        &planner_session.id,
+        &msg,
+    )
+    .await;
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(generic));
+    let notes = list_teamwork_notes(&db, &run_id).await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].content, generic);
+
+    // Completion error is used when no assistant message exists; bounded, single-line, secret-scrubbed.
+    let long_error = format!("planner failed\nwith token sk-supersecret-123 {} trailing", "x".repeat(400));
+    sqlx::query("UPDATE sessions SET completion_error = ? WHERE id = ?")
+        .bind(&long_error)
+        .bind(&planner_session.id)
+        .execute(&db)
+        .await
+        .expect("set completion error");
+    let msg = build_planner_failure_message(
+        &db,
+        &acp_manager,
+        &run_id,
+        &planner_session.id,
+        generic,
+        None,
+    )
+    .await;
+    assert!(msg.starts_with(generic), "unexpected message: {msg}");
+    assert!(msg.contains("planner failed with token"), "missing completion error excerpt: {msg}");
+    assert!(msg.contains("[REDACTED]"), "secret-shaped token must be scrubbed: {msg}");
+    assert!(!msg.contains("sk-supersecret-123"), "secret leaked: {msg}");
+    assert!(!msg.contains('\n'), "failure message must be single-line: {msg}");
+    let excerpt_start = msg.find("reported: \"").expect("reported suffix") + "reported: \"".len();
+    let excerpt = &msg[excerpt_start..msg.len() - 1];
+    assert!(
+        excerpt.chars().count() <= 301,
+        "excerpt should be bounded to ~300 chars, got {} chars",
+        excerpt.chars().count()
     );
 }

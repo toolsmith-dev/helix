@@ -599,6 +599,7 @@ import {
   listCaptainPlans,
   listCaptainWorkstreams,
   restoreCaptainWorkstream,
+  setCaptainWorkstreamStatus,
   forceStartQueuedWorkstream,
   cancelQueuedWorkstream,
   importAcpSession,
@@ -1976,6 +1977,46 @@ export default function SessionView({
       );
       try {
         await restoreCaptainWorkstream(childSessionId);
+      } catch {
+        // refresh will reconcile
+      } finally {
+        finishCaptainWorkstreamMutation();
+      }
+    },
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
+  );
+  const handleMarkCaptainWorkstreamMerged = useCallback(
+    async (childSessionId: string) => {
+      beginCaptainWorkstreamMutation();
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId
+            ? { ...w, workstreamStatus: "merged", state: "merged" }
+            : w,
+        ),
+      );
+      try {
+        await setCaptainWorkstreamStatus(childSessionId, "merged");
+      } catch {
+        // refresh will reconcile
+      } finally {
+        finishCaptainWorkstreamMutation();
+      }
+    },
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
+  );
+  const handleReopenCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      beginCaptainWorkstreamMutation();
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId
+            ? { ...w, workstreamStatus: null, state: "ready" }
+            : w,
+        ),
+      );
+      try {
+        await setCaptainWorkstreamStatus(childSessionId, null);
       } catch {
         // refresh will reconcile
       } finally {
@@ -16621,7 +16662,7 @@ export default function SessionView({
               isCaptainSession && activeCaptainDispatchOverride
                 ? t("captain:dispatchTarget.captainBrainTag")
                 : null,
-            align: "left",
+            align: "right",
             open:
               openMenu === "model-picker" ||
               (activeWorkerNode ? remoteConfigOptions : configOptions).some(
@@ -18905,6 +18946,12 @@ export default function SessionView({
             }
             onRestoreWorkstream={(wsId) =>
               void handleRestoreCaptainWorkstream(wsId)
+            }
+            onMarkWorkstreamMerged={(wsId) =>
+              void handleMarkCaptainWorkstreamMerged(wsId)
+            }
+            onReopenWorkstream={(wsId) =>
+              void handleReopenCaptainWorkstream(wsId)
             }
             onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
             onForceStartWorkstream={(wsId) =>

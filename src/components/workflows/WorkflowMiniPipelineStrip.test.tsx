@@ -32,6 +32,18 @@ describe("WorkflowMiniPipelineStrip", () => {
       container.querySelectorAll("[data-pipeline-node-tone]"),
     ).map((el) => el.getAttribute("data-pipeline-node-tone"));
     expect(tones).toEqual(["agent", "gate", "parallel", "check", "loop", "agent"]);
+
+    // Stage pills are differentiated through semantic theme tokens, not
+    // raw palette/hex literals.
+    const byTone = (tone: string) =>
+      container.querySelector(`[data-pipeline-node-tone="${tone}"]`) as
+        | HTMLElement
+        | null;
+    expect(byTone("agent")?.className).toContain("bg-secondary");
+    expect(byTone("parallel")?.className).toContain("bg-info/12");
+    expect(byTone("gate")?.className).toContain("bg-warning/12");
+    expect(byTone("check")?.className).toContain("bg-success/12");
+    expect(byTone("loop")?.className).toContain("bg-loop/12");
   });
 
   it("renders from a full WorkflowDefinition with inverted check and loop maxIterations", () => {

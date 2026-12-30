@@ -23,6 +23,7 @@ vi.mock("../api", () => ({
   listAllWorkstreams: vi.fn(),
   dismissCaptainWorkstream: vi.fn(),
   restoreCaptainWorkstream: vi.fn(),
+  setCaptainWorkstreamStatus: vi.fn(),
   getGlobalTaskQueueState: vi.fn(),
   pauseAllTaskQueues: vi.fn(),
   resumeAllTaskQueues: vi.fn(),
@@ -52,6 +53,18 @@ vi.mock("../backend", () => ({
   backendListen: vi.fn().mockResolvedValue(() => {}),
   isTauriEnv: vi.fn(() => false),
 }));
+
+type WithResolvers = <T>() => {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function deferred<T>() {
+  return (
+    Promise as typeof Promise & { withResolvers: WithResolvers }
+  ).withResolvers<T>();
+}
 
 const NOW_MS = Date.now();
 const hoursAgo = (h: number) => new Date(NOW_MS - h * 60 * 60 * 1000).toISOString();
@@ -278,6 +291,71 @@ describe("MissionControlKanbanBoard helpers", () => {
     expect(
       classifyWorkstreamColumn(
         makeWorkstream({ state: "ready", dismissedAt: hoursAgo(1) }),
+      ),
+    ).toBe("landed");
+
+    // Explicit merged status wins over derived needs_you/running/failed states.
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          hasPendingPermission: true,
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "running",
+          isRunning: true,
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "failed",
+          teamworkStatus: "failed",
+          workstreamStatus: "merged",
+        }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          hasPendingPermission: true,
+          workstreamStatus: null,
+        }),
+      ),
+    ).toBe("ready");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "running",
+          isRunning: true,
+          workstreamStatus: null,
+        }),
+      ),
+    ).toBe("in_progress");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "failed",
+          teamworkStatus: "failed",
+          workstreamStatus: "failed",
+        }),
+      ),
+    ).toBe("ready");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "needs_you",
+          workstreamStatus: "merged",
+          dismissedAt: hoursAgo(1),
+        }),
       ),
     ).toBe("landed");
   });
@@ -613,6 +691,95 @@ describe("MissionControlKanbanBoard component", () => {
     );
     expect(onRestoreWorkstream).toHaveBeenCalledWith("ws-landed-3d-dismissed");
   });
+
+  it("shows Mark done on Ready cards and Reopen on merged cards when handlers are provided", async () => {
+    const user = userEvent.setup();
+    const onMarkWorkstreamMerged = vi.fn();
+    const onReopenWorkstream = vi.fn();
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={sampleWorkstreams}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+        onMarkWorkstreamMerged={onMarkWorkstreamMerged}
+        onReopenWorkstream={onReopenWorkstream}
+      />,
+    );
+
+    const readyCard = screen.getByTestId("mc-kanban-card-ws-ready-pr");
+    const markDone = within(readyCard).getByTestId(
+      "mc-kanban-mark-done-ws-ready-pr",
+    );
+    expect(markDone).toHaveTextContent("Mark done");
+    expect(markDone).toHaveAttribute("title", "Mark as done (moves to Done)");
+    expect(markDone).toHaveAttribute("aria-label", "Mark Add cross-project API as done");
+    // Ready-column needs_you cards also offer Mark done; queued/running/landed do not.
+    expect(screen.getByTestId("mc-kanban-mark-done-ws-needs-you")).toBeInTheDocument();
+    expect(screen.queryByTestId("mc-kanban-mark-done-ws-running-tw")).toBeNull();
+    expect(screen.queryByTestId("mc-kanban-mark-done-ws-queued")).toBeNull();
+    expect(screen.queryByTestId("mc-kanban-mark-done-ws-landed-3d-dismissed")).toBeNull();
+
+    await user.click(markDone);
+    expect(onMarkWorkstreamMerged).toHaveBeenCalledWith("ws-ready-pr");
+
+    const mergedCard = screen.getByTestId("mc-kanban-card-ws-landed-24h");
+    const reopen = within(mergedCard).getByTestId("mc-kanban-reopen-ws-landed-24h");
+    expect(reopen).toHaveTextContent("Reopen");
+    expect(reopen).toHaveAttribute("title", "Reopen as active workstream");
+    expect(reopen).toHaveAttribute("aria-label", "Reopen Merged recent hotfix");
+    expect(within(mergedCard).queryByTestId("mc-kanban-dismiss-ws-landed-24h")).toBeNull();
+    expect(within(mergedCard).queryByTestId("mc-kanban-restore-ws-landed-24h")).toBeNull();
+
+    await user.click(reopen);
+    expect(onReopenWorkstream).toHaveBeenCalledWith("ws-landed-24h");
+  });
+
+  it("omits Mark done and Reopen actions when handlers are not provided", () => {
+    render(
+      <MissionControlKanbanBoard
+        workstreams={sampleWorkstreams}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("mc-kanban-mark-done-ws-ready-pr")).toBeNull();
+    expect(screen.queryByTestId("mc-kanban-reopen-ws-landed-24h")).toBeNull();
+  });
+
+  it("disables Mark done and Reopen with a spinner while the workstream mutation is busy", () => {
+    render(
+      <MissionControlKanbanBoard
+        workstreams={[sampleWorkstreams[3], sampleWorkstreams[4]]}
+        projects={sampleProjects}
+        busyIds={{
+          "ws:ws-ready-pr": true,
+          "ws:ws-landed-24h": true,
+        }}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+        onMarkWorkstreamMerged={vi.fn()}
+        onReopenWorkstream={vi.fn()}
+      />,
+    );
+
+    const markDone = screen.getByTestId("mc-kanban-mark-done-ws-ready-pr");
+    expect(markDone).toBeDisabled();
+    expect(markDone.querySelector("svg.animate-spin")).not.toBeNull();
+
+    const reopen = screen.getByTestId("mc-kanban-reopen-ws-landed-24h");
+    expect(reopen).toBeDisabled();
+    expect(reopen.querySelector("svg.animate-spin")).not.toBeNull();
+  });
 });
 
 describe("MissionControlView Board | List toggle & persistence", () => {
@@ -643,6 +810,15 @@ describe("MissionControlView Board | List toggle & persistence", () => {
       acp_session_id: null,
       created_at: daysAgo(3),
       updated_at: daysAgo(3),
+    });
+    vi.mocked(api.setCaptainWorkstreamStatus).mockResolvedValue({
+      id: "ws-ready-pr",
+      project_id: "proj-alpha",
+      title: "Add cross-project API",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: hoursAgo(4),
+      updated_at: hoursAgo(1),
     });
   });
 
@@ -747,6 +923,220 @@ describe("MissionControlView Board | List toggle & persistence", () => {
       "true",
     );
     expect(screen.getByTestId("mc-kanban-board")).toBeInTheDocument();
+  });
+
+  it("optimistically moves workstreams between Ready and Done and calls setCaptainWorkstreamStatus", async () => {
+    const user = userEvent.setup();
+    const makeWorkstream = (
+      overrides: Partial<CaptainWorkstreamSummary>,
+    ): CaptainWorkstreamSummary => ({
+      sessionId: "ws-base",
+      title: "Base workstream",
+      projectId: "proj-alpha",
+      projectName: "Alpha Core",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-1",
+      agentConnectionId: "agent-1",
+      worktreePath: null,
+      worktreeBranch: "feat/base",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "ready",
+      workstreamStatus: "ready",
+      dismissedAt: null,
+      isQueued: false,
+      isTeamwork: false,
+      lastMessagePreview: "PR ready",
+      teamworkStatus: null,
+      teamworkRunId: null,
+      teamworkRunStatus: null,
+      teamworkCompletedTasks: null,
+      teamworkTotalTasks: null,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/301",
+      prState: null,
+      createdAt: hoursAgo(4),
+      updatedAt: hoursAgo(1),
+      ...overrides,
+    });
+    let serverWorkstreams: CaptainWorkstreamSummary[] = [
+      makeWorkstream({ sessionId: "ws-done-1", title: "Done status workstream" }),
+    ];
+    vi.mocked(api.listAllWorkstreams).mockImplementation(async () =>
+      serverWorkstreams.map((ws) => ({ ...ws })),
+    );
+
+    const markDeferred = deferred<never>();
+    vi.mocked(api.setCaptainWorkstreamStatus).mockReturnValueOnce(markDeferred.promise);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-kanban-card-ws-done-1");
+    expect(screen.getByTestId("mc-kanban-card-ws-done-1")).toHaveAttribute(
+      "data-kanban-column",
+      "ready",
+    );
+    const callsBeforeMark = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+
+    await user.click(screen.getByTestId("mc-kanban-mark-done-ws-done-1"));
+    await waitFor(() => {
+      expect(api.setCaptainWorkstreamStatus).toHaveBeenCalledWith("ws-done-1", "merged");
+    });
+    // Optimistic update moves the card to Done and disables Reopen while the RPC is in flight.
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-done-1")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    const busyReopen = screen.getByTestId("mc-kanban-reopen-ws-done-1");
+    expect(busyReopen).toBeDisabled();
+    expect(busyReopen.querySelector("svg.animate-spin")).not.toBeNull();
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(callsBeforeMark);
+
+    serverWorkstreams = [
+      makeWorkstream({
+        sessionId: "ws-done-1",
+        title: "Done status workstream",
+        state: "merged",
+        workstreamStatus: "merged",
+      }),
+    ];
+    markDeferred.resolve(undefined as never);
+    await waitFor(() => {
+      expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBeGreaterThan(
+        callsBeforeMark,
+      );
+    });
+
+    const reopenDeferred = deferred<never>();
+    vi.mocked(api.setCaptainWorkstreamStatus).mockReturnValueOnce(reopenDeferred.promise);
+    const callsBeforeReopen = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+
+    await user.click(screen.getByTestId("mc-kanban-reopen-ws-done-1"));
+    await waitFor(() => {
+      expect(api.setCaptainWorkstreamStatus).toHaveBeenCalledWith("ws-done-1", null);
+    });
+    // Optimistic update returns the card to Ready with Mark done disabled while busy.
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-done-1")).toHaveAttribute(
+        "data-kanban-column",
+        "ready",
+      );
+    });
+    const busyMarkDone = screen.getByTestId("mc-kanban-mark-done-ws-done-1");
+    expect(busyMarkDone).toBeDisabled();
+    expect(busyMarkDone.querySelector("svg.animate-spin")).not.toBeNull();
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(callsBeforeReopen);
+
+    serverWorkstreams = [
+      makeWorkstream({ sessionId: "ws-done-1", title: "Done status workstream" }),
+    ];
+    reopenDeferred.resolve(undefined as never);
+    await waitFor(() => {
+      expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBeGreaterThan(
+        callsBeforeReopen,
+      );
+    });
+    expect(screen.getByTestId("mc-kanban-card-ws-done-1")).toHaveAttribute(
+      "data-kanban-column",
+      "ready",
+    );
+  });
+
+  it("moves a Ready needs_you card to Done on Mark done across optimistic update and reload", async () => {
+    const user = userEvent.setup();
+    const needsYouWorkstream = makeWorkstream({
+      sessionId: "ws-needs-you-done",
+      title: "Approve database migration",
+      state: "needs_you",
+      workstreamStatus: null,
+      hasPendingPermission: true,
+      hasPendingQuestion: false,
+      isRunning: false,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/404",
+      worktreeBranch: "chore/db-mig",
+    });
+    let serverWorkstreams: CaptainWorkstreamSummary[] = [needsYouWorkstream];
+    vi.mocked(api.listAllWorkstreams).mockImplementation(async () =>
+      serverWorkstreams.map((ws) => ({ ...ws })),
+    );
+    const markDeferred = deferred<never>();
+    vi.mocked(api.setCaptainWorkstreamStatus).mockReturnValueOnce(
+      markDeferred.promise,
+    );
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("mc-kanban-card-ws-needs-you-done");
+    expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+      "data-kanban-column",
+      "ready",
+    );
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done"),
+    ).toHaveTextContent("Needs you");
+    const callsBeforeMark = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+
+    await user.click(screen.getByTestId("mc-kanban-mark-done-ws-needs-you-done"));
+    await waitFor(() => {
+      expect(api.setCaptainWorkstreamStatus).toHaveBeenCalledWith(
+        "ws-needs-you-done",
+        "merged",
+      );
+    });
+    // Optimistic update moves even a needs_you Ready card into Done immediately.
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done").textContent,
+    ).toMatch(/Merged|Done/);
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(
+      callsBeforeMark,
+    );
+
+    // Reload can still carry a stale derived needs_you state; explicit merged wins.
+    serverWorkstreams = [
+      {
+        ...needsYouWorkstream,
+        state: "needs_you",
+        workstreamStatus: "merged",
+        hasPendingPermission: true,
+      },
+    ];
+    markDeferred.resolve(undefined as never);
+    await waitFor(() => {
+      expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBeGreaterThan(
+        callsBeforeMark,
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-needs-you-done")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    expect(
+      screen.getByTestId("mc-kanban-badge-ws-needs-you-done").textContent,
+    ).toMatch(/Merged|Done/);
   });
 });
 

@@ -207,10 +207,10 @@ describe("WorkflowLaunchBar", () => {
     );
     expect(onChangeValue).toHaveBeenCalledWith("branch", "release/v0.2");
 
-    // Gate enum shows warm amber styling when active
+    // Gate enum shows warm warning-token styling when active
     const gateTrigger = screen.getByTestId("workflow-param-select-gate");
     expect(gateTrigger).toHaveTextContent("Before PR");
-    expect(gateTrigger.className).toContain("text-amber-");
+    expect(gateTrigger.className).toContain("text-warning");
 
     // Boolean toggle chip
     const uiToggle = screen.getByTestId("workflow-param-toggle-include_ui");
@@ -255,8 +255,8 @@ describe("WorkflowLaunchBar", () => {
 
     const issuePill = screen.getByTestId("workflow-param-pill-issue");
     expect(issuePill).toHaveAttribute("data-missing", "true");
-    expect(issuePill.className).toContain("ring-amber-500/70");
-    expect(issuePill.className).toContain("border-amber-500/60");
+    expect(issuePill.className).toContain("ring-warning/70");
+    expect(issuePill.className).toContain("border-warning/60");
 
     const issueInput = screen.getByTestId("workflow-param-input-issue");
     expect(issueInput).toHaveAttribute("aria-invalid", "true");

@@ -1153,10 +1153,35 @@ describe("ActionNeededCard helpers & component", () => {
       />,
     );
 
-    // Amber badge, workflow/stage pill, summary pills
+    // Semantic warning badge, info stage pill, semantic summary pills
+    const gateBadge = screen.getByTestId(
+      "workflow-gate-badge-workflow_gate:gate-task-1",
+    );
+    expect(gateBadge).toHaveTextContent("Human Approval Gate");
+    expect(gateBadge.className).toContain("bg-warning/15");
+    expect(gateBadge.className).toContain("text-warning");
     expect(
-      screen.getByTestId("workflow-gate-badge-workflow_gate:gate-task-1"),
-    ).toHaveTextContent("Human Approval Gate");
+      screen.getByTestId("action-needed-card-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("bg-card");
+    expect(
+      screen.getByTestId("workflow-gate-stage-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("text-info");
+    expect(screen.getByTestId("workflow-gate-pill-verify").className).toContain(
+      "bg-success",
+    );
+    expect(screen.getByTestId("workflow-gate-pill-review").className).toContain(
+      "bg-loop",
+    );
+    expect(
+      screen.getByTestId("workflow-gate-approve-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("bg-success");
+    expect(
+      screen.getByTestId("workflow-gate-approve-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("text-success-foreground");
     expect(
       screen.getByTestId("workflow-gate-stage-workflow_gate:gate-task-1"),
     ).toHaveTextContent("Feature Ship Pipeline · Merge PR #368");

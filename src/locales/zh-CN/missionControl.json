@@ -132,7 +132,13 @@
       "restoreTitle": "恢复至活跃工作流",
       "dismiss": "归档",
       "dismissAria": "归档 {{title}}",
-      "dismissTitle": "从活跃工作流中归档（保留完整对话记录）"
+      "dismissTitle": "从活跃工作流中归档（保留完整对话记录）",
+      "markDone": "标记为完成",
+      "markDoneAria": "将 {{title}} 标记为完成",
+      "markDoneTitle": "标记为完成（移至已完成）",
+      "reopen": "重新打开",
+      "reopenAria": "重新打开 {{title}}",
+      "reopenTitle": "重新作为活跃工作流打开"
     }
   },
   "simpleDrawer": {

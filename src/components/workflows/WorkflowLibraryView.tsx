@@ -21,6 +21,7 @@ import {
   Layers,
   Loader2,
   Palette,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -182,49 +183,49 @@ function getCategoryIcon(category?: string | null): ReactNode {
     case "shipping":
       return (
         <Zap
-          className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300"
+          className="h-4 w-4 shrink-0 text-success"
           aria-hidden="true"
         />
       );
     case "review":
       return (
         <RefreshCw
-          className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300"
+          className="h-4 w-4 shrink-0 text-loop"
           aria-hidden="true"
         />
       );
     case "debugging":
       return (
         <Bug
-          className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-300"
+          className="h-4 w-4 shrink-0 text-info"
           aria-hidden="true"
         />
       );
     case "release":
       return (
         <Rocket
-          className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300"
+          className="h-4 w-4 shrink-0 text-warning"
           aria-hidden="true"
         />
       );
     case "ops":
       return (
         <Wrench
-          className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-300"
+          className="h-4 w-4 shrink-0 text-agent"
           aria-hidden="true"
         />
       );
     case "qa":
       return (
         <Palette
-          className="h-4 w-4 shrink-0 text-fuchsia-600 dark:text-violet-300"
+          className="h-4 w-4 shrink-0 text-loop"
           aria-hidden="true"
         />
       );
     default:
       return (
         <Workflow
-          className="h-4 w-4 shrink-0 text-slate-600 dark:text-slate-300"
+          className="h-4 w-4 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
       );
@@ -345,6 +346,23 @@ function formatErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   if (typeof err === "string" && err.trim()) return err;
   return "Unknown error";
+}
+
+const CARD_INTERACTIVE_SELECTOR =
+  'a, button, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [contenteditable="true"]';
+
+/**
+ * True when a click/keyboard event originated inside an interactive control
+ * nested within the card (button, link, input, etc.) rather than on the card
+ * surface itself. The card itself carries `role="button"`, so it is excluded.
+ */
+function isInteractiveCardDescendant(
+  target: EventTarget | null,
+  card: EventTarget | null,
+): boolean {
+  if (!(target instanceof Element)) return false;
+  const interactive = target.closest(CARD_INTERACTIVE_SELECTOR);
+  return interactive !== null && interactive !== card;
 }
 
 interface FeedbackState {
@@ -839,9 +857,9 @@ export function WorkflowLibraryView({
       />
 
       {/* Top Header Bar */}
-      <header className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-border/80 bg-card/85 dark:bg-[#0c1425] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+      <header className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-border/80 bg-card/85 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-[10px] bg-gradient-to-br from-emerald-500/20 to-indigo-500/25 border border-indigo-500/35 dark:border-indigo-400/40 flex items-center justify-center text-indigo-700 dark:text-indigo-300 shrink-0">
+          <div className="w-9 h-9 rounded-lg bg-primary/12 border border-primary/30 flex items-center justify-center text-primary shrink-0">
             <Zap className="h-[17px] w-[17px]" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
@@ -857,7 +875,7 @@ export function WorkflowLibraryView({
                 !(projects && projects.length > 1 && onSelectProject) && (
                 <span
                   data-testid="workflow-library-project-badge"
-                  className="inline-flex items-center gap-1 h-5 px-2 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/14 dark:text-emerald-300 text-[10.5px] font-medium max-w-full truncate"
+                  className="inline-flex items-center gap-1 h-5 px-2 rounded-full border border-success/35 bg-success/10 text-success text-[10.5px] font-medium max-w-full truncate"
                 >
                   <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span className="truncate">{resolvedProjectName}</span>
@@ -880,7 +898,7 @@ export function WorkflowLibraryView({
             <p className="text-xs text-muted-foreground mt-0.5 leading-snug">
               {subtitleParts.before}
               {subtitleParts.marker && (
-                <code className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <code className="font-mono text-[11px] font-semibold text-success">
                   {subtitleParts.marker}
                 </code>
               )}
@@ -896,7 +914,7 @@ export function WorkflowLibraryView({
             onClick={() =>
               onGenerateWithAi ? onGenerateWithAi() : onNewWorkflow()
             }
-            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-violet-500/45 bg-violet-500/12 hover:bg-violet-500/20 text-violet-800 dark:border-violet-400/45 dark:bg-violet-500/16 dark:hover:bg-violet-500/24 dark:text-violet-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-loop/45 bg-loop/12 hover:bg-loop/20 text-loop text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{tWf("library.actions.generateWithAi")}</span>
@@ -908,7 +926,7 @@ export function WorkflowLibraryView({
               setImportError(null);
               setImportModalOpen(true);
             }}
-            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-foreground text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
             <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{tWf("library.actions.importYaml")}</span>
@@ -917,7 +935,7 @@ export function WorkflowLibraryView({
             type="button"
             data-testid="workflow-library-new-btn"
             onClick={onNewWorkflow}
-            className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg border border-cyan-600/80 bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:border-[#22d3ee] dark:bg-[#22d3ee] dark:hover:bg-[#38e0f7] dark:text-[#04151f] shadow-[0_2px_12px_-2px_rgba(34,211,238,0.45)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5 shrink-0 stroke-[2.5]" aria-hidden="true" />
             <span>{tWf("library.actions.newWorkflow")}</span>
@@ -926,7 +944,7 @@ export function WorkflowLibraryView({
       </header>
 
       {/* Filter Tabs, Search & Category Pills Subbar */}
-      <div className="shrink-0 px-4 sm:px-5 py-2.5 border-b border-border/80 bg-muted/35 dark:bg-[#0b1222]/90 flex flex-col gap-2.5 min-w-0">
+      <div className="shrink-0 px-4 sm:px-5 py-2.5 border-b border-border/80 bg-muted/35 flex flex-col gap-2.5 min-w-0">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
           {/* Source Filter Tabs */}
           <div
@@ -945,15 +963,15 @@ export function WorkflowLibraryView({
                   data-testid={`workflow-tab-${tab.key}`}
                   onClick={() => setSourceFilter(tab.key)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] border text-xs font-semibold transition-all cursor-pointer max-w-full min-w-0",
+                    "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer max-w-full min-w-0",
                     isActive
-                      ? "bg-cyan-500/12 border-cyan-500/45 text-cyan-800 dark:bg-[#22d3ee]/14 dark:border-[#22d3ee]/45 dark:text-[#67e8f9]"
-                      : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground hover:border-border dark:border-[#1e2e4a] dark:bg-[#0f172a]/80 dark:hover:border-[#2b4268]",
+                      ? "bg-primary/12 border-primary/50 text-primary"
+                      : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground hover:border-border",
                   )}
                 >
                   {tab.accentDot && (
                     <span
-                      className="text-emerald-600 dark:text-emerald-400 text-[10px] leading-none"
+                      className="text-success text-[10px] leading-none"
                       aria-hidden="true"
                     >
                       ●
@@ -970,8 +988,8 @@ export function WorkflowLibraryView({
                     className={cn(
                       "font-mono text-[10.5px] px-1.5 py-0.5 rounded-full leading-none",
                       isActive
-                        ? "bg-cyan-500/15 dark:bg-[#090e1a]/70"
-                        : "bg-muted dark:bg-[#090e1a]/65",
+                        ? "bg-primary/15"
+                        : "bg-muted",
                     )}
                   >
                     {tab.count}
@@ -994,7 +1012,7 @@ export function WorkflowLibraryView({
               data-testid="workflow-library-search"
               placeholder={tWf("library.search.placeholder")}
               aria-label={tWf("library.search.ariaLabel")}
-              className="w-full h-8 pl-8 pr-7 rounded-[9px] border border-input dark:border-[#2b4268] bg-background dark:bg-[#09101f] text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-cyan-500/40 transition-colors"
+              className="w-full h-8 pl-8 pr-7 rounded-lg border border-input bg-background text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
             />
             {searchQuery && (
               <button
@@ -1027,8 +1045,8 @@ export function WorkflowLibraryView({
                 className={cn(
                   "inline-flex items-center h-6 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
                   active
-                    ? "bg-indigo-500/14 border-indigo-500/45 text-indigo-800 dark:bg-indigo-500/20 dark:border-indigo-400/50 dark:text-indigo-200 font-semibold"
-                    : "border-border/75 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border dark:border-[#1e2e4a] dark:bg-[#0f172a]/55 dark:hover:border-[#2b4268]",
+                    ? "bg-primary/14 border-primary/45 text-primary font-semibold"
+                    : "border-border/75 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border",
                 )}
               >
                 {tWf(`library.categories.${catKey}`)}
@@ -1046,8 +1064,8 @@ export function WorkflowLibraryView({
           className={cn(
             "shrink-0 mx-4 sm:mx-5 mt-3 px-3 py-2 rounded-lg border text-xs font-medium flex items-center justify-between gap-2",
             feedback.tone === "success"
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-500/14 dark:text-emerald-200"
-              : "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:border-rose-400/40 dark:bg-rose-500/14 dark:text-rose-200",
+              ? "border-success/40 bg-success/10 text-success"
+              : "border-danger/40 bg-danger/10 text-danger",
           )}
         >
           <span className="min-w-0 break-words">{feedback.message}</span>
@@ -1066,7 +1084,7 @@ export function WorkflowLibraryView({
         <div
           role="alert"
           data-testid="workflow-library-error"
-          className="shrink-0 mx-4 sm:mx-5 mt-3 px-3.5 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-800 dark:border-rose-400/40 dark:bg-rose-500/14 dark:text-rose-200 text-xs flex items-center justify-between gap-3 flex-wrap"
+          className="shrink-0 mx-4 sm:mx-5 mt-3 px-3.5 py-2.5 rounded-xl border border-danger/40 bg-danger/10 text-danger text-xs flex items-center justify-between gap-3 flex-wrap"
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1076,7 +1094,7 @@ export function WorkflowLibraryView({
             type="button"
             data-testid="workflow-library-retry-btn"
             onClick={() => void refreshLibrary()}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-rose-500/40 bg-background/80 hover:bg-background text-rose-800 dark:text-rose-200 font-semibold cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-danger/40 bg-background/80 hover:bg-background text-danger font-semibold cursor-pointer shrink-0"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
             <span>{t("common:actions.retry")}</span>
@@ -1085,7 +1103,7 @@ export function WorkflowLibraryView({
       )}
 
       {/* Scrollable Main Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 dark:bg-[radial-gradient(700px_280px_at_50%_0%,rgba(34,211,238,0.05),transparent_70%)]">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5">
         {effectiveLoading && effectiveWorkflows.length === 0 ? (
           <div
             data-testid="workflow-library-loading"
@@ -1094,7 +1112,7 @@ export function WorkflowLibraryView({
             {[0, 1, 2, 3].map((idx) => (
               <div
                 key={idx}
-                className="rounded-[14px] border border-border/75 dark:border-[#1e2e4a] bg-card dark:bg-[#0f182b] p-4 flex flex-col gap-3 animate-pulse"
+                className="rounded-xl border border-border/75 bg-card p-4 flex flex-col gap-3 animate-pulse"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex-1 space-y-2">
@@ -1103,7 +1121,7 @@ export function WorkflowLibraryView({
                   </div>
                   <div className="h-5 w-24 rounded-full bg-muted" />
                 </div>
-                <div className="h-9 w-full rounded-[10px] bg-muted/70" />
+                <div className="h-9 w-full rounded-lg bg-muted/70" />
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50">
                   <div className="h-3 w-36 rounded bg-muted/70" />
                   <div className="flex gap-1.5">
@@ -1118,9 +1136,9 @@ export function WorkflowLibraryView({
         ) : effectiveWorkflows.length === 0 ? (
           <div
             data-testid="workflow-library-empty"
-            className="max-w-lg mx-auto my-8 rounded-2xl border border-dashed border-border dark:border-[#2b4268] bg-card/70 dark:bg-[#0f182b]/80 px-6 py-10 text-center flex flex-col items-center gap-3"
+            className="max-w-lg mx-auto my-8 rounded-2xl border border-dashed border-border bg-card/70 px-6 py-10 text-center flex flex-col items-center gap-3"
           >
-            <div className="w-11 h-11 rounded-xl bg-indigo-500/12 border border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
+            <div className="w-11 h-11 rounded-xl bg-primary/12 border border-primary/30 flex items-center justify-center text-primary">
               <Layers className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="space-y-1">
@@ -1138,7 +1156,7 @@ export function WorkflowLibraryView({
                 onClick={() =>
                   onGenerateWithAi ? onGenerateWithAi() : onNewWorkflow()
                 }
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-violet-500/45 bg-violet-500/12 hover:bg-violet-500/20 text-violet-800 dark:border-violet-400/45 dark:bg-violet-500/16 dark:hover:bg-violet-500/24 dark:text-violet-200 text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-loop/45 bg-loop/12 hover:bg-loop/20 text-loop text-xs font-semibold cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{tWf("library.actions.generateWithAi")}</span>
@@ -1146,7 +1164,7 @@ export function WorkflowLibraryView({
               <button
                 type="button"
                 onClick={onNewWorkflow}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:bg-[#22d3ee] dark:hover:bg-[#38e0f7] dark:text-[#04151f] text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{tWf("library.empty.createFirst")}</span>
@@ -1164,7 +1182,7 @@ export function WorkflowLibraryView({
         ) : filteredWorkflows.length === 0 ? (
           <div
             data-testid="workflow-library-no-matches"
-            className="max-w-lg mx-auto my-8 rounded-2xl border border-dashed border-border dark:border-[#2b4268] bg-card/70 dark:bg-[#0f182b]/80 px-6 py-10 text-center flex flex-col items-center gap-3"
+            className="max-w-lg mx-auto my-8 rounded-2xl border border-dashed border-border bg-card/70 px-6 py-10 text-center flex flex-col items-center gap-3"
           >
             <div className="w-10 h-10 rounded-xl bg-muted border border-border flex items-center justify-center text-muted-foreground">
               <Search className="h-4 w-4" aria-hidden="true" />
@@ -1209,10 +1227,10 @@ export function WorkflowLibraryView({
 
               const sourceBadgeClass =
                 workflow.sourceKind === "repo"
-                  ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-500/14 dark:text-emerald-300"
+                  ? "border-success/40 bg-success/12 text-success"
                   : workflow.sourceKind === "workspace"
-                    ? "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:border-indigo-400/42 dark:bg-indigo-500/16 dark:text-indigo-300"
-                    : "border-violet-500/40 bg-violet-500/12 text-violet-800 dark:border-violet-400/44 dark:bg-violet-500/16 dark:text-violet-300";
+                    ? "border-agent/40 bg-agent/12 text-agent"
+                    : "border-loop/40 bg-loop/12 text-loop";
 
               const sourceBadgeLabel =
                 workflow.sourceKind === "repo"
@@ -1254,13 +1272,41 @@ export function WorkflowLibraryView({
                   data-testid={`workflow-card-${workflow.slug}`}
                   data-workflow-id={workflow.workflowId}
                   data-source-kind={workflow.sourceKind}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={
+                    workflow.isReadOnly
+                      ? tWf("library.card.openInEditorAria", {
+                          name: workflow.name,
+                        })
+                      : tWf("library.card.editWorkflowAria", {
+                          name: workflow.name,
+                        })
+                  }
+                  onClick={(event) => {
+                    if (
+                      isInteractiveCardDescendant(
+                        event.target,
+                        event.currentTarget,
+                      )
+                    ) {
+                      return;
+                    }
+                    onEditWorkflow(workflow);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    onEditWorkflow(workflow);
+                  }}
                   className={cn(
-                    "rounded-[14px] border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all",
+                    "group/card rounded-xl border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                     !workflow.valid
-                      ? "border-rose-500/45 bg-card dark:border-rose-400/45 dark:bg-[#0f182b]"
+                      ? "border-danger/45 bg-card hover:border-danger/70"
                       : isFeatured
-                        ? "border-emerald-500/40 bg-gradient-to-br from-emerald-500/[0.06] via-card to-card dark:border-emerald-400/38 dark:from-emerald-500/[0.07] dark:via-[#0f182b] dark:to-[#0f182b]"
-                        : "border-border/80 bg-card hover:border-border dark:border-[#1e2e4a] dark:bg-[#0f182b] dark:hover:border-[#2b4268] hover:shadow-md dark:hover:shadow-[0_10px_28px_-16px_rgba(0,0,0,0.8)]",
+                        ? "border-success/40 bg-card hover:border-success/65"
+                        : "border-border/80 bg-card hover:border-border hover:shadow-md",
                   )}
                 >
                   {/* Card Header */}
@@ -1293,14 +1339,14 @@ export function WorkflowLibraryView({
                         {sourceBadgeLabel}
                       </span>
                       {workflow.hasUncommittedChanges && (
-                        <span className="inline-flex items-center h-[22px] px-2 rounded-full border border-amber-500/40 bg-amber-500/12 text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200 text-[10.5px] font-semibold whitespace-nowrap">
+                        <span className="inline-flex items-center h-[22px] px-2 rounded-full border border-warning/40 bg-warning/12 text-warning text-[10.5px] font-semibold whitespace-nowrap">
                           {tWf("library.badges.uncommitted")}
                         </span>
                       )}
                       {workflow.shadowedBy && (
                         <span
                           data-testid={`workflow-shadowed-badge-${workflow.slug}`}
-                          className="inline-flex items-center h-[22px] px-2 rounded-full border border-amber-500/40 bg-amber-500/12 text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200 text-[10.5px] font-semibold whitespace-nowrap"
+                          className="inline-flex items-center h-[22px] px-2 rounded-full border border-warning/40 bg-warning/12 text-warning text-[10.5px] font-semibold whitespace-nowrap"
                         >
                           {tWf("library.badges.shadowedBy", {
                             source: workflow.shadowedBy,
@@ -1311,7 +1357,7 @@ export function WorkflowLibraryView({
                         <span
                           data-testid={`workflow-invalid-badge-${workflow.slug}`}
                           title={firstDiagnostic?.message}
-                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-rose-500/45 bg-rose-500/12 text-rose-800 dark:border-rose-400/45 dark:bg-rose-500/15 dark:text-rose-200 text-[10.5px] font-semibold whitespace-nowrap"
+                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-danger/45 bg-danger/12 text-danger text-[10.5px] font-semibold whitespace-nowrap"
                         >
                           <AlertTriangle
                             className="h-3 w-3 shrink-0"
@@ -1328,7 +1374,7 @@ export function WorkflowLibraryView({
 
                   {/* Inline Diagnostic Warning when invalid */}
                   {!workflow.valid && firstDiagnostic && (
-                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/8 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200 flex items-start gap-1.5 min-w-0">
+                    <div className="rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger flex items-start gap-1.5 min-w-0">
                       <AlertTriangle
                         className="h-3.5 w-3.5 shrink-0 mt-0.5"
                         aria-hidden="true"
@@ -1345,7 +1391,7 @@ export function WorkflowLibraryView({
                   {/* Metadata & Triggers Strip */}
                   <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                     <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-                      <span className="inline-flex items-center gap-1 h-[21px] px-2 rounded-[6px] border border-border/80 bg-muted/65 dark:border-[#2b4268]/75 dark:bg-[#131d33]/90 text-[10.5px] font-medium text-foreground/85 dark:text-[#b4cbe4] whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 h-[21px] px-2 rounded-md border border-border/80 bg-muted/65 text-[10.5px] font-medium text-foreground/85 whitespace-nowrap">
                         {(() => {
                           const manualLabel = tWf("library.triggers.manual");
                           const idx = manualLabel.indexOf("/wf");
@@ -1353,20 +1399,20 @@ export function WorkflowLibraryView({
                           return (
                             <>
                               <span>{manualLabel.slice(0, idx).trimEnd()}</span>
-                              <code className="font-mono text-[10px] font-semibold text-cyan-700 dark:text-[#67e8f9]">
+                              <code className="font-mono text-[10px] font-semibold text-primary">
                                 /wf
                               </code>
                             </>
                           );
                         })()}
                       </span>
-                      <span className="inline-flex items-center h-[21px] px-2 rounded-[6px] border border-border/80 bg-muted/65 dark:border-[#2b4268]/75 dark:bg-[#131d33]/90 text-[10.5px] font-medium text-foreground/80 dark:text-[#b4cbe4] whitespace-nowrap">
+                      <span className="inline-flex items-center h-[21px] px-2 rounded-md border border-border/80 bg-muted/65 text-[10.5px] font-medium text-foreground/80 whitespace-nowrap">
                         {workflow.mode === "guided"
                           ? tWf("library.badges.guidedMode")
                           : tWf("library.badges.strictMode")}
                       </span>
                       {workflow.sourceKind === "builtin" && (
-                        <span className="inline-flex items-center h-[21px] px-2 rounded-[6px] border border-border/80 bg-muted/65 dark:border-[#2b4268]/75 dark:bg-[#131d33]/90 text-[10.5px] font-medium text-foreground/80 dark:text-[#b4cbe4] whitespace-nowrap">
+                        <span className="inline-flex items-center h-[21px] px-2 rounded-md border border-border/80 bg-muted/65 text-[10.5px] font-medium text-foreground/80 whitespace-nowrap">
                           {tWf("library.triggers.captainAutoMatch")}
                         </span>
                       )}
@@ -1381,7 +1427,7 @@ export function WorkflowLibraryView({
                       {workflow.checkCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span className="text-success font-semibold">
                             {tWf("picker.meta.checks", {
                               count: workflow.checkCount,
                             })}
@@ -1391,7 +1437,7 @@ export function WorkflowLibraryView({
                       {workflow.gateCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                          <span className="text-warning font-semibold">
                             {tWf("picker.meta.gates", {
                               count: workflow.gateCount,
                             })}
@@ -1401,7 +1447,7 @@ export function WorkflowLibraryView({
                       {workflow.loopCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-violet-700 dark:text-violet-300 font-semibold">
+                          <span className="text-loop font-semibold">
                             {tWf("picker.meta.loops", {
                               count: workflow.loopCount,
                             })}
@@ -1414,13 +1460,13 @@ export function WorkflowLibraryView({
                   </div>
 
                   {/* Card Footer: Provenance Path & Actions */}
-                  <div className="mt-auto pt-2.5 border-t border-border/75 dark:border-[#1e2e4a]/80 flex flex-col gap-2 min-w-0">
+                  <div className="mt-auto pt-2.5 border-t border-border/75 flex flex-col gap-2 min-w-0">
                     {isConfirmingDelete ? (
                       <div
                         data-testid={`workflow-delete-confirm-${workflow.slug}`}
-                        className="flex items-center justify-between gap-2 flex-wrap rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5"
+                        className="flex items-center justify-between gap-2 flex-wrap rounded-lg border border-danger/35 bg-danger/10 px-2.5 py-1.5"
                       >
-                        <span className="text-[11px] font-medium text-rose-800 dark:text-rose-200 min-w-0 break-words">
+                        <span className="text-[11px] font-medium text-danger min-w-0 break-words">
                           {tWf("library.feedback.deleteConfirmMessage", {
                             name: workflow.name,
                           })}
@@ -1439,7 +1485,7 @@ export function WorkflowLibraryView({
                             data-testid={`workflow-delete-confirm-btn-${workflow.slug}`}
                             disabled={isDeleting}
                             onClick={() => void handleConfirmDelete(workflow)}
-                            className="inline-flex items-center gap-1 h-6 px-2.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 h-6 px-2.5 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                           >
                             {isDeleting ? (
                               <Loader2
@@ -1475,11 +1521,17 @@ export function WorkflowLibraryView({
                             type="button"
                             data-testid={`workflow-edit-btn-${workflow.slug}`}
                             onClick={() => onEditWorkflow(workflow)}
-                            className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-foreground text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            {workflow.isReadOnly
-                              ? tWf("library.actions.viewYaml")
-                              : tWf("library.actions.edit")}
+                            <Pencil
+                              className="h-3 w-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {workflow.isReadOnly
+                                ? tWf("library.actions.openInEditor")
+                                : tWf("library.actions.editWorkflow")}
+                            </span>
                           </button>
 
                           <button
@@ -1498,10 +1550,10 @@ export function WorkflowLibraryView({
                             disabled={isCopying}
                             onClick={() => void handleCopyYaml(workflow)}
                             className={cn(
-                              "inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
+                              "inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
                               isCopied
-                                ? "border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/45 dark:bg-emerald-500/16 dark:text-emerald-300"
-                                : "border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642]",
+                                ? "border-success/45 bg-success/12 text-success"
+                                : "border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground",
                             )}
                           >
                             {isCopying ? (
@@ -1524,10 +1576,10 @@ export function WorkflowLibraryView({
                               void handleFork(workflow, primaryForkScope)
                             }
                             className={cn(
-                              "inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-[7px] border text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50",
+                              "inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50",
                               highlightIndigoFork
-                                ? "border-indigo-500/45 bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-800 dark:border-indigo-400/42 dark:bg-indigo-500/16 dark:hover:bg-indigo-500/24 dark:text-indigo-200"
-                                : "border-border bg-secondary/70 hover:bg-secondary text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642]",
+                                ? "border-primary/45 bg-primary/12 hover:bg-primary/20 text-primary"
+                                : "border-border bg-secondary/70 hover:bg-secondary text-foreground",
                             )}
                           >
                             {primaryForkBusy ? (
@@ -1558,7 +1610,7 @@ export function WorkflowLibraryView({
                               onClick={() =>
                                 void handleFork(workflow, "workspace")
                               }
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] transition-colors cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {isForkingWorkspace ? (
                                 <Loader2
@@ -1582,7 +1634,7 @@ export function WorkflowLibraryView({
                               title={tWf("library.actions.duplicateInRepo")}
                               disabled={isForkingRepo}
                               onClick={() => void handleFork(workflow, "repo")}
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] transition-colors cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {isForkingRepo ? (
                                 <Loader2
@@ -1607,7 +1659,7 @@ export function WorkflowLibraryView({
                               onClick={() =>
                                 setPendingDeleteId(workflow.workflowId)
                               }
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border border-border bg-secondary/70 hover:border-rose-500/45 hover:bg-rose-500/12 text-muted-foreground hover:text-rose-700 dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:border-rose-400/45 dark:hover:bg-rose-500/15 dark:hover:text-rose-300 transition-colors cursor-pointer"
+                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:border-danger/45 hover:bg-danger/12 text-muted-foreground hover:text-danger transition-colors cursor-pointer"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                             </button>
@@ -1623,7 +1675,7 @@ export function WorkflowLibraryView({
                                 : tWf("library.actions.run")
                             }
                             onClick={() => void handleRun(workflow)}
-                            className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-[7px] border border-cyan-600/80 bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:border-[#22d3ee] dark:bg-[#22d3ee] dark:hover:bg-[#38e0f7] dark:text-[#04151f] shadow-[0_2px_10px_-2px_rgba(34,211,238,0.45)] text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                            className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                           >
                             {isRunning ? (
                               <Loader2
@@ -1671,12 +1723,12 @@ export function WorkflowLibraryView({
               aria-modal="true"
               aria-labelledby="workflow-import-modal-title"
               data-testid="workflow-import-modal"
-              className="w-full max-w-xl rounded-2xl border border-border dark:border-[#2b4268] bg-card dark:bg-[#0f182b] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+              className="w-full max-w-xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
             >
               <div className="px-4 py-3 border-b border-border/80 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <FileCode2
-                    className="h-4 w-4 text-cyan-600 dark:text-cyan-300 shrink-0"
+                    className="h-4 w-4 text-primary shrink-0"
                     aria-hidden="true"
                   />
                   <h2
@@ -1729,13 +1781,13 @@ export function WorkflowLibraryView({
                     if (importError) setImportError(null);
                   }}
                   placeholder={tWf("library.importModal.pastePlaceholder")}
-                  className="w-full rounded-lg border border-input dark:border-[#2b4268] bg-background dark:bg-[#09101f] p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/65 focus:outline-none focus:ring-2 focus:ring-cyan-500/40 resize-y"
+                  className="w-full rounded-lg border border-input bg-background p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/65 focus:outline-none focus:ring-2 focus:ring-ring resize-y"
                 />
 
                 {importError && (
                   <p
                     role="alert"
-                    className="text-xs text-rose-600 dark:text-rose-300 font-medium"
+                    className="text-xs text-danger font-medium"
                   >
                     {importError}
                   </p>
@@ -1754,7 +1806,7 @@ export function WorkflowLibraryView({
                   type="button"
                   data-testid="workflow-import-submit-btn"
                   onClick={handleContinueImportModal}
-                  className="h-8 px-3.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:bg-[#22d3ee] dark:hover:bg-[#38e0f7] dark:text-[#04151f] text-xs font-semibold cursor-pointer"
+                  className="h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold cursor-pointer"
                 >
                   {tWf("library.importModal.continueToEditor")}
                 </button>

@@ -2,15 +2,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
+use crate::acp::protocol::SessionConfigOption;
+use crate::db::Db;
+use crate::models::AgentConnection;
+use crate::service::{self, AgentRefError};
+use crate::teamwork::TeamRoleConfig;
+
+use super::bindings::{
+    build_binding_layers, config_options_from_json, find_preset_role, find_workflow_role_binding,
+    normalize_role_key, resolve_binding_layers, resolve_loop_actor_role, resolve_step_role,
+    AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus, DEFAULT_IMPLEMENTER_ROLE,
+    DEFAULT_REVIEWER_ROLE,
+};
+use super::compiler::find_preset_by_ref;
 use super::parser::parse_workflow;
 use super::webhooks::{
     normalize_replay_window_seconds, normalize_workflow_webhook_auth_mode, validate_json_path,
 };
 use super::schema::{
     is_valid_identifier, validate_workflow_slug, CheckExpectation, WorkflowDefinition,
-    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputType, WorkflowOutputField,
-    WorkflowOutputType, WorkflowStep, WorkflowStepKind, WorkflowValidationDiagnostic,
-    WorkflowValidationResult, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
+    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputType,
+    WorkflowOutputField, WorkflowOutputType, WorkflowStep, WorkflowStepKind,
+    WorkflowValidationDiagnostic, WorkflowValidationResult, MAX_LOOP_ITERATIONS,
+    MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
 
 pub fn validate_workflow(
@@ -99,6 +113,40 @@ pub fn validate_definition_with_lines(
                     ),
                 );
             }
+        }
+    }
+
+    // 1b. Workflow-level role bindings (identifier keys + normalized collisions)
+    let mut normalized_role_keys: HashMap<String, String> = HashMap::new();
+    for role_key in def.roles.keys() {
+        let role_path = format!("roles.{}", role_key);
+        if !is_valid_identifier(role_key) {
+            push_err(
+                &mut diags,
+                line_map,
+                &role_path,
+                "INVALID_ROLE_KEY",
+                format!(
+                    "Role key '{}' must start with a letter or '_' and contain only letters, digits, '_', or '-'",
+                    role_key
+                ),
+            );
+            continue;
+        }
+        let normalized = normalize_role_key(role_key);
+        if let Some(previous) = normalized_role_keys.get(&normalized) {
+            push_err(
+                &mut diags,
+                line_map,
+                &role_path,
+                "DUPLICATE_ROLE_KEY",
+                format!(
+                    "Role key '{}' conflicts with '{}' after normalization ('{}')",
+                    role_key, previous, normalized
+                ),
+            );
+        } else {
+            normalized_role_keys.insert(normalized, role_key.clone());
         }
     }
 
@@ -1539,4 +1587,575 @@ fn push_err(
         code: code.to_string(),
         message,
     });
+}
+
+fn push_warn(
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+    line_map: &HashMap<String, usize>,
+    path: &str,
+    code: &str,
+    message: String,
+) {
+    diags.push(WorkflowValidationDiagnostic {
+        path: path.to_string(),
+        line: lookup_line(line_map, path),
+        severity: WorkflowDiagnosticSeverity::Warning,
+        code: code.to_string(),
+        message,
+    });
+}
+
+fn clean_opt_str(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn join_diag_path(base: &str, suffix: &str) -> String {
+    if base.is_empty() {
+        suffix.to_string()
+    } else {
+        format!("{}.{}", base, suffix)
+    }
+}
+
+fn agent_label(agent: &AgentConnection) -> String {
+    format!("{} ({})", agent.name.trim(), agent.id)
+}
+
+async fn resolve_agent_ref_cached(
+    db: &Db,
+    raw_ref: &str,
+    cache: &mut HashMap<String, Result<AgentConnection, AgentRefError>>,
+) -> Result<AgentConnection, AgentRefError> {
+    if let Some(cached) = cache.get(raw_ref) {
+        return cached.clone();
+    }
+    let resolved = service::resolve_agent_connection_ref(db, raw_ref).await;
+    cache.insert(raw_ref.to_string(), resolved.clone());
+    resolved
+}
+
+fn emit_agent_ref_error(
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+    line_map: &HashMap<String, usize>,
+    path: &str,
+    err: &AgentRefError,
+) {
+    match err {
+        AgentRefError::NotFound { reference } => push_err(
+            diags,
+            line_map,
+            path,
+            "UNKNOWN_AGENT_CONNECTION",
+            format!(
+                "Agent connection '{}' was not found; use an agent connection id or exact connection name",
+                reference
+            ),
+        ),
+        AgentRefError::Ambiguous {
+            reference,
+            matching_ids,
+        } => push_err(
+            diags,
+            line_map,
+            path,
+            "AMBIGUOUS_AGENT_CONNECTION_NAME",
+            format!(
+                "Agent connection name '{}' matches multiple connections ({}); use the connection id instead",
+                reference,
+                matching_ids.join(", ")
+            ),
+        ),
+    }
+}
+
+async fn validate_explicit_agent_ref(
+    db: &Db,
+    raw_ref: Option<&str>,
+    path: &str,
+    line_map: &HashMap<String, usize>,
+    ref_cache: &mut HashMap<String, Result<AgentConnection, AgentRefError>>,
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+) {
+    let Some(raw) = clean_opt_str(raw_ref) else {
+        return;
+    };
+    if let Err(err) = resolve_agent_ref_cached(db, raw, ref_cache).await {
+        emit_agent_ref_error(diags, line_map, path, &err);
+    }
+}
+
+fn model_declaration_path(
+    source: &BindingSource,
+    from_config_key: Option<&str>,
+    step_base: &str,
+    actor_base: &str,
+) -> String {
+    let suffix = match from_config_key {
+        Some(key) => format!("configOptions.{}", key),
+        None => "model".to_string(),
+    };
+    match source {
+        BindingSource::LoopSpec => join_diag_path(actor_base, &suffix),
+        BindingSource::Step => join_diag_path(step_base, &suffix),
+        BindingSource::WorkflowRole(role_key) => format!("roles.{}.{}", role_key, suffix),
+        BindingSource::PresetRole(_) => "team.preset".to_string(),
+        BindingSource::TeamDefaults => "team.defaultModel".to_string(),
+        BindingSource::RunDefaults => {
+            let base = if actor_base.is_empty() {
+                step_base
+            } else {
+                actor_base
+            };
+            join_diag_path(base, &suffix)
+        }
+        BindingSource::RuntimeDefaults | BindingSource::AgentDefault => {
+            join_diag_path(step_base, &suffix)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn validate_binding_layers_against_catalog(
+    db: &Db,
+    mut layers: Vec<AgentBindingLayer>,
+    step_base: &str,
+    actor_base: &str,
+    line_map: &HashMap<String, usize>,
+    ref_cache: &mut HashMap<String, Result<AgentConnection, AgentRefError>>,
+    catalog_cache: &mut HashMap<String, Option<Vec<SessionConfigOption>>>,
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+) {
+    let pre = resolve_binding_layers(&layers, None);
+    let mut resolved_agent: Option<AgentConnection> = None;
+    if let Some(raw_agent) = pre.agent_connection_id.as_deref() {
+        match resolve_agent_ref_cached(db, raw_agent, ref_cache).await {
+            Ok(agent) => resolved_agent = Some(agent),
+            Err(err) => {
+                if let Some(BindingSource::PresetRole(preset_role)) = pre.agent_source.as_ref() {
+                    let path = "team.preset";
+                    match &err {
+                        AgentRefError::NotFound { reference } => push_err(
+                            diags,
+                            line_map,
+                            path,
+                            "UNKNOWN_AGENT_CONNECTION",
+                            format!(
+                                "Team preset role '{}' references unknown agent connection '{}'; use an agent connection id or exact connection name",
+                                preset_role, reference
+                            ),
+                        ),
+                        AgentRefError::Ambiguous {
+                            reference,
+                            matching_ids,
+                        } => push_err(
+                            diags,
+                            line_map,
+                            path,
+                            "AMBIGUOUS_AGENT_CONNECTION_NAME",
+                            format!(
+                                "Team preset role '{}' agent name '{}' matches multiple connections ({}); use the connection id instead",
+                                preset_role,
+                                reference,
+                                matching_ids.join(", ")
+                            ),
+                        ),
+                    }
+                    return;
+                }
+                if !matches!(pre.agent_source, Some(BindingSource::RuntimeDefaults)) {
+                    // Workflow-declared refs were already diagnosed at their declaration paths.
+                    return;
+                }
+            }
+        }
+    }
+
+    if let Some(agent) = &resolved_agent {
+        if !catalog_cache.contains_key(&agent.id) {
+            let loaded = service::load_agent_config_catalog_options(db, &agent.id).await;
+            catalog_cache.insert(agent.id.clone(), loaded);
+        }
+        let defaults = config_options_from_json(&agent.default_config_options);
+        if !defaults.is_empty() {
+            layers.push(AgentBindingLayer::from_agent_defaults(&defaults));
+        }
+    }
+    let catalog_ref = resolved_agent
+        .as_ref()
+        .and_then(|agent| catalog_cache.get(&agent.id))
+        .and_then(|options| options.as_deref());
+    let resolved = resolve_binding_layers(&layers, catalog_ref);
+
+    let Some(raw_model) = resolved.explicit_model.as_deref() else {
+        return;
+    };
+    let model_path = match resolved.model_source.as_ref() {
+        Some(source) => model_declaration_path(
+            source,
+            resolved.model_source_config_key.as_deref(),
+            step_base,
+            actor_base,
+        ),
+        None => join_diag_path(step_base, "model"),
+    };
+    let Some(agent) = resolved_agent.as_ref() else {
+        push_warn(
+            diags,
+            line_map,
+            &model_path,
+            "UNRESOLVED_DEFAULT_AGENT",
+            format!(
+                "Cannot validate model '{}' because no agent connection could be resolved from the workflow, team preset, or project defaults; runtime defaults will apply",
+                raw_model
+            ),
+        );
+        return;
+    };
+    let label = agent_label(agent);
+    match &resolved.model_status {
+        ModelStatus::Default | ModelStatus::Canonical { .. } => {}
+        ModelStatus::CatalogUnavailable { raw } => push_warn(
+            diags,
+            line_map,
+            &model_path,
+            "AGENT_CATALOG_UNAVAILABLE",
+            format!(
+                "Agent {} has no cached model catalog yet; model '{}' was not validated and will be passed through as-is",
+                label, raw
+            ),
+        ),
+        ModelStatus::Unknown { raw, valid_values } => {
+            let valid = if valid_values.is_empty() {
+                "<none>".to_string()
+            } else {
+                valid_values.join(", ")
+            };
+            push_err(
+                diags,
+                line_map,
+                &model_path,
+                "UNKNOWN_MODEL",
+                format!(
+                    "Model '{}' is not available on agent {}. Valid models: {}",
+                    raw, label, valid
+                ),
+            );
+        }
+        ModelStatus::OptionUnavailable { raw } => push_err(
+            diags,
+            line_map,
+            &model_path,
+            "MODEL_OPTION_UNAVAILABLE",
+            format!(
+                "Agent {} does not expose a model configuration option; remove model '{}' or choose an agent that supports model selection",
+                label, raw
+            ),
+        ),
+    }
+}
+
+/// Parses + validates a workflow against the database's agent connections and persisted
+/// agent config catalogs. Static/precheck diagnostics are identical to the pure path; extra
+/// catalog diagnostics are errors for unknown/ambiguous agents and unavailable models, and
+/// warnings when a catalog has not been probed or default context cannot be resolved.
+pub async fn validate_workflow_with_db(
+    db: &Db,
+    raw_content: &str,
+    format: Option<WorkflowFormat>,
+    project_id: Option<&str>,
+) -> WorkflowValidationResult {
+    match parse_workflow(raw_content, format) {
+        Err(err) => WorkflowValidationResult {
+            valid: false,
+            diagnostics: err.diagnostics,
+            definition: None,
+        },
+        Ok(parsed) => {
+            let diagnostics =
+                validate_definition_with_db(db, &parsed.definition, &parsed.line_map, project_id)
+                    .await;
+            let valid = !diagnostics
+                .iter()
+                .any(|d| d.severity == WorkflowDiagnosticSeverity::Error);
+            WorkflowValidationResult {
+                valid,
+                diagnostics,
+                definition: Some(parsed.definition),
+            }
+        }
+    }
+}
+
+/// DB-aware definition validation: runs all static checks, then resolves declared agent
+/// references and validates effective agent+model combinations against persisted catalogs.
+pub async fn validate_definition_with_db(
+    db: &Db,
+    def: &WorkflowDefinition,
+    line_map: &HashMap<String, usize>,
+    project_id: Option<&str>,
+) -> Vec<WorkflowValidationDiagnostic> {
+    let mut diags = validate_definition_with_lines(def, line_map);
+    let mut ref_cache: HashMap<String, Result<AgentConnection, AgentRefError>> = HashMap::new();
+    let mut catalog_cache: HashMap<String, Option<Vec<SessionConfigOption>>> = HashMap::new();
+
+    let project = match clean_opt_str(project_id) {
+        Some(pid) => service::get_project(db, pid.to_string()).await.ok(),
+        None => None,
+    };
+    let project_default_agent_id = project
+        .as_ref()
+        .and_then(|p| clean_opt_str(p.default_agent_connection_id.as_deref()))
+        .map(str::to_string);
+
+    // 1. Every explicitly declared agent reference must resolve (id or exact unique name).
+    if let Some(team) = &def.team {
+        validate_explicit_agent_ref(
+            db,
+            team.default_agent_connection_id.as_deref(),
+            "team.defaultAgentConnectionId",
+            line_map,
+            &mut ref_cache,
+            &mut diags,
+        )
+        .await;
+    }
+    for (role_key, binding) in &def.roles {
+        validate_explicit_agent_ref(
+            db,
+            binding.agent_connection_id.as_deref(),
+            &format!("roles.{}.agentConnectionId", role_key),
+            line_map,
+            &mut ref_cache,
+            &mut diags,
+        )
+        .await;
+    }
+    for (si, stage) in def.stages.iter().enumerate() {
+        for (ti, step) in stage.steps.iter().enumerate() {
+            let step_path = format!("stages[{}].steps[{}]", si, ti);
+            if matches!(step.kind, WorkflowStepKind::Agent | WorkflowStepKind::Loop) {
+                validate_explicit_agent_ref(
+                    db,
+                    step.agent_connection_id.as_deref(),
+                    &format!("{}.agentConnectionId", step_path),
+                    line_map,
+                    &mut ref_cache,
+                    &mut diags,
+                )
+                .await;
+            }
+            if step.kind == WorkflowStepKind::Loop {
+                if let Some(ev) = &step.evaluator {
+                    validate_explicit_agent_ref(
+                        db,
+                        ev.agent_connection_id.as_deref(),
+                        &format!("{}.evaluator.agentConnectionId", step_path),
+                        line_map,
+                        &mut ref_cache,
+                        &mut diags,
+                    )
+                    .await;
+                }
+                if let Some(opt) = &step.optimizer {
+                    validate_explicit_agent_ref(
+                        db,
+                        opt.agent_connection_id.as_deref(),
+                        &format!("{}.optimizer.agentConnectionId", step_path),
+                        line_map,
+                        &mut ref_cache,
+                        &mut diags,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    // 2. Resolve workflow default team preset (if any) for preset-role precedence layers.
+    let preset_ref = clean_opt_str(def.team.as_ref().and_then(|t| t.preset.as_deref()))
+        .map(str::to_string);
+    let mut preset_roles: Vec<TeamRoleConfig> = Vec::new();
+    if let Some(raw_preset) = preset_ref.as_deref() {
+        match find_preset_by_ref(db, clean_opt_str(project_id), raw_preset).await {
+            Some(preset) => {
+                preset_roles = serde_json::from_str::<Vec<TeamRoleConfig>>(&preset.roles_json)
+                    .unwrap_or_default();
+            }
+            None => {
+                let has_agent_steps = def.stages.iter().any(|stage| {
+                    stage.steps.iter().any(|step| {
+                        step.kind == WorkflowStepKind::Agent
+                            || (step.kind == WorkflowStepKind::Loop
+                                && (step.evaluator.is_some() || step.optimizer.is_some()))
+                    })
+                });
+                if has_agent_steps {
+                    push_warn(
+                        &mut diags,
+                        line_map,
+                        "team.preset",
+                        "UNRESOLVED_TEAM_PRESET",
+                        format!(
+                            "Team preset '{}' could not be resolved; preset role agent/model bindings were not validated",
+                            raw_preset
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Effective per-actor resolution: loop substep > parent step > workflow roles[role]
+    //    > preset role > run defaults (none at validation time) > team defaults
+    //    > runtime project default > agent connection defaults.
+    let mut used_roles: HashSet<String> = HashSet::new();
+    let mut any_actor_checked = false;
+    for (si, stage) in def.stages.iter().enumerate() {
+        for (ti, step) in stage.steps.iter().enumerate() {
+            let step_path = format!("stages[{}].steps[{}]", si, ti);
+            match step.kind {
+                WorkflowStepKind::Agent => {
+                    any_actor_checked = true;
+                    let role_key = resolve_step_role(step);
+                    used_roles.insert(role_key.clone());
+                    let workflow_role = find_workflow_role_binding(&def.roles, &role_key);
+                    let preset_role = find_preset_role(&preset_roles, &role_key);
+                    let layers = build_binding_layers(&BindingLayerRequest {
+                        loop_spec: None,
+                        step: Some(step),
+                        workflow_role,
+                        preset_role,
+                        run_agent_connection_id: None,
+                        run_config_options: None,
+                        team_defaults: def.team.as_ref(),
+                        runtime_agent_connection_id: project_default_agent_id.as_deref(),
+                        runtime_config_options: None,
+                        agent_default_config_options: None,
+                    });
+                    validate_binding_layers_against_catalog(
+                        db,
+                        layers,
+                        &step_path,
+                        &step_path,
+                        line_map,
+                        &mut ref_cache,
+                        &mut catalog_cache,
+                        &mut diags,
+                    )
+                    .await;
+                }
+                WorkflowStepKind::Loop => {
+                    for (spec, default_role, sub_name) in [
+                        (
+                            step.evaluator.as_ref(),
+                            DEFAULT_REVIEWER_ROLE,
+                            "evaluator",
+                        ),
+                        (
+                            step.optimizer.as_ref(),
+                            DEFAULT_IMPLEMENTER_ROLE,
+                            "optimizer",
+                        ),
+                    ] {
+                        let Some(spec) = spec else { continue };
+                        any_actor_checked = true;
+                        let role_key = resolve_loop_actor_role(spec, step, default_role);
+                        used_roles.insert(role_key.clone());
+                        let workflow_role = find_workflow_role_binding(&def.roles, &role_key);
+                        let preset_role = find_preset_role(&preset_roles, &role_key);
+                        let layers = build_binding_layers(&BindingLayerRequest {
+                            loop_spec: Some(spec),
+                            step: Some(step),
+                            workflow_role,
+                            preset_role,
+                            run_agent_connection_id: None,
+                            run_config_options: None,
+                            team_defaults: def.team.as_ref(),
+                            runtime_agent_connection_id: project_default_agent_id.as_deref(),
+                            runtime_config_options: None,
+                            agent_default_config_options: None,
+                        });
+                        let actor_path = format!("{}.{}", step_path, sub_name);
+                        validate_binding_layers_against_catalog(
+                            db,
+                            layers,
+                            &step_path,
+                            &actor_path,
+                            line_map,
+                            &mut ref_cache,
+                            &mut catalog_cache,
+                            &mut diags,
+                        )
+                        .await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 4. Roles declared but never selected by any step: still validate their own binding.
+    for role_key in def.roles.keys() {
+        let normalized = normalize_role_key(role_key);
+        if normalized.is_empty() || used_roles.contains(&normalized) {
+            continue;
+        }
+        let workflow_role = find_workflow_role_binding(&def.roles, role_key);
+        let preset_role = find_preset_role(&preset_roles, role_key);
+        let layers = build_binding_layers(&BindingLayerRequest {
+            loop_spec: None,
+            step: None,
+            workflow_role,
+            preset_role,
+            run_agent_connection_id: None,
+            run_config_options: None,
+            team_defaults: def.team.as_ref(),
+            runtime_agent_connection_id: project_default_agent_id.as_deref(),
+            runtime_config_options: None,
+            agent_default_config_options: None,
+        });
+        validate_binding_layers_against_catalog(
+            db,
+            layers,
+            "",
+            "",
+            line_map,
+            &mut ref_cache,
+            &mut catalog_cache,
+            &mut diags,
+        )
+        .await;
+    }
+
+    // 5. Workflow team default model when no agent/loop actors exist to carry it.
+    if !any_actor_checked {
+        if let Some(team) = &def.team {
+            if clean_opt_str(team.default_model.as_deref()).is_some() {
+                let layers = vec![
+                    AgentBindingLayer::from_team_defaults(Some(team)),
+                    AgentBindingLayer::from_runtime_defaults(
+                        project_default_agent_id.as_deref(),
+                        None,
+                    ),
+                ];
+                validate_binding_layers_against_catalog(
+                    db,
+                    layers,
+                    "team",
+                    "",
+                    line_map,
+                    &mut ref_cache,
+                    &mut catalog_cache,
+                    &mut diags,
+                )
+                .await;
+            }
+        }
+    }
+
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    diags.retain(|d| {
+        seen.insert((d.path.clone(), d.code.clone(), d.message.clone()))
+    });
+    diags
 }

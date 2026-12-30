@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   Minus,
   Plus,
   RefreshCw,
@@ -10,30 +14,66 @@ import {
   Shield,
   Terminal,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import type {
+  AgentConnection,
   CheckExpectation,
   LoopExhaustedPolicy,
   TeamPreset,
   WorkflowDefinition,
   WorkflowOutputField,
+  WorkflowRoleBinding,
   WorkflowStep,
   WorkflowStepKind,
+  WorkflowValidationDiagnostic,
   WorkerNode,
 } from "../../types";
 import { cn } from "../../lib/utils";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
+import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
 import {
   buildStepContractRows,
   collectStepIds,
   convertStepKind,
   extractRoleChoices,
   findStepById,
+  humanizeRoleLabel,
   resolveWorkerLabel,
 } from "./WorkflowEditorHelpers";
+import {
+  BINDING_SOURCE_KEYS,
+  collectActorFieldDiagnostics,
+  collectReferencedRoleKeys,
+  diagnosticsForPathPrefix,
+  diagnosticsForRoleBinding,
+  displayModelName,
+  explicitModelFromBinding,
+  findModelConfigOption,
+  findWorkflowRoleBindingKey,
+  normalizeConfigOptionKey,
+  normalizeRoleKey,
+  resolveLoopEffectiveBinding,
+  resolveRoleEffectiveBinding,
+  resolveStepEffectiveBinding,
+  withModelAssignment,
+  type EffectiveAgentModelBinding,
+} from "./workflowAgentBinding";
+import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+
+const UNAVAILABLE_CATALOG_PROBE = (): CatalogProbeView => ({
+  key: "unavailable",
+  status: "unavailable",
+  options: [],
+  error: null,
+  reason: "agent",
+});
+function ignoreCatalogProbeRetry(): void {
+  // no-op fallback when the inspector is rendered without live catalog probing
+}
 
 export interface WorkflowStepInspectorProps {
   definition: WorkflowDefinition | null;
@@ -41,6 +81,17 @@ export interface WorkflowStepInspectorProps {
   hasValidationErrors: boolean;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
+  agentConnections?: AgentConnection[];
+  defaultAgentConnectionId?: string | null;
+  diagnostics?: WorkflowValidationDiagnostic[];
+  getCatalogProbe?: (
+    targetNodeId?: string | null,
+    agentConnectionId?: string | null,
+  ) => CatalogProbeView;
+  retryCatalogProbe?: (
+    targetNodeId?: string | null,
+    agentConnectionId?: string | null,
+  ) => void;
   isReadOnly?: boolean;
   onUpdateStep: (
     stageIndex: number,
@@ -52,6 +103,10 @@ export interface WorkflowStepInspectorProps {
   onRemoveStage: (stageIndex: number) => void;
   onMoveStage: (stageIndex: number, direction: -1 | 1) => void;
   onSelectStepId?: (stepId: string) => void;
+  onUpdateRoleBinding?: (
+    roleKey: string,
+    binding: WorkflowRoleBinding | null,
+  ) => void;
 }
 
 const STEP_KIND_CHOICES: Array<{ value: WorkflowStepKind; labelKey: string }> = [
@@ -67,6 +122,11 @@ export function WorkflowStepInspector({
   hasValidationErrors,
   teamPresets,
   workerNodes,
+  agentConnections = [],
+  defaultAgentConnectionId = null,
+  diagnostics = [],
+  getCatalogProbe = UNAVAILABLE_CATALOG_PROBE,
+  retryCatalogProbe = ignoreCatalogProbeRetry,
   isReadOnly = false,
   onUpdateStep,
   onUpdateStageName,
@@ -74,6 +134,7 @@ export function WorkflowStepInspector({
   onRemoveStage,
   onMoveStage,
   onSelectStepId,
+  onUpdateRoleBinding,
 }: WorkflowStepInspectorProps) {
   const { t } = useTranslation("workflows");
   const [skillDraft, setSkillDraft] = useState("");
@@ -83,11 +144,45 @@ export function WorkflowStepInspector({
   );
   const [newOutputName, setNewOutputName] = useState("");
   const [showAddOutput, setShowAddOutput] = useState(false);
+  const [roleBindingsOpen, setRoleBindingsOpen] = useState(true);
+  const [expandedRoleKey, setExpandedRoleKey] = useState<string | null>(null);
+  const [optionDraftKey, setOptionDraftKey] = useState("");
+  const [optionDraftValue, setOptionDraftValue] = useState("");
 
   const location = useMemo(
     () => findStepById(definition, selectedStepId),
     [definition, selectedStepId],
   );
+
+  const roleBindingEntries = useMemo(() => {
+    if (!definition) return [];
+    const entries: Array<{
+      key: string;
+      bindingKey: string | null;
+      referenced: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    for (const roleKey of collectReferencedRoleKeys(definition)) {
+      if (seen.has(roleKey)) continue;
+      seen.add(roleKey);
+      entries.push({
+        key: roleKey,
+        bindingKey: findWorkflowRoleBindingKey(definition.roles, roleKey),
+        referenced: true,
+      });
+    }
+    for (const rawKey of Object.keys(definition.roles ?? {})) {
+      const normalized = normalizeRoleKey(rawKey);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      entries.push({
+        key: normalized,
+        bindingKey: rawKey,
+        referenced: false,
+      });
+    }
+    return entries;
+  }, [definition]);
 
   const [stepIdDraft, setStepIdDraft] = useState(location?.step.id ?? "");
 
@@ -174,7 +269,7 @@ export function WorkflowStepInspector({
     return (
       <aside
         data-testid="workflow-step-inspector"
-        className="flex flex-col items-center justify-center text-center p-6 h-full bg-card dark:bg-[#0c1426] text-muted-foreground"
+        className="flex flex-col items-center justify-center text-center p-6 h-full bg-card text-muted-foreground"
       >
         <p className="text-sm font-semibold text-foreground">
           {t("editor.inspector.emptyTitle")}
@@ -192,6 +287,226 @@ export function WorkflowStepInspector({
   const commit = (updater: (prev: WorkflowStep) => WorkflowStep) => {
     if (isReadOnly) return;
     onUpdateStep(stageIndex, stepIndex, updater);
+  };
+
+  const stepPath = `stages[${stageIndex}].steps[${stepIndex}]`;
+  const activeLoopSpec =
+    step.kind === "loop"
+      ? loopAgentTab === "evaluator"
+        ? step.evaluator
+        : step.optimizer
+      : null;
+  const actorPath =
+    step.kind === "loop" ? `${stepPath}.${loopAgentTab}` : stepPath;
+  const effectiveContext = {
+    definition,
+    teamPresets,
+    agentConnections,
+    defaultAgentConnectionId,
+  };
+  const activeEffectiveBinding: EffectiveAgentModelBinding | null =
+    step.kind === "agent"
+      ? resolveStepEffectiveBinding(effectiveContext, step)
+      : step.kind === "loop"
+        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab)
+        : null;
+  const inheritedAgentBinding: EffectiveAgentModelBinding | null =
+    step.kind === "agent"
+      ? resolveStepEffectiveBinding(effectiveContext, step, {
+          ignoreAgent: true,
+          ignoreModel: true,
+        })
+      : step.kind === "loop"
+        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
+            ignoreAgent: true,
+            ignoreModel: true,
+          })
+        : null;
+  const inheritedModelBinding: EffectiveAgentModelBinding | null =
+    step.kind === "agent"
+      ? resolveStepEffectiveBinding(effectiveContext, step, {
+          ignoreModel: true,
+        })
+      : step.kind === "loop"
+        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
+            ignoreModel: true,
+          })
+        : null;
+  const explicitAgentConnectionId =
+    step.kind === "loop"
+      ? activeLoopSpec?.agentConnectionId ?? null
+      : step.agentConnectionId ?? null;
+  const explicitModel =
+    step.kind === "loop"
+      ? explicitModelFromBinding(activeLoopSpec)
+      : explicitModelFromBinding(step);
+  const activeTargetNodeId =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
+      : step.targetNodeId ?? null;
+  const fieldDiagnostics = collectActorFieldDiagnostics(
+    diagnostics,
+    actorPath,
+  );
+  const activeProbe = activeEffectiveBinding
+    ? getCatalogProbe(activeTargetNodeId, activeEffectiveBinding.agentConnectionId)
+    : null;
+  const activeModelOption =
+    activeProbe?.status === "ready"
+      ? findModelConfigOption(activeProbe.options)
+      : null;
+  const activeAgentLabel = activeEffectiveBinding
+    ? (activeEffectiveBinding.agentName ??
+      activeEffectiveBinding.agentConnectionId ??
+      t("editor.inspector.effectiveDefaultAgent"))
+    : "";
+  const activeModelLabel = activeEffectiveBinding
+    ? activeEffectiveBinding.model
+      ? (displayModelName(
+          activeEffectiveBinding.model,
+          activeModelOption,
+        ) ?? activeEffectiveBinding.model)
+      : t("editor.inspector.effectiveRuntimeDefault")
+    : "";
+
+  const stepScopeDiagnostics: WorkflowValidationDiagnostic[] = [];
+  if (activeEffectiveBinding) {
+    const seen = new Set<string>();
+    const addDiagnostic = (diagnostic: WorkflowValidationDiagnostic) => {
+      const key = `${diagnostic.path}|${diagnostic.code}|${diagnostic.message}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      stepScopeDiagnostics.push(diagnostic);
+    };
+    diagnosticsForPathPrefix(diagnostics, stepPath).forEach(addDiagnostic);
+    const roleDiagnosticPathKey =
+      findWorkflowRoleBindingKey(
+        definition.roles,
+        activeEffectiveBinding.roleKey,
+      ) ?? activeEffectiveBinding.roleKey;
+    diagnosticsForRoleBinding(diagnostics, roleDiagnosticPathKey).forEach(
+      addDiagnostic,
+    );
+    const teamSourced =
+      activeEffectiveBinding.agentSource === "preset" ||
+      activeEffectiveBinding.agentSource === "team" ||
+      activeEffectiveBinding.modelSource === "preset" ||
+      activeEffectiveBinding.modelSource === "team";
+    if (teamSourced) {
+      diagnostics
+        .filter(
+          (diagnostic) =>
+            diagnostic.path === "team.preset" ||
+            diagnostic.path.startsWith("team."),
+        )
+        .forEach(addDiagnostic);
+    }
+  }
+
+  const handleAgentChange = (value: string | null) => {
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const key = loopAgentTab;
+        const target = prev[key] ?? {
+          kind: "agent",
+          role: key === "evaluator" ? "reviewer" : "implementer",
+          prompt: "",
+        };
+        return {
+          ...prev,
+          [key]: { ...target, agentConnectionId: value || undefined },
+        };
+      });
+    } else {
+      commit((prev) => ({
+        ...prev,
+        agentConnectionId: value || undefined,
+      }));
+    }
+  };
+
+  const handleModelChange = (value: string | null) => {
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const key = loopAgentTab;
+        const target = prev[key] ?? {
+          kind: "agent",
+          role: key === "evaluator" ? "reviewer" : "implementer",
+          prompt: "",
+        };
+        return {
+          ...prev,
+          [key]: withModelAssignment(target, value),
+        };
+      });
+    } else {
+      commit((prev) => withModelAssignment(prev, value));
+    }
+  };
+
+  const currentRoleBinding = (roleKey: string): WorkflowRoleBinding => {
+    const existingKey = findWorkflowRoleBindingKey(definition.roles, roleKey);
+    return existingKey && definition.roles
+      ? { ...definition.roles[existingKey] }
+      : {};
+  };
+
+  const updateRoleBinding = (
+    roleKey: string,
+    updater: (current: WorkflowRoleBinding) => WorkflowRoleBinding | null,
+  ) => {
+    if (!onUpdateRoleBinding || isReadOnly) return;
+    onUpdateRoleBinding(roleKey, updater(currentRoleBinding(roleKey)));
+  };
+
+  const handleRoleAgentChange = (roleKey: string, value: string | null) => {
+    updateRoleBinding(roleKey, (current) => ({
+      ...current,
+      agentConnectionId: value || undefined,
+    }));
+  };
+
+  const handleRoleModelChange = (roleKey: string, value: string | null) => {
+    updateRoleBinding(roleKey, (current) =>
+      withModelAssignment(current, value),
+    );
+  };
+
+  const handleRoleOptionChange = (
+    roleKey: string,
+    optionKey: string,
+    value: string,
+  ) => {
+    updateRoleBinding(roleKey, (current) => {
+      const nextOptions = { ...(current.configOptions ?? {}) };
+      if (value.trim()) nextOptions[optionKey] = value;
+      else delete nextOptions[optionKey];
+      const next: WorkflowRoleBinding = { ...current };
+      if (Object.keys(nextOptions).length > 0) {
+        next.configOptions = nextOptions;
+      } else {
+        delete next.configOptions;
+      }
+      return next;
+    });
+  };
+
+  const handleRoleOptionAdd = (roleKey: string) => {
+    const key = optionDraftKey.trim();
+    const value = optionDraftValue.trim();
+    if (!key || !value || normalizeConfigOptionKey(key) === "model") return;
+    updateRoleBinding(roleKey, (current) => ({
+      ...current,
+      configOptions: { ...(current.configOptions ?? {}), [key]: value },
+    }));
+    setOptionDraftKey("");
+    setOptionDraftValue("");
+  };
+
+  const handleRoleClear = (roleKey: string) => {
+    if (!onUpdateRoleBinding || isReadOnly) return;
+    onUpdateRoleBinding(roleKey, null);
+    if (expandedRoleKey === roleKey) setExpandedRoleKey(null);
   };
 
   const activeWorkerId =
@@ -302,12 +617,12 @@ export function WorkflowStepInspector({
 
   const kindBadgeClass =
     step.kind === "human_gate"
-      ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+      ? "border-warning/40 bg-warning/12 text-warning"
       : step.kind === "check"
-        ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+        ? "border-success/40 bg-success/12 text-success"
         : step.kind === "loop"
-          ? "border-violet-500/40 bg-violet-500/12 text-violet-800 dark:text-violet-300"
-          : "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:text-indigo-300";
+          ? "border-loop/40 bg-loop/12 text-loop"
+          : "border-agent/40 bg-agent/12 text-agent";
 
   const canDeleteStage = definition.stages.length > 1;
   const canDeleteStep = stage.steps.length > 1 || definition.stages.length > 1;
@@ -316,10 +631,10 @@ export function WorkflowStepInspector({
     <aside
       data-testid="workflow-step-inspector"
       aria-label={t("editor.inspector.title")}
-      className="flex flex-col gap-3 p-4 h-full min-h-0 overflow-y-auto overflow-x-hidden bg-card dark:bg-[#0c1426] border-t lg:border-t-0 lg:border-l border-border dark:border-[#1e2e4a]"
+      className="flex flex-col gap-3 p-4 h-full min-h-0 overflow-y-auto overflow-x-hidden bg-card border-t lg:border-t-0 lg:border-l border-border"
     >
       {/* Inspector Header */}
-      <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border/80 dark:border-[#1e2e4a]">
+      <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border/80">
         <div className="min-w-0 flex-1">
           <span
             className={cn(
@@ -347,11 +662,122 @@ export function WorkflowStepInspector({
         </div>
         <span
           data-testid="inspector-step-id-badge"
-          className="inline-flex items-center rounded-md border border-border bg-muted/60 dark:border-[#2a3f62] dark:bg-[#131f38] px-2 py-0.5 text-[10.5px] font-mono font-semibold text-foreground/85 shrink-0"
+          className="inline-flex items-center rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[10.5px] font-mono font-semibold text-foreground/85 shrink-0"
         >
           {step.id}
         </span>
       </div>
+
+      {/* Effective Agent + Model Preview */}
+      {activeEffectiveBinding && (
+        <div
+          data-testid="inspector-effective-binding"
+          className="rounded-xl border border-info/35 bg-info/[0.06] px-2.5 py-2 flex flex-col gap-1.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-[0.055em] text-info">
+              {t("editor.inspector.effectiveTitle")}
+            </span>
+            <span className="text-[10px] text-muted-foreground">
+              {t("editor.inspector.effectiveForActor", {
+                actor:
+                  step.kind === "loop"
+                    ? t(`editor.inspector.${loopAgentTab}`)
+                    : t("editor.stepKinds.agent"),
+              })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
+            <span className="text-muted-foreground">
+              {t("editor.inspector.effectiveAgentLabel")}:
+            </span>
+            <span
+              data-testid="inspector-effective-agent"
+              className="font-semibold text-foreground truncate max-w-full"
+            >
+              {activeAgentLabel}
+            </span>
+            <span
+              data-testid="inspector-effective-agent-source"
+              data-source={activeEffectiveBinding.agentSource}
+              className="inline-flex items-center rounded-full border border-info/35 bg-info/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-info"
+            >
+              {t(BINDING_SOURCE_KEYS[activeEffectiveBinding.agentSource] as never)}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
+            <span className="text-muted-foreground">
+              {t("editor.inspector.effectiveModelLabel")}:
+            </span>
+            <span
+              data-testid="inspector-effective-model"
+              className="font-semibold text-foreground font-mono truncate max-w-full"
+            >
+              {activeModelLabel}
+            </span>
+            <span
+              data-testid="inspector-effective-model-source"
+              data-source={activeEffectiveBinding.modelSource}
+              className="inline-flex items-center rounded-full border border-success/35 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success"
+            >
+              {t(BINDING_SOURCE_KEYS[activeEffectiveBinding.modelSource] as never)}
+            </span>
+          </div>
+          <p
+            data-testid="inspector-effective-note"
+            className="text-[10px] leading-snug text-muted-foreground"
+          >
+            {t("editor.inspector.effectiveRuntimeNote")}
+          </p>
+        </div>
+      )}
+
+      {/* Field-level Validation Diagnostics for the Selected Step */}
+      {stepScopeDiagnostics.length > 0 && (
+        <div
+          data-testid="inspector-step-diagnostics"
+          className="flex flex-col gap-1"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.stepDiagnosticsTitle")}
+          </span>
+          {stepScopeDiagnostics.map((diagnostic, idx) => {
+            const isError = diagnostic.severity === "error";
+            return (
+              <div
+                key={`${diagnostic.path}-${diagnostic.code}-${idx}`}
+                data-testid={`inspector-step-diagnostic-${idx}`}
+                data-severity={diagnostic.severity}
+                role={isError ? "alert" : "status"}
+                className={cn(
+                  "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10.5px] leading-snug",
+                  isError
+                    ? "border-danger/35 bg-danger/10 text-danger"
+                    : "border-warning/35 bg-warning/10 text-warning",
+                )}
+              >
+                {isError ? (
+                  <AlertCircle
+                    className="h-3 w-3 mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertTriangle
+                    className="h-3 w-3 mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="break-words">{diagnostic.message}</p>
+                  <p className="mt-0.5 font-mono text-[9.5px] opacity-70 break-all">
+                    {diagnostic.path}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Title & Step Kind */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -369,7 +795,7 @@ export function WorkflowStepInspector({
               const value = e.target.value;
               commit((prev) => ({ ...prev, title: value }));
             }}
-            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
         </label>
 
@@ -385,7 +811,7 @@ export function WorkflowStepInspector({
             value={step.kind}
             disabled={isReadOnly}
             variant="form"
-            triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+            triggerClassName="h-8 rounded-lg"
             onChange={(val) => {
               const nextKind = val as WorkflowStepKind;
               commit((prev) => convertStepKind(prev, nextKind));
@@ -407,7 +833,7 @@ export function WorkflowStepInspector({
             value={stage.name}
             disabled={isReadOnly}
             onChange={(e) => onUpdateStageName(stageIndex, e.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
         </label>
 
@@ -434,7 +860,7 @@ export function WorkflowStepInspector({
                 setStepIdDraft(step.id);
               }
             }}
-            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
         </label>
       </div>
@@ -443,7 +869,7 @@ export function WorkflowStepInspector({
       {(step.kind === "agent" || step.kind === "loop") && (
         <>
           {step.kind === "loop" && (
-            <div className="inline-flex items-center p-0.5 rounded-lg border border-border bg-muted/50 dark:bg-[#091020] self-start">
+            <div className="inline-flex items-center p-0.5 rounded-lg border border-border bg-muted/50 self-start">
               <button
                 type="button"
                 data-testid="inspector-loop-tab-evaluator"
@@ -451,7 +877,7 @@ export function WorkflowStepInspector({
                 className={cn(
                   "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors",
                   loopAgentTab === "evaluator"
-                    ? "bg-card dark:bg-[#172540] text-foreground shadow-sm"
+                    ? "bg-card text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -464,7 +890,7 @@ export function WorkflowStepInspector({
                 className={cn(
                   "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors",
                   loopAgentTab === "optimizer"
-                    ? "bg-card dark:bg-[#172540] text-foreground shadow-sm"
+                    ? "bg-card text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -492,7 +918,7 @@ export function WorkflowStepInspector({
                 }
                 disabled={isReadOnly}
                 variant="form"
-                triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                triggerClassName="h-8 rounded-lg"
                 onChange={(val) => {
                   if (step.kind === "loop") {
                     commit((prev) => {
@@ -528,8 +954,8 @@ export function WorkflowStepInspector({
                 triggerClassName={cn(
                   "h-8 rounded-lg",
                   workerResolved.isRemote
-                    ? "border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-200"
-                    : "dark:bg-[#111c33]",
+                    ? "border-info/45 bg-info/12 text-info"
+                    : "",
                 )}
                 onChange={(val) => {
                   const nextNode = val || undefined;
@@ -551,6 +977,35 @@ export function WorkflowStepInspector({
               />
             </div>
           </div>
+
+          {/* Per-step / per-substep Agent + Model Selection */}
+          {activeEffectiveBinding && (
+            <WorkflowAgentModelFields
+              idPrefix="inspector"
+              actorKey={`${stepPath}:${step.kind === "loop" ? loopAgentTab : "agent"}`}
+              resetKey={`${definition.id}:${definition.version}`}
+              agentConnections={agentConnections}
+              explicitAgentConnectionId={explicitAgentConnectionId}
+              explicitModel={explicitModel}
+              targetNodeId={activeTargetNodeId}
+              effectiveBinding={activeEffectiveBinding}
+              inheritedAgentName={
+                inheritedAgentBinding?.agentName ??
+                inheritedAgentBinding?.agentConnectionId ??
+                null
+              }
+              inheritedAgentSource={
+                inheritedAgentBinding?.agentSource ?? "default"
+              }
+              inheritedModelBinding={inheritedModelBinding}
+              getCatalogProbe={getCatalogProbe}
+              retryCatalogProbe={retryCatalogProbe}
+              onChangeAgent={handleAgentChange}
+              onChangeModel={handleModelChange}
+              diagnostics={fieldDiagnostics}
+              isReadOnly={isReadOnly}
+            />
+          )}
 
           {/* Isolated Git Worktree Toggle */}
           <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -597,7 +1052,7 @@ export function WorkflowStepInspector({
                 {activeSkills.map((skill) => (
                   <span
                     key={skill}
-                    className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-indigo-800 dark:text-indigo-200"
+                    className="inline-flex items-center gap-1 rounded-md border border-agent/35 bg-agent/12 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-agent"
                   >
                     {skill}
                     {!isReadOnly && (
@@ -686,7 +1141,7 @@ export function WorkflowStepInspector({
                   commit((prev) => ({ ...prev, prompt: value }));
                 }
               }}
-              className="w-full rounded-lg border border-input bg-background dark:bg-[#091020] p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+              className="w-full rounded-lg border border-input bg-background p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
             />
           </div>
         </>
@@ -709,7 +1164,7 @@ export function WorkflowStepInspector({
                 const value = e.target.value;
                 commit((prev) => ({ ...prev, command: value }));
               }}
-              className="w-full rounded-lg border border-emerald-500/35 bg-background dark:bg-[#091020] p-2 text-xs font-mono text-emerald-800 dark:text-emerald-300 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+              className="w-full rounded-lg border border-success/35 bg-background p-2 text-xs font-mono text-success focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
             />
           </label>
 
@@ -726,7 +1181,7 @@ export function WorkflowStepInspector({
                 value={step.expect ?? "exit_0"}
                 disabled={isReadOnly}
                 variant="form"
-                triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                triggerClassName="h-8 rounded-lg"
                 onChange={(val) => {
                   const expectVal = val as CheckExpectation;
                   commit((prev) => ({
@@ -757,7 +1212,7 @@ export function WorkflowStepInspector({
                     timeoutSeconds: Number.isFinite(n) && n > 0 ? n : 300,
                   }));
                 }}
-                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
               />
             </label>
           </div>
@@ -777,7 +1232,7 @@ export function WorkflowStepInspector({
                   const value = e.target.value;
                   commit((prev) => ({ ...prev, pattern: value }));
                 }}
-                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
               />
             </label>
           )}
@@ -794,7 +1249,7 @@ export function WorkflowStepInspector({
               value={step.targetNodeId ?? ""}
               disabled={isReadOnly}
               variant="form"
-              triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+              triggerClassName="h-8 rounded-lg"
               onChange={(val) =>
                 commit((prev) => ({ ...prev, targetNodeId: val || undefined }))
               }
@@ -806,7 +1261,7 @@ export function WorkflowStepInspector({
             <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
               {t("editor.inspector.failureEscalation")}
             </span>
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-2.5 flex flex-col gap-2">
+            <div className="rounded-xl border border-warning/35 bg-warning/[0.07] p-2.5 flex flex-col gap-2">
               <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-semibold text-foreground/85">
                   {t("editor.inspector.onFailRouteTo")}
@@ -820,7 +1275,7 @@ export function WorkflowStepInspector({
                   value={step.onFail?.routeTo ?? ""}
                   disabled={isReadOnly}
                   variant="compact"
-                  triggerClassName="h-7 rounded-md dark:bg-[#0b1324]"
+                  triggerClassName="h-7 rounded-md"
                   onChange={(val) =>
                     commit((prev) => ({
                       ...prev,
@@ -840,7 +1295,7 @@ export function WorkflowStepInspector({
                   <span className="font-semibold text-foreground/85">
                     {t("editor.inspector.onFailMaxIterations")}
                   </span>
-                  <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card dark:bg-[#0b1324] px-1.5 py-0.5 font-mono font-bold text-violet-700 dark:text-violet-300">
+                  <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-1.5 py-0.5 font-mono font-bold text-loop">
                     <button
                       type="button"
                       disabled={
@@ -909,7 +1364,7 @@ export function WorkflowStepInspector({
                 const value = e.target.value;
                 commit((prev) => ({ ...prev, prompt: value }));
               }}
-              className="w-full rounded-lg border border-amber-500/35 bg-background dark:bg-[#091020] p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+              className="w-full rounded-lg border border-warning/35 bg-background p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
             />
           </label>
 
@@ -932,12 +1387,12 @@ export function WorkflowStepInspector({
                   previewArtifacts: items.length > 0 ? items : undefined,
                 }));
               }}
-              className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+              className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
             />
           </label>
 
-          <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-2.5 flex flex-col gap-2">
-            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-amber-800 dark:text-amber-300">
+          <div className="rounded-xl border border-warning/35 bg-warning/[0.07] p-2.5 flex flex-col gap-2">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-warning">
               {t("editor.inspector.gateActions")}
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -962,7 +1417,7 @@ export function WorkflowStepInspector({
                       },
                     }));
                   }}
-                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs"
+                  className="h-7 px-2 rounded-md border border-input bg-background text-xs"
                 />
               </label>
 
@@ -987,7 +1442,7 @@ export function WorkflowStepInspector({
                       },
                     }));
                   }}
-                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs"
+                  className="h-7 px-2 rounded-md border border-input bg-background text-xs"
                 />
               </label>
             </div>
@@ -1006,7 +1461,7 @@ export function WorkflowStepInspector({
                   value={step.actions?.rework?.routeTo ?? ""}
                   disabled={isReadOnly}
                   variant="compact"
-                  triggerClassName="h-7 rounded-md dark:bg-[#0b1324]"
+                  triggerClassName="h-7 rounded-md"
                   onChange={(val) =>
                     commit((prev) => ({
                       ...prev,
@@ -1043,7 +1498,7 @@ export function WorkflowStepInspector({
                       timeoutHours: Number.isFinite(h) && h > 0 ? h : 48,
                     }));
                   }}
-                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs font-mono"
+                  className="h-7 px-2 rounded-md border border-input bg-background text-xs font-mono"
                 />
               </label>
             </div>
@@ -1081,7 +1536,7 @@ export function WorkflowStepInspector({
                     : undefined,
                 }));
               }}
-              className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+              className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
             />
           </label>
 
@@ -1090,12 +1545,12 @@ export function WorkflowStepInspector({
             <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
               {t("editor.inspector.failureEscalation")}
             </span>
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.08] p-2.5 flex flex-col gap-2">
+            <div className="rounded-xl border border-warning/35 bg-warning/[0.08] p-2.5 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-foreground/90">
                   {t("editor.inspector.maxIterations")}
                 </span>
-                <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card dark:bg-[#0b1324] px-2 py-0.5 font-mono font-bold text-violet-700 dark:text-violet-300">
+                <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-2 py-0.5 font-mono font-bold text-loop">
                   <button
                     type="button"
                     data-testid="inspector-loop-max-dec"
@@ -1151,7 +1606,7 @@ export function WorkflowStepInspector({
                     value={step.onExhausted ?? "human_gate"}
                     disabled={isReadOnly}
                     variant="compact"
-                    triggerClassName="h-7 rounded-md border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200 font-semibold"
+                    triggerClassName="h-7 rounded-md border-warning/40 bg-warning/12 text-warning font-semibold"
                     onChange={(val) =>
                       commit((prev) => ({
                         ...prev,
@@ -1164,6 +1619,469 @@ export function WorkflowStepInspector({
             </div>
           </div>
         </>
+      )}
+
+      {/* Workflow-level Role Bindings */}
+      {roleBindingEntries.length > 0 && (
+        <section
+          data-testid="workflow-role-bindings"
+          aria-label={t("editor.inspector.roleBindingsTitle")}
+          className="flex flex-col gap-1.5 rounded-xl border border-loop/30 bg-loop/[0.05] p-2.5"
+        >
+          <button
+            type="button"
+            data-testid="role-bindings-toggle"
+            aria-expanded={roleBindingsOpen}
+            onClick={() => setRoleBindingsOpen((open) => !open)}
+            className="flex items-center justify-between gap-2 w-full text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              {roleBindingsOpen ? (
+                <ChevronDown
+                  className="h-3 w-3 shrink-0 text-loop"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ChevronRight
+                  className="h-3 w-3 shrink-0 text-loop"
+                  aria-hidden="true"
+                />
+              )}
+              <Users
+                className="h-3 w-3 shrink-0 text-loop"
+                aria-hidden="true"
+              />
+              <span className="text-[11px] font-bold uppercase tracking-[0.055em] text-loop truncate">
+                {t("editor.inspector.roleBindingsTitle")}
+              </span>
+            </span>
+            <span className="inline-flex items-center rounded-full border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-loop shrink-0">
+              {t("editor.inspector.roleBindingsCount", {
+                count: roleBindingEntries.length,
+              })}
+            </span>
+          </button>
+
+          {roleBindingsOpen && (
+            <>
+              <p className="text-[10px] text-muted-foreground leading-snug">
+                {t("editor.inspector.roleBindingsSubtitle")}
+              </p>
+              <div className="flex flex-col gap-1.5">
+                {roleBindingEntries.map((entry) => {
+                  const binding =
+                    entry.bindingKey && definition.roles
+                      ? definition.roles[entry.bindingKey]
+                      : undefined;
+                  const rolePathKey = entry.bindingKey ?? entry.key;
+                  const rolePath = `roles.${rolePathKey}`;
+                  const roleDiagnostics = diagnosticsForRoleBinding(
+                    diagnostics,
+                    rolePathKey,
+                  );
+                  const roleFieldDiagnostics = collectActorFieldDiagnostics(
+                    diagnostics,
+                    rolePath,
+                  );
+                  const roleEffective = resolveRoleEffectiveBinding(
+                    effectiveContext,
+                    entry.key,
+                  );
+                  const roleInheritedAgent = resolveRoleEffectiveBinding(
+                    effectiveContext,
+                    entry.key,
+                    { ignoreAgent: true, ignoreModel: true },
+                  );
+                  const roleInheritedModel = resolveRoleEffectiveBinding(
+                    effectiveContext,
+                    entry.key,
+                    { ignoreModel: true },
+                  );
+                  const roleProbe = getCatalogProbe(
+                    null,
+                    roleEffective.agentConnectionId,
+                  );
+                  const roleModelOption =
+                    roleProbe.status === "ready"
+                      ? findModelConfigOption(roleProbe.options)
+                      : null;
+                  const roleAgentLabel =
+                    roleEffective.agentName ??
+                    roleEffective.agentConnectionId ??
+                    t("editor.inspector.effectiveDefaultAgent");
+                  const roleModelLabel = roleEffective.model
+                    ? (displayModelName(
+                        roleEffective.model,
+                        roleModelOption,
+                      ) ?? roleEffective.model)
+                    : t("editor.inspector.effectiveRuntimeDefault");
+                  const roleSafeId = entry.key.replace(/[^a-zA-Z0-9_-]/g, "_");
+                  const isExpanded = expandedRoleKey === entry.key;
+                  const hasBinding = Boolean(binding);
+                  const extraOptions = Object.entries(
+                    binding?.configOptions ?? {},
+                  ).filter(
+                    ([key]) => normalizeConfigOptionKey(key) !== "model",
+                  );
+                  const otherRoleDiagnostics = roleDiagnostics.filter(
+                    (diagnostic) =>
+                      diagnostic.path !== `${rolePath}.agentConnectionId` &&
+                      diagnostic.path !== `${rolePath}.model` &&
+                      !diagnostic.path.startsWith(`${rolePath}.configOptions.`),
+                  );
+
+                  return (
+                    <div
+                      key={entry.key}
+                      data-testid={`role-binding-row-${roleSafeId}`}
+                      className="rounded-lg border border-border/70 bg-card/70 overflow-hidden"
+                    >
+                      <div className="flex items-center gap-1 px-2 py-1.5 min-w-0">
+                        <button
+                          type="button"
+                          data-testid={`role-binding-expand-${roleSafeId}`}
+                          aria-expanded={isExpanded}
+                          aria-label={t(
+                            "editor.inspector.roleBindingExpandAria",
+                            { role: humanizeRoleLabel(entry.key) },
+                          )}
+                          onClick={() => {
+                            setExpandedRoleKey(isExpanded ? null : entry.key);
+                            setOptionDraftKey("");
+                            setOptionDraftValue("");
+                          }}
+                          className="min-w-0 flex-1 inline-flex items-center gap-1.5 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown
+                              className="h-3 w-3 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3 w-3 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="text-[11.5px] font-semibold text-foreground truncate">
+                            {humanizeRoleLabel(entry.key)}
+                          </span>
+                          {hasBinding && (
+                            <span className="inline-flex items-center rounded border border-success/35 bg-success/10 px-1 py-0.5 text-[9px] font-semibold text-success shrink-0">
+                              {t("editor.inspector.roleBindingConfigured")}
+                            </span>
+                          )}
+                          {roleDiagnostics.length > 0 && (
+                            <span
+                              data-testid={`role-binding-diagnostic-count-${roleSafeId}`}
+                              className="inline-flex items-center gap-0.5 rounded-full border border-warning/40 bg-warning/10 px-1 py-0.5 text-[9px] font-bold text-warning shrink-0"
+                            >
+                              <AlertTriangle
+                                className="h-2.5 w-2.5"
+                                aria-hidden="true"
+                              />
+                              {roleDiagnostics.length}
+                            </span>
+                          )}
+                        </button>
+                        {hasBinding &&
+                          !isReadOnly &&
+                          onUpdateRoleBinding && (
+                            <button
+                              type="button"
+                              data-testid={`role-binding-clear-${roleSafeId}`}
+                              aria-label={t(
+                                "editor.inspector.roleBindingClearAria",
+                                { role: humanizeRoleLabel(entry.key) },
+                              )}
+                              title={t(
+                                "editor.inspector.roleBindingClearAria",
+                                { role: humanizeRoleLabel(entry.key) },
+                              )}
+                              onClick={() => handleRoleClear(entry.key)}
+                              className="inline-flex items-center gap-1 h-5 px-1.5 rounded border border-danger/35 bg-danger/10 hover:bg-danger/20 text-danger text-[9.5px] font-semibold shrink-0"
+                            >
+                              <X className="h-2.5 w-2.5" aria-hidden="true" />
+                              {t("editor.inspector.roleBindingClear")}
+                            </button>
+                          )}
+                      </div>
+
+                      {isExpanded && (
+                        <div className="px-2 pb-2 pt-1.5 border-t border-border/60 flex flex-col gap-2">
+                          <div
+                            data-testid={`role-binding-effective-${roleSafeId}`}
+                            className="flex flex-wrap items-center gap-1.5 text-[10.5px] min-w-0"
+                          >
+                            <span className="text-muted-foreground">
+                              {t("editor.inspector.roleBindingEffective", {
+                                agent: roleAgentLabel,
+                                model: roleModelLabel,
+                              })}
+                            </span>
+                            <span
+                              data-testid={`role-binding-effective-agent-source-${roleSafeId}`}
+                              data-source={roleEffective.agentSource}
+                              className="inline-flex items-center rounded-full border border-info/35 bg-info/10 px-1.5 py-0.5 text-[9px] font-semibold text-info"
+                            >
+                              {t(
+                                BINDING_SOURCE_KEYS[
+                                  roleEffective.agentSource
+                                ] as never,
+                              )}
+                            </span>
+                            <span
+                              data-testid={`role-binding-effective-model-source-${roleSafeId}`}
+                              data-source={roleEffective.modelSource}
+                              className="inline-flex items-center rounded-full border border-success/35 bg-success/10 px-1.5 py-0.5 text-[9px] font-semibold text-success"
+                            >
+                              {t(
+                                BINDING_SOURCE_KEYS[
+                                  roleEffective.modelSource
+                                ] as never,
+                              )}
+                            </span>
+                          </div>
+
+                          {otherRoleDiagnostics.length > 0 && (
+                            <div
+                              data-testid={`role-binding-other-diagnostics-${roleSafeId}`}
+                              className="flex flex-col gap-1"
+                            >
+                              {otherRoleDiagnostics.map(
+                                (diagnostic, idx) => (
+                                  <div
+                                    key={`${diagnostic.path}-${diagnostic.code}-${idx}`}
+                                    data-severity={diagnostic.severity}
+                                    className={cn(
+                                      "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                                      diagnostic.severity === "error"
+                                        ? "border-danger/35 bg-danger/10 text-danger"
+                                        : "border-warning/35 bg-warning/10 text-warning",
+                                    )}
+                                  >
+                                    {diagnostic.severity === "error" ? (
+                                      <AlertCircle
+                                        className="h-3 w-3 mt-0.5 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <AlertTriangle
+                                        className="h-3 w-3 mt-0.5 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="min-w-0 break-words">
+                                      {diagnostic.message}
+                                    </span>
+                                  </div>
+                                ),
+                              )}
+                            </div>
+                          )}
+
+                          <WorkflowAgentModelFields
+                            idPrefix={`role-binding-${roleSafeId}`}
+                            actorKey={`role:${entry.key}`}
+                            resetKey={`${definition.id}:${definition.version}:roles`}
+                            agentConnections={agentConnections}
+                            explicitAgentConnectionId={
+                              binding?.agentConnectionId ?? null
+                            }
+                            explicitModel={explicitModelFromBinding(binding)}
+                            targetNodeId={null}
+                            effectiveBinding={roleEffective}
+                            inheritedAgentName={
+                              roleInheritedAgent.agentName ??
+                              roleInheritedAgent.agentConnectionId ??
+                              null
+                            }
+                            inheritedAgentSource={
+                              roleInheritedAgent.agentSource
+                            }
+                            inheritedModelBinding={roleInheritedModel}
+                            getCatalogProbe={getCatalogProbe}
+                            retryCatalogProbe={retryCatalogProbe}
+                            onChangeAgent={(value) =>
+                              handleRoleAgentChange(entry.key, value)
+                            }
+                            onChangeModel={(value) =>
+                              handleRoleModelChange(entry.key, value)
+                            }
+                            diagnostics={roleFieldDiagnostics}
+                            isReadOnly={
+                              isReadOnly || !onUpdateRoleBinding
+                            }
+                            compact
+                            stacked
+                          />
+
+                          <div className="flex flex-col gap-1">
+                            <span className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                              {t(
+                                "editor.inspector.roleBindingConfigOptions",
+                              )}
+                            </span>
+                            {extraOptions.length === 0 && (
+                              <div className="text-[10px] text-muted-foreground">
+                                {t("editor.inspector.roleBindingNoOptions")}
+                              </div>
+                            )}
+                            {extraOptions.map(([optionKey, optionValue]) => (
+                              <div
+                                key={optionKey}
+                                className="flex items-center gap-1 min-w-0"
+                              >
+                                <span
+                                  className="font-mono text-[10px] text-foreground/80 truncate w-[72px] shrink-0"
+                                  title={optionKey}
+                                >
+                                  {optionKey}
+                                </span>
+                                <input
+                                  type="text"
+                                  data-testid={`role-binding-option-value-${roleSafeId}-${optionKey}`}
+                                  aria-label={t(
+                                    "editor.inspector.roleBindingOptionValueAria",
+                                    { key: optionKey },
+                                  )}
+                                  value={optionValue}
+                                  disabled={
+                                    isReadOnly || !onUpdateRoleBinding
+                                  }
+                                  onChange={(e) =>
+                                    handleRoleOptionChange(
+                                      entry.key,
+                                      optionKey,
+                                      e.target.value,
+                                    )
+                                  }
+                                  className="flex-1 min-w-0 h-6 px-1.5 rounded border border-input bg-background text-[10.5px] font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
+                                />
+                                {!isReadOnly && onUpdateRoleBinding && (
+                                  <button
+                                    type="button"
+                                    data-testid={`role-binding-option-remove-${roleSafeId}-${optionKey}`}
+                                    aria-label={t(
+                                      "editor.inspector.roleBindingRemoveOptionAria",
+                                      { key: optionKey },
+                                    )}
+                                    onClick={() =>
+                                      handleRoleOptionChange(
+                                        entry.key,
+                                        optionKey,
+                                        "",
+                                      )
+                                    }
+                                    className="h-6 w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-danger shrink-0"
+                                  >
+                                    <X
+                                      className="h-2.5 w-2.5"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+
+                            {!isReadOnly && onUpdateRoleBinding && (
+                              <div className="flex items-center gap-1 min-w-0">
+                                <input
+                                  type="text"
+                                  data-testid={`role-binding-option-key-input-${roleSafeId}`}
+                                  aria-label={t(
+                                    "editor.inspector.roleBindingOptionKey",
+                                  )}
+                                  placeholder={t(
+                                    "editor.inspector.roleBindingOptionKeyPlaceholder",
+                                  )}
+                                  value={optionDraftKey}
+                                  onChange={(e) =>
+                                    setOptionDraftKey(e.target.value)
+                                  }
+                                  className="w-[86px] shrink-0 h-6 px-1.5 rounded border border-input bg-background text-[10.5px] font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                                />
+                                <input
+                                  type="text"
+                                  data-testid={`role-binding-option-value-input-${roleSafeId}`}
+                                  aria-label={t(
+                                    "editor.inspector.roleBindingOptionValue",
+                                  )}
+                                  placeholder={t(
+                                    "editor.inspector.roleBindingOptionValuePlaceholder",
+                                  )}
+                                  value={optionDraftValue}
+                                  onChange={(e) =>
+                                    setOptionDraftValue(e.target.value)
+                                  }
+                                  className="flex-1 min-w-0 h-6 px-1.5 rounded border border-input bg-background text-[10.5px] font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`role-binding-option-add-${roleSafeId}`}
+                                  disabled={
+                                    !optionDraftKey.trim() ||
+                                    !optionDraftValue.trim() ||
+                                    normalizeConfigOptionKey(
+                                      optionDraftKey.trim(),
+                                    ) === "model"
+                                  }
+                                  onClick={() => handleRoleOptionAdd(entry.key)}
+                                  className="h-6 px-2 rounded bg-primary text-primary-foreground text-[10px] font-semibold disabled:opacity-40 shrink-0"
+                                >
+                                  {t(
+                                    "editor.inspector.roleBindingAddOption",
+                                  )}
+                                </button>
+                              </div>
+                            )}
+
+                            {roleFieldDiagnostics.config.length > 0 && (
+                              <div
+                                data-testid={`role-binding-config-diagnostics-${roleSafeId}`}
+                                className="flex flex-col gap-1"
+                              >
+                                {roleFieldDiagnostics.config.map(
+                                  (diagnostic, idx) => (
+                                    <div
+                                      key={`${diagnostic.path}-${diagnostic.code}-${idx}`}
+                                      data-severity={diagnostic.severity}
+                                      className={cn(
+                                        "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                                        diagnostic.severity === "error"
+                                          ? "border-danger/35 bg-danger/10 text-danger"
+                                          : "border-warning/35 bg-warning/10 text-warning",
+                                      )}
+                                    >
+                                      {diagnostic.severity === "error" ? (
+                                        <AlertCircle
+                                          className="h-3 w-3 mt-0.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <AlertTriangle
+                                          className="h-3 w-3 mt-0.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span className="min-w-0 break-words">
+                                        {diagnostic.message}
+                                      </span>
+                                    </div>
+                                  ),
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
       )}
 
       {/* Optional Condition (when:) */}
@@ -1185,7 +2103,7 @@ export function WorkflowStepInspector({
               when: val.trim() ? val : undefined,
             }));
           }}
-          className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+          className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
         />
       </label>
 
@@ -1197,7 +2115,7 @@ export function WorkflowStepInspector({
           </span>
           <div className="inline-flex items-center gap-1.5">
             {!hasValidationErrors && (
-              <span className="text-[10.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+              <span className="text-[10.5px] font-semibold text-success">
                 {t("editor.inspector.schemaValidated")}
               </span>
             )}
@@ -1248,12 +2166,12 @@ export function WorkflowStepInspector({
             {contractRows.map((row, idx) => (
               <div
                 key={`${row.direction}-${row.name}-${idx}`}
-                className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 dark:border-[#243858]/70 dark:bg-[#131d33]/75 px-2 py-1 text-[11px] min-w-0"
+                className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[11px] min-w-0"
               >
                 <code className="font-mono text-[10.5px] text-foreground shrink-0">
                   {row.direction} · {row.name}
                 </code>
-                <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 truncate">
+                <span className="font-mono text-[10px] text-agent truncate">
                   {row.detail}
                 </span>
               </div>
@@ -1264,7 +2182,7 @@ export function WorkflowStepInspector({
 
       {/* Stage & Step Structural Actions */}
       {!isReadOnly && (
-        <div className="mt-auto pt-2.5 border-t border-border/80 dark:border-[#1e2e4a] flex flex-wrap items-center justify-between gap-1.5">
+        <div className="mt-auto pt-2.5 border-t border-border/80 flex flex-wrap items-center justify-between gap-1.5">
           <div className="inline-flex items-center gap-1">
             <button
               type="button"
@@ -1296,7 +2214,7 @@ export function WorkflowStepInspector({
                 type="button"
                 data-testid="inspector-remove-step-btn"
                 onClick={() => onRemoveStep(stageIndex, stepIndex)}
-                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[11px] font-semibold transition-colors"
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-danger/35 bg-danger/10 hover:bg-danger/20 text-danger text-[11px] font-semibold transition-colors"
               >
                 <Trash2 className="h-3 w-3" />
                 {t("editor.inspector.removeStep")}
@@ -1307,7 +2225,7 @@ export function WorkflowStepInspector({
                 type="button"
                 data-testid="inspector-remove-stage-btn"
                 onClick={() => onRemoveStage(stageIndex)}
-                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-border hover:border-rose-500/40 hover:text-rose-600 dark:hover:text-rose-300 text-[11px] font-semibold text-muted-foreground transition-colors"
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-border hover:border-danger/40 hover:text-danger text-[11px] font-semibold text-muted-foreground transition-colors"
               >
                 {t("editor.inspector.removeStage")}
               </button>

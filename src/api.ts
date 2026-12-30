@@ -1940,8 +1940,13 @@ export const getWorkflow = (
 export const validateWorkflow = (
   rawContent: string,
   format?: WorkflowFormat | null,
+  projectId?: string | null,
 ): Promise<WorkflowValidationResult> =>
-  invoke("validate_workflow", { rawContent, format: format ?? null });
+  invoke("validate_workflow", {
+    rawContent,
+    format: format ?? null,
+    projectId: projectId ?? null,
+  });
 
 export const saveWorkflow = (
   input: SaveWorkflowInput,
