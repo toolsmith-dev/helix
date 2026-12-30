@@ -119,12 +119,28 @@
     "indicatorTooltip": "Exécution sur le modèle de secours {{model}} ({{reason}})",
     "indicatorTooltipWithOriginal": "Basculé de {{original}} vers {{model}} ({{reason}})",
     "switchedToast": "Basculé vers {{model}} car {{reason}}",
+    "skippedChip": "Secours ignoré : {{reason}}",
+    "skippedChipWithDetail": "Secours ignoré : {{reason}} ({{detail}})",
+    "skippedTooltip": "Le basculement automatique ne s'est pas exécuté : {{reason}}",
+    "skippedTooltipWithDetail": "Le basculement automatique ne s'est pas exécuté : {{reason}} ({{detail}})",
+    "disabledChip": "Basculement automatique désactivé pour cette session",
+    "disabledTooltip": "Le basculement automatique de modèle est désactivé pour cette session.",
     "reasons": {
       "credits": "crédits épuisés",
       "quota": "quota dépassé",
       "rateLimit": "limite de débit (429)",
       "providerUnavailable": "fournisseur indisponible",
       "auth": "authentification expirée"
+    },
+    "skipReasons": {
+      "autoFallbackDisabled": "le basculement automatique est désactivé",
+      "sessionFallbackDisabled": "le basculement est désactivé pour cette session",
+      "noChainForAgent": "aucune chaîne de secours configurée pour cet agent",
+      "triggerDisabled": "ce type de panne n'est pas un déclencheur activé",
+      "failureNotClassified": "la panne n'a pas pu être classifiée",
+      "remoteWorkerSession": "les sessions de worker distant ne prennent pas en charge le secours local",
+      "handoffFailed": "impossible de basculer vers l'agent de secours",
+      "candidatesExhausted": "tous les candidats de secours ont été essayés"
     }
   },
   "wakeup": {

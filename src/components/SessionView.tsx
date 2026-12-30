@@ -3135,11 +3135,63 @@ export default function SessionView({
     activeModel: string;
     reason: string;
   } | null>(null);
+  const [liveFallbackSkipped, setLiveFallbackSkipped] = useState<{
+    reason: string;
+    detail?: string | null;
+  } | null>(() =>
+    session.fallback_skipped_reason
+      ? {
+          reason: session.fallback_skipped_reason,
+          detail: session.fallback_skipped_detail ?? null,
+        }
+      : null,
+  );
 
   useEffect(() => {
     setLiveFallbackState(null);
     setFallbackToast(null);
+    setLiveFallbackSkipped(
+      session.fallback_skipped_reason
+        ? {
+            reason: session.fallback_skipped_reason,
+            detail: session.fallback_skipped_detail ?? null,
+          }
+        : null,
+    );
   }, [session.id]);
+
+  const prevSessionFallbackSkippedRef = useRef({
+    reason: session.fallback_skipped_reason ?? null,
+    detail: session.fallback_skipped_detail ?? null,
+    sessionId: session.id,
+  });
+  useEffect(() => {
+    const reason = session.fallback_skipped_reason ?? null;
+    const detail = session.fallback_skipped_detail ?? null;
+    const previous = prevSessionFallbackSkippedRef.current;
+    const changed =
+      previous.sessionId !== session.id ||
+      previous.reason !== reason ||
+      previous.detail !== detail;
+    if (changed) {
+      setLiveFallbackSkipped(
+        reason ? { reason, detail } : null,
+      );
+    }
+    if (session.fallback_used) {
+      setLiveFallbackSkipped(null);
+    }
+    prevSessionFallbackSkippedRef.current = {
+      reason,
+      detail,
+      sessionId: session.id,
+    };
+  }, [
+    session.id,
+    session.fallback_skipped_reason,
+    session.fallback_skipped_detail,
+    session.fallback_used,
+  ]);
 
   const prevSessionFallbackUsedRef = useRef(session.fallback_used);
   useEffect(() => {
@@ -3199,6 +3251,39 @@ export default function SessionView({
           return t("chat:fallback.reasons.providerUnavailable");
         case "auth":
           return t("chat:fallback.reasons.auth");
+        default:
+          return reason;
+      }
+    },
+    [t],
+  );
+
+  const effectiveFallbackSkipped = useMemo(() => {
+    if (effectiveFallbackState) return null;
+    return liveFallbackSkipped;
+  }, [effectiveFallbackState, liveFallbackSkipped]);
+
+  const sessionFallbackDisabled = session.fallback_disabled === true;
+
+  const formatFallbackSkipReason = useCallback(
+    (reason: string): string => {
+      switch (reason) {
+        case "auto_fallback_disabled":
+          return t("chat:fallback.skipReasons.autoFallbackDisabled");
+        case "session_fallback_disabled":
+          return t("chat:fallback.skipReasons.sessionFallbackDisabled");
+        case "no_chain_for_agent":
+          return t("chat:fallback.skipReasons.noChainForAgent");
+        case "trigger_disabled":
+          return t("chat:fallback.skipReasons.triggerDisabled");
+        case "failure_not_classified":
+          return t("chat:fallback.skipReasons.failureNotClassified");
+        case "remote_worker_session":
+          return t("chat:fallback.skipReasons.remoteWorkerSession");
+        case "handoff_failed":
+          return t("chat:fallback.skipReasons.handoffFailed");
+        case "candidates_exhausted":
+          return t("chat:fallback.skipReasons.candidatesExhausted");
         default:
           return reason;
       }
@@ -5584,6 +5669,16 @@ export default function SessionView({
         event.payload.configOptions
       ) {
         setConfigOptions(event.payload.configOptions);
+      } else if (event.payload.type === "modelFallbackSkipped") {
+        const reason = event.payload.reason?.trim();
+        if (reason) {
+          setLiveFallbackSkipped({
+            reason,
+            detail: event.payload.detail ?? null,
+          });
+        } else {
+          setLiveFallbackSkipped(null);
+        }
       } else if (
         event.payload.type === "modelFallback" &&
         event.payload.activeModel
@@ -5596,6 +5691,7 @@ export default function SessionView({
             event.payload.failureCategory ||
             "provider_unavailable",
         };
+        setLiveFallbackSkipped(null);
         setLiveFallbackState(nextFallback);
         setFallbackToast({
           activeModel: nextFallback.activeModel,
@@ -8539,6 +8635,7 @@ export default function SessionView({
       if (isSameSession()) {
         backendDispatchedTurnRef.current = false;
         isLoadingRef.current = true;
+        setLiveFallbackSkipped(null);
         setIsLoading(true);
         setToolCalls([]);
         setLiveSubagents([]);
@@ -16827,7 +16924,10 @@ export default function SessionView({
                   )}
                 </div>
               )}
-              {(fallbackToast || effectiveFallbackState) &&
+              {(fallbackToast ||
+                effectiveFallbackState ||
+                effectiveFallbackSkipped ||
+                sessionFallbackDisabled) &&
                 !isInactiveTile &&
                 !isMobileCompactComposer && (
                   <div className="flex flex-wrap items-center gap-1.5 px-2.5 sm:px-3 pt-2">
@@ -16884,6 +16984,58 @@ export default function SessionView({
                         </span>
                       </span>
                     )}
+                    {effectiveFallbackSkipped && (
+                      <span
+                        role="status"
+                        data-testid="session-fallback-skipped"
+                        title={
+                          effectiveFallbackSkipped.detail
+                            ? t(
+                                "chat:fallback.skippedTooltipWithDetail",
+                                {
+                                  reason: formatFallbackSkipReason(
+                                    effectiveFallbackSkipped.reason,
+                                  ),
+                                  detail: effectiveFallbackSkipped.detail,
+                                },
+                              )
+                            : t("chat:fallback.skippedTooltip", {
+                                reason: formatFallbackSkipReason(
+                                  effectiveFallbackSkipped.reason,
+                                ),
+                              })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0 max-w-full"
+                      >
+                        <span className="truncate">
+                          {effectiveFallbackSkipped.detail
+                            ? t("chat:fallback.skippedChipWithDetail", {
+                                reason: formatFallbackSkipReason(
+                                  effectiveFallbackSkipped.reason,
+                                ),
+                                detail: effectiveFallbackSkipped.detail,
+                              })
+                            : t("chat:fallback.skippedChip", {
+                                reason: formatFallbackSkipReason(
+                                  effectiveFallbackSkipped.reason,
+                                ),
+                              })}
+                        </span>
+                      </span>
+                    )}
+                    {sessionFallbackDisabled &&
+                      effectiveFallbackSkipped?.reason !==
+                        "session_fallback_disabled" && (
+                        <span
+                          data-testid="session-fallback-disabled"
+                          title={t("chat:fallback.disabledTooltip")}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0 max-w-full"
+                        >
+                          <span className="truncate">
+                            {t("chat:fallback.disabledChip")}
+                          </span>
+                        </span>
+                      )}
                   </div>
                 )}
             </>
