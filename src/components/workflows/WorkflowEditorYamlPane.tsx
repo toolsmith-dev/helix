@@ -72,22 +72,22 @@ export function WorkflowEditorYamlPane({
   return (
     <div
       data-testid="workflow-editor-yaml-pane"
-      className="flex flex-col h-full min-h-0 overflow-hidden bg-muted/20 dark:bg-[#080d18]"
+      className="flex flex-col h-full min-h-0 overflow-hidden bg-muted/20"
     >
       {/* YAML Sub-Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border/80 dark:border-[#1e2e4a] bg-card/70 dark:bg-[#0b1324] shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border/80 bg-card/70 shrink-0">
         <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
           <span>
             {t("editor.yaml.lineCount", { count: lines.length })}
           </span>
           {isValidating ? (
-            <span className="text-sky-600 dark:text-sky-400">
+            <span className="text-info">
               {t("editor.toolbar.validating")}
             </span>
           ) : errorCount > 0 ? (
             <span
               data-testid="yaml-validation-error-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-rose-700 dark:text-rose-300"
+              className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-danger"
             >
               <AlertCircle className="h-3 w-3" />
               {t("editor.validation.errorsBadge", { count: errorCount })}
@@ -95,7 +95,7 @@ export function WorkflowEditorYamlPane({
           ) : (
             <span
               data-testid="yaml-validation-valid-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-emerald-700 dark:text-emerald-300"
+              className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-success"
             >
               <CheckCircle2 className="h-3 w-3" />
               {t("editor.validation.validBadge")}
@@ -104,7 +104,7 @@ export function WorkflowEditorYamlPane({
           {warningCount > 0 && (
             <span
               data-testid="yaml-validation-warning-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-amber-800 dark:text-amber-300"
+              className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/12 px-2 py-0.5 text-[10.5px] font-sans font-semibold text-warning"
             >
               <AlertTriangle className="h-3 w-3" />
               {t("editor.validation.warningsBadge", { count: warningCount })}
@@ -131,7 +131,7 @@ export function WorkflowEditorYamlPane({
         <div
           ref={gutterRef}
           aria-hidden="true"
-          className="w-11 shrink-0 select-none overflow-hidden py-3 pr-2 text-right font-mono text-[11.5px] leading-5 bg-muted/40 dark:bg-[#0a1020] border-r border-border/60 dark:border-[#1a2842] text-muted-foreground/65"
+          className="w-11 shrink-0 select-none overflow-hidden py-3 pr-2 text-right font-mono text-[11.5px] leading-5 bg-muted/40 border-r border-border/60 text-muted-foreground/65"
         >
           {lines.map((_, idx) => {
             const lineNum = idx + 1;
@@ -142,9 +142,9 @@ export function WorkflowEditorYamlPane({
                 className={cn(
                   "px-1 rounded-r",
                   sev === "error" &&
-                    "bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold",
+                    "bg-danger/20 text-danger font-bold",
                   sev === "warning" &&
-                    "bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold",
+                    "bg-warning/20 text-warning font-bold",
                 )}
               >
                 {lineNum}
@@ -167,7 +167,7 @@ export function WorkflowEditorYamlPane({
               gutterRef.current.scrollTop = e.currentTarget.scrollTop;
             }
           }}
-          className="flex-1 min-w-0 h-full resize-none bg-transparent py-3 px-3 font-mono text-[12px] leading-5 text-foreground dark:text-[#c5d8ee] focus:outline-none whitespace-pre overflow-auto"
+          className="flex-1 min-w-0 h-full resize-none bg-transparent py-3 px-3 font-mono text-[12px] leading-5 text-foreground focus:outline-none whitespace-pre overflow-auto"
         />
       </div>
 
@@ -175,7 +175,7 @@ export function WorkflowEditorYamlPane({
       {diagnostics.length > 0 && (
         <div
           data-testid="workflow-diagnostics-list"
-          className="max-h-40 overflow-y-auto border-t border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0b1324] p-2.5 flex flex-col gap-1.5 shrink-0"
+          className="max-h-40 overflow-y-auto border-t border-border bg-card p-2.5 flex flex-col gap-1.5 shrink-0"
         >
           <div className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground px-1">
             {t("editor.validation.diagnosticsTitle")}
@@ -193,19 +193,19 @@ export function WorkflowEditorYamlPane({
                 className={cn(
                   "w-full text-left flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
                   isError
-                    ? "border-rose-500/35 bg-rose-500/10 text-rose-900 dark:text-rose-200 hover:bg-rose-500/15"
-                    : "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 hover:bg-amber-500/15",
+                    ? "border-danger/35 bg-danger/10 text-danger hover:bg-danger/15"
+                    : "border-warning/35 bg-warning/10 text-warning hover:bg-warning/15",
                 )}
               >
                 {isError ? (
-                  <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-danger" />
                 ) : (
-                  <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {diag.line ? (
-                      <span className="font-mono text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-background/70 dark:bg-[#091020]">
+                      <span className="font-mono text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-background/70">
                         {t("editor.validation.lineNumber", {
                           line: diag.line,
                         })}
