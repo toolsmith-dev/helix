@@ -188,17 +188,22 @@
     "resolving": "Résolution...",
     "resolveMerge": "Résoudre / Fusionner",
     "merging": "Fusion...",
-    "mergeBranch": "Fusionner la branche"
+    "mergeBranch": "Fusionner la branche",
+    "saveAsWorkflow": "Enregistrer en workflow",
+    "workflowRun": "Workflow",
+    "awaitingHumanGate": "En pause à la validation humaine"
   },
   "drawer": {
     "ariaLabel": "Panneau de travail d'équipe",
     "title": "Tableau d'équipe",
     "closeAria": "Fermer le panneau de travail d'équipe",
+    "saveAsWorkflow": "Enregistrer en workflow",
     "tabsAria": "Onglets du tableau d'équipe",
     "tabs": {
       "tasks": "Tâches ({{count}})",
       "workers": "Workers ({{count}})",
-      "feed": "Fil ({{count}})"
+      "feed": "Fil ({{count}})",
+      "outputs": "Sorties ({{count}})"
     },
     "noWorkersTitle": "Aucune session worker pour le moment",
     "noWorkersDescription": "Les workers apparaissent ici une fois que le planificateur attribue des tâches à l'équipe."

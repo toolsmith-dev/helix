@@ -630,7 +630,754 @@ let seededWorkflows = [
     ],
     updatedAt: nowIso,
   },
+  {
+    workflowId: "workspace:ci-auto-healer",
+    slug: "ci-auto-healer",
+    name: "CI Failure Auto-Healer",
+    description:
+      "Pulls failing CI logs via shell check, separates flakes from regressions, patches & requests push approval.",
+    category: "ops",
+    version: 1,
+    mode: "strict",
+    sourceKind: "workspace",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: null,
+    filePath: null,
+    relativePath: null,
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 2,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 0,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-fullstack",
+      maxParallelWorkers: 2,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      run_url: {
+        type: "string",
+        label: "CI Run URL",
+        placeholder: "https://github.com/org/repo/actions/runs/...",
+        required: true,
+      },
+      notes: {
+        type: "text",
+        label: "Failure Context",
+        placeholder: "Optional hints about flaky jobs or recent merges...",
+        required: false,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "pull_logs", name: "Logs", stepCount: 1, stepKinds: ["check"] },
+      { id: "classify", name: "Classify", stepCount: 1, stepKinds: ["agent"] },
+      { id: "patch", name: "Patch", stepCount: 1, stepKinds: ["agent"] },
+      { id: "repro_check", name: "Repro", stepCount: 1, stepKinds: ["check"] },
+      { id: "push_gate", name: "Push", stepCount: 1, stepKinds: ["human_gate"] },
+    ],
+    updatedAt: nowIso,
+  },
+  {
+    workflowId: "builtin:design-mockup-build",
+    slug: "design-mockup-build",
+    name: "Design Mockup → Approval → Build",
+    description:
+      "Generates dark/light UI mockups, pauses in Inbox for visual sign-off, then builds with screenshot QA loop.",
+    category: "qa",
+    version: 1,
+    mode: "strict",
+    sourceKind: "builtin",
+    format: "yaml",
+    isReadOnly: true,
+    projectId: null,
+    filePath: null,
+    relativePath: null,
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 2,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-fullstack",
+      maxParallelWorkers: 2,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      brief: {
+        type: "text",
+        label: "Design Brief",
+        placeholder: "Describe the target screen, user flows, and visual constraints...",
+        required: true,
+        primary: true,
+      },
+      include_mobile: {
+        type: "boolean",
+        label: "Mobile 375px",
+        default: true,
+        required: false,
+      },
+    },
+    stages: [
+      { id: "mockup", name: "Mockup", stepCount: 1, stepKinds: ["agent"] },
+      { id: "design_gate", name: "Design", stepCount: 1, stepKinds: ["human_gate"] },
+      { id: "build_ui", name: "Build UI", stepCount: 1, stepKinds: ["agent"] },
+      { id: "build_check", name: "Build", stepCount: 1, stepKinds: ["check"] },
+      { id: "qa_loop", name: "QA(2)", stepCount: 1, stepKinds: ["loop"] },
+    ],
+    updatedAt: nowIso,
+  },
 ];
+
+function buildDefaultDefinitionForSummary(summary) {
+  if (summary.slug === "feature-ship") {
+    return {
+      apiVersion: "helix.workflow/v1",
+      id: summary.slug,
+      name: summary.name,
+      description: summary.description,
+      version: summary.version ?? 1,
+      category: summary.category ?? "shipping",
+      mode: summary.mode ?? "strict",
+      team: summary.team ?? {
+        preset: "preset-fullstack",
+        maxParallelWorkers: 2,
+        autoMergeWorktrees: true,
+        autoApproveWorkers: true,
+      },
+      inputs: summary.inputs ?? {},
+      stages: [
+        {
+          id: "design",
+          name: "Spec & Plan",
+          steps: [
+            {
+              id: "spec",
+              kind: "agent",
+              title: "Architect · Spec & Plan",
+              role: "architect",
+              useWorktree: false,
+              prompt:
+                "Draft technical spec, file plan, and test matrix for ${{ inputs.issue }}:\n${{ inputs.goal }}",
+              outputs: {
+                plan_path: { type: "file_path", required: true },
+                risk_level: {
+                  type: "enum",
+                  values: ["low", "medium", "high"],
+                  required: true,
+                },
+              },
+            },
+          ],
+        },
+        {
+          id: "spec_gate",
+          name: "Sign-Off",
+          steps: [
+            {
+              id: "approve_plan",
+              kind: "human_gate",
+              title: "Approve Plan",
+              prompt:
+                "Review the technical spec for ${{ inputs.issue }} before parallel implementation begins.",
+              previewArtifacts: ["${{ steps.spec.outputs.plan_path }}"],
+              actions: {
+                approve: { label: "Approve & Build", next: "continue" },
+                rework: { label: "Revise Plan", routeTo: "spec" },
+                reject: { label: "Cancel Run", next: "cancel" },
+              },
+              timeoutHours: 48,
+            },
+          ],
+        },
+        {
+          id: "implement",
+          name: "Parallel Impl",
+          steps: [
+            {
+              id: "impl_frontend",
+              kind: "agent",
+              title: "Frontend Impl",
+              role: "frontend_engineer",
+              when: "${{ inputs.include_ui == true }}",
+              useWorktree: true,
+              prompt:
+                "Implement the frontend UI components and Vitest suite following ${{ steps.spec.outputs.plan_path }}.",
+              outputs: {
+                changed_files: { type: "string_array", required: true },
+                screenshots: { type: "file_path_array", required: false },
+              },
+            },
+            {
+              id: "impl_backend",
+              kind: "agent",
+              title: "Backend Impl",
+              role: "backend_engineer",
+              useWorktree: true,
+              targetNodeId: "worker-linux",
+              prompt:
+                "Implement the backend API and Rust integration tests following ${{ steps.spec.outputs.plan_path }}.",
+              outputs: {
+                changed_files: { type: "string_array", required: true },
+              },
+            },
+          ],
+        },
+        {
+          id: "verify",
+          name: "Auto Check",
+          steps: [
+            {
+              id: "verify_suite",
+              kind: "check",
+              title: "Verify Build & Tests",
+              command: "pnpm exec tsc --noEmit && pnpm test && cargo nextest run --workspace",
+              expect: "exit_0",
+              timeoutSeconds: 600,
+              onFail: { routeTo: "impl_frontend", maxIterations: 3 },
+            },
+          ],
+        },
+        {
+          id: "quality_loop",
+          name: "Quality Loop",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review ⇄ Fix Loop",
+              maxIterations: 3,
+              onExhausted: "human_gate",
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                useWorktree: false,
+                skills: ["code-review"],
+                prompt:
+                  "Review the merged diff against ${{ steps.spec.outputs.plan_path }} and Shell Check report. Verify edge cases, Rust tests, and UI contrast.",
+                outputs: {
+                  verdict: {
+                    type: "enum",
+                    values: ["APPROVE", "NEEDS_FIX"],
+                    required: true,
+                  },
+                  findings: { type: "string_array", required: false },
+                },
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                useWorktree: true,
+                targetNodeId: "worker-linux",
+                prompt:
+                  "Patch all review findings in an isolated worktree (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}):\n${{ loop.lastEvaluatorOutputs.findings }}",
+              },
+              postFixCheck: {
+                kind: "check",
+                title: "Post-Fix Build Check",
+                command: "pnpm run build",
+                expect: "exit_0",
+                timeoutSeconds: 300,
+              },
+            },
+          ],
+        },
+        {
+          id: "ship",
+          name: "Ship",
+          steps: [
+            {
+              id: "open_pr",
+              kind: "agent",
+              title: "Open PR & Summary",
+              role: "release_engineer",
+              useWorktree: false,
+              prompt:
+                "Push branch, attach test report, and open PR closing ${{ inputs.issue }}.",
+              outputs: {
+                pr_url: { type: "url", required: true },
+                pr_number: { type: "number", required: true },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  const stages = (summary.stages || []).map((st, idx) => {
+    const kinds = st.stepKinds && st.stepKinds.length > 0 ? st.stepKinds : ["agent"];
+    return {
+      id: st.id || `stage_${idx + 1}`,
+      name: st.name || `Stage ${idx + 1}`,
+      steps: kinds.map((kind, sIdx) => {
+        const sid = kinds.length > 1 ? `${st.id || "stage"}_${sIdx + 1}` : (st.id || `step_${idx + 1}`);
+        if (kind === "check") {
+          return {
+            id: sid,
+            kind: "check",
+            title: st.name || "Shell Check",
+            command: summary.slug === "bug-repro-fix" && idx === 2 ? "cargo test bug_repro" : "pnpm test",
+            expect: summary.slug === "bug-repro-fix" && idx === 2 ? "exit_nonzero" : "exit_0",
+            timeoutSeconds: 300,
+          };
+        }
+        if (kind === "human_gate") {
+          return {
+            id: sid,
+            kind: "human_gate",
+            title: st.name || "Human Approval Gate",
+            prompt: `Review upstream checks for ${summary.name} before continuing.`,
+            actions: {
+              approve: { label: "Approve", next: "continue" },
+              reject: { label: "Abort", next: "cancel" },
+            },
+            timeoutHours: 24,
+          };
+        }
+        if (kind === "loop") {
+          return {
+            id: sid,
+            kind: "loop",
+            title: st.name || "Review ⇄ Fix Loop",
+            maxIterations: 3,
+            onExhausted: "human_gate",
+            evaluator: {
+              kind: "agent",
+              role: "reviewer",
+              useWorktree: false,
+              prompt: `Review changes for ${summary.name} and return verdict pass or needs_rework.`,
+              outputs: {
+                verdict: { type: "enum", values: ["pass", "needs_rework"], required: true },
+                findings: { type: "string_array", required: false },
+              },
+            },
+            optimizer: {
+              kind: "agent",
+              role: "implementer",
+              useWorktree: true,
+              prompt: "Fix each reported finding and re-verify.",
+            },
+          };
+        }
+        return {
+          id: sid,
+          kind: "agent",
+          title: kinds.length > 1 ? `${st.name} Worker ${sIdx + 1}` : (st.name || "Execute Step"),
+          role: sIdx === 0 ? "implementer" : "reviewer",
+          useWorktree: idx > 0,
+          prompt: `Execute ${st.name || sid} for ${summary.name}.`,
+        };
+      }),
+    };
+  });
+
+  return {
+    apiVersion: "helix.workflow/v1",
+    id: summary.slug,
+    name: summary.name,
+    description: summary.description,
+    version: summary.version ?? 1,
+    category: summary.category ?? "general",
+    mode: summary.mode ?? "strict",
+    team: summary.team ?? null,
+    inputs: summary.inputs ?? {},
+    stages,
+  };
+}
+
+function serializeMockWorkflowYaml(def) {
+  const lines = [
+    `apiVersion: ${def.apiVersion || "helix.workflow/v1"}`,
+    `id: ${def.id}`,
+    `name: ${def.name}`,
+    `description: ${JSON.stringify(def.description || "")}`,
+    `version: ${def.version ?? 1}`,
+    `category: ${def.category || "general"}`,
+    `mode: ${def.mode || "strict"}`,
+  ];
+  if (def.team) {
+    lines.push("", "team:");
+    if (def.team.preset) lines.push(`  preset: ${def.team.preset}`);
+    if (def.team.maxParallelWorkers) {
+      lines.push(`  maxParallelWorkers: ${def.team.maxParallelWorkers}`);
+    }
+    if (def.team.autoMergeWorktrees !== undefined) {
+      lines.push(`  autoMergeWorktrees: ${def.team.autoMergeWorktrees}`);
+    }
+    if (def.team.autoApproveWorkers !== undefined) {
+      lines.push(`  autoApproveWorkers: ${def.team.autoApproveWorkers}`);
+    }
+  }
+  lines.push("", "stages:");
+  for (const stage of def.stages || []) {
+    lines.push(`  - id: ${stage.id}`);
+    lines.push(`    name: ${JSON.stringify(stage.name)}`);
+    lines.push("    steps:");
+    for (const step of stage.steps || []) {
+      lines.push(`      - id: ${step.id}`);
+      lines.push(`        kind: ${step.kind}`);
+      lines.push(`        title: ${JSON.stringify(step.title)}`);
+      if (step.role) lines.push(`        role: ${step.role}`);
+      if (step.when) lines.push(`        when: ${JSON.stringify(step.when)}`);
+      if (step.useWorktree !== undefined && step.useWorktree !== null) {
+        lines.push(`        useWorktree: ${step.useWorktree}`);
+      }
+      if (step.command) lines.push(`        command: ${JSON.stringify(step.command)}`);
+      if (step.expect) lines.push(`        expect: ${step.expect}`);
+      if (step.timeoutSeconds) {
+        lines.push(`        timeoutSeconds: ${step.timeoutSeconds}`);
+      }
+      if (step.maxIterations) {
+        lines.push(`        maxIterations: ${step.maxIterations}`);
+      }
+      if (step.onExhausted) {
+        lines.push(`        onExhausted: ${step.onExhausted}`);
+      }
+      if (step.prompt) {
+        lines.push("        prompt: |");
+        for (const pl of String(step.prompt).split("\n")) {
+          lines.push(`          ${pl}`);
+        }
+      }
+      if (step.evaluator?.prompt) {
+        lines.push("        evaluator:");
+        lines.push(`          role: ${step.evaluator.role || "reviewer"}`);
+        lines.push(`          prompt: ${JSON.stringify(step.evaluator.prompt)}`);
+      }
+      if (step.optimizer?.prompt) {
+        lines.push("        optimizer:");
+        lines.push(`          role: ${step.optimizer.role || "implementer"}`);
+        lines.push(`          prompt: ${JSON.stringify(step.optimizer.prompt)}`);
+      }
+      if (step.postFixCheck?.command) {
+        lines.push("        postFixCheck:");
+        lines.push(`          command: ${JSON.stringify(step.postFixCheck.command)}`);
+        lines.push(`          expect: ${step.postFixCheck.expect || "exit_0"}`);
+      }
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+const seededWorkflowContentById = new Map();
+for (const wf of seededWorkflows) {
+  const def = buildDefaultDefinitionForSummary(wf);
+  seededWorkflowContentById.set(wf.workflowId, {
+    rawContent: serializeMockWorkflowYaml(def),
+    definition: def,
+  });
+}
+
+function parseMockYamlScalar(raw) {
+  const t = String(raw ?? "").trim();
+  if (!t) return "";
+  if (
+    (t.startsWith('"') && t.endsWith('"')) ||
+    (t.startsWith("'") && t.endsWith("'"))
+  ) {
+    try {
+      return t.startsWith('"') ? JSON.parse(t) : t.slice(1, -1);
+    } catch {
+      return t.slice(1, -1);
+    }
+  }
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  return t;
+}
+
+function validateWorkflowDraftMock(rawContent) {
+  const text = String(rawContent ?? "");
+  const diagnostics = [];
+  if (!text.trim()) {
+    return {
+      valid: false,
+      diagnostics: [
+        {
+          path: "root",
+          line: 1,
+          severity: "error",
+          code: "EMPTY_CONTENT",
+          message: "Workflow YAML cannot be empty.",
+        },
+      ],
+      definition: null,
+    };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const topFields = {};
+  const stages = [];
+  let currentStage = null;
+  let currentStep = null;
+  let blockTarget = null;
+  let blockIndent = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNum = i + 1;
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    const indent = rawLine.length - rawLine.trimStart().length;
+
+    if (blockTarget) {
+      if (trimmed === "" || indent >= blockIndent) {
+        const chunk = trimmed === "" ? "" : rawLine.slice(blockIndent);
+        blockTarget.obj[blockTarget.key] = blockTarget.obj[blockTarget.key]
+          ? `${blockTarget.obj[blockTarget.key]}\n${chunk}`
+          : chunk;
+        continue;
+      }
+      blockTarget = null;
+    }
+
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    if (indent === 0) {
+      const m = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+      if (m) {
+        const [, k, v] = m;
+        if (k !== "stages" && k !== "inputs" && k !== "team" && k !== "triggers") {
+          topFields[k] = { value: parseMockYamlScalar(v), line: lineNum };
+        }
+      }
+      continue;
+    }
+
+    if (indent === 2 && trimmed.startsWith("- id:")) {
+      const stageId = String(parseMockYamlScalar(trimmed.slice(5)));
+      currentStage = { id: stageId, name: stageId, steps: [], _line: lineNum };
+      currentStep = null;
+      stages.push(currentStage);
+      continue;
+    }
+    if (indent === 4 && currentStage && trimmed.startsWith("name:")) {
+      currentStage.name = String(parseMockYamlScalar(trimmed.slice(5)));
+      continue;
+    }
+    if (indent === 6 && currentStage && trimmed.startsWith("- id:")) {
+      const stepId = String(parseMockYamlScalar(trimmed.slice(5)));
+      currentStep = {
+        id: stepId,
+        kind: "agent",
+        title: stepId,
+        _line: lineNum,
+      };
+      currentStage.steps.push(currentStep);
+      continue;
+    }
+    if (indent === 8 && currentStep) {
+      const m = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+      if (m) {
+        const [, k, v] = m;
+        if (v === "|" || v === ">") {
+          currentStep[k] = "";
+          blockTarget = { obj: currentStep, key: k };
+          blockIndent = 10;
+        } else if (v !== "") {
+          currentStep[k] = parseMockYamlScalar(v);
+        }
+      }
+    }
+  }
+
+  const apiVersion = String(topFields.apiVersion?.value ?? "");
+  if (apiVersion !== "helix.workflow/v1") {
+    diagnostics.push({
+      path: "apiVersion",
+      line: topFields.apiVersion?.line ?? 1,
+      severity: "error",
+      code: "INVALID_API_VERSION",
+      message: `Unsupported apiVersion '${apiVersion || "(missing)"}'; expected 'helix.workflow/v1'`,
+    });
+  }
+
+  const id = String(topFields.id?.value ?? "").trim();
+  if (!id || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) {
+    diagnostics.push({
+      path: "id",
+      line: topFields.id?.line ?? 2,
+      severity: "error",
+      code: "INVALID_WORKFLOW_ID",
+      message:
+        "Workflow 'id' must be lowercase kebab-case (a-z, 0-9, and single hyphens).",
+    });
+  }
+
+  const name = String(topFields.name?.value ?? "").trim();
+  if (!name) {
+    diagnostics.push({
+      path: "name",
+      line: topFields.name?.line ?? 3,
+      severity: "error",
+      code: "MISSING_WORKFLOW_NAME",
+      message: "Workflow 'name' cannot be empty.",
+    });
+  }
+
+  if (stages.length === 0) {
+    diagnostics.push({
+      path: "stages",
+      line: lines.length,
+      severity: "error",
+      code: "EMPTY_STAGES",
+      message: "Workflow must define at least one stage.",
+    });
+  }
+
+  const cleanStages = stages.map((st, si) => {
+    if (!st.steps || st.steps.length === 0) {
+      diagnostics.push({
+        path: `stages[${si}].steps`,
+        line: st._line,
+        severity: "error",
+        code: "EMPTY_STAGE_STEPS",
+        message: `Stage '${st.id}' must contain at least one step.`,
+      });
+    }
+    const cleanSteps = (st.steps || []).map((step, ti) => {
+      const validKinds = ["agent", "check", "human_gate", "loop"];
+      if (!validKinds.includes(step.kind)) {
+        diagnostics.push({
+          path: `stages[${si}].steps[${ti}].kind`,
+          line: step._line,
+          severity: "error",
+          code: "INVALID_STEP_KIND",
+          message: `Invalid step kind '${step.kind}'. Expected agent, check, human_gate, or loop.`,
+        });
+      }
+      if (step.kind === "check" && !String(step.command ?? "").trim()) {
+        diagnostics.push({
+          path: `stages[${si}].steps[${ti}].command`,
+          line: step._line,
+          severity: "error",
+          code: "MISSING_CHECK_COMMAND",
+          message: `Shell check step '${step.id}' must define a non-empty 'command'.`,
+        });
+      }
+      if (
+        step.kind === "loop" &&
+        step.maxIterations !== undefined &&
+        (Number(step.maxIterations) < 1 || Number(step.maxIterations) > 10)
+      ) {
+        diagnostics.push({
+          path: `stages[${si}].steps[${ti}].maxIterations`,
+          line: step._line,
+          severity: "error",
+          code: "INVALID_LOOP_MAX_ITERATIONS",
+          message: `Loop step '${step.id}' maxIterations must be between 1 and 10.`,
+        });
+      }
+      const { _line: _omitLine, ...restStep } = step;
+      return restStep;
+    });
+    return {
+      id: st.id,
+      name: st.name,
+      steps: cleanSteps,
+    };
+  });
+
+  const existing = seededWorkflows.find((w) => w.slug === id);
+  const existingDef = existing
+    ? seededWorkflowContentById.get(existing.workflowId)?.definition
+    : null;
+
+  const definition = {
+    apiVersion: apiVersion || "helix.workflow/v1",
+    id: id || "untitled-workflow",
+    name: name || "Untitled Workflow",
+    description: String(topFields.description?.value ?? ""),
+    version: Number(topFields.version?.value ?? 1) || 1,
+    category: String(topFields.category?.value ?? "general") || "general",
+    mode:
+      String(topFields.mode?.value ?? "strict") === "guided"
+        ? "guided"
+        : "strict",
+    team: existingDef?.team ?? {
+      maxParallelWorkers: 2,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: existingDef?.inputs ?? {},
+    stages: cleanStages,
+  };
+
+  const valid = !diagnostics.some((d) => d.severity === "error");
+  return { valid, diagnostics, definition };
+}
+
+function summarizeDefinition(def, prevMeta = {}) {
+  let stepCount = 0;
+  let agentCount = 0;
+  let checkCount = 0;
+  let gateCount = 0;
+  let loopCount = 0;
+  const stagePreviews = (def.stages || []).map((st) => {
+    const kinds = (st.steps || []).map((s) => s.kind || "agent");
+    stepCount += kinds.length;
+    for (const k of kinds) {
+      if (k === "check") checkCount += 1;
+      else if (k === "human_gate") gateCount += 1;
+      else if (k === "loop") loopCount += 1;
+      else agentCount += 1;
+    }
+    return {
+      id: st.id,
+      name: st.name,
+      stepCount: kinds.length,
+      stepKinds: kinds,
+    };
+  });
+  const sourceKind = prevMeta.sourceKind || "workspace";
+  return {
+    workflowId: prevMeta.workflowId || `${sourceKind}:${def.id}`,
+    slug: def.id,
+    name: def.name,
+    description: def.description || "",
+    category: def.category || "general",
+    version: def.version || 1,
+    mode: def.mode || "strict",
+    sourceKind,
+    format: prevMeta.format || "yaml",
+    isReadOnly: sourceKind === "builtin",
+    projectId: sourceKind === "repo" ? (prevMeta.projectId ?? "proj-1") : null,
+    filePath:
+      sourceKind === "repo"
+        ? `C:\\dev\\helix-acp\\.helix\\workflows\\${def.id}.yaml`
+        : null,
+    relativePath:
+      sourceKind === "repo" ? `.helix/workflows/${def.id}.yaml` : null,
+    shadowedBy: null,
+    hasUncommittedChanges: sourceKind === "repo",
+    stageCount: stagePreviews.length,
+    stepCount,
+    agentCount,
+    checkCount,
+    gateCount,
+    loopCount,
+    valid: true,
+    diagnostics: [],
+    team: def.team ?? null,
+    inputs: def.inputs ?? {},
+    stages: stagePreviews,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 let mockWorkflowRuns = [];
 
@@ -751,6 +1498,538 @@ let mockWorkflowGates = [
     },
   },
 ];
+
+const sixMinsAgoIso = new Date(nowMs - 6 * 60 * 1000).toISOString();
+const fiveMinsAgoIso = new Date(nowMs - 5 * 60 * 1000).toISOString();
+const fourMinsAgoIso = new Date(nowMs - 4 * 60 * 1000).toISOString();
+const twoMinsAgoIso = new Date(nowMs - 2 * 60 * 1000).toISOString();
+const oneMinAgoIso = new Date(nowMs - 60 * 1000).toISOString();
+
+let seededLiveWorkflowSnapshot = {
+  run: {
+    id: "tw-wf-run-368",
+    session_id: "cap-ws-active",
+    preset_id: "preset-fullstack",
+    goal_prompt:
+      "feat(workflows): add predictable workflow launcher chips & durable gate sync (#364)",
+    status: "awaiting_gate",
+    config_json: JSON.stringify({
+      roles: [],
+      maxParallelWorkers: 3,
+      maxRetries: 2,
+      autoRunPlan: true,
+      autoApproveWorkers: true,
+      autoMergeWorktrees: true,
+    }),
+    error: null,
+    worker_node_id: "worker-linux",
+    integration_worktree_path:
+      "C:\\dev\\helix-acp\\.helix-worktrees\\helix-wf-368",
+    integration_branch: "helix/wf-368",
+    workflow_id: "repo:feature-ship",
+    workflow_slug: "feature-ship",
+    workflow_version: 1,
+    workflow_inputs_json: JSON.stringify({
+      issue: "#364",
+      branch: "main",
+      gate: "Before PR",
+      include_ui: true,
+    }),
+    execution_mode: "strict_workflow",
+    started_at: sixMinsAgoIso,
+    completed_at: null,
+    created_at: sixMinsAgoIso,
+    updated_at: nowIso,
+  },
+  tasks: [
+    {
+      id: "wf-368-spec",
+      run_id: "tw-wf-run-368",
+      task_key: "spec",
+      title: "Spec & Plan",
+      description:
+        "Draft technical spec, file plan, and test matrix for issue #364.",
+      acceptance_criteria: "Spec includes API contract and responsive layout plan.",
+      assigned_role: "architect",
+      agent_connection_id: "agent-claude",
+      depends_on_json: "[]",
+      status: "completed",
+      use_worktree: false,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "Technical spec written to artifacts/spec.md (low risk).",
+      position: 0,
+      node_kind: "agent",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "design",
+        stageName: "Spec",
+        stageIndex: 0,
+      }),
+      outputs_json: JSON.stringify({
+        plan_path: "artifacts/spec.md",
+        risk_level: "low",
+      }),
+      output_schema_json: JSON.stringify({
+        plan_path: { type: "file_path", required: true },
+        risk_level: { type: "enum", values: ["low", "medium", "high"], required: true },
+      }),
+      started_at: sixMinsAgoIso,
+      completed_at: new Date(nowMs - 5 * 60 * 1000 - 18 * 1000).toISOString(),
+      created_at: sixMinsAgoIso,
+      updated_at: fiveMinsAgoIso,
+    },
+    {
+      id: "wf-368-spec-gate",
+      run_id: "tw-wf-run-368",
+      task_key: "approve_plan",
+      title: "Approve Plan",
+      description: "Review technical spec for #364 before launching parallel workers.",
+      acceptance_criteria: "Human sign-off recorded.",
+      assigned_role: "human_gate",
+      depends_on_json: JSON.stringify(["spec"]),
+      status: "completed",
+      use_worktree: false,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 0,
+      result_summary: "Approved on Desktop.",
+      position: 1,
+      node_kind: "human_gate",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "spec_gate",
+        stageName: "Gate",
+        stageIndex: 1,
+        previewArtifacts: ["artifacts/spec.md"],
+      }),
+      outputs_json: JSON.stringify({ decision: "approve" }),
+      started_at: fiveMinsAgoIso,
+      completed_at: fiveMinsAgoIso,
+      created_at: sixMinsAgoIso,
+      updated_at: fiveMinsAgoIso,
+    },
+    {
+      id: "wf-368-impl-fe",
+      run_id: "tw-wf-run-368",
+      task_key: "impl_frontend",
+      title: "Frontend UI & Chips",
+      description: "Implement workflow launcher chips, typed param bar, and Vitest coverage.",
+      acceptance_criteria: "All frontend tests pass with 0px mobile overflow.",
+      assigned_role: "frontend_engineer",
+      agent_connection_id: "agent-claude",
+      depends_on_json: JSON.stringify(["approve_plan"]),
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix/wf-368-fe",
+      worktree_merged: true,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "Implemented launcher chips, dark/light screenshots verified.",
+      position: 2,
+      node_kind: "agent",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "implement",
+        stageName: "2∥ Impl",
+        stageIndex: 2,
+        when: "${{ inputs.include_ui == true }}",
+      }),
+      outputs_json: JSON.stringify({
+        changed_files: [
+          "src/components/workflows/WorkflowActiveChip.tsx",
+          "src/components/workflows/WorkflowLaunchBar.tsx",
+        ],
+        screenshots: ["previews/dark-ui.png", "previews/light-ui.png"],
+      }),
+      started_at: fiveMinsAgoIso,
+      completed_at: fourMinsAgoIso,
+      created_at: sixMinsAgoIso,
+      updated_at: fourMinsAgoIso,
+    },
+    {
+      id: "wf-368-impl-be",
+      run_id: "tw-wf-run-368",
+      task_key: "impl_backend",
+      title: "Backend Gate Sync",
+      description: "Implement durable SQLite awaiting_gate pause and cross-surface sync.",
+      acceptance_criteria: "Cargo nextest integration suite passes cleanly.",
+      assigned_role: "backend_engineer",
+      agent_connection_id: "agent-claude",
+      target_node_id: "worker-linux",
+      resolved_os: "linux",
+      depends_on_json: JSON.stringify(["approve_plan"]),
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "helix/wf-368-be",
+      worktree_merged: true,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "Implemented durable human_gate state machine and PR #368.",
+      position: 3,
+      node_kind: "agent",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "implement",
+        stageName: "2∥ Impl",
+        stageIndex: 2,
+      }),
+      outputs_json: JSON.stringify({
+        pr_number: 368,
+        pr_url: "https://github.com/toolsmith-dev/helix/pull/368",
+      }),
+      output_schema_json: JSON.stringify({
+        pr_number: { type: "number", required: true },
+        pr_url: { type: "url", required: true },
+      }),
+      started_at: fiveMinsAgoIso,
+      completed_at: fourMinsAgoIso,
+      created_at: sixMinsAgoIso,
+      updated_at: fourMinsAgoIso,
+    },
+    {
+      id: "wf-368-verify",
+      run_id: "tw-wf-run-368",
+      task_key: "verify",
+      title: "Shell Check",
+      description: "Run TypeScript check, Vitest suite, and Cargo integration tests.",
+      acceptance_criteria: "Command exits 0.",
+      assigned_role: "check",
+      depends_on_json: JSON.stringify(["impl_frontend", "impl_backend"]),
+      status: "completed",
+      use_worktree: false,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 3,
+      result_summary: "Shell Check passed (exit 0, 28400ms): tsc + 180 tests passed.",
+      position: 4,
+      node_kind: "check",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "verify",
+        stageName: "Check",
+        stageIndex: 3,
+        command: "pnpm exec tsc --noEmit && pnpm test && cargo nextest run --workspace",
+        expect: "exit_0",
+        timeoutSeconds: 600,
+        onFail: { routeTo: "impl_frontend", maxIterations: 3 },
+      }),
+      outputs_json: JSON.stringify({
+        exit_code: 0,
+        exitCode: 0,
+        duration_ms: 28400,
+        durationMs: 28400,
+        passed: true,
+        timed_out: false,
+        expect: "exit_0",
+        command: "pnpm exec tsc --noEmit && pnpm test && cargo nextest run --workspace",
+        tests_passed: 180,
+        stdout_tail:
+          "tsc --noEmit: 0 errors\nvitest: 142 passed (142 total)\ncargo nextest: 38 passed, 0 failed in 19.2s",
+        stderr_tail: "",
+      }),
+      started_at: fourMinsAgoIso,
+      completed_at: new Date(nowMs - 3 * 60 * 1000 - 32 * 1000).toISOString(),
+      created_at: sixMinsAgoIso,
+      updated_at: twoMinsAgoIso,
+    },
+    {
+      id: "wf-368-loop",
+      run_id: "tw-wf-run-368",
+      task_key: "review_fix",
+      title: "Review ⇄ Fix",
+      description: "Bounded code review and automated fix verification loop.",
+      acceptance_criteria: "Evaluator returns APPROVE with 0 blocking issues.",
+      assigned_role: "reviewer",
+      depends_on_json: JSON.stringify(["verify"]),
+      status: "completed",
+      use_worktree: false,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 3,
+      loop_group_id: "review_fix",
+      loop_iteration: 2,
+      loop_max_iterations: 3,
+      result_summary: "Review ⇄ Fix Loop passed on iteration 2/3 (verdict: APPROVE)",
+      position: 5,
+      node_kind: "loop",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "quality_loop",
+        stageName: "Loop",
+        stageIndex: 4,
+        maxIterations: 3,
+        onExhausted: "human_gate",
+        evaluator: {
+          kind: "agent",
+          role: "reviewer",
+          prompt: "Audit merged diff and screenshots.",
+        },
+        optimizer: {
+          kind: "agent",
+          role: "implementer",
+          useWorktree: true,
+          prompt: "Fix each reported finding.",
+        },
+        postFixCheck: {
+          kind: "check",
+          command: "pnpm run build",
+          expect: "exit_0",
+          timeoutSeconds: 300,
+        },
+      }),
+      outputs_json: JSON.stringify({
+        verdict: "APPROVE",
+        passed: true,
+        exhausted: false,
+        findings: [],
+        iterations: 2,
+        iterationsUsed: 2,
+        maxIterations: 3,
+        totalDurationMs: 68200,
+        history: [
+          {
+            iteration: 1,
+            startedAt: twoMinsAgoIso,
+            completedAt: oneMinAgoIso,
+            verdict: "needs_rework",
+            passed: false,
+            findings: [
+              "WorkflowActiveChip overflows horizontally at 375px when name exceeds 24 chars",
+              "Add Vitest assertion for empty steering note on resolveWorkflowGate",
+            ],
+            evaluatorSummary:
+              "Found 1 mobile wrapping issue and 1 missing unit test assertion.",
+            evaluatorOutputs: { verdict: "needs_rework" },
+            evaluatorDurationMs: 14800,
+            optimizerSummary:
+              "Added min-w-0 truncate guard on mobile chip and expanded resolveWorkflowGate unit tests.",
+            optimizerWorktreeBranch: "helix/wf-368-fix-iter-1",
+            optimizerDurationMs: 26400,
+            postFixCheck: {
+              command: "pnpm run build",
+              expect: "exit_0",
+              exitCode: 0,
+              passed: true,
+              timedOut: false,
+              durationMs: 7400,
+              stdoutTail: "vite build: dist/ ready in 4.62s",
+              stderrTail: "",
+              detail: "exit 0",
+            },
+            durationMs: 48600,
+            totalTokens: 11200,
+          },
+          {
+            iteration: 2,
+            startedAt: oneMinAgoIso,
+            completedAt: nowIso,
+            verdict: "APPROVE",
+            passed: true,
+            findings: [],
+            evaluatorSummary:
+              "0 blocking issues · Pass 1 fixed mobile chip wrap & added unit tests · Re-verified clean.",
+            evaluatorOutputs: { verdict: "APPROVE" },
+            evaluatorDurationMs: 19600,
+            durationMs: 19600,
+            totalTokens: 5400,
+          },
+        ],
+      }),
+      started_at: twoMinsAgoIso,
+      completed_at: oneMinAgoIso,
+      created_at: sixMinsAgoIso,
+      updated_at: oneMinAgoIso,
+    },
+    {
+      id: "gate-task-pr-368",
+      run_id: "tw-wf-run-368",
+      task_key: "merge_gate",
+      title: "Merge PR #368",
+      description: mockWorkflowGates[0].payload.prompt,
+      acceptance_criteria: "Human approval required before merge.",
+      assigned_role: "human_gate",
+      depends_on_json: JSON.stringify(["review_fix"]),
+      status: "awaiting_gate",
+      use_worktree: false,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 0,
+      result_summary: null,
+      position: 6,
+      node_kind: "human_gate",
+      node_config_json: JSON.stringify({
+        workflowName: "Feature Ship Pipeline",
+        stageId: "ship_gate",
+        stageName: "Gate",
+        stageIndex: 5,
+        previewArtifacts: [
+          "previews/dark-ui.png",
+          "previews/light-ui.png",
+          "artifacts/diff.md",
+        ],
+        timeoutHours: 24,
+      }),
+      gate_payload_json: JSON.stringify(mockWorkflowGates[0].payload),
+      started_at: oneMinAgoIso,
+      completed_at: null,
+      created_at: sixMinsAgoIso,
+      updated_at: nowIso,
+    },
+  ],
+  notes: [
+    {
+      id: "wf-368-note-1",
+      run_id: "tw-wf-run-368",
+      task_id: "wf-368-verify",
+      author_role: "check",
+      author_label: "Shell Check (verify)",
+      kind: "status",
+      content: "Shell Check Exited 0: tsc + 142 Vitest + 38 Cargo integration tests clean.",
+      created_at: twoMinsAgoIso,
+    },
+    {
+      id: "wf-368-note-2",
+      run_id: "tw-wf-run-368",
+      task_id: "wf-368-loop",
+      author_role: "reviewer",
+      author_label: "Review ⇄ Fix Loop",
+      kind: "handoff",
+      content: "Pass 2/3 returned APPROVE after Linux worker re-ran Shell Check.",
+      created_at: oneMinAgoIso,
+    },
+  ],
+};
+
+const seededCompletedAutoDagSnapshot = {
+  run: {
+    id: "tw-run-completed-qa",
+    session_id: "ws-4",
+    preset_id: "preset-fullstack",
+    goal_prompt: "Add OpenTelemetry exporter with batch retry and metrics dashboard",
+    status: "completed",
+    config_json: JSON.stringify({
+      roles: [],
+      maxParallelWorkers: 2,
+      maxRetries: 2,
+      autoRunPlan: true,
+      autoApproveWorkers: true,
+      autoMergeWorktrees: true,
+    }),
+    integration_branch: "feat/otel-export",
+    execution_mode: "auto_dag",
+    started_at: twoHoursAgoIso,
+    completed_at: nowIso,
+    created_at: twoHoursAgoIso,
+    updated_at: nowIso,
+  },
+  tasks: [
+    {
+      id: "tw-done-t1",
+      run_id: "tw-run-completed-qa",
+      task_key: "T1",
+      title: "Design OTel Exporter Config",
+      description: "Define exporter batch intervals, endpoint schema, and retry backoff.",
+      acceptance_criteria: "Config schema validates cleanly.",
+      assigned_role: "planner",
+      depends_on_json: "[]",
+      status: "completed",
+      use_worktree: false,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "Schema documented in docs/otel-config.md.",
+      position: 0,
+      started_at: twoHoursAgoIso,
+      completed_at: nowIso,
+      created_at: twoHoursAgoIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "tw-done-t2",
+      run_id: "tw-run-completed-qa",
+      task_key: "T2",
+      title: "Implement Batch Span Exporter",
+      description: "Implement async batching exporter with exponential backoff.",
+      acceptance_criteria: "Unit tests verify retry & flush on shutdown.",
+      assigned_role: "backend_engineer",
+      depends_on_json: JSON.stringify(["T1"]),
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "feat/otel-export-be",
+      worktree_merged: true,
+      retry_count: 1,
+      max_retries: 2,
+      result_summary: "Exporter implemented and verified after addressing backpressure review.",
+      position: 1,
+      started_at: twoHoursAgoIso,
+      completed_at: nowIso,
+      created_at: twoHoursAgoIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "tw-done-t3",
+      run_id: "tw-run-completed-qa",
+      task_key: "T3",
+      title: "Build Telemetry Health Card",
+      description: "Render exporter queue depth and drop rate in settings.",
+      acceptance_criteria: "Dark and light contrast verified.",
+      assigned_role: "frontend_engineer",
+      depends_on_json: JSON.stringify(["T1"]),
+      status: "completed",
+      use_worktree: true,
+      worktree_branch: "feat/otel-export-ui",
+      worktree_merged: true,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "Health card added with Vitest coverage.",
+      position: 2,
+      started_at: twoHoursAgoIso,
+      completed_at: nowIso,
+      created_at: twoHoursAgoIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "tw-done-t4",
+      run_id: "tw-run-completed-qa",
+      task_key: "T4",
+      title: "Verify End-to-End Export Suite",
+      description: "Run full Rust and Vitest test suite.",
+      acceptance_criteria: "All tests pass.",
+      assigned_role: "tester",
+      depends_on_json: JSON.stringify(["T2", "T3"]),
+      status: "completed",
+      use_worktree: false,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 2,
+      result_summary: "All 64 telemetry tests passed.",
+      position: 3,
+      started_at: twoHoursAgoIso,
+      completed_at: nowIso,
+      created_at: twoHoursAgoIso,
+      updated_at: nowIso,
+    },
+  ],
+  notes: [
+    {
+      id: "tw-done-n1",
+      run_id: "tw-run-completed-qa",
+      task_id: "tw-done-t2",
+      author_role: "reviewer",
+      author_label: "Reviewer",
+      kind: "rework_request",
+      content: "Cap in-memory queue at 2048 spans to prevent OOM under collector outage.",
+      created_at: twoHoursAgoIso,
+    },
+  ],
+};
 
 let agents = [
   {
@@ -3222,6 +4501,12 @@ function handleRpc(cmd, args) {
       const createdRuns = mockWorkflowRuns.filter(
         (r) => r.session_id === args?.sessionId,
       );
+      if (args?.sessionId === "cap-ws-active") {
+        return [...createdRuns, seededLiveWorkflowSnapshot.run];
+      }
+      if (args?.sessionId === "ws-4") {
+        return [...createdRuns, seededCompletedAutoDagSnapshot.run];
+      }
       if (IS_CAPTAIN_WORKFLOW && args?.sessionId === "ws-oauth") {
         return [
           ...createdRuns,
@@ -3257,6 +4542,12 @@ function handleRpc(cmd, args) {
       return createdRuns;
     }
     case "get_teamwork_run_snapshot": {
+      if (args?.runId === "tw-wf-run-368") {
+        return seededLiveWorkflowSnapshot;
+      }
+      if (args?.runId === "tw-run-completed-qa") {
+        return seededCompletedAutoDagSnapshot;
+      }
       const dynamicRun = mockWorkflowRuns.find((r) => r.id === args?.runId);
       if (dynamicRun) {
         return {
@@ -3696,20 +4987,119 @@ function handleRpc(cmd, args) {
           (wf) => wf.workflowId === targetId || wf.slug === targetId,
         ) ?? seededWorkflows[0];
       if (!summary) return null;
-      const rawContent = [
-        "apiVersion: helix.workflow/v1",
-        `id: ${summary.slug}`,
-        `name: ${summary.name}`,
-        `description: ${summary.description}`,
-        `version: ${summary.version}`,
-        `category: ${summary.category}`,
-        `mode: ${summary.mode}`,
-      ].join("\n");
+      const cached = seededWorkflowContentById.get(summary.workflowId);
+      const definition = cached?.definition ?? buildDefaultDefinitionForSummary(summary);
+      const rawContent = cached?.rawContent ?? serializeMockWorkflowYaml(definition);
       return {
         summary,
         rawContent,
-        definition: null,
+        definition,
       };
+    }
+    case "validate_workflow": {
+      return validateWorkflowDraftMock(args?.rawContent ?? "");
+    }
+    case "save_workflow": {
+      const inp = args?.input ?? {};
+      const validation = validateWorkflowDraftMock(inp.rawContent ?? "");
+      if (!validation.valid || !validation.definition) {
+        const firstErr =
+          validation.diagnostics.find((d) => d.severity === "error")?.message ??
+          "Workflow failed validation";
+        throw new Error(firstErr);
+      }
+      const scope = inp.targetScope === "repo" ? "repo" : "workspace";
+      const def = {
+        ...validation.definition,
+        id: inp.slug || validation.definition.id,
+      };
+      const workflowId = `${scope}:${def.id}`;
+      const existingIdx = seededWorkflows.findIndex(
+        (w) => w.workflowId === workflowId || (inp.workflowId && w.workflowId === inp.workflowId && w.sourceKind === scope),
+      );
+      const summary = summarizeDefinition(def, {
+        workflowId,
+        sourceKind: scope,
+        projectId: inp.projectId ?? "proj-1",
+        format: inp.format || "yaml",
+      });
+      if (existingIdx >= 0) {
+        seededWorkflows[existingIdx] = summary;
+      } else {
+        seededWorkflows.unshift(summary);
+      }
+      seededWorkflowContentById.set(summary.workflowId, {
+        rawContent: inp.rawContent,
+        definition: def,
+      });
+      return {
+        summary,
+        rawContent: inp.rawContent,
+        definition: def,
+      };
+    }
+    case "fork_workflow": {
+      const inp = args?.input ?? {};
+      const source =
+        seededWorkflows.find(
+          (w) =>
+            w.workflowId === inp.sourceWorkflowId ||
+            w.slug === inp.sourceWorkflowId,
+        ) ?? seededWorkflows[0];
+      if (!source) {
+        throw new Error(`Workflow not found: ${inp.sourceWorkflowId}`);
+      }
+      const scope = inp.targetScope === "repo" ? "repo" : "workspace";
+      const baseSlug = (inp.slug || source.slug || "forked-workflow").trim();
+      let slug = baseSlug;
+      let suffix = 2;
+      while (seededWorkflows.some((w) => w.workflowId === `${scope}:${slug}`)) {
+        slug = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+      const sourceCached = seededWorkflowContentById.get(source.workflowId);
+      const sourceDef =
+        sourceCached?.definition ?? buildDefaultDefinitionForSummary(source);
+      const forkedDef = {
+        ...sourceDef,
+        id: slug,
+        name:
+          slug === source.slug
+            ? source.name
+            : `${source.name} (${scope === "repo" ? "Repo" : "Copy"})`,
+      };
+      const rawContent = serializeMockWorkflowYaml(forkedDef);
+      const summary = summarizeDefinition(forkedDef, {
+        workflowId: `${scope}:${slug}`,
+        sourceKind: scope,
+        projectId: inp.projectId ?? "proj-1",
+      });
+      seededWorkflows.unshift(summary);
+      seededWorkflowContentById.set(summary.workflowId, {
+        rawContent,
+        definition: forkedDef,
+      });
+      return {
+        summary,
+        rawContent,
+        definition: forkedDef,
+      };
+    }
+    case "delete_workflow": {
+      const targetId = args?.workflowId;
+      const target = seededWorkflows.find(
+        (w) => w.workflowId === targetId || w.slug === targetId,
+      );
+      if (target?.isReadOnly) {
+        throw new Error("Cannot delete a built-in blueprint.");
+      }
+      if (target) {
+        seededWorkflows = seededWorkflows.filter(
+          (w) => w.workflowId !== target.workflowId,
+        );
+        seededWorkflowContentById.delete(target.workflowId);
+      }
+      return null;
     }
     case "start_workflow_run": {
       const inp = args?.input ?? {};
@@ -3793,6 +5183,31 @@ function handleRpc(cmd, args) {
         gate.resolvedDecision = decision;
         gate.resolvedNote = note;
         gate.routedToTaskKey = routedToTaskKey;
+        if (gate.runId === seededLiveWorkflowSnapshot.run.id) {
+          const nextRunStatus =
+            decision === "abort"
+              ? "cancelled"
+              : decision === "approve"
+                ? "completed"
+                : "running";
+          seededLiveWorkflowSnapshot.run.status = nextRunStatus;
+          seededLiveWorkflowSnapshot.run.updated_at = new Date().toISOString();
+          const gateTask = seededLiveWorkflowSnapshot.tasks.find(
+            (t) => t.id === gate.taskId,
+          );
+          if (gateTask) {
+            gateTask.status = gate.status;
+            gateTask.updated_at = seededLiveWorkflowSnapshot.run.updated_at;
+            if (decision === "approve") {
+              gateTask.completed_at = seededLiveWorkflowSnapshot.run.updated_at;
+              gateTask.result_summary = note
+                ? `Approved (${note})`
+                : "Approved & merged";
+            } else if (decision === "request_changes") {
+              gateTask.rework_feedback = note || "Changes requested at gate";
+            }
+          }
+        }
       }
       const effectiveDecision = gate.resolvedDecision ?? decision;
       const runStatus = effectiveDecision === "abort" ? "cancelled" : "running";

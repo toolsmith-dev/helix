@@ -1,0 +1,1116 @@
+import type {
+  CheckExpectation,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkTask,
+  WorkflowDefinition,
+  WorkflowInputSpec,
+  WorkflowOutputField,
+  WorkflowStage,
+  WorkflowStep,
+  WorkflowTeamDefaults,
+} from "../types";
+import { parseTeamworkRunConfig } from "./teamworkConfig";
+import {
+  getTaskNodeKind,
+  parseTaskOutputSchema,
+  parseWorkflowInputs,
+  parseWorkflowNodeConfig,
+  type WorkflowNodeConfig,
+} from "./workflowTaskMeta";
+
+export interface ExtractWorkflowRunSnapshot {
+  run: TeamworkRun;
+  tasks: TeamworkTask[];
+  notes?: TeamworkNote[];
+}
+
+export interface ExtractWorkflowOptions {
+  /** Override generated workflow name. */
+  name?: string;
+  /** Override generated workflow slug (must be valid lowercase kebab-case). */
+  slug?: string;
+  /** Override category (default inferred from tasks/workflow). */
+  category?: string;
+}
+
+export interface ExtractedWorkflowDraft {
+  slug: string;
+  name: string;
+  rawYaml: string;
+  definition: WorkflowDefinition;
+  /** Step IDs that were converted from reworked agent tasks into bounded loops. */
+  convertedReworkStepIds: string[];
+}
+
+const MAX_SLUG_LEN = 64;
+const DEFAULT_LOOP_MAX_ITERATIONS = 3;
+
+/**
+ * Convert arbitrary text into a valid workflow slug matching
+ * `crates/helix-core/src/workflows/schema.rs::validate_workflow_slug`
+ * (`^[a-z0-9]+(-[a-z0-9]+)*$`, max 64 chars).
+ */
+export function slugifyWorkflowId(raw: string, fallback = "saved-workflow"): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-");
+  const sliced = cleaned.slice(0, MAX_SLUG_LEN).replace(/-+$/g, "");
+  return sliced.length > 0 ? sliced : fallback;
+}
+
+/**
+ * Convert arbitrary text into a valid workflow identifier matching
+ * `crates/helix-core/src/workflows/schema.rs::is_valid_identifier`
+ * (`^[A-Za-z_][A-Za-z0-9_-]*$`).
+ */
+export function sanitizeWorkflowIdentifier(raw: string, fallback: string): string {
+  let cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_");
+  if (!cleaned) cleaned = fallback;
+  if (!/^[a-z_]/i.test(cleaned)) {
+    cleaned = `s_${cleaned}`;
+  }
+  return cleaned.slice(0, 48);
+}
+
+function makeUniqueIdentifier(base: string, used: Set<string>): string {
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+function humanizeTitleFromSlug(slug: string): string {
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function deriveWorkflowName(run: TeamworkRun, explicitName?: string): string {
+  if (explicitName && explicitName.trim().length > 0) {
+    return explicitName.trim();
+  }
+  if (run.workflow_slug && run.workflow_slug.trim().length > 0) {
+    return humanizeTitleFromSlug(run.workflow_slug.trim());
+  }
+  const firstLine = (run.goal_prompt || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (firstLine) {
+    const clean = firstLine
+      .replace(/^#+\s*/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (clean.length <= 56) return clean;
+    return `${clean.slice(0, 53).trimEnd()}…`;
+  }
+  return "Saved Teamwork Workflow";
+}
+
+function inferCategory(run: TeamworkRun, tasks: TeamworkTask[]): string {
+  const haystack = `${run.workflow_slug ?? ""} ${run.goal_prompt} ${tasks.map((t) => `${t.title} ${t.assigned_role}`).join(" ")}`.toLowerCase();
+  if (/\b(bug|repro|fix|regression|debug)\b/.test(haystack)) return "debugging";
+  if (/\b(review|audit|security)\b/.test(haystack)) return "review";
+  if (/\b(release|tag|changelog|deploy)\b/.test(haystack)) return "release";
+  if (/\b(pr|pull request|ship|feature)\b/.test(haystack)) return "shipping";
+  return "general";
+}
+
+function parseDependsOn(task: TeamworkTask): string[] {
+  try {
+    const parsed: unknown = JSON.parse(task.depends_on_json || "[]");
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+        .map((d) => d.trim());
+    }
+  } catch {
+    // ignore malformed depends_on_json
+  }
+  return [];
+}
+
+/**
+ * Pure topological stage layering (mirrors `TeamworkDagGraph::computeDagStages`)
+ * without React dependencies.
+ */
+function computeTaskLayers(tasks: TeamworkTask[]): TeamworkTask[][] {
+  if (tasks.length === 0) return [];
+
+  // Preserve explicit compiled stage grouping when all tasks carry stageId/stageIndex.
+  const configs = tasks.map((t) => parseWorkflowNodeConfig(t.node_config_json));
+  const allHaveStages =
+    configs.length > 0 && configs.every((c) => c && c.stageId.length > 0);
+  if (allHaveStages) {
+    const stageOrder: string[] = [];
+    const grouped = new Map<
+      string,
+      { index: number; tasks: TeamworkTask[] }
+    >();
+    tasks.forEach((task, idx) => {
+      const cfg = configs[idx]!;
+      const key = `${cfg.stageIndex}:${cfg.stageId}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, { index: cfg.stageIndex, tasks: [] });
+        stageOrder.push(key);
+      }
+      grouped.get(key)!.tasks.push(task);
+    });
+    return stageOrder
+      .sort((a, b) => grouped.get(a)!.index - grouped.get(b)!.index)
+      .map((key) =>
+        grouped
+          .get(key)!
+          .tasks.slice()
+          .sort((a, b) => a.position - b.position),
+      );
+  }
+
+  const byKey = new Map<string, TeamworkTask>();
+  for (const t of tasks) byKey.set(t.task_key, t);
+
+  const stageByKey = new Map<string, number>();
+  const visiting = new Set<string>();
+
+  const getStage = (key: string): number => {
+    if (stageByKey.has(key)) return stageByKey.get(key)!;
+    if (visiting.has(key)) return 0;
+    visiting.add(key);
+    const task = byKey.get(key);
+    let stage = 0;
+    if (task) {
+      for (const dep of parseDependsOn(task)) {
+        if (byKey.has(dep)) {
+          stage = Math.max(stage, getStage(dep) + 1);
+        }
+      }
+    }
+    visiting.delete(key);
+    stageByKey.set(key, stage);
+    return stage;
+  };
+
+  for (const t of tasks) getStage(t.task_key);
+
+  const maxStage = Math.max(0, ...Array.from(stageByKey.values()));
+  const layers: TeamworkTask[][] = Array.from(
+    { length: maxStage + 1 },
+    () => [],
+  );
+  for (const t of tasks) {
+    const layer = stageByKey.get(t.task_key) ?? 0;
+    layers[layer].push(t);
+  }
+  return layers
+    .filter((l) => l.length > 0)
+    .map((l) => l.slice().sort((a, b) => a.position - b.position));
+}
+
+function taskExperiencedRework(
+  task: TeamworkTask,
+  notes: TeamworkNote[],
+): boolean {
+  if ((task.retry_count ?? 0) > 0) return true;
+  if (task.rework_feedback && task.rework_feedback.trim().length > 0) {
+    return true;
+  }
+  const keyLower = task.task_key.toLowerCase();
+  return notes.some((note) => {
+    if (note.kind !== "rework_request") return false;
+    if (note.task_id && note.task_id === task.id) return true;
+    const contentLower = note.content.toLowerCase();
+    return (
+      contentLower.includes(`[${keyLower}]`) ||
+      new RegExp(`\\b${keyLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(
+        contentLower,
+      )
+    );
+  });
+}
+
+function parameterizeText(text: string, goalPrompt: string): string {
+  const trimmed = text.trim();
+  const goal = goalPrompt.trim();
+  if (!trimmed) return "";
+  if (goal.length >= 12 && trimmed.includes(goal)) {
+    return trimmed.split(goal).join("${{ inputs.goal }}");
+  }
+  return trimmed;
+}
+
+function buildInputsSpec(run: TeamworkRun): Record<string, WorkflowInputSpec> {
+  const inputs: Record<string, WorkflowInputSpec> = {};
+  const existingInputs = parseWorkflowInputs(run.workflow_inputs_json);
+
+  let hasGoal = false;
+  for (const [rawKey, val] of Object.entries(existingInputs)) {
+    const key = sanitizeWorkflowIdentifier(rawKey, "input");
+    if (key === "goal") hasGoal = true;
+    const label = humanizeTitleFromSlug(key);
+    if (typeof val === "boolean") {
+      inputs[key] = {
+        type: "boolean",
+        label,
+        default: val,
+        required: false,
+      };
+    } else if (typeof val === "number" && Number.isFinite(val)) {
+      inputs[key] = {
+        type: "number",
+        label,
+        default: val,
+        required: false,
+      };
+    } else if (typeof val === "string") {
+      const isLong = val.length > 80 || val.includes("\n") || key === "goal";
+      inputs[key] = {
+        type: isLong ? "text" : "string",
+        label,
+        placeholder: val.length > 0 && val.length <= 60 ? val : undefined,
+        required: key === "goal",
+        primary: key === "goal" ? true : undefined,
+      };
+    }
+  }
+
+  if (!hasGoal) {
+    inputs.goal = {
+      type: "text",
+      label: "Goal",
+      placeholder:
+        "Describe the objective, constraints, and acceptance criteria...",
+      required: true,
+      primary: true,
+    };
+  } else {
+    inputs.goal = {
+      ...inputs.goal,
+      type: "text",
+      required: true,
+      primary: true,
+    };
+  }
+
+  return inputs;
+}
+
+function inferStageName(
+  layerTasks: TeamworkTask[],
+  layerIndex: number,
+  configs: Array<WorkflowNodeConfig | null>,
+): string {
+  const firstStageName = configs.find((c) => c?.stageName)?.stageName;
+  if (firstStageName) return firstStageName;
+
+  if (layerTasks.length === 1) {
+    return layerTasks[0].title.trim() || `Stage ${layerIndex + 1}`;
+  }
+
+  const kinds = new Set(layerTasks.map((t) => getTaskNodeKind(t)));
+  if (kinds.size === 1 && kinds.has("check")) {
+    return "Verification Checks";
+  }
+  if (kinds.size === 1 && kinds.has("human_gate")) {
+    return "Approval Gate";
+  }
+
+  const roles = Array.from(
+    new Set(
+      layerTasks
+        .map((t) => t.assigned_role.trim())
+        .filter(Boolean)
+        .map(humanizeTitleFromSlug),
+    ),
+  );
+  if (roles.length === 1) {
+    return `Parallel ${roles[0]}`;
+  }
+  return `Parallel Stage ${layerIndex + 1}`;
+}
+
+function buildStepOutputs(
+  task: TeamworkTask,
+): Record<string, WorkflowOutputField> | undefined {
+  const schema = parseTaskOutputSchema(task.output_schema_json);
+  if (schema && Object.keys(schema).length > 0) return schema;
+  return undefined;
+}
+
+function convertTaskToWorkflowStep(
+  task: TeamworkTask,
+  stepId: string,
+  cfg: WorkflowNodeConfig | null,
+  run: TeamworkRun,
+  notes: TeamworkNote[],
+  keyToStepId: Map<string, string>,
+  convertedReworkStepIds: string[],
+): WorkflowStep {
+  const kind = getTaskNodeKind(task);
+  const title = task.title.trim() || `Step ${stepId}`;
+  const parameterizedDesc = parameterizeText(task.description || "", run.goal_prompt);
+  const parameterizedCriteria = parameterizeText(
+    task.acceptance_criteria || "",
+    run.goal_prompt,
+  );
+  const outputs = buildStepOutputs(task);
+
+  const remapStepRef = (ref: string | null | undefined): string | undefined => {
+    if (!ref) return undefined;
+    const trimmed = ref.trim();
+    if (!trimmed) return undefined;
+    return keyToStepId.get(trimmed) ?? sanitizeWorkflowIdentifier(trimmed, trimmed);
+  };
+
+  if (kind === "check") {
+    const expect: CheckExpectation = cfg?.expect ?? "exit_0";
+    const command =
+      cfg?.command?.trim() ||
+      parameterizedDesc ||
+      "echo 'Configure shell check command'";
+    const onFail = cfg?.onFail
+      ? {
+          ...(cfg.onFail.routeTo
+            ? { routeTo: remapStepRef(cfg.onFail.routeTo) }
+            : {}),
+          ...(cfg.onFail.maxIterations
+            ? {
+                maxIterations: Math.min(
+                  10,
+                  Math.max(1, cfg.onFail.maxIterations),
+                ),
+              }
+            : {}),
+          ...(cfg.onFail.action ? { action: cfg.onFail.action } : {}),
+        }
+      : undefined;
+
+    return {
+      id: stepId,
+      kind: "check",
+      title,
+      ...(cfg?.when ? { when: cfg.when } : {}),
+      command,
+      expect,
+      ...(expect === "output_matches"
+        ? { pattern: cfg?.pattern?.trim() || "PASS" }
+        : {}),
+      timeoutSeconds:
+        cfg?.timeoutSeconds && cfg.timeoutSeconds > 0
+          ? cfg.timeoutSeconds
+          : 300,
+      ...(onFail && Object.keys(onFail).length > 0 ? { onFail } : {}),
+    };
+  }
+
+  if (kind === "human_gate") {
+    const prompt =
+      parameterizedDesc ||
+      `Review outputs for "${title}" on \${{ inputs.goal }} and approve to continue.`;
+    const actions = cfg?.actions
+      ? {
+          ...(cfg.actions.approve ? { approve: cfg.actions.approve } : {}),
+          ...(cfg.actions.rework
+            ? {
+                rework: {
+                  ...cfg.actions.rework,
+                  ...(cfg.actions.rework.routeTo
+                    ? { routeTo: remapStepRef(cfg.actions.rework.routeTo) }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(cfg.actions.reject ? { reject: cfg.actions.reject } : {}),
+        }
+      : {
+          approve: { label: "Approve & Continue", next: "continue" },
+          reject: { label: "Cancel Run", next: "cancel" },
+        };
+
+    return {
+      id: stepId,
+      kind: "human_gate",
+      title,
+      ...(cfg?.when ? { when: cfg.when } : {}),
+      prompt,
+      ...(cfg?.previewArtifacts && cfg.previewArtifacts.length > 0
+        ? { previewArtifacts: cfg.previewArtifacts }
+        : {}),
+      actions,
+      timeoutHours:
+        cfg?.timeoutHours && cfg.timeoutHours > 0 ? cfg.timeoutHours : 48,
+    };
+  }
+
+  if (kind === "loop") {
+    const maxIterations = Math.min(
+      10,
+      Math.max(
+        1,
+        cfg?.maxIterations ??
+          task.loop_max_iterations ??
+          DEFAULT_LOOP_MAX_ITERATIONS,
+      ),
+    );
+    const evaluatorPrompt =
+      cfg?.evaluator?.prompt?.trim() ||
+      `Review changes for "${title}" against \${{ inputs.goal }} and return verdict \`pass\` or \`needs_rework\` with concrete findings.`;
+    const optimizerPrompt =
+      cfg?.optimizer?.prompt?.trim() ||
+      `Address every finding reported by the reviewer (Iteration \${{ loop.iteration }}/\${{ loop.maxIterations }}):\n\${{ loop.lastEvaluatorOutputs.findings }}`;
+
+    return {
+      id: stepId,
+      kind: "loop",
+      title,
+      ...(cfg?.when ? { when: cfg.when } : {}),
+      maxIterations,
+      onExhausted: cfg?.onExhausted ?? "human_gate",
+      evaluator: {
+        kind: "agent",
+        role: cfg?.evaluator?.role || "reviewer",
+        useWorktree: cfg?.evaluator?.useWorktree ?? false,
+        prompt: evaluatorPrompt,
+        outputs:
+          cfg?.evaluator?.outputs &&
+          Object.keys(cfg.evaluator.outputs).length > 0
+            ? cfg.evaluator.outputs
+            : {
+                verdict: {
+                  type: "enum",
+                  values: ["pass", "needs_rework"],
+                  required: true,
+                },
+                findings: {
+                  type: "string_array",
+                  required: false,
+                },
+              },
+      },
+      optimizer: {
+        kind: "agent",
+        role: cfg?.optimizer?.role || task.assigned_role || "implementer",
+        useWorktree: cfg?.optimizer?.useWorktree ?? task.use_worktree,
+        prompt: optimizerPrompt,
+      },
+      ...(cfg?.postFixCheck?.command
+        ? {
+            postFixCheck: {
+              kind: "check",
+              title: cfg.postFixCheck.title || "Post-Fix Check",
+              command: cfg.postFixCheck.command,
+              expect: cfg.postFixCheck.expect || "exit_0",
+              ...(cfg.postFixCheck.timeoutSeconds
+                ? { timeoutSeconds: cfg.postFixCheck.timeoutSeconds }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  // Agent step: convert tasks that experienced rework into a bounded Review <-> Fix loop!
+  const basePrompt =
+    parameterizedDesc ||
+    `Complete "${title}" for:\n\${{ inputs.goal }}`;
+  const fullPrompt =
+    parameterizedCriteria && !basePrompt.includes(parameterizedCriteria)
+      ? `${basePrompt}\n\nAcceptance criteria:\n${parameterizedCriteria}`
+      : basePrompt;
+
+  if (taskExperiencedRework(task, notes)) {
+    convertedReworkStepIds.push(stepId);
+    const implRole = task.assigned_role?.trim() || "implementer";
+    return {
+      id: stepId,
+      kind: "loop",
+      title: `${title} (Review & Fix Loop)`,
+      ...(cfg?.when ? { when: cfg.when } : {}),
+      maxIterations: DEFAULT_LOOP_MAX_ITERATIONS,
+      onExhausted: "human_gate",
+      evaluator: {
+        kind: "agent",
+        role: "reviewer",
+        useWorktree: false,
+        prompt: [
+          `Review the implementation of "${title}" for \${{ inputs.goal }}.`,
+          parameterizedCriteria
+            ? `Verify acceptance criteria:\n${parameterizedCriteria}`
+            : "Verify correctness, edge cases, and test coverage.",
+          "Return verdict `pass` when ready or `needs_rework` with actionable findings.",
+        ].join("\n\n"),
+        outputs: {
+          verdict: {
+            type: "enum",
+            values: ["pass", "needs_rework"],
+            required: true,
+          },
+          findings: {
+            type: "string_array",
+            required: false,
+          },
+        },
+      },
+      optimizer: {
+        kind: "agent",
+        role: implRole,
+        useWorktree: task.use_worktree,
+        prompt: [
+          fullPrompt,
+          "",
+          "Address every review finding (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}):",
+          "${{ loop.lastEvaluatorOutputs.findings }}",
+        ].join("\n"),
+      },
+    };
+  }
+
+  return {
+    id: stepId,
+    kind: "agent",
+    title,
+    ...(cfg?.when ? { when: cfg.when } : {}),
+    role: task.assigned_role?.trim() || "implementer",
+    ...(cfg?.skills && cfg.skills.length > 0 ? { skills: cfg.skills } : {}),
+    useWorktree: task.use_worktree,
+    ...(task.target_node_id ? { targetNodeId: task.target_node_id } : {}),
+    prompt: fullPrompt,
+    ...(parameterizedCriteria ? { acceptanceCriteria: parameterizedCriteria } : {}),
+    ...(outputs ? { outputs } : {}),
+  };
+}
+
+/**
+ * Deterministically convert any completed Auto-DAG or Workflow Teamwork run
+ * into a valid, editable `apiVersion: helix.workflow/v1` YAML template.
+ */
+export function extractWorkflowFromRun(
+  snapshot: ExtractWorkflowRunSnapshot,
+  options?: ExtractWorkflowOptions,
+): ExtractedWorkflowDraft {
+  const { run, tasks } = snapshot;
+  const notes = snapshot.notes ?? [];
+
+  const name = deriveWorkflowName(run, options?.name);
+  const slug = slugifyWorkflowId(
+    options?.slug ?? run.workflow_slug ?? name,
+    "saved-workflow",
+  );
+  const category = options?.category?.trim() || inferCategory(run, tasks);
+
+  const runConfig = parseTeamworkRunConfig(run.config_json);
+  const clampedParallel = Math.min(
+    8,
+    Math.max(1, runConfig?.maxParallelWorkers ?? 3),
+  );
+  const team: WorkflowTeamDefaults = {
+    ...(run.preset_id ? { preset: run.preset_id } : {}),
+    maxParallelWorkers: clampedParallel,
+    autoMergeWorktrees: runConfig?.autoMergeWorktrees ?? true,
+    autoApproveWorkers: runConfig?.autoApproveWorkers ?? true,
+  };
+
+  const inputs = buildInputsSpec(run);
+  const layers = computeTaskLayers(tasks);
+
+  const usedStageIds = new Set<string>();
+  const usedStepIds = new Set<string>();
+  const keyToStepId = new Map<string, string>();
+  const convertedReworkStepIds: string[] = [];
+
+  // First pass: assign deterministic, valid, globally unique step IDs.
+  for (const layer of layers) {
+    for (const task of layer) {
+      const baseStepId = sanitizeWorkflowIdentifier(
+        task.task_key || task.title,
+        "step",
+      );
+      const uniqueStepId = makeUniqueIdentifier(baseStepId, usedStepIds);
+      keyToStepId.set(task.task_key, uniqueStepId);
+    }
+  }
+
+  const stages: WorkflowStage[] = layers.map((layerTasks, layerIndex) => {
+    const configs = layerTasks.map((t) =>
+      parseWorkflowNodeConfig(t.node_config_json),
+    );
+    const stageName = inferStageName(layerTasks, layerIndex, configs);
+    const rawStageId =
+      configs.find((c) => c?.stageId)?.stageId ||
+      sanitizeWorkflowIdentifier(stageName, `stage_${layerIndex + 1}`);
+    const stageId = makeUniqueIdentifier(
+      sanitizeWorkflowIdentifier(rawStageId, `stage_${layerIndex + 1}`),
+      usedStageIds,
+    );
+
+    const prevLayerKeys = new Set(
+      layerIndex > 0 ? layers[layerIndex - 1].map((t) => t.task_key) : [],
+    );
+
+    const steps: WorkflowStep[] = layerTasks.map((task, idx) => {
+      const stepId = keyToStepId.get(task.task_key)!;
+      const step = convertTaskToWorkflowStep(
+        task,
+        stepId,
+        configs[idx],
+        run,
+        notes,
+        keyToStepId,
+        convertedReworkStepIds,
+      );
+
+      // Keep explicit dependsOn when dependencies differ from the implicit full previous stage.
+      const rawDeps = parseDependsOn(task)
+        .map((k) => keyToStepId.get(k))
+        .filter((id): id is string => Boolean(id) && id !== stepId);
+
+      const isImplicitAllPrev =
+        layerIndex === 0
+          ? rawDeps.length === 0
+          : rawDeps.length === prevLayerKeys.size &&
+            parseDependsOn(task).every((k) => prevLayerKeys.has(k));
+
+      if (rawDeps.length > 0 && !isImplicitAllPrev) {
+        step.dependsOn = Array.from(new Set(rawDeps));
+      }
+
+      return step;
+    });
+
+    return {
+      id: stageId,
+      name: stageName,
+      steps,
+    };
+  });
+
+  // Ensure validator requirement: at least one stage with at least one step.
+  if (stages.length === 0) {
+    stages.push({
+      id: "execute",
+      name: "Execute Goal",
+      steps: [
+        {
+          id: "run_task",
+          kind: "agent",
+          title: "Complete Goal",
+          role: "implementer",
+          useWorktree: true,
+          prompt: "Accomplish the requested goal:\n${{ inputs.goal }}",
+        },
+      ],
+    });
+  }
+
+  const stageSummary = stages.map((s) => s.name).join(" -> ");
+  const definition: WorkflowDefinition = {
+    apiVersion: "helix.workflow/v1",
+    id: slug,
+    name,
+    description: `Extracted workflow: ${stageSummary}`,
+    version: 1,
+    category,
+    mode: "strict",
+    team,
+    inputs,
+    stages,
+  };
+
+  const rawYaml = serializeWorkflowDefinitionToYaml(definition);
+
+  return {
+    slug,
+    name,
+    rawYaml,
+    definition,
+    convertedReworkStepIds,
+  };
+}
+
+// ============================================================================
+// Deterministic YAML Serializer for WorkflowDefinition (lossless & serde_yaml safe)
+// ============================================================================
+
+const YAML_SAFE_PLAIN_RE = /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+\- ]*$/;
+const YAML_RESERVED_WORDS = new Set([
+  "true",
+  "false",
+  "yes",
+  "no",
+  "on",
+  "off",
+  "null",
+  "~",
+]);
+
+function formatYamlScalar(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "0";
+  const str = String(value);
+  if (str.length === 0) return '""';
+  const lower = str.toLowerCase();
+  const isNumericLike = /^[+-]?(\d+(\.\d+)?|0x[0-9a-f]+)$/i.test(str);
+  const hasLeadingOrTrailingSpace = str.trim() !== str;
+  if (
+    !hasLeadingOrTrailingSpace &&
+    !YAML_RESERVED_WORDS.has(lower) &&
+    !isNumericLike &&
+    YAML_SAFE_PLAIN_RE.test(str) &&
+    !str.includes(": ") &&
+    !str.includes(" #") &&
+    !str.includes("${{") &&
+    !str.startsWith("-")
+  ) {
+    return str;
+  }
+  return JSON.stringify(str);
+}
+
+function pushYamlField(
+  lines: string[],
+  indent: number,
+  key: string,
+  value: unknown,
+): void {
+  if (value === undefined || value === null) return;
+  const pad = " ".repeat(indent);
+
+  if (typeof value === "string" && value.includes("\n")) {
+    lines.push(`${pad}${key}: |`);
+    for (const line of value.split("\n")) {
+      lines.push(line.length > 0 ? `${pad}  ${line}` : "");
+    }
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    if (value.length === 0) return;
+    if (
+      value.every(
+        (item) =>
+          typeof item === "string" ||
+          typeof item === "number" ||
+          typeof item === "boolean",
+      ) &&
+      value.length <= 5 &&
+      value.every((item) => !String(item).includes("\n") && String(item).length < 40)
+    ) {
+      lines.push(
+        `${pad}${key}: [${value.map((item) => formatYamlScalar(item)).join(", ")}]`,
+      );
+      return;
+    }
+    lines.push(`${pad}${key}:`);
+    for (const item of value) {
+      lines.push(`${pad}  - ${formatYamlScalar(item)}`);
+    }
+    return;
+  }
+
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).filter(
+      ([, v]) => v !== undefined && v !== null,
+    );
+    if (entries.length === 0) return;
+    lines.push(`${pad}${key}:`);
+    for (const [childKey, childVal] of entries) {
+      pushYamlField(lines, indent + 2, childKey, childVal);
+    }
+    return;
+  }
+
+  lines.push(`${pad}${key}: ${formatYamlScalar(value)}`);
+}
+
+function serializeOutputsMap(
+  lines: string[],
+  indent: number,
+  outputs: Record<string, WorkflowOutputField> | undefined,
+): void {
+  if (!outputs) return;
+  const entries = Object.entries(outputs);
+  if (entries.length === 0) return;
+  const pad = " ".repeat(indent);
+  lines.push(`${pad}outputs:`);
+  for (const [fieldName, field] of entries) {
+    lines.push(`${pad}  ${fieldName}:`);
+    pushYamlField(lines, indent + 4, "type", field.type);
+    if (field.values && field.values.length > 0) {
+      pushYamlField(lines, indent + 4, "values", field.values);
+    }
+    if (field.required !== undefined) {
+      pushYamlField(lines, indent + 4, "required", field.required);
+    }
+    if (field.description) {
+      pushYamlField(lines, indent + 4, "description", field.description);
+    }
+  }
+}
+
+function serializeStep(lines: string[], indent: number, step: WorkflowStep): void {
+  const pad = " ".repeat(indent);
+  const inner = indent + 2;
+  lines.push(`${pad}- id: ${formatYamlScalar(step.id)}`);
+  pushYamlField(lines, inner, "kind", step.kind);
+  pushYamlField(lines, inner, "title", step.title);
+  if (step.when) pushYamlField(lines, inner, "when", step.when);
+  if (step.dependsOn && step.dependsOn.length > 0) {
+    pushYamlField(lines, inner, "dependsOn", step.dependsOn);
+  }
+
+  if (step.kind === "agent") {
+    if (step.role) pushYamlField(lines, inner, "role", step.role);
+    if (step.skills && step.skills.length > 0) {
+      pushYamlField(lines, inner, "skills", step.skills);
+    }
+    if (step.useWorktree !== undefined && step.useWorktree !== null) {
+      pushYamlField(lines, inner, "useWorktree", step.useWorktree);
+    }
+    if (step.agentConnectionId) {
+      pushYamlField(lines, inner, "agentConnectionId", step.agentConnectionId);
+    }
+    if (step.targetNodeId) {
+      pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
+    }
+    if (step.configOptions && Object.keys(step.configOptions).length > 0) {
+      pushYamlField(lines, inner, "configOptions", step.configOptions);
+    }
+    if (step.prompt) pushYamlField(lines, inner, "prompt", step.prompt);
+    if (step.acceptanceCriteria) {
+      pushYamlField(lines, inner, "acceptanceCriteria", step.acceptanceCriteria);
+    }
+    serializeOutputsMap(lines, inner, step.outputs);
+    return;
+  }
+
+  if (step.kind === "check") {
+    if (step.command) pushYamlField(lines, inner, "command", step.command);
+    if (step.expect) pushYamlField(lines, inner, "expect", step.expect);
+    if (step.pattern) pushYamlField(lines, inner, "pattern", step.pattern);
+    if (step.timeoutSeconds) {
+      pushYamlField(lines, inner, "timeoutSeconds", step.timeoutSeconds);
+    }
+    if (step.targetNodeId) {
+      pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
+    }
+    if (step.onFail) {
+      pushYamlField(lines, inner, "onFail", step.onFail);
+    }
+    return;
+  }
+
+  if (step.kind === "human_gate") {
+    if (step.prompt) pushYamlField(lines, inner, "prompt", step.prompt);
+    if (step.previewArtifacts && step.previewArtifacts.length > 0) {
+      pushYamlField(lines, inner, "previewArtifacts", step.previewArtifacts);
+    }
+    if (step.actions) {
+      pushYamlField(lines, inner, "actions", step.actions);
+    }
+    if (step.timeoutHours) {
+      pushYamlField(lines, inner, "timeoutHours", step.timeoutHours);
+    }
+    return;
+  }
+
+  if (step.kind === "loop") {
+    if (step.maxIterations) {
+      pushYamlField(lines, inner, "maxIterations", step.maxIterations);
+    }
+    if (step.onExhausted) {
+      pushYamlField(lines, inner, "onExhausted", step.onExhausted);
+    }
+    if (step.evaluator) {
+      lines.push(`${" ".repeat(inner)}evaluator:`);
+      pushYamlField(lines, inner + 2, "kind", step.evaluator.kind ?? "agent");
+      if (step.evaluator.title) {
+        pushYamlField(lines, inner + 2, "title", step.evaluator.title);
+      }
+      if (step.evaluator.role) {
+        pushYamlField(lines, inner + 2, "role", step.evaluator.role);
+      }
+      if (step.evaluator.skills && step.evaluator.skills.length > 0) {
+        pushYamlField(lines, inner + 2, "skills", step.evaluator.skills);
+      }
+      if (
+        step.evaluator.useWorktree !== undefined &&
+        step.evaluator.useWorktree !== null
+      ) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "useWorktree",
+          step.evaluator.useWorktree,
+        );
+      }
+      if (step.evaluator.targetNodeId) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeId",
+          step.evaluator.targetNodeId,
+        );
+      }
+      pushYamlField(lines, inner + 2, "prompt", step.evaluator.prompt);
+      serializeOutputsMap(lines, inner + 2, step.evaluator.outputs);
+    }
+    if (step.optimizer) {
+      lines.push(`${" ".repeat(inner)}optimizer:`);
+      pushYamlField(lines, inner + 2, "kind", step.optimizer.kind ?? "agent");
+      if (step.optimizer.title) {
+        pushYamlField(lines, inner + 2, "title", step.optimizer.title);
+      }
+      if (step.optimizer.role) {
+        pushYamlField(lines, inner + 2, "role", step.optimizer.role);
+      }
+      if (step.optimizer.skills && step.optimizer.skills.length > 0) {
+        pushYamlField(lines, inner + 2, "skills", step.optimizer.skills);
+      }
+      if (
+        step.optimizer.useWorktree !== undefined &&
+        step.optimizer.useWorktree !== null
+      ) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "useWorktree",
+          step.optimizer.useWorktree,
+        );
+      }
+      if (step.optimizer.targetNodeId) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeId",
+          step.optimizer.targetNodeId,
+        );
+      }
+      pushYamlField(lines, inner + 2, "prompt", step.optimizer.prompt);
+      serializeOutputsMap(lines, inner + 2, step.optimizer.outputs);
+    }
+    if (step.postFixCheck) {
+      lines.push(`${" ".repeat(inner)}postFixCheck:`);
+      pushYamlField(
+        lines,
+        inner + 2,
+        "kind",
+        step.postFixCheck.kind ?? "check",
+      );
+      if (step.postFixCheck.title) {
+        pushYamlField(lines, inner + 2, "title", step.postFixCheck.title);
+      }
+      pushYamlField(lines, inner + 2, "command", step.postFixCheck.command);
+      if (step.postFixCheck.expect) {
+        pushYamlField(lines, inner + 2, "expect", step.postFixCheck.expect);
+      }
+      if (step.postFixCheck.pattern) {
+        pushYamlField(lines, inner + 2, "pattern", step.postFixCheck.pattern);
+      }
+      if (step.postFixCheck.timeoutSeconds) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "timeoutSeconds",
+          step.postFixCheck.timeoutSeconds,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Serialize a `WorkflowDefinition` into clean, Git-diff-friendly `helix.workflow/v1` YAML.
+ */
+export function serializeWorkflowDefinitionToYaml(
+  definition: WorkflowDefinition,
+): string {
+  const lines: string[] = [];
+
+  pushYamlField(lines, 0, "apiVersion", definition.apiVersion || "helix.workflow/v1");
+  pushYamlField(lines, 0, "id", definition.id);
+  pushYamlField(lines, 0, "name", definition.name);
+  pushYamlField(lines, 0, "description", definition.description);
+  pushYamlField(lines, 0, "version", definition.version || 1);
+  pushYamlField(lines, 0, "category", definition.category || "general");
+  pushYamlField(lines, 0, "mode", definition.mode || "strict");
+
+  if (definition.team) {
+    lines.push("");
+    pushYamlField(lines, 0, "team", definition.team);
+  }
+
+  if (definition.inputs && Object.keys(definition.inputs).length > 0) {
+    lines.push("");
+    lines.push("inputs:");
+    for (const [key, spec] of Object.entries(definition.inputs)) {
+      lines.push(`  ${key}:`);
+      pushYamlField(lines, 4, "type", spec.type);
+      if (spec.label) pushYamlField(lines, 4, "label", spec.label);
+      if (spec.placeholder) {
+        pushYamlField(lines, 4, "placeholder", spec.placeholder);
+      }
+      if (spec.description) {
+        pushYamlField(lines, 4, "description", spec.description);
+      }
+      if (spec.values && spec.values.length > 0) {
+        pushYamlField(lines, 4, "values", spec.values);
+      }
+      if (spec.default !== undefined && spec.default !== null) {
+        pushYamlField(lines, 4, "default", spec.default);
+      }
+      if (spec.required !== undefined) {
+        pushYamlField(lines, 4, "required", spec.required);
+      }
+      if (spec.primary) {
+        pushYamlField(lines, 4, "primary", true);
+      }
+    }
+  }
+
+  if (definition.triggers && definition.triggers.length > 0) {
+    lines.push("");
+    lines.push("triggers:");
+    for (const trig of definition.triggers) {
+      lines.push(`  - type: ${formatYamlScalar(trig.type)}`);
+      if (trig.label) pushYamlField(lines, 4, "label", trig.label);
+      if (trig.cron) pushYamlField(lines, 4, "cron", trig.cron);
+      if (trig.inputsMap && Object.keys(trig.inputsMap).length > 0) {
+        pushYamlField(lines, 4, "inputsMap", trig.inputsMap);
+      }
+    }
+  }
+
+  lines.push("");
+  lines.push("stages:");
+  for (let i = 0; i < definition.stages.length; i += 1) {
+    const stage = definition.stages[i];
+    if (i > 0) lines.push("");
+    lines.push(`  - id: ${formatYamlScalar(stage.id)}`);
+    pushYamlField(lines, 4, "name", stage.name);
+    if (stage.description) {
+      pushYamlField(lines, 4, "description", stage.description);
+    }
+    lines.push("    steps:");
+    for (let j = 0; j < stage.steps.length; j += 1) {
+      if (j > 0) lines.push("");
+      serializeStep(lines, 6, stage.steps[j]);
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
