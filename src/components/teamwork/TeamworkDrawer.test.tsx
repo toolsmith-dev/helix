@@ -751,9 +751,9 @@ describe("TeamworkDrawer", () => {
     fireEvent.click(mergeBtn);
     expect(onMerge).toHaveBeenCalledWith("t3");
 
-    // needs_rework gets amber warning styling instead of neutral gray
+    // needs_rework gets warning-token styling instead of neutral gray
     expect(screen.getByText("needs rework").className).toContain(
-      "bg-amber-500/15",
+      "bg-warning/15",
     );
 
     // Worker pills wrap (no horizontal scrollbar) and default to the active worker
@@ -762,7 +762,7 @@ describe("TeamworkDrawer", () => {
     const strip = t2Pill.parentElement!;
     expect(strip.className).toContain("flex-wrap");
     expect(strip.className).not.toContain("overflow-x-auto");
-    expect(t2Pill.className).toContain("border-emerald-500/60");
+    expect(t2Pill.className).toContain("border-success/60");
 
     // Feed previews strip leading markdown heading markers
     fireEvent.click(screen.getByRole("tab", { name: /feed \(1\)/i }));

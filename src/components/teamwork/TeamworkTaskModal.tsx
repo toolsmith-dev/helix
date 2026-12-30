@@ -160,15 +160,15 @@ export function isTaskRunning(status: string): boolean {
 export function taskStatusPillClass(status: string): string {
   switch (status) {
     case "completed":
-      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+      return "bg-success/15 text-success border-success/30";
     case "in_progress":
     case "running":
-      return "bg-violet-500/15 text-violet-300 border-violet-500/30";
+      return "bg-loop/15 text-loop border-loop/30";
     case "awaiting_gate":
-      return "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/45";
+      return "bg-warning/15 text-warning border-warning/45";
     case "needs_rework":
     case "rework":
-      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+      return "bg-warning/15 text-warning border-warning/30";
     case "failed":
     case "blocked":
       return "bg-destructive/15 text-destructive border-destructive/30";
@@ -356,7 +356,7 @@ export default function TeamworkTaskModal({
               type="button"
               aria-label="Close task details"
               onClick={onClose}
-              className="shrink-0 h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+              className="shrink-0 h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-4 w-4" />
             </button>
@@ -370,13 +370,13 @@ export default function TeamworkTaskModal({
               )}
             >
               {isTaskRunning(task.status) && (
-                <Loader2 className="h-3 w-3 animate-spin text-violet-400" />
+                <Loader2 className="h-3 w-3 animate-spin text-loop" />
               )}
               {task.status === "completed" && (
-                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                <CheckCircle2 className="h-3 w-3 text-success" />
               )}
               {task.status === "awaiting_gate" && (
-                <Shield className="h-3 w-3 text-amber-500" />
+                <Shield className="h-3 w-3 text-warning" />
               )}
               {isBlockedOrFailed && (
                 <AlertTriangle className="h-3 w-3 text-destructive" />
@@ -389,7 +389,7 @@ export default function TeamworkTaskModal({
             {loopSummary && loopSummary.maxIterations > 0 && (
               <span
                 data-testid="modal-loop-pass-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300 font-mono text-[10px] font-semibold"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-loop/35 bg-loop/12 text-loop font-mono text-[10px] font-semibold"
               >
                 <RefreshCw className="h-2.5 w-2.5" />
                 {t("workflows:liveRun.loop.passBadge", {
@@ -421,7 +421,7 @@ export default function TeamworkTaskModal({
                 className={cn(
                   "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium text-[10px]",
                   targetMeta.isRemote
-                    ? "border-sky-500/35 bg-sky-500/10 text-sky-400"
+                    ? "border-info/35 bg-info/10 text-info"
                     : "border-border/80 bg-muted/40 text-muted-foreground",
                 )}
               >
@@ -462,7 +462,7 @@ export default function TeamworkTaskModal({
             </span>
 
             {task.retry_count > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/30 font-medium">
                 <RotateCcw className="h-3 w-3" />
                 {task.status === "completed" || task.status === "skipped"
                   ? `Reworked ×${task.retry_count}`
@@ -506,7 +506,7 @@ export default function TeamworkTaskModal({
                 className={cn(
                   "inline-flex items-center gap-1.5 px-2.5 py-2 font-medium border-b-2 whitespace-nowrap transition-colors",
                   activeTab === "check"
-                    ? "border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                    ? "border-success text-success"
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -523,7 +523,7 @@ export default function TeamworkTaskModal({
                 className={cn(
                   "inline-flex items-center gap-1.5 px-2.5 py-2 font-medium border-b-2 whitespace-nowrap transition-colors",
                   activeTab === "loop"
-                    ? "border-violet-500 text-violet-600 dark:text-violet-300"
+                    ? "border-loop text-loop"
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -562,7 +562,7 @@ export default function TeamworkTaskModal({
                 className={cn(
                   "inline-flex items-center gap-1.5 px-2.5 py-2 font-medium border-b-2 whitespace-nowrap transition-colors",
                   activeTab === "outputs"
-                    ? "border-emerald-500 text-emerald-600 dark:text-emerald-400"
+                    ? "border-success text-success"
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -589,12 +589,12 @@ export default function TeamworkTaskModal({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-success/40 bg-success/12 text-success text-[11px] font-semibold">
                     <Terminal className="h-3 w-3" />
                     {t("workflows:liveRun.check.deterministicCheck")}
                   </span>
                   {shellCheck.timedOut ? (
-                    <span className="px-2 py-0.5 rounded-full border border-red-500/45 bg-red-500/15 text-red-600 dark:text-red-300 font-mono text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full border border-danger/45 bg-danger/15 text-danger font-mono text-[11px] font-bold">
                       {t("workflows:liveRun.check.timedOut")}
                     </span>
                   ) : shellCheck.exitCode !== null ? (
@@ -603,8 +603,8 @@ export default function TeamworkTaskModal({
                       className={cn(
                         "px-2 py-0.5 rounded-full border font-mono text-[11px] font-bold",
                         shellCheck.passed
-                          ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300",
+                          ? "border-success/45 bg-success/15 text-success"
+                          : "border-danger/45 bg-danger/15 text-danger",
                       )}
                     >
                       {shellCheck.expectedFailure
@@ -629,7 +629,7 @@ export default function TeamworkTaskModal({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("workflows:liveRun.check.command")}
                 </div>
-                <pre className="rounded-lg border border-border/80 bg-muted/50 dark:bg-slate-950/70 px-3 py-2 font-mono text-xs text-foreground overflow-x-auto whitespace-pre-wrap break-all">
+                <pre className="rounded-lg border border-border/80 bg-muted/50 px-3 py-2 font-mono text-xs text-foreground overflow-x-auto whitespace-pre-wrap break-all">
                   {shellCheck.command || "—"}
                 </pre>
               </div>
@@ -667,7 +667,7 @@ export default function TeamworkTaskModal({
                 {shellCheck.stdoutTail ? (
                   <pre
                     data-testid="modal-check-stdout"
-                    className="rounded-lg border border-border/80 bg-muted/40 dark:bg-slate-950/80 p-3 font-mono text-[11.5px] leading-relaxed text-foreground/90 max-h-56 overflow-auto whitespace-pre-wrap break-words"
+                    className="rounded-lg border border-border/80 bg-muted/40 p-3 font-mono text-[11.5px] leading-relaxed text-foreground/90 max-h-56 overflow-auto whitespace-pre-wrap break-words"
                   >
                     {shellCheck.stdoutTail}
                   </pre>
@@ -680,12 +680,12 @@ export default function TeamworkTaskModal({
 
               {shellCheck.stderrTail && (
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-red-500">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-danger">
                     {t("workflows:liveRun.check.stderr")}
                   </div>
                   <pre
                     data-testid="modal-check-stderr"
-                    className="rounded-lg border border-red-500/35 bg-red-500/10 p-3 font-mono text-[11.5px] leading-relaxed text-red-700 dark:text-red-200 max-h-56 overflow-auto whitespace-pre-wrap break-words"
+                    className="rounded-lg border border-danger/35 bg-danger/10 p-3 font-mono text-[11.5px] leading-relaxed text-danger max-h-56 overflow-auto whitespace-pre-wrap break-words"
                   >
                     {shellCheck.stderrTail}
                   </pre>
@@ -701,7 +701,7 @@ export default function TeamworkTaskModal({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300 font-semibold">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop font-semibold">
                     <RefreshCw className="h-3 w-3" />
                     {loopSummary.evaluatorRole
                       ? formatRoleLabel(loopSummary.evaluatorRole)
@@ -716,8 +716,8 @@ export default function TeamworkTaskModal({
                       className={cn(
                         "px-2 py-0.5 rounded-full border font-mono text-[11px] font-bold uppercase",
                         loopSummary.passed
-                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                          ? "border-success/40 bg-success/15 text-success"
+                          : "border-warning/45 bg-warning/15 text-warning",
                       )}
                     >
                       {loopSummary.verdict}
@@ -736,9 +736,9 @@ export default function TeamworkTaskModal({
               {loopSummary.exhausted && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/12 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                  className="flex items-start gap-2 rounded-lg border border-warning/45 bg-warning/12 px-3 py-2 text-xs text-warning"
                 >
-                  <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
                   <span>
                     {t("workflows:liveRun.loop.exhaustedBanner", {
                       current: loopSummary.currentIteration,
@@ -772,7 +772,7 @@ export default function TeamworkTaskModal({
                           className={cn(
                             "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors",
                             active
-                              ? "border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-200"
+                              ? "border-loop bg-loop/15 text-loop"
                               : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -785,8 +785,8 @@ export default function TeamworkTaskModal({
                             className={cn(
                               "font-mono text-[10px] font-bold uppercase",
                               iter.passed
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-amber-600 dark:text-amber-400",
+                                ? "text-success"
+                                : "text-warning",
                             )}
                           >
                             {iter.passed ? "✓" : "↺"}
@@ -812,8 +812,8 @@ export default function TeamworkTaskModal({
                               className={cn(
                                 "px-2 py-0.5 rounded-full border font-mono text-[10px] font-bold uppercase",
                                 selectedLoopIter.passed
-                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                  : "border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                                  ? "border-success/40 bg-success/15 text-success"
+                                  : "border-warning/45 bg-warning/15 text-warning",
                               )}
                             >
                               {selectedLoopIter.verdict}
@@ -841,7 +841,7 @@ export default function TeamworkTaskModal({
                               : t("workflows:liveRun.loop.noFindings")}
                           </div>
                           {selectedLoopIter.findings.length > 0 && (
-                            <ul className="list-disc pl-4 space-y-1 text-xs text-amber-800 dark:text-amber-200">
+                            <ul className="list-disc pl-4 space-y-1 text-xs text-warning">
                               {selectedLoopIter.findings.map((finding, idx) => (
                                 <li key={idx}>{finding}</li>
                               ))}
@@ -859,7 +859,7 @@ export default function TeamworkTaskModal({
                             </span>
                             <div className="flex items-center gap-2">
                               {selectedLoopIter.optimizerWorktreeBranch && (
-                                <span className="inline-flex items-center gap-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+                                <span className="inline-flex items-center gap-1 font-mono text-[10px] text-info">
                                   <GitBranch className="h-3 w-3" />
                                   {selectedLoopIter.optimizerWorktreeBranch}
                                 </span>
@@ -883,10 +883,10 @@ export default function TeamworkTaskModal({
                       {selectedLoopIter.postFixCheck && (
                         <div
                           data-testid="loop-postfix-check-card"
-                          className="rounded-xl border border-emerald-500/35 bg-emerald-500/[0.06] p-3 space-y-1.5"
+                          className="rounded-xl border border-success/35 bg-success/[0.06] p-3 space-y-1.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-success">
                               <Terminal className="h-3.5 w-3.5" />
                               {t("workflows:liveRun.loop.postFixCheck")}
                             </span>
@@ -896,8 +896,8 @@ export default function TeamworkTaskModal({
                                   className={cn(
                                     "px-1.5 py-0.5 rounded border font-bold",
                                     selectedLoopIter.postFixCheck.passed
-                                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                      : "border-red-500/40 bg-red-500/15 text-red-700 dark:text-red-300",
+                                      ? "border-success/40 bg-success/15 text-success"
+                                      : "border-danger/40 bg-danger/15 text-danger",
                                   )}
                                 >
                                   {t("workflows:liveRun.check.exitCode", {
@@ -923,7 +923,7 @@ export default function TeamworkTaskModal({
                             </pre>
                           )}
                           {selectedLoopIter.postFixCheck.stderrTail && (
-                            <pre className="rounded bg-red-500/10 border border-red-500/35 p-2 font-mono text-[10.5px] text-red-600 dark:text-red-200 max-h-28 overflow-auto whitespace-pre-wrap">
+                            <pre className="rounded bg-danger/10 border border-danger/35 p-2 font-mono text-[10.5px] text-danger max-h-28 overflow-auto whitespace-pre-wrap">
                               {selectedLoopIter.postFixCheck.stderrTail}
                             </pre>
                           )}
@@ -946,7 +946,7 @@ export default function TeamworkTaskModal({
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {t("workflows:liveRun.outputs.sectionTitle")}
                   </h3>
-                  <span className="px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full border border-success/35 bg-success/12 text-success text-[10px] font-semibold">
                     {t("workflows:liveRun.outputs.typedContract")}
                   </span>
                 </div>
@@ -983,7 +983,7 @@ export default function TeamworkTaskModal({
                           >
                             {copiedKey === entry.key ? (
                               <>
-                                <Check className="h-3 w-3 text-emerald-500" />
+                                <Check className="h-3 w-3 text-success" />
                                 <span>{t("workflows:liveRun.outputs.copied")}</span>
                               </>
                             ) : (
@@ -1000,7 +1000,7 @@ export default function TeamworkTaskModal({
                             href={String(entry.value)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-mono text-xs text-sky-600 dark:text-sky-300 hover:underline break-all"
+                            className="inline-flex items-center gap-1 font-mono text-xs text-info hover:underline break-all"
                           >
                             <span>{entry.formattedValue}</span>
                             <ExternalLink className="h-3 w-3 shrink-0" />
@@ -1012,7 +1012,7 @@ export default function TeamworkTaskModal({
                               onOpenWorkspaceFile(String(entry.value));
                               onClose();
                             }}
-                            className="inline-flex items-center gap-1 font-mono text-xs text-emerald-700 dark:text-emerald-300 hover:underline break-all"
+                            className="inline-flex items-center gap-1 font-mono text-xs text-success hover:underline break-all"
                           >
                             <FileCode2 className="h-3.5 w-3.5 shrink-0" />
                             <span>{entry.formattedValue}</span>
@@ -1046,7 +1046,7 @@ export default function TeamworkTaskModal({
                             )}
                           </div>
                         ) : (
-                          <div className="font-mono text-xs text-emerald-700 dark:text-emerald-400 break-words">
+                          <div className="font-mono text-xs text-success break-words">
                             {entry.formattedValue}
                           </div>
                         )}
@@ -1123,15 +1123,15 @@ export default function TeamworkTaskModal({
 
           {hasMergeConflict && task.worktree_merge_error && (
             <section className="space-y-1.5 pt-4">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-red-400">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-danger">
                 Worktree Merge Conflict
               </h3>
               <div
                 role="alert"
-                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-200"
+                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-danger/35 bg-danger/10 p-3 text-xs text-danger"
               >
                 <div className="flex items-start gap-2 min-w-0 flex-1">
-                  <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 text-danger shrink-0 mt-0.5" />
                   <span className="leading-relaxed">
                     {task.worktree_merge_error}
                   </span>
@@ -1142,7 +1142,7 @@ export default function TeamworkTaskModal({
                     size="sm"
                     variant="outline"
                     disabled={merging}
-                    className="h-7 px-2.5 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
+                    className="h-7 px-2.5 text-[11px] shrink-0 border-danger/45 bg-danger/15 text-danger hover:bg-danger/25"
                     onClick={() => void triggerMerge(task.id)}
                   >
                     {merging ? (
@@ -1158,9 +1158,9 @@ export default function TeamworkTaskModal({
                 <div
                   role="alert"
                   data-testid="worktree-merge-error"
-                  className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200"
+                  className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 p-2.5 text-xs text-danger"
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
                   <span className="leading-relaxed">{mergeError}</span>
                 </div>
               )}
@@ -1171,10 +1171,10 @@ export default function TeamworkTaskModal({
             task.status !== "completed" &&
             task.status !== "skipped" && (
               <section className="space-y-1.5 pt-4">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-warning">
                   Rework Feedback
                 </h3>
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
                   {task.rework_feedback}
                 </div>
               </section>
@@ -1182,16 +1182,16 @@ export default function TeamworkTaskModal({
 
           {reworkHistory.length > 0 && (
             <section className="space-y-2 pt-4">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-warning">
                 Rework History ({reworkHistory.length})
               </h3>
               <div className="space-y-2">
                 {reworkHistory.map((item) => (
                   <div
                     key={item.id}
-                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-1 text-xs"
+                    className="rounded-lg border border-warning/30 bg-warning/10 p-3 space-y-1 text-xs"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-300 font-medium">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-warning font-medium">
                       <span className="inline-flex items-center gap-1">
                         <RotateCcw className="h-3 w-3" />
                         {item.author_label}
@@ -1239,7 +1239,7 @@ export default function TeamworkTaskModal({
                           onOpenWorkspaceFile(file);
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/70 hover:bg-accent border border-border/60 font-mono text-[11px] text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/70 hover:bg-accent border border-border/60 font-mono text-[11px] text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <FileCode2 className="h-3 w-3 text-muted-foreground shrink-0" />
                         <span>{file}</span>
@@ -1266,9 +1266,9 @@ export default function TeamworkTaskModal({
           <div
             role="alert"
             data-testid="worktree-merge-error"
-            className="shrink-0 mx-5 my-2 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+            className="shrink-0 mx-5 my-2 flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger"
           >
-            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
             <span className="leading-relaxed">{mergeError}</span>
           </div>
         )}
@@ -1281,7 +1281,7 @@ export default function TeamworkTaskModal({
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5 font-mono text-[11px] truncate",
-                    hasMergeConflict ? "text-red-400" : "text-muted-foreground",
+                    hasMergeConflict ? "text-danger" : "text-muted-foreground",
                   )}
                 >
                   <GitBranch className="h-3.5 w-3.5 shrink-0" />
@@ -1290,7 +1290,7 @@ export default function TeamworkTaskModal({
                 {task.worktree_merged ? (
                   <span
                     data-testid="worktree-merged-badge"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-500 text-[11px] font-medium shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-success/25 bg-success/10 text-success text-[11px] font-medium shrink-0"
                   >
                     <CheckCircle2 className="h-3 w-3" />
                     Merged
@@ -1301,7 +1301,7 @@ export default function TeamworkTaskModal({
                     size="sm"
                     variant="outline"
                     disabled={merging}
-                    className="h-7 px-2 text-[11px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
+                    className="h-7 px-2 text-[11px] shrink-0 border-danger/45 bg-danger/15 text-danger hover:bg-danger/25"
                     onClick={() => void triggerMerge(task.id)}
                   >
                     {merging ? (

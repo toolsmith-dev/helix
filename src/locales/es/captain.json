@@ -166,7 +166,13 @@
       "copyRefTitle": "Copiar referencia del flujo de trabajo",
       "copiedRef": "¡Copiado!",
       "moreActions": "Más acciones",
-      "moreActionsAria": "Más acciones para el flujo de trabajo {{title}}"
+      "moreActionsAria": "Más acciones para el flujo de trabajo {{title}}",
+      "markMerged": "Marcar como hecho",
+      "markMergedAria": "Marcar el flujo de trabajo {{title}} como hecho",
+      "markMergedTitle": "Marcar como hecho (mueve a Completado)",
+      "reopen": "Reabrir",
+      "reopenAria": "Reabrir el flujo de trabajo {{title}}",
+      "reopenTitle": "Reabrir como flujo de trabajo activo"
     },
     "stopConfirm": {
       "title": "¿Detener flujo de trabajo?",

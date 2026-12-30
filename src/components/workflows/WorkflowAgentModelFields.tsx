@@ -68,8 +68,8 @@ function DiagnosticRow({
       className={cn(
         "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10.5px] leading-snug",
         isError
-          ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
-          : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+          ? "border-danger/35 bg-danger/10 text-danger"
+          : "border-warning/35 bg-warning/10 text-warning",
       )}
     >
       {isError ? (
@@ -285,8 +285,8 @@ export function WorkflowAgentModelFields({
   const activeNotice = notice?.actorKey === actorKey ? notice.message : null;
 
   const triggerHeightClass = compact
-    ? "h-7 rounded-md dark:bg-[#0b1324]"
-    : "h-8 rounded-lg dark:bg-[#111c33]";
+    ? "h-7 rounded-md"
+    : "h-8 rounded-lg";
 
   return (
     <div
@@ -314,7 +314,7 @@ export function WorkflowAgentModelFields({
             variant="form"
             triggerClassName={cn(
               triggerHeightClass,
-              explicitAgent && "border-indigo-500/45 bg-indigo-500/[0.06]",
+              explicitAgent && "border-agent/45 bg-agent/[0.06]",
             )}
             onChange={handleAgentChange}
           />
@@ -344,7 +344,7 @@ export function WorkflowAgentModelFields({
             variant="form"
             triggerClassName={cn(
               triggerHeightClass,
-              explicitModelValue && "border-emerald-500/45 bg-emerald-500/[0.06]",
+              explicitModelValue && "border-success/45 bg-success/[0.06]",
             )}
             onChange={handleModelChange}
           />
@@ -387,7 +387,7 @@ export function WorkflowAgentModelFields({
         <div
           data-testid={`${idPrefix}-model-error`}
           role="status"
-          className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+          className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
         >
           <span className="min-w-0 break-words">
             {t("editor.inspector.modelProbeError", {
@@ -404,7 +404,7 @@ export function WorkflowAgentModelFields({
                   effectiveBinding.agentConnectionId,
                 )
               }
-              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-background"
+              className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-background"
             >
               <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
               {t("editor.inspector.modelRetry")}
@@ -437,7 +437,7 @@ export function WorkflowAgentModelFields({
         <div
           data-testid={`${idPrefix}-model-reconciled`}
           role="status"
-          className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+          className="rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
         >
           {activeNotice}
         </div>

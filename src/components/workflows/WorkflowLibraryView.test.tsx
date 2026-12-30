@@ -1025,4 +1025,51 @@ describe("WorkflowLibraryView", () => {
     fireEvent.click(emptyAiBtn);
     expect(onGenerateWithAi).toHaveBeenCalledTimes(2);
   });
+
+  it("renders workflow surfaces and stage tones with semantic theme tokens", () => {
+    const { container } = render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        hasGitProject={true}
+        workflows={sampleWorkflows}
+        onNewWorkflow={vi.fn()}
+        onGenerateWithAi={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    const newBtn = screen.getByTestId("workflow-library-new-btn");
+    expect(newBtn.className).toContain("bg-primary");
+    expect(newBtn.className).toContain("text-primary-foreground");
+
+    const runBtn = screen.getByTestId("workflow-run-btn-feature-ship");
+    expect(runBtn.className).toContain("bg-primary");
+    expect(runBtn.className).toContain("text-primary-foreground");
+
+    const card = screen.getByTestId("workflow-card-feature-ship");
+    expect(card.className).toContain("bg-card");
+    expect(card.className).not.toMatch(/dark:bg-\[#/);
+
+    const gatePill = container.querySelector(
+      '[data-pipeline-node-tone="gate"]',
+    );
+    expect(gatePill?.className).toContain("bg-warning/12");
+    const checkPill = container.querySelector(
+      '[data-pipeline-node-tone="check"]',
+    );
+    expect(checkPill?.className).toContain("bg-success/12");
+
+    for (const el of Array.from(container.querySelectorAll("[class]"))) {
+      const className =
+        typeof el.className === "string"
+          ? el.className
+          : el.getAttribute("class") ?? "";
+      expect(className).not.toMatch(
+        /#[0-9a-fA-F]{3,8}\b|dark:bg-\[#|dark:border-\[#|dark:text-\[#/,
+      );
+    }
+  });
 });

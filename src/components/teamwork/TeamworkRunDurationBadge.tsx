@@ -39,11 +39,11 @@ const TeamworkRunDurationBadge = memo(function TeamworkRunDurationBadge({
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-mono tabular-nums shrink-0 transition-colors",
         runDuration.isLive
-          ? "border-violet-500/35 bg-violet-500/10 text-violet-400 font-medium"
+          ? "border-loop/35 bg-loop/10 text-loop font-medium"
           : run.status === "completed"
-            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400 font-medium"
+            ? "border-success/30 bg-success/10 text-success font-medium"
             : run.status === "failed"
-              ? "border-red-500/35 bg-red-500/10 text-red-400 font-medium"
+              ? "border-danger/35 bg-danger/10 text-danger font-medium"
               : "border-border/80 bg-background/70 text-foreground/90 font-medium",
         className,
       )}
@@ -51,7 +51,7 @@ const TeamworkRunDurationBadge = memo(function TeamworkRunDurationBadge({
       {runDuration.isLive && (
         <span
           aria-hidden="true"
-          className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse shrink-0"
+          className="h-1.5 w-1.5 rounded-full bg-loop animate-pulse shrink-0"
         />
       )}
       <Clock className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
