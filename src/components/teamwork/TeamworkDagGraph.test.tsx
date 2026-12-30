@@ -677,7 +677,7 @@ describe("TeamworkDagGraph", () => {
     expect(
       cardFor("T1").querySelector('[data-testid="task-active-border-beam"]'),
     ).toBeNull();
-    expect(cardFor("T1").className).toContain("border-emerald-500/45");
+    expect(cardFor("T1").className).toContain("border-success/45");
 
     const t2Beam = cardFor("T2").querySelector(
       '[data-testid="task-active-border-beam"]',
@@ -685,7 +685,7 @@ describe("TeamworkDagGraph", () => {
     expect(t2Beam).not.toBeNull();
     expect(t2Beam?.className).toContain("helix-dag-border-beam");
     expect(t2Beam?.style.getPropertyValue("--helix-beam-color")).toBe(
-      "#38bdf8",
+      "hsl(var(--tone-info))",
     );
 
     expect(
@@ -696,7 +696,7 @@ describe("TeamworkDagGraph", () => {
     expect(
       cardFor("T4").querySelector('[data-testid="task-active-border-beam"]'),
     ).toBeNull();
-    expect(cardFor("T4").className).toContain("border-red-500/55");
+    expect(cardFor("T4").className).toContain("border-danger/55");
   });
 
   it("renders solid task-key chips and monospace agent/model readouts on task cards", () => {
@@ -741,8 +741,8 @@ describe("TeamworkDagGraph", () => {
     const card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
     const chip = within(card).getByTestId("task-key-chip");
     expect(chip).toHaveTextContent("T1");
-    expect(chip.className).toContain("bg-sky-400");
-    expect(chip.className).toContain("text-slate-950");
+    expect(chip.className).toContain("bg-info");
+    expect(chip.className).toContain("text-info-foreground");
 
     const readout = within(card).getByTestId("task-agent-readout");
     expect(readout).toHaveTextContent("Antigravity · gemini-4-hydrogen");

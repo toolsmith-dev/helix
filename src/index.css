@@ -31,14 +31,21 @@
   --radius: 0.25rem;
   /* Semantic status/workflow tones (light polarity). Consumed through the
      `success`, `warning`, `info`, `agent`, `loop`, and `danger` Tailwind colors
-     so workflow UI never hardcodes palette or hex values. */
-  --tone-success: 152 69% 31%;
+     so workflow UI never hardcodes palette or hex values. Light-polarity
+     values are tuned for >=4.5:1 WCAG AA contrast for small text on every
+     built-in light surface, including 15% tone-tint pills over muted/card. */
+  --tone-success: 152 69% 21.5%;
   --tone-success-foreground: 0 0% 100%;
-  --tone-warning: 32 95% 37%;
-  --tone-info: 199 89% 38%;
-  --tone-agent: 226 71% 45%;
-  --tone-loop: 263 70% 47%;
-  --tone-danger: 346 77% 46%;
+  --tone-warning: 32 95% 24.5%;
+  --tone-warning-foreground: 0 0% 100%;
+  --tone-info: 199 89% 25.5%;
+  --tone-info-foreground: 0 0% 100%;
+  --tone-agent: 226 71% 43.5%;
+  --tone-agent-foreground: 0 0% 100%;
+  --tone-loop: 263 70% 46.5%;
+  --tone-loop-foreground: 0 0% 100%;
+  --tone-danger: 346 77% 34.5%;
+  --tone-danger-foreground: 0 0% 100%;
   --glass-surface-opacity: 1;
   --glass-popover-opacity: 1;
   --glass-blur: 0px;
@@ -79,10 +86,15 @@
   --tone-success: 152 69% 58%;
   --tone-success-foreground: 218 54% 5%;
   --tone-warning: 38 92% 62%;
+  --tone-warning-foreground: 218 54% 5%;
   --tone-info: 199 89% 64%;
+  --tone-info-foreground: 218 54% 5%;
   --tone-agent: 226 90% 74%;
+  --tone-agent-foreground: 218 54% 5%;
   --tone-loop: 258 90% 74%;
+  --tone-loop-foreground: 218 54% 5%;
   --tone-danger: 346 90% 72%;
+  --tone-danger-foreground: 218 54% 5%;
 }
 
 html[data-font-size="compact"] {
@@ -407,15 +419,23 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
   animation: helix-dag-edge-flow 1.2s linear infinite;
 }
 
+.helix-dag-bottom-fade {
+  background-image: linear-gradient(
+    to top,
+    hsl(var(--background) / 0.9),
+    transparent
+  );
+}
+
 .helix-dag-border-beam {
   padding: 1.5px;
   background: conic-gradient(
     from var(--helix-beam-angle),
     transparent 0deg,
     transparent 245deg,
-    color-mix(in srgb, var(--helix-beam-color, #38bdf8) 30%, transparent) 285deg,
-    var(--helix-beam-color, #38bdf8) 330deg,
-    color-mix(in srgb, var(--helix-beam-color, #38bdf8) 85%, white) 352deg,
+    color-mix(in srgb, var(--helix-beam-color, hsl(var(--primary))) 30%, transparent) 285deg,
+    var(--helix-beam-color, hsl(var(--primary))) 330deg,
+    color-mix(in srgb, var(--helix-beam-color, hsl(var(--primary))) 85%, hsl(var(--foreground))) 352deg,
     transparent 360deg
   );
   -webkit-mask:
