@@ -1231,6 +1231,38 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         Some("credits")
     );
     assert_eq!(
+        classify_terminal_content("Error: The plan has run out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Warning: The team has no credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("The account is out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Error: The account is out of credits in the sandbox backend."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Error: The account is out of credits (code 402)."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("You have no credits left on your account."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Error: The account is out of credits, please top up."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("You have no credits left. Please top up."),
+        Some("credits")
+    );
+    assert_eq!(
         classify_terminal_content("Insufficient credits — please top up"),
         Some("credits")
     );
@@ -1285,6 +1317,18 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         "You have out of credits errors in your logs.",
         "The account is out of credits according to the invoice.",
         "Error: The account is out of credits per the invoice.",
+        "Error: The account is out of credits, per the invoice.",
+        "Account is out of credits, according to the invoice.",
+        "Error: The account is out of credits, according to the invoice.",
+        "Error: The account is out of credits; according to the invoice.",
+        "Error: The account is out of credits (according to the invoice).",
+        "Error: The account is out of credits (per the invoice).",
+        "You have no credits left per the invoice.",
+        "You have no credits left in the billing system.",
+        "You have no credits listed on this invoice.",
+        "You have no credits remaining per the invoice.",
+        "The account is out of credits because the card was declined.",
+        "You have no credits left because the card expired.",
     ] {
         assert_eq!(
             classify_terminal_content(prose),
