@@ -2867,7 +2867,7 @@ pub async fn update_session_fallback_config(
     db: State<'_, Db>,
     session_id: String,
     fallback_disabled: bool,
-    fallback_models_override: Option<Vec<String>>,
+    fallback_models_override: Option<Vec<Value>>,
 ) -> Result<Session, String> {
     let updated = service::update_session_fallback_config(
         &db,

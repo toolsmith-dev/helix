@@ -24,6 +24,9 @@ use crate::models::{
     HandoffDividerPayload, Message, PermissionRule, Project, SecretMetadata, SecretStoreInfo,
     SecretSummary, Session, SessionSearchHit, SessionTagAssignment, Skill, Tag,
 };
+use crate::ui_preferences::{
+    normalize_fallback_targets_value, FallbackTarget, MAX_FALLBACK_TARGETS_PER_CHAIN,
+};
 
 pub use crate::desktop::screen::{
     screen_get_status, screen_get_ws_url, screen_start, screen_stop,
@@ -1582,50 +1585,82 @@ pub fn is_fallback_recoverable_category(
 }
 
 /// Parse the optional `sessions.fallback_models_override` JSON array.
-pub fn parse_session_fallback_models_override(raw: Option<&str>) -> Vec<String> {
+///
+/// Accepts canonical `FallbackTarget` objects (`{agentConnectionId, modelId}`)
+/// and legacy model-id strings. Legacy strings map to `source_agent_id` (the
+/// session's current agent connection id at resolution time).
+pub fn parse_session_fallback_models_override(
+    raw: Option<&str>,
+    source_agent_id: &str,
+) -> Vec<FallbackTarget> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
-    let Ok(items) = serde_json::from_str::<Vec<String>>(s) else {
+    let Ok(value) = serde_json::from_str::<Value>(s) else {
         return Vec::new();
     };
-    let mut seen = HashSet::new();
+    normalize_fallback_targets_value(&value, source_agent_id)
+}
+
+/// Canonicalize an already-typed settings chain (trim ids, fill a missing agent
+/// with the source/owner agent, drop empties, dedupe by `(agentConnectionId, modelId)`).
+fn normalize_preset_fallback_targets(
+    targets: &[FallbackTarget],
+    source_agent_id: &str,
+) -> Vec<FallbackTarget> {
+    let source = source_agent_id.trim();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut out = Vec::new();
-    for item in items {
-        let trimmed = item.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-            out.push(trimmed.to_string());
+    for target in targets {
+        if out.len() >= MAX_FALLBACK_TARGETS_PER_CHAIN {
+            break;
+        }
+        let model = target.model_id.trim();
+        if model.is_empty() {
+            continue;
+        }
+        let raw_agent = target.agent_connection_id.trim();
+        let agent = if raw_agent.is_empty() {
+            if source.is_empty() {
+                continue;
+            }
+            source
+        } else {
+            raw_agent
+        };
+        if seen.insert((agent.to_string(), model.to_string())) {
+            out.push(FallbackTarget::new(agent, model));
         }
     }
     out
 }
 
-/// Resolve the ordered fallback model chain for a session.
-/// Respects per-session `fallback_disabled` and `fallback_models_override`.
+/// Resolve the ordered fallback target chain for a session running on `agent_id`.
+///
+/// Precedence: per-session `fallback_disabled` -> global toggle off -> per-session
+/// `fallback_models_override` (canonical targets or legacy strings mapped to the
+/// current session agent) -> `settings.agent_fallback_models` keyed by the current
+/// session agent (the chain's source/owner agent). Targets may name a different
+/// target agent than the source agent (cross-agent fallback).
 pub fn resolve_fallback_chain_for_session(
     session: &Session,
     agent_id: &str,
     settings: &crate::ui_preferences::UiSettings,
-) -> Vec<String> {
+) -> Vec<FallbackTarget> {
     if !settings.auto_fallback_enabled || session.fallback_disabled {
         return Vec::new();
     }
-    let session_override =
-        parse_session_fallback_models_override(session.fallback_models_override.as_deref());
+    let session_override = parse_session_fallback_models_override(
+        session.fallback_models_override.as_deref(),
+        agent_id,
+    );
     if !session_override.is_empty() {
         return session_override;
     }
     settings
         .agent_fallback_models
         .get(agent_id)
-        .map(|targets| {
-            let mut seen = HashSet::new();
-            targets
-                .iter()
-                .map(|target| target.model_id.clone())
-                .filter(|model| !model.is_empty() && seen.insert(model.clone()))
-                .collect()
-        })
+        .map(|targets| normalize_preset_fallback_targets(targets, agent_id))
         .unwrap_or_default()
 }
 
@@ -1691,21 +1726,30 @@ pub fn format_exhausted_fallback_error(failures: &[(String, String)]) -> String 
 }
 
 /// Persist automatic fallback state on the session row.
+///
+/// `original_model` / `original_agent_connection_id` represent the first fallback
+/// episode origin and are only written when not already set (COALESCE), so the
+/// origin stays sticky across later fallbacks via `COALESCE(original_*, ?)`. A
+/// cross-agent handoff clears the episode columns before this runs, so callers
+/// must pass the captured episode origin. Skipped-fallback diagnostics are
+/// cleared atomically because fallback actually ran.
 pub async fn record_session_model_fallback(
     db: &Db,
     session_id: &str,
     active_model: &str,
     original_model: Option<&str>,
+    original_agent_connection_id: Option<&str>,
     fallback_reason: &str,
 ) {
     let now = Utc::now();
     let _ = query(
-        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = COALESCE(original_model, ?), updated_at = ? WHERE id = ?",
+        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = COALESCE(original_model, ?), original_agent_connection_id = COALESCE(original_agent_connection_id, ?), fallback_skipped_reason = NULL, fallback_skipped_detail = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(active_model)
     .bind(active_model)
     .bind(fallback_reason)
     .bind(original_model)
+    .bind(original_agent_connection_id)
     .bind(&now)
     .bind(session_id)
     .execute(db)
@@ -1884,26 +1928,90 @@ async fn report_fallback_skipped(
     record_session_fallback_skipped(sink, db, session_id, reason, detail).await;
 }
 
-/// Update per-session fallback override settings (opt-out toggle and optional custom model chain).
+/// Resolve the final skipped-fallback diagnostic for a failed turn.
+///
+/// Wraps [`resolve_fallback_skip_reason`] and upgrades the terminal
+/// `candidates_exhausted` / `no_chain_for_agent` result to `handoff_failed` when a
+/// cross-agent handoff (or applying its target model) failed and no candidate
+/// could be applied.
+fn resolve_terminal_fallback_skip_reason(
+    session: &Session,
+    current_agent_id: &str,
+    settings: &crate::ui_preferences::UiSettings,
+    failure_category: Option<&str>,
+    has_unattempted_candidate: bool,
+    handoff_failure: Option<&str>,
+) -> Option<(FallbackSkipReason, Option<String>)> {
+    let base = resolve_fallback_skip_reason(
+        session,
+        current_agent_id,
+        settings,
+        failure_category,
+        has_unattempted_candidate,
+        false,
+    );
+    if handoff_failure.is_some()
+        && matches!(
+            base,
+            None | Some((FallbackSkipReason::CandidatesExhausted, _))
+                | Some((FallbackSkipReason::NoChainForAgent, _))
+        )
+    {
+        return Some((
+            FallbackSkipReason::HandoffFailed,
+            handoff_failure.map(ToString::to_string),
+        ));
+    }
+    base
+}
+
+/// Report why automatic fallback did not rescue a failed local turn.
+#[allow(clippy::too_many_arguments)]
+async fn report_skipped_fallback_for_failed_turn(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    session: &Session,
+    current_agent_id: &str,
+    failure_category: Option<&str>,
+    has_unattempted_candidate: bool,
+    handoff_failure: Option<&str>,
+) {
+    let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
+    if let Some((reason, detail)) = resolve_terminal_fallback_skip_reason(
+        session,
+        current_agent_id,
+        &ui_settings,
+        failure_category,
+        has_unattempted_candidate,
+        handoff_failure,
+    ) {
+        report_fallback_skipped(sink, db, acp_manager, session_id, reason, detail.as_deref()).await;
+    }
+}
+
+/// Update per-session fallback override settings (opt-out toggle and optional custom target chain).
+///
+/// `fallback_models_override` accepts canonical target objects
+/// (`{agentConnectionId, modelId}`) and legacy model-id strings. Legacy strings
+/// are normalized to same-agent targets for the session's current agent
+/// connection id and stored as canonical `FallbackTarget[]` JSON.
 pub async fn update_session_fallback_config(
     db: &Db,
     session_id: String,
     fallback_disabled: bool,
-    fallback_models_override: Option<Vec<String>>,
+    fallback_models_override: Option<Vec<Value>>,
 ) -> Result<Session, String> {
-    let cleaned_override = fallback_models_override.and_then(|models| {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for m in models {
-            let trimmed = m.trim();
-            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-                out.push(trimmed.to_string());
-            }
-        }
-        if out.is_empty() {
+    let existing = get_session(db, session_id.clone()).await?;
+    let source_agent_id = existing.agent_connection_id.clone().unwrap_or_default();
+    let cleaned_override = fallback_models_override.and_then(|items| {
+        let normalized =
+            crate::ui_preferences::normalize_fallback_target_items(&items, &source_agent_id);
+        if normalized.is_empty() {
             None
         } else {
-            serde_json::to_string(&out).ok()
+            serde_json::to_string(&normalized).ok()
         }
     });
     let now = Utc::now();
@@ -10002,6 +10110,342 @@ async fn try_switch_session_model_for_fallback(
     Ok((opts, true, Some(new_generation)))
 }
 
+fn model_config_id_for_options(options: &[SessionConfigOption]) -> String {
+    options
+        .iter()
+        .find(|o| is_model_config_option(o))
+        .map(|o| o.id.clone())
+        .unwrap_or_else(|| "model".to_string())
+}
+
+struct CrossAgentSwitchSuccess {
+    session: Session,
+    cached: CachedAcpSession,
+    generation: AgentGeneration,
+    model_config_id: String,
+    config_options: Vec<SessionConfigOption>,
+    used_restart: bool,
+}
+
+struct CrossAgentSwitchFailure {
+    message: String,
+    /// Session row after the failed attempt (may point at the target agent once the
+    /// handoff got past the agent switch).
+    session: Option<Session>,
+    /// Live cached session for the session's current agent when it could be
+    /// established (cached, generation, model config id).
+    cached: Option<(CachedAcpSession, AgentGeneration, String)>,
+}
+
+/// Switch the session to a different fallback agent connection using the existing
+/// cross-agent handoff machinery, then open the target agent's ACP session and
+/// apply the target model. The caller must already hold the session prompt lock.
+async fn try_switch_session_to_fallback_agent(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    target_agent_id: &str,
+    target_model: &str,
+) -> Result<CrossAgentSwitchSuccess, CrossAgentSwitchFailure> {
+    // 1. Validate the target agent exists before touching live session state so an
+    //    unknown/deleted target leaves the current client untouched.
+    if let Err(err) = fetch_agent_connection(db, target_agent_id).await {
+        return Err(CrossAgentSwitchFailure {
+            message: format!(
+                "Fallback target agent '{}' is not available: {}",
+                target_agent_id, err
+            ),
+            session: None,
+            cached: None,
+        });
+    }
+
+    // 2. Reuse the standard context-handoff path (Recent keeps conversation history
+    //    for the new agent's ACP session). We already hold the prompt lock.
+    let switched = match switch_session_context_locked(
+        sink.cloned(),
+        db,
+        acp_manager.as_ref(),
+        session_id.to_string(),
+        Some(target_agent_id.to_string()),
+        None,
+        None,
+        ContextTransferMode::Recent,
+        None,
+    )
+    .await
+    {
+        Ok(switched) => switched,
+        Err(err) => {
+            // Best-effort recovery: re-open whatever agent the session row now points
+            // at so subsequent candidates (or the terminal error path) stay coherent.
+            let session = get_session(db, session_id.to_string()).await.ok();
+            let mut cached = None;
+            if session.is_some() {
+                if let Ok((c, g)) = ensure_acp_session(sink, db, acp_manager, session_id).await {
+                    let id = model_config_id_for_options(&c.config_options);
+                    cached = Some((c, g, id));
+                }
+            }
+            return Err(CrossAgentSwitchFailure {
+                message: format!("Agent handoff to '{}' failed: {}", target_agent_id, err),
+                session,
+                cached,
+            });
+        }
+    };
+
+    // 3. Open the target agent's ACP session (session/new after the handoff reset).
+    let (mut cached, generation) = match ensure_acp_session(sink, db, acp_manager, session_id).await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            let session = get_session(db, session_id.to_string())
+                .await
+                .ok()
+                .or(Some(switched.session));
+            return Err(CrossAgentSwitchFailure {
+                message: format!(
+                    "Failed to open ACP session on fallback agent '{}': {}",
+                    target_agent_id, err
+                ),
+                session,
+                cached: None,
+            });
+        }
+    };
+
+    // 4. Apply the target model with the same in-place / restart-resume matching as
+    //    the same-agent fallback path.
+    let model_config_id = model_config_id_for_options(&cached.config_options);
+    let (config_options, used_restart, new_generation) = match try_switch_session_model_for_fallback(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        &mut cached,
+        &model_config_id,
+        target_model,
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(err) => {
+            let session = get_session(db, session_id.to_string())
+                .await
+                .ok()
+                .or(Some(switched.session));
+            return Err(CrossAgentSwitchFailure {
+                message: format!(
+                    "Failed to apply fallback model '{}' on agent '{}': {}",
+                    target_model, target_agent_id, err
+                ),
+                session,
+                cached: Some((cached, generation, model_config_id)),
+            });
+        }
+    };
+
+    // 5. Verify the target model actually took effect; some agents ignore unknown
+    //    model values while still returning Ok from set_config_option.
+    let actual_model = config_options
+        .iter()
+        .find(|o| is_model_config_option(o))
+        .map(|o| o.current_value.trim().to_string());
+    if actual_model.as_deref() != Some(target_model) {
+        let message = match actual_model.as_deref() {
+            Some(m) => format!(
+                "Fallback agent '{}' did not accept model '{}' (active model: '{}')",
+                target_agent_id, target_model, m
+            ),
+            None => format!(
+                "Fallback agent '{}' does not expose a model configuration option for '{}'",
+                target_agent_id, target_model
+            ),
+        };
+        let session = get_session(db, session_id.to_string())
+            .await
+            .ok()
+            .or(Some(switched.session));
+        return Err(CrossAgentSwitchFailure {
+            message,
+            session,
+            cached: Some((cached, generation, model_config_id)),
+        });
+    }
+
+    let session = match get_session(db, session_id.to_string()).await {
+        Ok(session) => session,
+        Err(err) => {
+            return Err(CrossAgentSwitchFailure {
+                message: format!("Failed to reload session after agent handoff: {}", err),
+                session: None,
+                cached: Some((cached, generation, model_config_id)),
+            });
+        }
+    };
+
+    Ok(CrossAgentSwitchSuccess {
+        session,
+        cached,
+        generation: new_generation.unwrap_or(generation),
+        model_config_id,
+        config_options,
+        used_restart,
+    })
+}
+
+struct CrossAgentPromptContext<'a> {
+    db: &'a Db,
+    acp_manager: &'a AcpSessionManager,
+    session: &'a Session,
+    cached: &'a CachedAcpSession,
+    project_opt: Option<&'a Project>,
+    original_content: &'a str,
+    retry_content: &'a str,
+    memory_prefix: &'a str,
+    execution_preference_block: &'a str,
+}
+
+/// Build a self-contained prompt for a fresh ACP session on the fallback agent:
+/// the same initial context a fresh turn would deliver (system/context preamble,
+/// project context, skills, memory recall), recent conversation history, and the
+/// retry content (continuation prompt when tools already ran, else the original
+/// prompt).
+async fn build_cross_agent_fallback_prompt(ctx: CrossAgentPromptContext<'_>) -> String {
+    let session = ctx.session;
+    let is_captain = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+    let is_planning = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING);
+    let target_agent = fetch_agent_connection(ctx.db, &ctx.cached.agent_id)
+        .await
+        .ok();
+    let is_remote_agent = target_agent
+        .as_ref()
+        .map(is_remote_or_cloud_agent)
+        .unwrap_or(false);
+    let helix_app_mcp_attached = ctx
+        .acp_manager
+        .session_helix_app_mcp
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session.id).copied())
+        .unwrap_or_else(|| {
+            target_agent
+                .as_ref()
+                .is_some_and(|a| a.transport != "devin-cloud")
+        });
+    let wakeups_mcp_attached = ctx
+        .acp_manager
+        .session_wakeups_mcp
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session.id).copied())
+        .unwrap_or_else(|| {
+            !is_captain
+                && !is_planning
+                && target_agent
+                    .as_ref()
+                    .is_some_and(|a| a.transport != "devin-cloud")
+        });
+
+    let mut prompt = String::new();
+    if is_captain {
+        prompt.push_str(&crate::captain::build_captain_system_prompt(
+            session,
+            ctx.project_opt,
+        ));
+    }
+    if is_planning && helix_app_mcp_attached {
+        prompt.push_str(&crate::captain::build_planning_system_prompt(
+            session,
+            ctx.project_opt,
+        ));
+    }
+    prompt.push_str(&build_session_wakeups_guidance(
+        &session.session_kind,
+        wakeups_mcp_attached,
+    ));
+    if is_captain {
+        prompt.push_str(
+            &crate::captain::build_captain_live_workspace_state(
+                ctx.db,
+                session,
+                Some(ctx.acp_manager),
+            )
+            .await,
+        );
+        prompt.push_str(ctx.execution_preference_block);
+    }
+    if !is_remote_agent {
+        let terminal_cfg = crate::terminal::load_terminal_config(ctx.db).await;
+        let detected_shells = crate::terminal::detect_available_shells();
+        prompt.push_str(&crate::terminal::build_terminal_context(
+            &terminal_cfg,
+            &detected_shells,
+        ));
+    }
+    if let Some(pid) = session.project_id.as_deref() {
+        if let Ok(project) = fetch_project(ctx.db, pid).await {
+            let skills = fetch_skills(ctx.db, pid).await.unwrap_or_default();
+            prompt.push_str(&build_context(&project, &skills));
+        }
+    }
+    if !is_remote_agent && get_agent_skills_catalog_injection_enabled(ctx.db).await {
+        let working_dir = if ctx.cached.working_dir.trim().is_empty() {
+            None
+        } else {
+            Some(std::path::Path::new(ctx.cached.working_dir.as_str()))
+        };
+        let agent_skills = crate::skills::list_agent_skills_for_dir(
+            ctx.db,
+            session.project_id.as_deref(),
+            working_dir,
+            None,
+        )
+        .await
+        .unwrap_or_default();
+        let mut native_cmds = ctx.cached.client.available_commands();
+        if native_cmds.is_empty() {
+            if let Some(probed) = ctx
+                .acp_manager
+                .probed_available_commands
+                .lock()
+                .await
+                .get(&ctx.cached.agent_id)
+                .cloned()
+            {
+                native_cmds = probed;
+            }
+        }
+        let native_cmd_names: HashSet<String> = native_cmds
+            .iter()
+            .map(|c| c.name.trim_start_matches('/').to_lowercase())
+            .collect();
+        prompt.push_str(&crate::skills::build_skills_catalog_context(
+            &agent_skills,
+            &native_cmd_names,
+        ));
+    }
+    prompt.push_str(ctx.memory_prefix);
+
+    let prior_msgs = list_messages_for_session(ctx.db, session.id.clone())
+        .await
+        .unwrap_or_default();
+    prompt.push_str(&build_transfer_context(
+        &prior_msgs,
+        ctx.original_content,
+        ContextTransferMode::Recent,
+        None,
+    ));
+    prompt.push_str(ctx.retry_content);
+    prompt
+}
+
 pub fn pick_allow_option_id(options: &[PermissionOption]) -> Option<String> {
     if let Some(opt) = options.iter().find(|o| {
         o.kind
@@ -11638,7 +12082,35 @@ pub async fn switch_session_context(
             .clone()
     };
     let _prompt_guard = prompt_lock.lock().await;
+    switch_session_context_locked(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        target_agent_connection_id,
+        target_model_config_id,
+        target_model_value,
+        mode,
+        summary_override,
+    )
+    .await
+}
 
+/// Same as [`switch_session_context`] but assumes the caller already holds the
+/// session's prompt lock (used by internal mid-turn handoffs such as automatic
+/// cross-agent model fallback so it never re-locks the non-reentrant prompt mutex).
+#[allow(clippy::too_many_arguments)]
+async fn switch_session_context_locked(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    target_agent_connection_id: Option<String>,
+    target_model_config_id: Option<String>,
+    target_model_value: Option<String>,
+    mode: ContextTransferMode,
+    summary_override: Option<String>,
+) -> Result<SwitchSessionContextResult, String> {
     let session = fetch_session(db, &session_id).await?;
     let effective_target_agent_id = target_agent_connection_id
         .clone()
@@ -12976,7 +13448,7 @@ async fn send_prompt_inner(
         set.remove(&session_id);
     }
 
-    let session = fetch_session(db, &session_id).await?;
+    let mut session = fetch_session(db, &session_id).await?;
     if session.workstream_dismissed_at.is_some() {
         let _ = crate::captain::clear_workstream_dismissed_if_needed(db, &session_id).await;
     }
@@ -14526,7 +14998,7 @@ async fn send_prompt_inner(
         .iter()
         .find(|o| is_model_config_option(o))
         .cloned();
-    let model_config_id = initial_model_opt
+    let mut model_config_id = initial_model_opt
         .as_ref()
         .map(|o| o.id.clone())
         .unwrap_or_else(|| "model".to_string());
@@ -14535,17 +15007,32 @@ async fn send_prompt_inner(
         .map(|o| o.current_value.clone())
         .or_else(|| session.active_model.clone())
         .or_else(|| session.resolved_model.clone());
-    let primary_model = session
-        .original_model
+    let mut current_agent_id = cached.agent_id.clone();
+    // First fallback episode origin: preserved while sticky across turns and
+    // across later fallbacks within the same turn.
+    let episode_origin_model = if session.fallback_used {
+        session.original_model.clone()
+    } else {
+        current_model.clone()
+    };
+    let episode_origin_agent = if session.fallback_used {
+        session.original_agent_connection_id.clone()
+    } else {
+        Some(current_agent_id.clone())
+    };
+    let primary_model = episode_origin_model
         .clone()
         .or_else(|| current_model.clone());
-    let mut attempted_models: HashSet<String> = HashSet::new();
+    // Attempted fallback targets by (agentConnectionId, modelId), seeded with the
+    // pre-fallback (agent, model) so a same-agent self-target is skipped.
+    let mut attempted_targets: HashSet<(String, String)> = HashSet::new();
     if let Some(ref m) = current_model {
         if !m.trim().is_empty() {
-            attempted_models.insert(m.clone());
+            attempted_targets.insert((current_agent_id.clone(), m.clone()));
         }
     }
     let mut fallback_failures: Vec<(String, String)> = Vec::new();
+    let mut fallback_handoff_failure: Option<String> = None;
     let mut current_prompt_blocks = prompt_blocks;
     let mut active_fallback_retry = false;
 
@@ -15349,10 +15836,16 @@ async fn send_prompt_inner(
                         if is_fallback_recoverable_category(cat, &ui_settings) {
                             let chain = resolve_fallback_chain_for_session(
                                 &session,
-                                &cached.agent_id,
+                                &current_agent_id,
                                 &ui_settings,
                             );
-                            if chain.iter().any(|m| !attempted_models.contains(m)) {
+                            let has_unattempted = chain.iter().any(|target| {
+                                !attempted_targets.contains(&(
+                                    target.agent_connection_id.clone(),
+                                    target.model_id.clone(),
+                                ))
+                            });
+                            if has_unattempted {
                                 let err_text = maybe_err
                                     .unwrap_or_else(|| effective_content.clone());
                                 retry_candidate = Some((cat.to_string(), err_text));
@@ -15421,10 +15914,16 @@ async fn send_prompt_inner(
                         if is_fallback_recoverable_category(cat, &ui_settings) {
                             let chain = resolve_fallback_chain_for_session(
                                 &session,
-                                &cached.agent_id,
+                                &current_agent_id,
                                 &ui_settings,
                             );
-                            if chain.iter().any(|m| !attempted_models.contains(m)) {
+                            let has_unattempted = chain.iter().any(|target| {
+                                !attempted_targets.contains(&(
+                                    target.agent_connection_id.clone(),
+                                    target.model_id.clone(),
+                                ))
+                            });
+                            if has_unattempted {
                                 retry_candidate = Some((cat.to_string(), err_msg.clone()));
                             }
                         }
@@ -15443,56 +15942,143 @@ async fn send_prompt_inner(
         if let Some((cat, failure_err)) = retry_candidate {
             let label = current_model.clone().unwrap_or_default();
             fallback_failures.push((label, failure_err));
+            // Agent the failed attempt actually ran on; if the eventual successful
+            // candidate ends up on a different agent, the retry prompt must be built
+            // for a fresh target-agent ACP session.
+            let attempt_agent_id = current_agent_id.clone();
 
             let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
             let chain =
-                resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
-            let mut switched_model: Option<(String, Vec<SessionConfigOption>, bool)> = None;
+                resolve_fallback_chain_for_session(&session, &current_agent_id, &ui_settings);
+            // (target agent id, target model id, updated options, used restart)
+            let mut switched: Option<(String, String, Vec<SessionConfigOption>, bool)> = None;
 
             for candidate in chain {
-                if attempted_models.contains(&candidate) {
+                let target_key = (
+                    candidate.agent_connection_id.clone(),
+                    candidate.model_id.clone(),
+                );
+                if attempted_targets.contains(&target_key) {
                     continue;
                 }
-                attempted_models.insert(candidate.clone());
-                match try_switch_session_model_for_fallback(
+                attempted_targets.insert(target_key);
+
+                let same_agent = candidate.agent_connection_id == cached.agent_id
+                    && candidate.agent_connection_id == current_agent_id;
+                if same_agent {
+                    match try_switch_session_model_for_fallback(
+                        sink.as_ref(),
+                        db,
+                        acp_manager,
+                        &session_id,
+                        &mut cached,
+                        &model_config_id,
+                        &candidate.model_id,
+                    )
+                    .await
+                    {
+                        Ok((updated_options, used_restart, new_generation)) => {
+                            if let Some(updated_gen) = new_generation {
+                                cached_generation = updated_gen;
+                            }
+                            switched = Some((
+                                candidate.agent_connection_id,
+                                candidate.model_id,
+                                updated_options,
+                                used_restart,
+                            ));
+                            break;
+                        }
+                        Err(switch_err) => {
+                            fallback_failures.push((candidate.model_id, switch_err));
+                        }
+                    }
+                    continue;
+                }
+
+                // Cross-agent target: hand the session over to the target agent,
+                // open its ACP session, and apply the target model.
+                match try_switch_session_to_fallback_agent(
                     sink.as_ref(),
                     db,
                     acp_manager,
                     &session_id,
-                    &mut cached,
-                    &model_config_id,
-                    &candidate,
+                    &candidate.agent_connection_id,
+                    &candidate.model_id,
                 )
                 .await
                 {
-                    Ok((updated_options, used_restart, new_generation)) => {
-                        if let Some(updated_gen) = new_generation {
-                            cached_generation = updated_gen;
-                        }
-                        switched_model = Some((candidate, updated_options, used_restart));
+                    Ok(ok) => {
+                        session = ok.session;
+                        cached = ok.cached;
+                        cached_generation = ok.generation;
+                        model_config_id = ok.model_config_id;
+                        fallback_handoff_failure = None;
+                        switched = Some((
+                            candidate.agent_connection_id,
+                            candidate.model_id,
+                            ok.config_options,
+                            ok.used_restart,
+                        ));
                         break;
                     }
-                    Err(switch_err) => {
-                        fallback_failures.push((candidate, switch_err));
+                    Err(failure) => {
+                        let detail = format!(
+                            "agent {} / model {}",
+                            candidate.agent_connection_id, candidate.model_id
+                        );
+                        emit_console(
+                            sink.as_ref(),
+                            Some(&acp_manager.session_console_logs),
+                            &session_id,
+                            "stderr",
+                            Some("model-fallback".to_string()),
+                            format!(
+                                "Automatic model fallback target {} failed: {}",
+                                detail, failure.message
+                            ),
+                        );
+                        fallback_handoff_failure = Some(detail);
+                        fallback_failures.push((candidate.model_id.clone(), failure.message));
+                        if let Some(updated_session) = failure.session {
+                            current_agent_id = updated_session
+                                .agent_connection_id
+                                .clone()
+                                .unwrap_or_default();
+                            session = updated_session;
+                        }
+                        if let Some((c, g, id)) = failure.cached {
+                            cached = c;
+                            cached_generation = g;
+                            model_config_id = id;
+                        }
                     }
                 }
             }
 
-            if let Some((next_model, updated_options, used_restart)) = switched_model {
+            if let Some((target_agent_id, next_model, updated_options, used_restart)) = switched {
                 let from_model = current_model.clone();
+                let from_agent = attempt_agent_id;
+                let agent_handoff = from_agent != target_agent_id;
                 current_model = Some(next_model.clone());
+                current_agent_id = target_agent_id.clone();
                 active_fallback_retry = true;
                 // Fallback actually ran: any stale skipped reason must be cleared.
+                fallback_handoff_failure = None;
                 clear_session_fallback_skipped(sink.as_ref(), db, &session_id).await;
+                // A cross-agent handoff clears the episode columns, so record the
+                // sticky first-episode origin captured before the switch.
                 record_session_model_fallback(
                     db,
                     &session_id,
                     &next_model,
-                    primary_model.as_deref().or(from_model.as_deref()),
+                    episode_origin_model.as_deref(),
+                    episode_origin_agent.as_deref(),
                     &cat,
                 )
                 .await;
                 if let Ok(updated_session) = get_session(db, session_id.clone()).await {
+                    session = updated_session.clone();
                     emit_event(sink.as_ref(), "session-updated", updated_session);
                 }
                 if !updated_options.is_empty() {
@@ -15523,6 +16109,21 @@ async fn send_prompt_inner(
                         },
                     },
                 );
+                let transition_suffix = if agent_handoff {
+                    format!(
+                        " (cross-agent handoff{} from agent '{}')",
+                        if used_restart {
+                            ", restarted/resumed session"
+                        } else {
+                            ""
+                        },
+                        from_agent
+                    )
+                } else if used_restart {
+                    " (restarted/resumed session)".to_string()
+                } else {
+                    " (in-place)".to_string()
+                };
                 emit_console(
                     sink.as_ref(),
                     Some(&acp_manager.session_console_logs),
@@ -15530,15 +16131,12 @@ async fn send_prompt_inner(
                     "info",
                     Some("model-fallback".to_string()),
                     format!(
-                        "Automatic model fallback ({}): switched from '{}' to '{}'{}",
+                        "Automatic model fallback ({}): switched from '{}' to '{}' on agent '{}'{}",
                         cat,
                         from_model.as_deref().unwrap_or("unknown"),
                         next_model,
-                        if used_restart {
-                            " (restarted/resumed session)"
-                        } else {
-                            " (in-place)"
-                        }
+                        target_agent_id,
+                        transition_suffix
                     ),
                 );
                 if let Ok(mut buf) = assistant_content.lock() {
@@ -15554,7 +16152,45 @@ async fn send_prompt_inner(
                     .lock()
                     .map(|g| g.clone())
                     .unwrap_or_default();
-                if !completed_calls.is_empty() {
+                if agent_handoff {
+                    // The target agent starts a fresh ACP session: deliver the
+                    // initial context, recent history, and the retry content
+                    // (continuation prompt when tools already ran).
+                    let retry_content = if completed_calls.is_empty() {
+                        original_content.clone()
+                    } else {
+                        build_fallback_continuation_prompt(&original_content, &completed_calls)
+                    };
+                    let cross_prompt =
+                        build_cross_agent_fallback_prompt(CrossAgentPromptContext {
+                            db,
+                            acp_manager,
+                            session: &session,
+                            cached: &cached,
+                            project_opt: project_opt.as_ref(),
+                            original_content: &original_content,
+                            retry_content: &retry_content,
+                            memory_prefix: &memory_prefix,
+                            execution_preference_block: &captain_execution_preference,
+                        })
+                        .await;
+                    let previous_blocks = std::mem::take(&mut current_prompt_blocks);
+                    let mut next_blocks = Vec::with_capacity(previous_blocks.len());
+                    next_blocks.push(PromptContentBlock::text(cross_prompt));
+                    for block in previous_blocks.into_iter().skip(1) {
+                        let supported = match block.kind.as_str() {
+                            "text" => true,
+                            "image" => cached.supports_images,
+                            "audio" => cached.supports_audio,
+                            "resource" => cached.supports_embedded_context,
+                            _ => false,
+                        };
+                        if supported {
+                            next_blocks.push(block);
+                        }
+                    }
+                    current_prompt_blocks = next_blocks;
+                } else if !completed_calls.is_empty() {
                     let cont = build_fallback_continuation_prompt(
                         &original_content,
                         &completed_calls,
@@ -15617,28 +16253,22 @@ async fn send_prompt_inner(
             )
             .await;
             // The turn failed without an applied fallback (or after exhausting every
-            // candidate): surface why automatic fallback did not rescue it.
-            let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
-            let chain = resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
-            let has_unattempted = chain.iter().any(|m| !attempted_models.contains(m));
-            if let Some((reason, detail)) = resolve_fallback_skip_reason(
+            // candidate): surface why automatic fallback did not rescue it. The
+            // candidate loop above already attempted every resolved target, so no
+            // unattempted candidate remains; a failed cross-agent handoff upgrades
+            // the terminal reason to `handoff_failed`.
+            report_skipped_fallback_for_failed_turn(
+                sink.as_ref(),
+                db,
+                acp_manager,
+                &session_id,
                 &session,
-                &cached.agent_id,
-                &ui_settings,
+                &current_agent_id,
                 category.as_deref(),
-                has_unattempted,
                 false,
-            ) {
-                report_fallback_skipped(
-                    sink.as_ref(),
-                    db,
-                    acp_manager,
-                    &session_id,
-                    reason,
-                    detail.as_deref(),
-                )
-                .await;
-            }
+                fallback_handoff_failure.as_deref(),
+            )
+            .await;
         }
         let mut recorded_calls = turn_tool_calls
             .lock()
@@ -16267,26 +16897,25 @@ async fn send_prompt_inner(
         // failure (e.g. terminal credit error text). Surface why automatic
         // fallback did not rescue it.
         let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
-        let chain = resolve_fallback_chain_for_session(&session, &cached.agent_id, &ui_settings);
-        let has_unattempted = chain.iter().any(|m| !attempted_models.contains(m));
-        if let Some((reason, detail)) = resolve_fallback_skip_reason(
+        let chain = resolve_fallback_chain_for_session(&session, &current_agent_id, &ui_settings);
+        let has_unattempted = chain.iter().any(|target| {
+            !attempted_targets.contains(&(
+                target.agent_connection_id.clone(),
+                target.model_id.clone(),
+            ))
+        });
+        report_skipped_fallback_for_failed_turn(
+            sink.as_ref(),
+            db,
+            acp_manager,
+            &session_id,
             &session,
-            &cached.agent_id,
-            &ui_settings,
+            &current_agent_id,
             failure_category.as_deref(),
             has_unattempted,
-            false,
-        ) {
-            report_fallback_skipped(
-                sink.as_ref(),
-                db,
-                acp_manager,
-                &session_id,
-                reason,
-                detail.as_deref(),
-            )
-            .await;
-        }
+            fallback_handoff_failure.as_deref(),
+        )
+        .await;
     }
 
     drop(active_turn_guard);
