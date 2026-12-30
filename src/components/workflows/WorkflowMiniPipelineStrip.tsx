@@ -184,20 +184,15 @@ function buildFallbackNodes(
 }
 
 const NODE_TONE_CLASSES: Record<MiniPipelineNodeTone, string> = {
-  agent:
-    "border-slate-300/90 bg-slate-100/95 text-slate-800 dark:border-slate-600/55 dark:bg-[#192642]/90 dark:text-slate-100",
-  parallel:
-    "border-cyan-500/45 bg-cyan-500/12 text-cyan-900 dark:border-cyan-400/40 dark:bg-cyan-500/15 dark:text-cyan-200",
-  gate:
-    "border-amber-500/45 bg-amber-500/12 text-amber-900 dark:border-amber-400/45 dark:bg-amber-500/15 dark:text-amber-200",
-  check:
-    "border-emerald-500/45 bg-emerald-500/12 text-emerald-900 dark:border-emerald-400/45 dark:bg-emerald-500/15 dark:text-emerald-200 font-mono",
-  loop:
-    "border-violet-500/45 bg-violet-500/12 text-violet-900 dark:border-violet-400/45 dark:bg-violet-500/15 dark:text-violet-200",
+  agent: "border-border bg-secondary text-secondary-foreground",
+  parallel: "border-info/45 bg-info/12 text-info",
+  gate: "border-warning/45 bg-warning/12 text-warning",
+  check: "border-success/45 bg-success/12 text-success font-mono",
+  loop: "border-loop/45 bg-loop/12 text-loop",
 };
 
 /**
- * Color-coded inline stage pipeline strip matching `screen-3-workflow-library.png`
+ * Semantic-tone inline stage pipeline strip
  * (`Spec → Gate → 2∥ Impl → Check → 3 Loop → PR`).
  */
 export function WorkflowMiniPipelineStrip({
@@ -235,7 +230,7 @@ export function WorkflowMiniPipelineStrip({
         wrap ? "flex-wrap" : "flex-nowrap overflow-x-auto",
         isSmall ? "gap-1" : "gap-1.5",
         !bare &&
-          "rounded-[10px] border border-border/80 bg-muted/45 dark:border-[#1e2e4a] dark:bg-[#09101f] px-2.5 py-1.5",
+          "rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5",
         className,
       )}
     >
@@ -247,7 +242,7 @@ export function WorkflowMiniPipelineStrip({
           <span
             data-pipeline-node-tone={node.tone}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[6px] border font-semibold whitespace-nowrap shrink-0 leading-none transition-colors",
+              "inline-flex items-center gap-1 rounded-md border font-semibold whitespace-nowrap shrink-0 leading-none transition-colors",
               isSmall
                 ? "h-[19px] px-1.5 text-[10px]"
                 : "h-[22px] px-[7px] text-[10.5px]",
@@ -278,7 +273,7 @@ export function WorkflowMiniPipelineStrip({
             <span
               aria-hidden="true"
               className={cn(
-                "text-muted-foreground/70 dark:text-[#45638d] font-bold select-none shrink-0",
+                "text-muted-foreground/70 font-bold select-none shrink-0",
                 isSmall ? "text-[10px]" : "text-[11px]",
               )}
             >

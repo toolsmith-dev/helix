@@ -38,6 +38,18 @@ export default {
           DEFAULT: "hsl(var(--popover))",
           foreground: "hsl(var(--popover-foreground))",
         },
+        // Semantic status/workflow tones. Backed by theme-aware CSS tokens in
+        // index.css so stage pills, badges, and callouts stay legible in dark,
+        // light, and custom themes without component-level palette literals.
+        success: {
+          DEFAULT: "hsl(var(--tone-success) / <alpha-value>)",
+          foreground: "hsl(var(--tone-success-foreground) / <alpha-value>)",
+        },
+        warning: "hsl(var(--tone-warning) / <alpha-value>)",
+        info: "hsl(var(--tone-info) / <alpha-value>)",
+        agent: "hsl(var(--tone-agent) / <alpha-value>)",
+        loop: "hsl(var(--tone-loop) / <alpha-value>)",
+        danger: "hsl(var(--tone-danger) / <alpha-value>)",
       },
       borderRadius: {
         lg: "var(--radius)",

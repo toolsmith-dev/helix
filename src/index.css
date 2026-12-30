@@ -29,6 +29,16 @@
   --code-bg: 240 6% 96.5%;
   --code-border: 240 6% 88%;
   --radius: 0.25rem;
+  /* Semantic status/workflow tones (light polarity). Consumed through the
+     `success`, `warning`, `info`, `agent`, `loop`, and `danger` Tailwind colors
+     so workflow UI never hardcodes palette or hex values. */
+  --tone-success: 152 69% 31%;
+  --tone-success-foreground: 0 0% 100%;
+  --tone-warning: 32 95% 37%;
+  --tone-info: 199 89% 38%;
+  --tone-agent: 226 71% 45%;
+  --tone-loop: 263 70% 47%;
+  --tone-danger: 346 77% 46%;
   --glass-surface-opacity: 1;
   --glass-popover-opacity: 1;
   --glass-blur: 0px;
@@ -65,6 +75,14 @@
   --ring: 189.2 100% 50%;
   --code-bg: 220 60% 3.9%;
   --code-border: 207.1 65.8% 21.8%;
+  /* Semantic status/workflow tones (dark polarity). */
+  --tone-success: 152 69% 58%;
+  --tone-success-foreground: 218 54% 5%;
+  --tone-warning: 38 92% 62%;
+  --tone-info: 199 89% 64%;
+  --tone-agent: 226 90% 74%;
+  --tone-loop: 258 90% 74%;
+  --tone-danger: 346 90% 72%;
 }
 
 html[data-font-size="compact"] {
@@ -277,6 +295,16 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Theme-aware dot grid behind the workflow DAG canvas. */
+.helix-dag-canvas-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    hsl(var(--muted-foreground) / 0.16) 1px,
+    transparent 0
+  );
+  background-size: 20px 20px;
 }
 
 .helix-shiki-code pre {
