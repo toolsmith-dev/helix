@@ -23,15 +23,15 @@ use crate::teamwork::{
 
 use super::binding_policy::{
     collect_portability_issues, ActorBindingInput, ActorBindingOutcome, ActorResolution,
-    BindingFailure, BindingPolicyResolver, DeclaredAgentBinding, ResolutionMode,
-    WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
+    BindingFailure, BindingPolicyResolver, DeclaredAgentBinding, DeclaredBindingLayer,
+    ResolutionMode, WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
     CODE_BINDING_UNRESOLVED, CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND,
     CODE_UNRESOLVED_TEAM_PRESET,
 };
 use super::bindings::{
-    find_preset_role, find_workflow_role_binding, normalize_role_key, resolve_loop_actor_role,
-    resolve_step_role, BindingReportEntry, BindingWarning, DEFAULT_IMPLEMENTER_ROLE,
-    DEFAULT_REVIEWER_ROLE,
+    find_preset_role, find_workflow_role_binding, normalize_role_key, resolve_agent_ref_fields,
+    resolve_loop_actor_role, resolve_step_role, BindingReportEntry, BindingWarning,
+    DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
 };
 use super::schema::{
     CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
@@ -119,6 +119,10 @@ pub struct WorkflowNodeConfig {
     /// coordinator after dispatch; absent until the worker resolves the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_binding: Option<serde_json::Value>,
+    /// Full declared binding chain (high -> low) sent to the worker for layered
+    /// strict/fallback resolution (step -> workflow role -> preset role -> run -> team).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_layers: Vec<DeclaredBindingLayer>,
 }
 
 pub fn parse_workflow_node_config(raw: Option<&str>) -> Option<WorkflowNodeConfig> {
@@ -828,20 +832,28 @@ async fn compile_with_definition(
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
     let policy = input.binding_policy_override.unwrap_or(def.binding_policy);
 
-    let resolver = BindingPolicyResolver::load(
-        db,
-        effective_project_id.as_deref(),
-        input.agent_connection_id.as_deref(),
-    )
-    .await
-    .map_err(|e| WorkflowLaunchError::new("BINDING_RESOLVER_UNAVAILABLE", e))?;
+    let mut resolver = BindingPolicyResolver::load(db, effective_project_id.as_deref(), None)
+        .await
+        .map_err(|e| WorkflowLaunchError::new("BINDING_RESOLVER_UNAVAILABLE", e))?;
     let project_agent_connection_id = resolver.project_default_agent_connection_id.clone();
     let project_config_options = resolver.project_config_options.clone();
     let global_default_agent_connection_id = resolver.global_default_agent_id();
-    let mut resolver = resolver;
 
     let run_worker_override = resolve_worker_override(db, input.worker_node_id.as_deref()).await?;
     let run_agent_override = clean_opt_str(input.agent_connection_id.as_deref());
+    // Launch-selected disambiguation: an explicit launch agent ref (id or normalized
+    // unique name) resolves to its concrete id; otherwise the launching session's agent
+    // is the launch-selected context per spec §3.3.2(2c)(3).
+    let launch_selected_agent_id = run_agent_override
+        .as_deref()
+        .and_then(|raw| {
+            resolve_agent_ref_fields(Some(raw), None, None, &resolver.agent_ctx)
+                .ok()
+                .flatten()
+                .map(|resolved| resolved.agent.id)
+        })
+        .or_else(|| clean_opt_str(session.agent_connection_id.as_deref()));
+    resolver.agent_ctx.launch_selected_agent_connection_id = launch_selected_agent_id;
     let run_config_options: BTreeMap<String, String> = input
         .config_options
         .as_ref()
@@ -1649,6 +1661,9 @@ async fn compile_with_definition(
                 model: node_remote.and_then(|d| d.model.clone()),
                 binding_policy: node_remote.map(|_| policy.as_str().to_string()),
                 resolved_binding: None,
+                binding_layers: node_remote
+                    .map(|d| d.remote_layers.clone())
+                    .unwrap_or_default(),
             };
             let node_config_json = serde_json::to_string(&node_config).map_err(|e| {
                 WorkflowLaunchError::new(

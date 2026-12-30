@@ -12,11 +12,14 @@ use crate::skills::resolve_home_dir;
 use super::discovery::{
     discover_workflows, make_repo_workflow_id, make_workspace_db_workflow_id, WorkflowDbRow,
 };
-use super::parser::{detect_workflow_format, normalize_line_endings, rewrite_workflow_id};
+use super::parser::{
+    detect_workflow_format, normalize_line_endings, parse_workflow, rewrite_workflow_id,
+};
 use super::schema::{
-    validate_workflow_slug, ForkWorkflowInput, SaveWorkflowInput, WorkflowDiagnosticSeverity,
-    WorkflowFormat, WorkflowRecord, WorkflowSourceKind, WorkflowSummary, WorkflowTargetScope,
-    WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
+    validate_workflow_slug, ForkWorkflowInput, SaveWorkflowInput, WorkflowDefinition,
+    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowRecord, WorkflowSourceKind, WorkflowStepKind,
+    WorkflowSummary, WorkflowTargetScope, WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES,
+    MAX_WORKFLOW_SLUG_LEN,
 };
 use super::validator::validate_definition_with_db_scoped;
 use super::validator::validate_workflow as run_validate_workflow;
@@ -43,17 +46,6 @@ pub async fn validate_workflow_with_context(
     validate_workflow_with_db(db, raw_content, format, project_id).await
 }
 
-/// Scoped DB-aware validation used by the editor/save/list paths so repo-scope
-/// `NON_PORTABLE_*` warnings are emitted.
-pub async fn validate_workflow_with_context_scoped(
-    db: &Db,
-    raw_content: &str,
-    format: Option<WorkflowFormat>,
-    project_id: Option<&str>,
-    target_scope: Option<WorkflowTargetScope>,
-) -> WorkflowValidationResult {
-    validate_workflow_with_db_scoped(db, raw_content, format, project_id, target_scope, None).await
-}
 
 async fn resolve_project_working_dir(
     db: &Db,
@@ -94,7 +86,9 @@ pub async fn list_workflows_with_dirs(
     let mut records = discover_workflows(db, project_id, working_dir, home_dir).await?;
     // Repo workflows are shared across machines: refresh their validity with DB-aware,
     // repo-scope validation so UUID-bearing/preset-dependent workflows are not listed as
-    // valid with a misleading green status.
+    // valid with a misleading green status. Preserve discovery diagnostics for records
+    // that are already statically invalid or declare no binding/target dependency, and
+    // keep the source line map so DB diagnostics retain their `L{line}` location.
     for rec in &mut records {
         if rec.summary.source_kind != WorkflowSourceKind::Repo {
             continue;
@@ -102,7 +96,17 @@ pub async fn list_workflows_with_dirs(
         let Some(def) = rec.definition.as_ref() else {
             continue;
         };
-        let line_map = std::collections::HashMap::new();
+        let statically_invalid = rec
+            .summary
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == WorkflowDiagnosticSeverity::Error);
+        if statically_invalid || !definition_has_binding_or_target_declarations(def) {
+            continue;
+        }
+        let line_map = parse_workflow(&rec.raw_content, Some(rec.summary.format))
+            .map(|parsed| parsed.line_map)
+            .unwrap_or_default();
         let diagnostics = validate_definition_with_db_scoped(
             db,
             def,
@@ -119,6 +123,68 @@ pub async fn list_workflows_with_dirs(
         rec.summary.valid = valid;
     }
     Ok(records.into_iter().map(|r| r.summary).collect())
+}
+
+/// Cheap structural check used by repo-scope listing to skip redundant DB-aware
+/// resolution for workflows that declare no agent/model/team-preset/target-node
+/// bindings (their discovery/static diagnostics are already complete).
+fn definition_has_binding_or_target_declarations(def: &WorkflowDefinition) -> bool {
+    fn non_empty(raw: Option<&str>) -> bool {
+        raw.map(str::trim).is_some_and(|s| !s.is_empty())
+    }
+    if def.team.as_ref().is_some_and(|team| {
+        non_empty(team.preset.as_deref())
+            || non_empty(team.default_agent_connection_id.as_deref())
+            || non_empty(team.default_agent_kind.as_deref())
+            || non_empty(team.default_agent_name.as_deref())
+            || non_empty(team.default_model.as_deref())
+    }) {
+        return true;
+    }
+    if !def.roles.is_empty() {
+        return true;
+    }
+    for stage in &def.stages {
+        for step in &stage.steps {
+            if non_empty(step.target_node_id.as_deref())
+                || non_empty(step.target_node_name.as_deref())
+            {
+                return true;
+            }
+            if matches!(step.kind, WorkflowStepKind::Agent | WorkflowStepKind::Loop)
+                && (non_empty(step.agent_connection_id.as_deref())
+                    || non_empty(step.agent_kind.as_deref())
+                    || non_empty(step.agent_name.as_deref())
+                    || non_empty(step.model.as_deref())
+                    || !step.config_options.is_empty())
+            {
+                return true;
+            }
+            for spec in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if non_empty(spec.agent_connection_id.as_deref())
+                    || non_empty(spec.agent_kind.as_deref())
+                    || non_empty(spec.agent_name.as_deref())
+                    || non_empty(spec.model.as_deref())
+                    || non_empty(spec.target_node_id.as_deref())
+                    || non_empty(spec.target_node_name.as_deref())
+                    || !spec.config_options.is_empty()
+                {
+                    return true;
+                }
+            }
+            if let Some(check) = step.post_fix_check.as_ref() {
+                if non_empty(check.target_node_id.as_deref())
+                    || non_empty(check.target_node_name.as_deref())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 pub async fn get_workflow(

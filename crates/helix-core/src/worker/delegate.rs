@@ -1729,6 +1729,7 @@ async fn execute_remote_delegation(
         model: None,
         config_options: input.config_options.clone(),
         binding_policy: "fallback".to_string(),
+        binding_layers: Vec::new(),
         coordinator_mcp_url: String::new(),
         coordinator_mcp_token: String::new(),
         mcp_via_ws: false,

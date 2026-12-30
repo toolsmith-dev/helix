@@ -44,6 +44,14 @@ export interface WorkflowNodeConfig {
   evaluator?: LoopAgentSpec | null;
   optimizer?: LoopAgentSpec | null;
   postFixCheck?: LoopCheckSpec | null;
+  // Portable/remote binding fields serialized by the compiler for remote-target tasks.
+  agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
+  model?: string | null;
+  bindingPolicy?: string | null;
+  resolvedBinding?: Record<string, unknown> | null;
+  bindingLayers?: unknown[];
 }
 
 export interface ShellCheckSummary {
@@ -373,6 +381,38 @@ export function parseWorkflowNodeConfig(
         : obj.post_fix_check && typeof obj.post_fix_check === "object"
           ? (obj.post_fix_check as LoopCheckSpec)
           : null,
+    agentConnectionId:
+      asTrimmedNonEmpty(obj.agentConnectionId) ??
+      asTrimmedNonEmpty(obj.agent_connection_id) ??
+      null,
+    agentKind:
+      asTrimmedNonEmpty(obj.agentKind) ??
+      asTrimmedNonEmpty(obj.agent_kind) ??
+      null,
+    agentName:
+      asTrimmedNonEmpty(obj.agentName) ??
+      asTrimmedNonEmpty(obj.agent_name) ??
+      null,
+    model: asTrimmedNonEmpty(obj.model) ?? null,
+    bindingPolicy:
+      asTrimmedNonEmpty(obj.bindingPolicy) ??
+      asTrimmedNonEmpty(obj.binding_policy) ??
+      null,
+    resolvedBinding:
+      obj.resolvedBinding &&
+      typeof obj.resolvedBinding === "object" &&
+      !Array.isArray(obj.resolvedBinding)
+        ? (obj.resolvedBinding as Record<string, unknown>)
+        : obj.resolved_binding &&
+            typeof obj.resolved_binding === "object" &&
+            !Array.isArray(obj.resolved_binding)
+          ? (obj.resolved_binding as Record<string, unknown>)
+          : null,
+    bindingLayers: Array.isArray(obj.bindingLayers)
+      ? obj.bindingLayers
+      : Array.isArray(obj.binding_layers)
+        ? obj.binding_layers
+        : [],
   };
 }
 

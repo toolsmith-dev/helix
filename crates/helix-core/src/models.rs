@@ -522,6 +522,7 @@ pub struct AgentConnection {
     pub default_config_options: String,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
+    #[sqlx(default)]
     pub agent_kind: Option<String>,
 }
 

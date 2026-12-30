@@ -15,7 +15,8 @@ use crate::events::EventSink;
 use crate::models::AgentConnection;
 use crate::service::{self, AcpSessionManager};
 use crate::workflows::{
-    parse_workflow_node_config, BindingWarning, WorkflowBindingPolicy, CODE_MODEL_APPLY_FAILED,
+    parse_workflow_node_config, sanitize_remote_agent_fields, BindingWarning,
+    DeclaredBindingLayer, WorkflowBindingPolicy, CODE_MODEL_APPLY_FAILED,
 };
 use crate::worker::{
     self, sanitize_container_name, ActiveWorkerContainer, CliContainerRuntime,
@@ -204,6 +205,8 @@ pub struct RemoteTaskBindingSpec {
     pub model: Option<String>,
     pub config_options: HashMap<String, String>,
     pub binding_policy: String,
+    /// Full declared binding chain (high -> low) worker-side layer walk input.
+    pub binding_layers: Vec<DeclaredBindingLayer>,
 }
 
 /// Resolves the binding fields carried by `RemoteTaskSpec` for a task dispatched to a
@@ -230,15 +233,23 @@ pub fn resolve_remote_task_spec_binding(
 ) -> RemoteTaskBindingSpec {
     let clean = clean_opt_string;
     let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
-    let node_pin = node_cfg
+    let raw_node_pin = node_cfg
         .as_ref()
         .and_then(|cfg| clean(cfg.agent_connection_id.as_deref()));
-    let node_kind = node_cfg
+    let raw_node_kind = node_cfg
         .as_ref()
         .and_then(|cfg| clean(cfg.agent_kind.as_deref()));
-    let node_name = node_cfg
+    let raw_node_name = node_cfg
         .as_ref()
         .and_then(|cfg| clean(cfg.agent_name.as_deref()));
+    // Never forward a coordinator-local UUID to a worker: convert local pins to
+    // logical kind/name refs (worker-side pins stay opaque).
+    let (node_pin, node_kind, node_name) = sanitize_remote_agent_fields(
+        raw_node_pin.clone(),
+        raw_node_kind.clone(),
+        raw_node_name.clone(),
+        coordinator_agents,
+    );
     let node_model = node_cfg
         .as_ref()
         .and_then(|cfg| clean(cfg.model.as_deref()));
@@ -246,14 +257,47 @@ pub fn resolve_remote_task_spec_binding(
         node_pin.is_some() || node_kind.is_some() || node_name.is_some();
     let node_remote_declared = node_cfg.as_ref().is_some_and(|cfg| {
         clean(cfg.binding_policy.as_deref()).is_some()
-            || node_declares_agent
+            || raw_node_pin.is_some()
+            || raw_node_kind.is_some()
+            || raw_node_name.is_some()
             || node_model.is_some()
     });
 
-    let role_pin = role_cfg.and_then(|r| clean(r.agent_connection_id.as_deref()));
-    let role_kind = role_cfg.and_then(|r| clean(r.agent_kind.as_deref()));
-    let role_name = role_cfg.and_then(|r| clean(r.agent_name.as_deref()));
+    let raw_role_pin = role_cfg.and_then(|r| clean(r.agent_connection_id.as_deref()));
+    let raw_role_kind = role_cfg.and_then(|r| clean(r.agent_kind.as_deref()));
+    let raw_role_name = role_cfg.and_then(|r| clean(r.agent_name.as_deref()));
+    let (role_pin, role_kind, role_name) = sanitize_remote_agent_fields(
+        raw_role_pin.clone(),
+        raw_role_kind.clone(),
+        raw_role_name.clone(),
+        coordinator_agents,
+    );
     let role_declares_agent = role_pin.is_some() || role_kind.is_some() || role_name.is_some();
+
+    let binding_layers: Vec<DeclaredBindingLayer> = node_cfg
+        .as_ref()
+        .map(|cfg| {
+            cfg.binding_layers
+                .iter()
+                .map(|layer| {
+                    let (pin, kind, name) = sanitize_remote_agent_fields(
+                        layer.agent_connection_id.clone(),
+                        layer.agent_kind.clone(),
+                        layer.agent_name.clone(),
+                        coordinator_agents,
+                    );
+                    DeclaredBindingLayer {
+                        source: layer.source.clone(),
+                        agent_connection_id: pin,
+                        agent_kind: kind,
+                        agent_name: name,
+                        model: layer.model.clone(),
+                        config_options: layer.config_options.clone(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let normalize_kind = |raw: Option<String>| {
         raw.map(|k| crate::workflows::normalize_agent_kind(&k))
@@ -265,9 +309,8 @@ pub fn resolve_remote_task_spec_binding(
     let mut agent_name: Option<String> = None;
 
     if node_remote_declared {
-        // Remote-target workflow output stays opaque locally: forward declared refs
-        // verbatim (explicit workflow pin or logical kind/name), never resolve them
-        // against coordinator connections/catalogs.
+        // Remote-target workflow output stays opaque locally for logical refs/worker
+        // pins, while coordinator-local pins were normalized to kind/name above.
         if node_declares_agent {
             agent_connection_id = node_pin;
             agent_kind = normalize_kind(node_kind);
@@ -337,6 +380,20 @@ pub fn resolve_remote_task_spec_binding(
     }
 
     let mut config_options = resolve_effective_config_options(task, role_cfg);
+    // Include declared layer options in the apply set so worker-side layer resolution
+    // applies non-model options carried only in RemoteTaskSpec.bindingLayers.
+    for layer in binding_layers.iter().rev() {
+        for (k, v) in &layer.config_options {
+            if k.trim().is_empty()
+                || v.trim().is_empty()
+                || is_model_config_key_name(k)
+                || config_options.contains_key(k)
+            {
+                continue;
+            }
+            config_options.insert(k.clone(), v.clone());
+        }
+    }
     let model = node_model.or_else(|| {
         let mut model_keys: Vec<&String> = config_options
             .keys()
@@ -360,6 +417,7 @@ pub fn resolve_remote_task_spec_binding(
         model,
         config_options,
         binding_policy: policy.as_str().to_string(),
+        binding_layers,
     }
 }
 
@@ -722,31 +780,44 @@ impl WorkerExecutor for LocalWorkerExecutor {
         let binding_policy = effective_run_binding_policy(&cfg);
         let mut apply_warnings: Vec<BindingWarning> = Vec::new();
 
-        if !effective_config_options.is_empty()
-            && service::ensure_acp_session_connected(
+        if !effective_config_options.is_empty() {
+            match service::ensure_acp_session_connected(
                 sink.clone(),
                 &db,
                 &acp_manager,
                 child_session.id.clone(),
             )
             .await
-            .is_ok()
-        {
-            for (k, v) in &effective_config_options {
-                if let Err(err) = service::set_session_config_option(
-                    sink.clone(),
-                    &db,
-                    &acp_manager,
-                    child_session.id.clone(),
-                    k.clone(),
-                    v.clone(),
-                )
-                .await
-                {
+            {
+                Ok(_) => {
+                    for (k, v) in &effective_config_options {
+                        if let Err(err) = service::set_session_config_option(
+                            sink.clone(),
+                            &db,
+                            &acp_manager,
+                            child_session.id.clone(),
+                            k.clone(),
+                            v.clone(),
+                        )
+                        .await
+                        {
+                            apply_warnings.push(BindingWarning {
+                                code: CODE_MODEL_APPLY_FAILED.to_string(),
+                                layer: "runtimeApply".to_string(),
+                                reference: format!("{}={}", k, v),
+                                reason: err,
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    // A failed connect previously skipped model/config application while
+                    // send_prompt later reconnected with defaults, silently bypassing strict
+                    // bindings. Record it as a model apply failure instead.
                     apply_warnings.push(BindingWarning {
                         code: CODE_MODEL_APPLY_FAILED.to_string(),
                         layer: "runtimeApply".to_string(),
-                        reference: format!("{}={}", k, v),
+                        reference: "sessionConnect".to_string(),
                         reason: err,
                     });
                 }
@@ -2267,6 +2338,7 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             model: remote_binding.model,
             config_options: remote_binding.config_options,
             binding_policy: remote_binding.binding_policy,
+            binding_layers: remote_binding.binding_layers,
             coordinator_mcp_url,
             coordinator_mcp_token: task_token.clone(),
             mcp_via_ws: use_ws_mcp,

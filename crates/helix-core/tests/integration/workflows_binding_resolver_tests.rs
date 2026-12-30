@@ -21,7 +21,7 @@ use helix_core::workflows::{
     ModelBindingReport, ModelStatus, StartWorkflowRunInput, WorkflowBindingPolicy,
     build_binding_layers, is_uuid_shaped, load_agent_binding_overrides, normalize_agent_name,
     parse_agent_binding_overrides, parse_workflow, parse_workflow_yaml, resolve_agent_ref_fields,
-    resolve_binding_layers, resolve_global_default_agent, walk_agent_binding_layers,
+    resolve_agent_ref_for_layer, resolve_binding_layers, resolve_global_default_agent,
     WORKFLOW_AGENT_BINDING_OVERRIDES_KEY,
 };
 
@@ -184,6 +184,49 @@ async fn agent_kind_is_persisted_inferred_and_updated() {
     .expect("update with omp config");
     assert_eq!(reinferred.agent_kind.as_deref(), Some("omp"));
 
+    // Explicit empty string clears the stored kind (Auto-detect from config/custom).
+    let cleared = service::update_agent_connection_with_kind(
+        &db,
+        &acp,
+        unknown.id.clone(),
+        "Custom Agent Renamed".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "omp", "args": ["acp"] }).to_string(),
+        None,
+        Some("   ".to_string()),
+    )
+    .await
+    .expect("clear explicit kind");
+    assert_eq!(cleared.agent_kind, None);
+
+    // A runtime config edit without an explicit kind must not keep a stale kind when
+    // the new config cannot be inferred.
+    let restamped = service::update_agent_connection_with_kind(
+        &db,
+        &acp,
+        unknown.id.clone(),
+        "Custom Agent Renamed".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-agent", "args": [] }).to_string(),
+        None,
+        Some("jcode".to_string()),
+    )
+    .await
+    .expect("restamp kind");
+    assert_eq!(restamped.agent_kind.as_deref(), Some("jcode"));
+    let stale_cleared = service::update_agent_connection(
+        &db,
+        &acp,
+        unknown.id.clone(),
+        "Custom Agent Renamed".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "unknown-binary", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("update unknown config");
+    assert_eq!(stale_cleared.agent_kind, None);
+
     // Serde back-compat: legacy payloads without agentKind deserialize as None.
     let legacy: AgentConnection = serde_json::from_value(json!({
         "id": "legacy-id",
@@ -196,6 +239,67 @@ async fn agent_kind_is_persisted_inferred_and_updated() {
     }))
     .expect("deserialize legacy AgentConnection");
     assert_eq!(legacy.agent_kind, None);
+}
+
+#[tokio::test]
+async fn fallback_resolver_queries_read_agent_kind_column() {
+    let db = init_memory_db().await.expect("init memory db");
+    let devin = service::create_agent_connection_with_kind(
+        &db,
+        "Devin Cloud".to_string(),
+        "devin-cloud".to_string(),
+        json!({ "token": "cog_test", "orgId": "org-1" }).to_string(),
+        None,
+        Some("devin-cli".to_string()),
+    )
+    .await
+    .expect("create devin");
+    let hermes = service::create_agent_connection_with_kind(
+        &db,
+        "Hermes Gateway".to_string(),
+        "hermes-gateway".to_string(),
+        json!({ "url": "http://127.0.0.1:1" }).to_string(),
+        None,
+        Some("hermes".to_string()),
+    )
+    .await
+    .expect("create hermes");
+
+    // Exact SELECT shape used by resolve_devin_fallback_targets / resolve_hermes_fallback_targets:
+    // explicit columns include agent_kind so sqlx FromRow maps the kind (not ColumnNotFound).
+    let devin_rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options, agent_kind \
+         FROM agent_connections WHERE transport = 'devin-cloud' ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(&db)
+    .await
+    .expect("devin fallback SELECT maps row");
+    assert_eq!(devin_rows.len(), 1);
+    assert_eq!(devin_rows[0].id, devin.id);
+    assert_eq!(devin_rows[0].agent_kind.as_deref(), Some("devin-cli"));
+
+    let hermes_rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options, agent_kind \
+         FROM agent_connections WHERE transport = 'hermes-gateway' ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(&db)
+    .await
+    .expect("hermes fallback SELECT maps row");
+    assert_eq!(hermes_rows.len(), 1);
+    assert_eq!(hermes_rows[0].id, hermes.id);
+    assert_eq!(hermes_rows[0].agent_kind.as_deref(), Some("hermes"));
+
+    // Legacy explicit-column SELECTs without agent_kind still map via #[sqlx(default)]
+    // instead of silently discarding every row.
+    let legacy_rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+         FROM agent_connections WHERE transport = 'devin-cloud'",
+    )
+    .fetch_all(&db)
+    .await
+    .expect("legacy-width SELECT maps with sqlx default");
+    assert_eq!(legacy_rows.len(), 1);
+    assert_eq!(legacy_rows[0].agent_kind, None);
 }
 
 #[tokio::test]
@@ -571,32 +675,21 @@ fn resolver_uuid_pin_mismatch_never_reinterprets_and_fallback_records_skips() {
         "AGENT_NOT_FOUND"
     );
 
-    // Fallback walks lower layers after skipping the unresolved pin layer.
+    // Lower layer resolution: a failed step pin does not block a lower workflow-role
+    // kind layer (full fallback skip reporting is covered by BindingPolicyResolver tests).
     let mut step_layer = AgentBindingLayer::new(BindingSource::Step);
     step_layer.agent_connection_id = Some(missing_id.clone());
     let mut role_layer = AgentBindingLayer::new(BindingSource::WorkflowRole("implementer".into()));
     role_layer.agent_kind = Some("omp".to_string());
     let layers = vec![step_layer, role_layer];
 
-    let strict = walk_agent_binding_layers(&layers, &ctx, WorkflowBindingPolicy::Strict)
+    let strict = resolve_agent_ref_for_layer(&layers[0], &ctx)
         .expect_err("strict must fail on pin mismatch");
-    assert_eq!(strict.source, BindingSource::Step);
-    assert!(matches!(strict.error, AgentResolutionError::PinMismatch { .. }));
-
-    let walk = walk_agent_binding_layers(&layers, &ctx, WorkflowBindingPolicy::Fallback)
-        .expect("fallback walk");
-    let resolved = walk.resolved.expect("lower layer resolves");
+    assert!(matches!(strict, AgentResolutionError::PinMismatch { .. }));
+    let resolved = resolve_agent_ref_for_layer(&layers[1], &ctx)
+        .expect("lower role layer")
+        .expect("resolves");
     assert_eq!(resolved.agent.id, real_id);
-    assert_eq!(walk.skipped.len(), 1);
-    let skipped = &walk.skipped[0];
-    assert_eq!(skipped.layer, "step");
-    assert_eq!(skipped.code, "PINNED_AGENT_ID_NOT_FOUND");
-    assert_eq!(skipped.reference, missing_id);
-    assert!(skipped.reason.contains("bindingPolicy: fallback"));
-    let warning = skipped.to_warning();
-    assert_eq!(warning.code, "PINNED_AGENT_ID_NOT_FOUND");
-    assert_eq!(warning.layer, "step");
-    assert_eq!(warning.reference, missing_id);
 }
 
 #[test]

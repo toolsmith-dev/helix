@@ -2346,6 +2346,20 @@ async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fa
     assert_eq!(accepted_body["httpStatus"], json!(202));
     assert!(accepted_body["code"].is_null());
     assert!(accepted_body["details"].is_null());
+    assert!(
+        accepted_body["bindingReport"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "accepted_body={}",
+        accepted_body
+    );
+    assert!(
+        accepted_body["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND"))),
+        "accepted_body={}",
+        accepted_body
+    );
     let fallback_run_id = accepted_body["runId"].as_str().expect("fallback run id");
     let fallback_config_json: String =
         sqlx::query_scalar("SELECT config_json FROM teamwork_runs WHERE id = ?")

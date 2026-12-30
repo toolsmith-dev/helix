@@ -585,7 +585,7 @@ describe("WorkflowEditorModal", () => {
     );
 
     // Switch to optimizer tab and assign Remote worker via SearchableConfigSelect
-    fireEvent.click(screen.getByTestId("inspector-loop-tab-evaluator"));
+    fireEvent.click(screen.getByTestId("inspector-loop-tab-optimizer"));
     fireEvent.click(screen.getByTestId("inspector-worker-select"));
     const listbox = screen.getByRole("listbox", {
       name: /Worker Target options/i,
@@ -605,7 +605,13 @@ describe("WorkflowEditorModal", () => {
       "workflow-yaml-textarea",
     ) as HTMLTextAreaElement;
     expect(yamlArea.value).toContain("maxIterations: 4");
-    expect(yamlArea.value).toContain("targetNodeId: node-linux-1");
+    // Repo-scope target edits write a portable targetNodeName (not the local UUID).
+    expect(yamlArea.value).toContain("targetNodeName: Linux Build Box");
+    const optimizerIdx = yamlArea.value.indexOf("optimizer:");
+    expect(optimizerIdx).toBeGreaterThan(-1);
+    const optimizerBlock = yamlArea.value.slice(optimizerIdx);
+    expect(optimizerBlock).toContain("targetNodeName: Linux Build Box");
+    expect(optimizerBlock).not.toContain("targetNodeId: node-linux-1");
     expect(yamlArea.value).toContain("pnpm test && cargo test --workspace");
   });
 

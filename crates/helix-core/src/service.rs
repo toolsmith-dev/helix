@@ -6815,14 +6815,14 @@ pub async fn update_agent_connection_with_kind(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
     let resolved_kind = match agent_kind.as_deref() {
-        Some(explicit) => normalize_agent_kind(Some(explicit)).or_else(|| {
-            crate::acp::discovery::infer_preset_id_from_transport_config(&transport, &config)
-                .or_else(|| existing_kind.clone())
-        }),
+        // Explicit empty string clears the kind (UI "Auto-detect from config"/custom).
+        Some(explicit) if explicit.trim().is_empty() => None,
+        Some(explicit) => normalize_agent_kind(Some(explicit)),
         None => {
             if runtime_changed {
+                // Config changed without an explicit kind: re-infer only from the new
+                // runtime config; never keep a stale kind from the old config.
                 crate::acp::discovery::infer_preset_id_from_transport_config(&transport, &config)
-                    .or(existing_kind)
             } else {
                 existing_kind.or_else(|| {
                     crate::acp::discovery::infer_preset_id_from_transport_config(
@@ -20044,7 +20044,7 @@ async fn resolve_hermes_fallback_targets(
     session: &Session,
 ) -> Vec<HermesFallbackTarget> {
     let rows: Vec<AgentConnection> = sqlx::query_as(
-        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options, agent_kind \
          FROM agent_connections \
          WHERE transport = 'hermes-gateway' \
          ORDER BY is_default DESC, created_at DESC",
@@ -20108,7 +20108,7 @@ async fn resolve_devin_fallback_targets(
     project: Option<&Project>,
 ) -> Vec<DevinFallbackTarget> {
     let rows: Vec<AgentConnection> = sqlx::query_as(
-        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options, agent_kind \
          FROM agent_connections \
          WHERE transport = 'devin-cloud' \
          ORDER BY is_default DESC, created_at DESC",

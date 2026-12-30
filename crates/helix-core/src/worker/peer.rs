@@ -19,8 +19,8 @@ use crate::worker_nodes::{
 };
 use crate::workflows::{
     format_binding_failures, normalize_agent_name, normalize_agent_kind, BindingPolicyResolver,
-    BindingReportEntry, BindingWarning, RemoteTaskBindingInput, ResolvedAgentBinding,
-    WorkflowBindingPolicy, CODE_BINDING_UNRESOLVED, CODE_MODEL_APPLY_FAILED,
+    BindingReportEntry, BindingWarning, DeclaredBindingLayer, RemoteTaskBindingInput,
+    ResolvedAgentBinding, WorkflowBindingPolicy, CODE_BINDING_UNRESOLVED, CODE_MODEL_APPLY_FAILED,
 };
 
 use super::git_sync::{
@@ -111,6 +111,10 @@ pub struct RemoteTaskSpec {
     /// Worker-side resolution policy: `strict` (default) or `fallback`.
     #[serde(default = "default_binding_policy")]
     pub binding_policy: String,
+    /// Full declared binding chain (step -> workflow role -> preset role -> run -> team)
+    /// resolved in order on the worker so fallback walks every remaining layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_layers: Vec<DeclaredBindingLayer>,
     #[serde(default)]
     pub coordinator_mcp_url: String,
     #[serde(default)]
@@ -314,6 +318,7 @@ pub async fn resolve_remote_task_binding_on_worker(
             .map(str::trim)
             .filter(|s| !s.is_empty()),
         config_options: &config_options,
+        layers: &spec.binding_layers,
         policy,
     };
     let resolution = resolver.resolve_remote_task_binding(db, &input).await;
@@ -1391,49 +1396,61 @@ async fn run_remote_task(
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|s| !s.is_empty());
-        if should_apply_config
-            && service::ensure_acp_session_connected(
+        if should_apply_config {
+            let mut apply_warnings: Vec<BindingWarning> = Vec::new();
+            match service::ensure_acp_session_connected(
                 Some(Arc::clone(&worker_sink)),
                 &db,
                 &acp_manager,
                 session.id.clone(),
             )
             .await
-            .is_ok()
-        {
-            let mut apply_warnings: Vec<BindingWarning> = Vec::new();
-            let declared_keys: std::collections::HashSet<String> = spec
-                .config_options
-                .keys()
-                .map(|k| service::normalized_config_key(k.trim()))
-                .filter(|k| !k.is_empty())
-                .collect();
-            for (k, v) in &resolved_binding.binding.config_options {
-                if v.trim().is_empty() {
-                    continue;
+            {
+                Ok(_) => {
+                    let declared_keys: std::collections::HashSet<String> = spec
+                        .config_options
+                        .keys()
+                        .map(|k| service::normalized_config_key(k.trim()))
+                        .filter(|k| !k.is_empty())
+                        .collect();
+                    for (k, v) in &resolved_binding.binding.config_options {
+                        if v.trim().is_empty() {
+                            continue;
+                        }
+                        let normalized_key = service::normalized_config_key(k.trim());
+                        let is_model_key = k.trim() == resolved_binding.binding.model_option_id
+                            || matches!(normalized_key.as_str(), "model" | "devinversion");
+                        if !is_model_key && !declared_keys.contains(&normalized_key) {
+                            // Agent-connection defaults are applied by connect; only explicitly
+                            // declared options and the resolved model are re-applied here.
+                            continue;
+                        }
+                        if let Err(err) = service::set_session_config_option(
+                            Some(Arc::clone(&worker_sink)),
+                            &db,
+                            &acp_manager,
+                            session.id.clone(),
+                            k.clone(),
+                            v.clone(),
+                        )
+                        .await
+                        {
+                            apply_warnings.push(BindingWarning {
+                                code: CODE_MODEL_APPLY_FAILED.to_string(),
+                                layer: "runtimeApply".to_string(),
+                                reference: format!("{}={}", k, v),
+                                reason: err,
+                            });
+                        }
+                    }
                 }
-                let normalized_key = service::normalized_config_key(k.trim());
-                let is_model_key = k.trim() == resolved_binding.binding.model_option_id
-                    || matches!(normalized_key.as_str(), "model" | "devinversion");
-                if !is_model_key && !declared_keys.contains(&normalized_key) {
-                    // Agent-connection defaults are applied by connect; only explicitly
-                    // declared options and the resolved model are re-applied here.
-                    continue;
-                }
-                if let Err(err) = service::set_session_config_option(
-                    Some(Arc::clone(&worker_sink)),
-                    &db,
-                    &acp_manager,
-                    session.id.clone(),
-                    k.clone(),
-                    v.clone(),
-                )
-                .await
-                {
+                Err(err) => {
+                    // Failed connect must not silently fall back to the agent default model
+                    // when send_prompt later reconnects.
                     apply_warnings.push(BindingWarning {
                         code: CODE_MODEL_APPLY_FAILED.to_string(),
                         layer: "runtimeApply".to_string(),
-                        reference: format!("{}={}", k, v),
+                        reference: "sessionConnect".to_string(),
                         reason: err,
                     });
                 }

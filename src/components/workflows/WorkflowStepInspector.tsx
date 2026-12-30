@@ -457,20 +457,36 @@ export function WorkflowStepInspector({
   const loopParentWorkerAgents = loopParentIsRemote
     ? getWorkerAgents(loopParentTargetNodeId, loopParentTargetNodeName)
     : null;
+  const loopParentRemoteConnections =
+    loopParentIsRemote && loopParentWorkerAgents?.status === "ready"
+      ? loopParentWorkerAgents.agents.map(workerAgentToConnection)
+      : [];
+  const loopParentRemoteDefaultAgentId =
+    loopParentIsRemote && loopParentWorkerAgents?.status === "ready"
+      ? loopParentWorkerAgents.defaultAgentId
+      : null;
+  const loopParentBindingContext = loopParentIsRemote
+    ? {
+        definition,
+        teamPresets,
+        agentConnections: loopParentRemoteConnections,
+        defaultAgentConnectionId: loopParentRemoteDefaultAgentId,
+      }
+    : effectiveContext;
   const loopParentEffectiveBinding =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step)
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step)
       : null;
   const loopParentInheritedAgent =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step, {
           ignoreAgent: true,
           ignoreModel: true,
         })
       : null;
   const loopParentInheritedModel =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step, {
           ignoreModel: true,
         })
       : null;
@@ -678,15 +694,10 @@ export function WorkflowStepInspector({
         (candidate) => candidate.id === activeTargetNodeId.trim(),
       ) ?? null)
     : null;
-  const makeTargetPortable = (val: string) => {
-    const node = (workerNodes ?? []).find(
-      (candidate) => candidate.id === val || candidate.name === val,
-    );
-    const nextPatch = node
-      ? { targetNodeId: undefined, targetNodeName: node.name }
-      : val
-        ? { targetNodeId: undefined, targetNodeName: val }
-        : { targetNodeId: undefined, targetNodeName: undefined };
+  const commitTargetPatch = (nextPatch: {
+    targetNodeId?: string;
+    targetNodeName?: string;
+  }) => {
     if (step.kind === "loop") {
       commit((prev) => {
         const target = prev[loopAgentTab] ?? { kind: "agent", prompt: "" };
@@ -697,6 +708,40 @@ export function WorkflowStepInspector({
       });
     } else {
       commit((prev) => ({ ...prev, ...nextPatch }));
+    }
+  };
+  const makeTargetPortable = (val: string) => {
+    const node = (workerNodes ?? []).find(
+      (candidate) => candidate.id === val || candidate.name === val,
+    );
+    commitTargetPatch(
+      node
+        ? { targetNodeId: undefined, targetNodeName: node.name }
+        : val
+          ? { targetNodeId: undefined, targetNodeName: val }
+          : { targetNodeId: undefined, targetNodeName: undefined },
+    );
+  };
+  // Workspace scope keeps local targetNodeId pins; repo scope writes portable
+  // targetNodeName values so the select value always matches the written field.
+  const handleWorkerTargetChange = (val: string) => {
+    if (!val) {
+      commitTargetPatch({ targetNodeId: undefined, targetNodeName: undefined });
+      return;
+    }
+    const node = (workerNodes ?? []).find(
+      (candidate) => candidate.id === val || candidate.name === val,
+    );
+    if (bindingScope === "repo") {
+      commitTargetPatch({
+        targetNodeId: undefined,
+        targetNodeName: node ? node.name : val,
+      });
+    } else {
+      commitTargetPatch({
+        targetNodeId: node ? node.id : val,
+        targetNodeName: undefined,
+      });
     }
   };
 
@@ -1221,7 +1266,7 @@ export function WorkflowStepInspector({
                     ? "border-info/45 bg-info/12 text-info"
                     : "",
                 )}
-                onChange={(val) => makeTargetPortable(val)}
+                onChange={(val) => handleWorkerTargetChange(val)}
               />
               {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
                 <div
@@ -1546,7 +1591,7 @@ export function WorkflowStepInspector({
               disabled={isReadOnly}
               variant="form"
               triggerClassName="h-8 rounded-lg"
-              onChange={(val) => makeTargetPortable(val)}
+              onChange={(val) => handleWorkerTargetChange(val)}
             />
             {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
               <div

@@ -3613,6 +3613,7 @@ async fn dispatch_initial_remote_bound_turn(
         model: None,
         config_options,
         binding_policy: "fallback".to_string(),
+        binding_layers: Vec::new(),
         coordinator_mcp_url: String::new(),
         coordinator_mcp_token: String::new(),
         mcp_via_ws: false,

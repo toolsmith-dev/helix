@@ -2325,14 +2325,16 @@ async fn validation_db_project_default_agent_and_team_preset_context() {
         with_project.diagnostics
     );
 
-    // Without project context the default agent is unresolved -> warning, still valid.
+    // Without project context validation falls back to the global default agent (matching
+    // compile); gemini-2.5-pro is not in the global default (Claude) catalog.
     let without_project =
         validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
-    assert!(without_project.valid);
-    let diag = find_diag(&without_project.diagnostics, "UNRESOLVED_DEFAULT_AGENT")
-        .expect("UNRESOLVED_DEFAULT_AGENT");
-    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Warning);
+    assert!(!without_project.valid);
+    let diag = find_diag(&without_project.diagnostics, "UNKNOWN_MODEL")
+        .expect("UNKNOWN_MODEL against global default agent");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
     assert_eq!(diag.path, "stages[0].steps[0].model");
+    assert!(diag.message.contains(&fx.claude.id), "message={}", diag.message);
     assert!(diag.line.is_some());
 
     // Project default agent catalog mismatch -> UNKNOWN_MODEL at the step model path.
@@ -3065,11 +3067,15 @@ async fn app_control_validate_workflow_honors_project_id_for_default_agent_conte
     )
     .await
     .expect("app_validate_workflow without projectId");
+    // Without projectId validation now falls back to the global default agent (Claude),
+    // whose catalog contains claude-opus-4-5, matching compile-time semantics.
     assert_eq!(value["valid"], true);
     let diags = value["diagnostics"].as_array().expect("diagnostics");
     assert!(
         diags
             .iter()
-            .any(|d| d["code"] == "UNRESOLVED_DEFAULT_AGENT" && d["severity"] == "warning")
+            .all(|d| d["code"] != "UNRESOLVED_DEFAULT_AGENT" && d["code"] != "UNKNOWN_MODEL"),
+        "diags={:?}",
+        diags
     );
 }

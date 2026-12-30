@@ -126,6 +126,84 @@ function portableAgentBindingFields(
   return { agentConnectionId: ref };
 }
 
+function resolvedBindingFields(cfg: WorkflowNodeConfig | null): {
+  agentKind?: string;
+  agentName?: string;
+  model?: string;
+} {
+  const binding = cfg?.resolvedBinding;
+  if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
+    return {};
+  }
+  const out: { agentKind?: string; agentName?: string; model?: string } = {};
+  const agent =
+    binding.agent && typeof binding.agent === "object" && !Array.isArray(binding.agent)
+      ? (binding.agent as Record<string, unknown>)
+      : null;
+  if (agent) {
+    const kind = typeof agent.kind === "string" ? agent.kind.trim().toLowerCase() : "";
+    const name = typeof agent.name === "string" ? agent.name.trim() : "";
+    if (kind) out.agentKind = kind;
+    if (name) out.agentName = name;
+  }
+  const model =
+    binding.model && typeof binding.model === "object" && !Array.isArray(binding.model)
+      ? (binding.model as Record<string, unknown>)
+      : null;
+  if (model && typeof model.value === "string" && model.value.trim()) {
+    out.model = model.value.trim();
+  }
+  return out;
+}
+
+/** Portable agent fields for an agent/loop step, including remote node_config bindings. */
+function portableBindingFieldsForTask(
+  task: TeamworkTask,
+  cfg: WorkflowNodeConfig | null,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Pick<WorkflowStep, "agentConnectionId" | "agentKind" | "agentName"> {
+  const resolved = resolvedBindingFields(cfg);
+  const declaredKind = cfg?.agentKind?.trim().toLowerCase() ?? "";
+  const declaredName = cfg?.agentName?.trim() ?? "";
+  const kind = resolved.agentKind ?? declaredKind;
+  const name = resolved.agentName ?? declaredName;
+  if (kind || name) {
+    return {
+      ...(kind ? { agentKind: kind } : {}),
+      ...(name ? { agentName: name } : {}),
+    };
+  }
+  return portableAgentBindingFields(task.agent_connection_id, context, notes);
+}
+
+function portableLoopAgentFields(
+  spec: { agentConnectionId?: string | null; agentKind?: string | null; agentName?: string | null } | null | undefined,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Pick<WorkflowStep, "agentConnectionId" | "agentKind" | "agentName"> {
+  const kind = spec?.agentKind?.trim().toLowerCase() ?? "";
+  const name = spec?.agentName?.trim() ?? "";
+  if (kind || name) {
+    return {
+      ...(kind ? { agentKind: kind } : {}),
+      ...(name ? { agentName: name } : {}),
+    };
+  }
+  return portableAgentBindingFields(spec?.agentConnectionId, context, notes);
+}
+
+function taskModelAndConfig(
+  task: TeamworkTask,
+  cfg: WorkflowNodeConfig | null,
+): { model: string | null; configOptions: Record<string, string> | undefined } {
+  const split = splitTaskModelConfigOptions(task);
+  if (split.model) return split;
+  const resolved = resolvedBindingFields(cfg);
+  const model = resolved.model ?? (cfg?.model?.trim() || null);
+  return { ...split, model };
+}
+
 function portableTargetNodeFields(
   rawTargetNodeId: string | null | undefined,
   context: ExtractWorkflowContext,
@@ -651,8 +729,8 @@ function convertTaskToWorkflowStep(
           ? { skills: cfg.evaluator.skills }
           : {}),
         useWorktree: cfg?.evaluator?.useWorktree ?? false,
-        ...portableAgentBindingFields(
-          cfg?.evaluator?.agentConnectionId,
+        ...portableLoopAgentFields(
+          cfg?.evaluator,
           context,
           nonPortableNotes,
         ),
@@ -694,8 +772,8 @@ function convertTaskToWorkflowStep(
           ? { skills: cfg.optimizer.skills }
           : {}),
         useWorktree: cfg?.optimizer?.useWorktree ?? task.use_worktree,
-        ...portableAgentBindingFields(
-          cfg?.optimizer?.agentConnectionId,
+        ...portableLoopAgentFields(
+          cfg?.optimizer,
           context,
           nonPortableNotes,
         ),
@@ -755,7 +833,7 @@ function convertTaskToWorkflowStep(
   if (taskExperiencedRework(task, notes)) {
     convertedReworkStepIds.push(stepId);
     const implRole = task.assigned_role?.trim() || "implementer";
-    const taskModelConfig = splitTaskModelConfigOptions(task);
+    const taskModelConfig = taskModelAndConfig(task, cfg);
     return {
       id: stepId,
       kind: "loop",
@@ -791,8 +869,9 @@ function convertTaskToWorkflowStep(
         kind: "agent",
         role: implRole,
         useWorktree: task.use_worktree,
-        ...portableAgentBindingFields(
-          task.agent_connection_id,
+        ...portableBindingFieldsForTask(
+          task,
+          cfg,
           context,
           nonPortableNotes,
         ),
@@ -810,7 +889,7 @@ function convertTaskToWorkflowStep(
     };
   }
 
-  const taskModelConfig = splitTaskModelConfigOptions(task);
+  const taskModelConfig = taskModelAndConfig(task, cfg);
   return {
     id: stepId,
     kind: "agent",
@@ -819,8 +898,9 @@ function convertTaskToWorkflowStep(
     role: task.assigned_role?.trim() || "implementer",
     ...(cfg?.skills && cfg.skills.length > 0 ? { skills: cfg.skills } : {}),
     useWorktree: task.use_worktree,
-    ...portableAgentBindingFields(
-      task.agent_connection_id,
+    ...portableBindingFieldsForTask(
+      task,
+      cfg,
       context,
       nonPortableNotes,
     ),
@@ -861,6 +941,12 @@ export function extractWorkflowFromRun(
   const category = options?.category?.trim() || inferCategory(run, tasks);
 
   const runConfig = parseTeamworkRunConfig(run.config_json);
+  const hasFallbackPolicy =
+    runConfig?.bindingPolicy === "fallback" ||
+    tasks.some(
+      (task) =>
+        parseWorkflowNodeConfig(task.node_config_json)?.bindingPolicy === "fallback",
+    );
   const clampedParallel = Math.min(
     8,
     Math.max(1, runConfig?.maxParallelWorkers ?? 3),
@@ -975,6 +1061,7 @@ export function extractWorkflowFromRun(
     version: 1,
     category,
     mode: "strict",
+    ...(hasFallbackPolicy ? { bindingPolicy: "fallback" as const } : {}),
     team,
     inputs,
     stages,

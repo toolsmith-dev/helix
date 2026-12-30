@@ -590,6 +590,16 @@ async fn uuid_pin_mismatch_strict_error_and_fallback_skip_report() {
 #[tokio::test]
 async fn unknown_and_ambiguous_kind_disambiguation() {
     let fx = setup_policy_fixture().await;
+    // No session agent: disambiguation below relies on override/project/default rungs,
+    // not the launch-selected session agent rung.
+    let disambig_session = service::create_session(
+        &fx.db,
+        Some(fx.project.id.clone()),
+        "Disambiguation Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session without agent");
 
     let unknown_roles = "  reviewer:\n    agentKind: definitely-not-installed\n";
     let yaml = workflow_yaml("", unknown_roles, &agent_step("review", Some("reviewer"), ""), None);
@@ -620,7 +630,7 @@ async fn unknown_and_ambiguous_kind_disambiguation() {
     let plan = compile_yaml(
         &fx.db,
         &named,
-        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+        CompileArgs::new(&disambig_session.id, Some(&fx.project.id)),
     )
     .await
     .expect("compile named kind");
@@ -640,7 +650,7 @@ async fn unknown_and_ambiguous_kind_disambiguation() {
     let plan = compile_yaml(
         &fx.db,
         &yaml,
-        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+        CompileArgs::new(&disambig_session.id, Some(&fx.project.id)),
     )
     .await
     .expect("override map resolves ambiguous kind");
@@ -673,7 +683,7 @@ async fn unknown_and_ambiguous_kind_disambiguation() {
     let plan = compile_yaml(
         &fx.db,
         &yaml,
-        CompileArgs::new(&fx.session.id, Some(&project_with_claude_default.id)),
+        CompileArgs::new(&disambig_session.id, Some(&project_with_claude_default.id)),
     )
     .await
     .expect("project default disambiguates kind");
@@ -692,7 +702,7 @@ async fn unknown_and_ambiguous_kind_disambiguation() {
         .execute(&fx.db)
         .await
         .expect("mark claude_b default");
-    let no_project_args = CompileArgs::new(&fx.session.id, None);
+    let no_project_args = CompileArgs::new(&disambig_session.id, None);
     let plan = compile_yaml(&fx.db, &yaml, no_project_args)
         .await
         .expect("is_default disambiguates kind");
@@ -880,6 +890,125 @@ async fn catalog_unavailable_strict_error_and_fallback_model_unverified() {
     );
 }
 
+#[tokio::test]
+async fn legacy_devin_version_config_option_uses_catalog_unavailable_strict_and_fallback() {
+    let fx = setup_policy_fixture().await;
+    let extra = format!(
+        "        agentConnectionId: {}\n        configOptions:\n          devinVersion: devin-1.5\n",
+        fx.unprobed.id
+    );
+    let strict_yaml = workflow_yaml("", "", &agent_step("implement", Some("implementer"), &extra), None);
+
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &strict_yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(!result.valid);
+    let diag = find_diag(&result, "AGENT_CATALOG_UNAVAILABLE").expect("AGENT_CATALOG_UNAVAILABLE");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
+    assert_eq!(
+        diag.path,
+        "stages[0].steps[0].configOptions.devinVersion"
+    );
+    assert!(diag.message.contains("devin-1.5"), "message={}", diag.message);
+
+    let err = compile_yaml_detailed(
+        &fx.db,
+        &strict_yaml,
+        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+    )
+    .await
+    .expect_err("strict unprobed devinVersion must fail compile");
+    assert_eq!(err.code, "BINDING_UNRESOLVED");
+    assert_eq!(err.details[0].code, "AGENT_CATALOG_UNAVAILABLE");
+
+    let fallback_yaml = workflow_yaml(
+        "",
+        "",
+        &agent_step("implement", Some("implementer"), &extra),
+        Some("fallback"),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &fallback_yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(result.valid, "diags={:?}", result.diagnostics);
+    let diag = find_diag(&result, "MODEL_UNVERIFIED").expect("MODEL_UNVERIFIED warning");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Warning);
+    assert_eq!(
+        diag.path,
+        "stages[0].steps[0].configOptions.devinVersion"
+    );
+
+    let plan = compile_yaml(
+        &fx.db,
+        &fallback_yaml,
+        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+    )
+    .await
+    .expect("fallback passes devinVersion through unverified");
+    let opts = parse_opts(&plan.tasks[0].config_options_json);
+    assert_eq!(
+        opts.get("devinVersion").map(String::as_str),
+        Some("devin-1.5")
+    );
+    assert!(!opts.contains_key("model"));
+    let warning = plan
+        .binding_warnings
+        .iter()
+        .find(|w| w.code == "MODEL_UNVERIFIED")
+        .expect("MODEL_UNVERIFIED warning");
+    assert_eq!(warning.reference, "devin-1.5");
+    assert_eq!(plan.binding_report[0].model.status, "unverified");
+}
+
+#[tokio::test]
+async fn compile_kind_disambiguation_uses_session_agent_and_resolved_launch_name() {
+    let fx = setup_policy_fixture().await;
+    let yaml = workflow_yaml(
+        "",
+        "",
+        &agent_step(
+            "implement",
+            Some("implementer"),
+            "        agentKind: claude-code\n",
+        ),
+        None,
+    );
+
+    // No explicit launch agent: the launching session's claude-code connection breaks
+    // the tie between claude_a and claude_b (project default is omp).
+    let plan = compile_yaml(
+        &fx.db,
+        &yaml,
+        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+    )
+    .await
+    .expect("session-agent launch-selected disambiguation");
+    assert_eq!(
+        plan.tasks[0].agent_connection_id.as_deref(),
+        Some(fx.claude_a.id.as_str())
+    );
+
+    // Explicit launch selection may be a connection name (app_control passes raw refs);
+    // it must resolve to its id for kind disambiguation too.
+    let mut args = CompileArgs::new(&fx.session.id, Some(&fx.project.id));
+    args.agent_connection_id = Some("Claude Code Two");
+    let plan = compile_yaml(&fx.db, &yaml, args)
+        .await
+        .expect("explicit launch name disambiguation");
+    assert_eq!(
+        plan.tasks[0].agent_connection_id.as_deref(),
+        Some(fx.claude_b.id.as_str())
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 6. Presets: unresolved YAML preset is soft; explicit override missing is an error
 // ---------------------------------------------------------------------------
@@ -1033,7 +1162,8 @@ async fn target_node_name_resolves_and_unknown_nodes_fail_launch() {
     assert_eq!(plan.binding_report[0].agent.status, "remote");
     assert_eq!(plan.binding_report[0].model.status, "remote");
 
-    // Explicitly pinned workflow agentConnectionId stays raw for the worker (never resolved).
+    // A coordinator-local workflow agentConnectionId converts to logical kind/name refs
+    // (never forwarded as a coordinator UUID); worker-side pins would stay opaque.
     let pin_roles = format!("  reviewer:\n    agentConnectionId: {}\n", fx.claude_a.id);
     let pin_yaml = workflow_yaml("", &pin_roles, &agent_step("review", Some("reviewer"), extra), None);
     let plan = compile_yaml(
@@ -1043,10 +1173,18 @@ async fn target_node_name_resolves_and_unknown_nodes_fail_launch() {
     )
     .await
     .expect("compile remote pinned workflow");
-    assert_eq!(plan.tasks[0].agent_connection_id.as_deref(), Some(fx.claude_a.id.as_str()));
+    assert_eq!(plan.tasks[0].agent_connection_id, None);
     let ncfg = parse_workflow_node_config(Some(&plan.tasks[0].node_config_json)).expect("node config");
-    assert_eq!(ncfg.agent_connection_id.as_deref(), Some(fx.claude_a.id.as_str()));
-    assert_eq!(ncfg.agent_kind, None);
+    assert_eq!(ncfg.agent_connection_id, None);
+    assert_eq!(ncfg.agent_kind.as_deref(), Some("claude-code"));
+    assert_eq!(ncfg.agent_name.as_deref(), Some("Claude Code"));
+    assert!(
+        !plan.tasks[0]
+            .node_config_json
+            .as_str()
+            .contains(fx.claude_a.id.as_str()),
+        "coordinator-local UUID must not be sent to a remote worker"
+    );
 
     // Unknown target node: strict validation error + structured compile error.
     let bad_yaml = workflow_yaml(
@@ -1500,7 +1638,12 @@ async fn repo_scope_non_portable_warnings_db_aware_listing_and_backcompat() {
     let plan = compile_workflow_plan(&fx.db, &saved_record, &saved_input, &saved_resolved)
         .await
         .expect("repo pinned workflow still runs locally on the author's machine");
-    assert_eq!(plan.tasks[0].agent_connection_id.as_deref(), Some(fx.claude_a.id.as_str()));
+    assert_eq!(plan.tasks[0].agent_connection_id, None);
+    let saved_ncfg =
+        parse_workflow_node_config(Some(&plan.tasks[0].node_config_json)).expect("node config");
+    assert_eq!(saved_ncfg.agent_connection_id, None);
+    assert_eq!(saved_ncfg.agent_kind.as_deref(), Some("claude-code"));
+    assert_eq!(saved_ncfg.agent_name.as_deref(), Some("Claude Code"));
     assert!(plan.binding_warnings.iter().any(|w| w.code == "NON_PORTABLE_AGENT_ID"));
     assert!(plan.binding_warnings.iter().any(|w| w.code == "NON_PORTABLE_TEAM_PRESET"));
     assert!(plan.binding_warnings.iter().any(|w| w.code == "NON_PORTABLE_TARGET_NODE"));

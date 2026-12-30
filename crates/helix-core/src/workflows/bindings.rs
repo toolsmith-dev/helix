@@ -589,98 +589,6 @@ pub async fn resolve_global_default_agent(
     }
 }
 
-/// One skipped declaration layer recorded while walking under `fallback` policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedBindingLayer {
-    pub layer: String,
-    pub code: String,
-    pub reference: String,
-    pub reason: String,
-}
-
-impl SkippedBindingLayer {
-    pub fn to_warning(&self) -> BindingWarning {
-        BindingWarning {
-            code: self.code.clone(),
-            layer: self.layer.clone(),
-            reference: self.reference.clone(),
-            reason: self.reason.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBindingWalk {
-    pub resolved: Option<ResolvedAgentReference>,
-    pub skipped: Vec<SkippedBindingLayer>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentLayerFailure {
-    pub source: BindingSource,
-    pub error: AgentResolutionError,
-}
-
-fn layer_agent_reference_label(layer: &AgentBindingLayer) -> String {
-    if let Some(id) = clean_opt(layer.agent_connection_id.as_deref()) {
-        return id.to_string();
-    }
-    if let Some(kind) = clean_opt(layer.agent_kind.as_deref()) {
-        return match clean_opt(layer.agent_name.as_deref()) {
-            Some(name) => format!(
-                "{}/{}",
-                normalize_agent_kind(kind),
-                normalize_agent_name(name)
-            ),
-            None => normalize_agent_kind(kind),
-        };
-    }
-    clean_opt(layer.agent_name.as_deref())
-        .map(normalize_agent_name)
-        .unwrap_or_default()
-}
-
-/// Walks binding layers from highest to lowest. Under `strict` the first declaring
-/// layer that fails resolution returns an error; under `fallback` the failing layer
-/// is skipped (recorded) and lower layers are tried in order.
-pub fn walk_agent_binding_layers(
-    layers_high_to_low: &[AgentBindingLayer],
-    ctx: &AgentResolutionContext,
-    policy: WorkflowBindingPolicy,
-) -> Result<AgentBindingWalk, AgentLayerFailure> {
-    let mut skipped = Vec::new();
-    for layer in layers_high_to_low {
-        match resolve_agent_ref_for_layer(layer, ctx) {
-            Ok(Some(resolved)) => {
-                return Ok(AgentBindingWalk {
-                    resolved: Some(resolved),
-                    skipped,
-                });
-            }
-            Ok(None) => continue,
-            Err(error) => {
-                if policy == WorkflowBindingPolicy::Fallback {
-                    skipped.push(SkippedBindingLayer {
-                        layer: layer.source.label(),
-                        code: error.code(policy).to_string(),
-                        reference: layer_agent_reference_label(layer),
-                        reason: error.reason(),
-                    });
-                    continue;
-                }
-                return Err(AgentLayerFailure {
-                    source: layer.source.clone(),
-                    error,
-                });
-            }
-        }
-    }
-    Ok(AgentBindingWalk {
-        resolved: None,
-        skipped,
-    })
-}
-
 /// Warning entry for a binding report (`{code, layer, reference, reason}`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -707,24 +615,6 @@ pub struct AgentBindingReport {
 }
 
 impl AgentBindingReport {
-    pub fn from_resolved(resolved: &ResolvedAgentReference, source: &BindingSource) -> Self {
-        Self {
-            ref_kind: resolved.ref_kind.as_str().to_string(),
-            reference: resolved.reference.clone(),
-            resolved_id: Some(resolved.agent.id.clone()),
-            resolved_name: Some(resolved.agent.name.trim().to_string()),
-            resolved_kind: resolved
-                .agent
-                .agent_kind
-                .as_deref()
-                .map(normalize_agent_kind)
-                .filter(|k| !k.is_empty()),
-            source: source.label(),
-            pinned: resolved.pinned,
-            status: "resolved".to_string(),
-        }
-    }
-
     pub fn from_unresolved(
         ref_kind: AgentRefKind,
         reference: &str,
@@ -1249,7 +1139,11 @@ impl ResolvedAgentBinding {
 
 fn is_model_option_key(key: &str, model_option_id: &str) -> bool {
     let key = key.trim();
-    key == model_option_id || service::normalized_config_key(key) == "model"
+    key == model_option_id
+        || matches!(
+            service::normalized_config_key(key).as_str(),
+            "model" | "devinversion"
+        )
 }
 
 fn find_layer_legacy_model<'a>(
@@ -1262,10 +1156,14 @@ fn find_layer_legacy_model<'a>(
     {
         return Some((key.trim().to_string(), value.trim().to_string()));
     }
-    config_options
-        .iter()
-        .find(|(k, v)| service::normalized_config_key(k.trim()) == "model" && !v.trim().is_empty())
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+    for normalized in ["model", "devinversion"] {
+        if let Some((key, value)) = config_options.iter().find(|(k, v)| {
+            service::normalized_config_key(k.trim()) == normalized && !v.trim().is_empty()
+        }) {
+            return Some((key.trim().to_string(), value.trim().to_string()));
+        }
+    }
+    None
 }
 
 /// Resolves the shared precedence contract for the highest-to-lowest layer list.
@@ -1387,48 +1285,6 @@ pub fn resolve_binding_layers(
         agent_kind,
         agent_name,
         agent_source,
-        explicit_model,
-        model_source,
-        model_source_config_key,
-        model_option_id,
-        model_status,
-        config_options,
-    }
-}
-
-/// Resolves the same highest-to-lowest precedence for a remote-targeted actor.
-///
-/// Remote worker agent ids and model catalogs belong to the remote peer, not the
-/// local database, so this path performs no local lookup, catalog validation, or
-/// canonicalization: winning references and legacy model values pass through
-/// unchanged. A first-class `model` is emitted under `"model"` (the only option id
-/// knowable without a catalog); legacy keys such as `devinVersion` stay untouched
-/// when they are not normalized-model keys.
-///
-/// Local runtime/session/project and agent-connection default layers are ignored:
-/// a remote worker must resolve its own mapped agent/worker defaults when no
-/// workflow, preset, run, or team layer names an agent, never inherit the local
-/// session's agent id.
-pub fn resolve_opaque_binding_layers(
-    layers_high_to_low: &[AgentBindingLayer],
-) -> ResolvedAgentBinding {
-    let declared = crate::workflows::binding_policy::extract_declared_binding(layers_high_to_low);
-    let explicit_model = declared.model.clone();
-    let model_source = declared.model_source.clone();
-    let model_source_config_key = declared.model_config_key.clone();
-    let model_option_id = model_source_config_key
-        .clone()
-        .unwrap_or_else(|| DEFAULT_MODEL_OPTION_ID.to_string());
-    let model_status = match explicit_model.as_ref() {
-        Some(raw) => ModelStatus::CatalogUnavailable { raw: raw.clone() },
-        None => ModelStatus::Default,
-    };
-    let config_options = declared.remote_config_options();
-    ResolvedAgentBinding {
-        agent_connection_id: declared.agent_connection_id,
-        agent_kind: declared.agent_kind,
-        agent_name: declared.agent_name,
-        agent_source: declared.agent_source,
         explicit_model,
         model_source,
         model_source_config_key,

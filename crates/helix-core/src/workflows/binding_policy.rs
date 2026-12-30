@@ -439,6 +439,9 @@ pub struct DeclaredAgentBinding {
     pub config_options: BTreeMap<String, String>,
     pub agent_source: Option<BindingSource>,
     pub model_source: Option<BindingSource>,
+    /// Full declared layer chain (high -> low) for remote-target actors so workers can
+    /// walk lower layers under `bindingPolicy: fallback` instead of flattening to one ref.
+    pub remote_layers: Vec<DeclaredBindingLayer>,
 }
 
 impl DeclaredAgentBinding {
@@ -461,6 +464,177 @@ impl DeclaredAgentBinding {
         }
         opts
     }
+}
+
+/// One explicit precedence layer carried to a remote worker inside `RemoteTaskSpec`
+/// (`bindingLayers`) / `WorkflowNodeConfig.bindingLayers`. The worker reconstructs the
+/// shared `AgentBindingLayer` chain in order so step/role/preset/run/team fallback works
+/// exactly like local resolution, with original layer labels in warnings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclaredBindingLayer {
+    /// Stable `BindingSource::label()` value (e.g. `step`, `workflowRole:reviewer`, `step`).
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_options: BTreeMap<String, String>,
+}
+
+impl DeclaredBindingLayer {
+    /// Reconstructs the worker-side `AgentBindingLayer` while preserving the source
+    /// label so fallback warnings/paths report the original declaration layer.
+    pub fn to_agent_binding_layer(&self) -> AgentBindingLayer {
+        let mut layer = AgentBindingLayer::new(binding_source_from_label(&self.source));
+        layer.agent_connection_id = self
+            .agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        layer.agent_kind = self
+            .agent_kind
+            .as_deref()
+            .map(|s| normalize_agent_kind(s))
+            .filter(|s| !s.is_empty());
+        layer.agent_name = self
+            .agent_name
+            .as_deref()
+            .map(crate::workflows::normalize_agent_name)
+            .filter(|s| !s.is_empty());
+        layer.model = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        layer.config_options = self
+            .config_options
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim();
+                let value = v.trim();
+                (!key.is_empty() && !value.is_empty())
+                    .then(|| (key.to_string(), value.to_string()))
+            })
+            .collect();
+        layer
+    }
+}
+
+fn binding_source_from_label(raw: &str) -> BindingSource {
+    let trimmed = raw.trim();
+    match trimmed {
+        "loopSpec" => BindingSource::LoopSpec,
+        "step" => BindingSource::Step,
+        "runDefaults" => BindingSource::RunDefaults,
+        "teamDefaults" => BindingSource::TeamDefaults,
+        "runtimeDefaults" => BindingSource::RuntimeDefaults,
+        "projectDefaults" => BindingSource::ProjectDefaults,
+        "agentDefaults" => BindingSource::AgentDefault,
+        "globalDefault" => BindingSource::GlobalDefault,
+        "remoteTaskSpec" => BindingSource::RemoteTaskSpec,
+        other => {
+            if let Some(role) = other.strip_prefix("workflowRole:") {
+                BindingSource::WorkflowRole(role.to_string())
+            } else if let Some(role) = other.strip_prefix("presetRole:") {
+                BindingSource::PresetRole(role.to_string())
+            } else {
+                BindingSource::RemoteTaskSpec
+            }
+        }
+    }
+}
+
+/// Converts a coordinator-local connection pin into logical refs before sending it to a
+/// remote worker. Never forwards a coordinator-local UUID to a peer; worker-side pins
+/// (ids not present in `coordinator_agents`) stay opaque verbatim.
+pub fn sanitize_remote_agent_fields(
+    agent_connection_id: Option<String>,
+    agent_kind: Option<String>,
+    agent_name: Option<String>,
+    coordinator_agents: &[AgentConnection],
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(pin) = agent_connection_id else {
+        return (None, agent_kind, agent_name);
+    };
+    let pin = pin.trim().to_string();
+    if pin.is_empty() {
+        return (None, agent_kind, agent_name);
+    }
+    if let Some(local) = coordinator_agents.iter().find(|agent| agent.id == pin) {
+        let local_kind = local
+            .agent_kind
+            .as_deref()
+            .map(normalize_agent_kind)
+            .filter(|k| !k.is_empty());
+        let local_name = local.name.trim();
+        let resolved_kind = local_kind.or(agent_kind);
+        let resolved_name = agent_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .or_else(|| (!local_name.is_empty()).then(|| local_name.to_string()));
+        (None, resolved_kind, resolved_name)
+    } else {
+        (Some(pin), agent_kind, agent_name)
+    }
+}
+
+fn remote_declared_layers(layers: &[AgentBindingLayer]) -> Vec<DeclaredBindingLayer> {
+    layers
+        .iter()
+        .filter(|layer| {
+            !layer.implicit_model
+                && is_explicit_agent_layer(&layer.source)
+                && !layer.is_empty()
+        })
+        .map(|layer| DeclaredBindingLayer {
+            source: layer.source.label(),
+            agent_connection_id: layer.agent_connection_id.clone(),
+            agent_kind: layer
+                .agent_kind
+                .as_deref()
+                .map(normalize_agent_kind)
+                .filter(|k| !k.is_empty()),
+            agent_name: layer
+                .agent_name
+                .as_deref()
+                .map(crate::workflows::normalize_agent_name)
+                .filter(|n| !n.is_empty()),
+            model: layer.model.clone(),
+            config_options: layer.config_options.clone(),
+        })
+        .collect()
+}
+
+/// Extracts the winning declared binding plus the full explicit layer chain for a
+/// remote-target actor. Local coordinator pins are converted to logical kind/name refs
+/// first; remote logical refs and worker-side pins stay opaque (no local validation).
+pub fn extract_remote_declared_binding(
+    layers: &[AgentBindingLayer],
+    coordinator_agents: &[AgentConnection],
+) -> DeclaredAgentBinding {
+    let mut sanitized = layers.to_vec();
+    for layer in &mut sanitized {
+        let (pin, kind, name) = sanitize_remote_agent_fields(
+            layer.agent_connection_id.take(),
+            layer.agent_kind.take(),
+            layer.agent_name.take(),
+            coordinator_agents,
+        );
+        layer.agent_connection_id = pin;
+        layer.agent_kind = kind;
+        layer.agent_name = name;
+    }
+    let mut declared = extract_declared_binding(&sanitized);
+    declared.remote_layers = remote_declared_layers(&sanitized);
+    declared
 }
 
 /// Local resolution outcome with the concrete connection + resolved binding.
@@ -519,6 +693,9 @@ pub struct RemoteTaskBindingInput<'a> {
     pub agent_name: Option<&'a str>,
     pub model: Option<&'a str>,
     pub config_options: &'a BTreeMap<String, String>,
+    /// Full declared layer chain (high -> low) from `RemoteTaskSpec.bindingLayers`;
+    /// empty for legacy specs that only carry the single top-level refs.
+    pub layers: &'a [DeclaredBindingLayer],
     pub policy: WorkflowBindingPolicy,
 }
 
@@ -643,7 +820,8 @@ impl BindingPolicyResolver {
     pub async fn resolve_actor(&mut self, db: &Db, req: &ActorBindingInput<'_>) -> ActorResolution {
         if req.remote {
             let layers = self.build_layers(req);
-            let declared = extract_declared_binding(&layers);
+            let declared =
+                extract_remote_declared_binding(&layers, &self.agent_ctx.connections);
             return ActorResolution {
                 report: remote_report_entry(req, &declared),
                 outcome: ActorBindingOutcome::Remote(declared),
@@ -697,36 +875,50 @@ impl BindingPolicyResolver {
             context: Some("Remote worker task".to_string()),
         };
         let mut layers = self.build_layers(&req);
-        let mut declared = AgentBindingLayer::new(BindingSource::RemoteTaskSpec);
-        declared.agent_connection_id = input
-            .agent_connection_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        declared.agent_kind = input
-            .agent_kind
-            .map(normalize_agent_kind)
-            .filter(|s| !s.is_empty());
-        declared.agent_name = input
-            .agent_name
-            .map(crate::workflows::normalize_agent_name)
-            .filter(|s| !s.is_empty());
-        declared.model = input
-            .model
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        declared.config_options = input
-            .config_options
-            .iter()
-            .filter_map(|(k, v)| {
-                let key = k.trim();
-                let value = v.trim();
-                (!key.is_empty() && !value.is_empty())
-                    .then(|| (key.to_string(), value.to_string()))
-            })
-            .collect();
-        layers.insert(0, declared);
+        if !input.layers.is_empty() {
+            // Preserve the full declared chain (step -> role -> preset -> run -> team)
+            // ahead of the worker's own project/global default layers. This is what
+            // lets fallback skip one unresolved remote layer and walk the next one.
+            let mut declared_layers: Vec<AgentBindingLayer> = input
+                .layers
+                .iter()
+                .map(DeclaredBindingLayer::to_agent_binding_layer)
+                .collect();
+            declared_layers.append(&mut layers);
+            layers = declared_layers;
+        } else {
+            // Legacy RemoteTaskSpec without bindingLayers: one RemoteTaskSpec layer.
+            let mut declared = AgentBindingLayer::new(BindingSource::RemoteTaskSpec);
+            declared.agent_connection_id = input
+                .agent_connection_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            declared.agent_kind = input
+                .agent_kind
+                .map(|s| normalize_agent_kind(s))
+                .filter(|s| !s.is_empty());
+            declared.agent_name = input
+                .agent_name
+                .map(crate::workflows::normalize_agent_name)
+                .filter(|s| !s.is_empty());
+            declared.model = input
+                .model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            declared.config_options = input
+                .config_options
+                .iter()
+                .filter_map(|(k, v)| {
+                    let key = k.trim();
+                    let value = v.trim();
+                    (!key.is_empty() && !value.is_empty())
+                        .then(|| (key.to_string(), value.to_string()))
+                })
+                .collect();
+            layers.insert(0, declared);
+        }
         self.resolve_actor_local(db, &req, layers).await
     }
 
@@ -890,7 +1082,11 @@ impl BindingPolicyResolver {
                         model_source = Some(layer.source.clone());
                         model_source_config_key = key.clone();
                         explicit_model = Some(raw.clone());
-                        config_options.insert(model_option_id.clone(), raw);
+                        let output_key = key
+                            .clone()
+                            .filter(|k| !k.trim().is_empty())
+                            .unwrap_or_else(|| model_option_id.clone());
+                        config_options.insert(output_key, raw);
                     } else {
                         let reason = format!(
                             "agent {} has no cached model catalog yet; model '{}' cannot be validated. Probe/open the agent once or set bindingPolicy: fallback to pass it through unverified",
@@ -1279,7 +1475,11 @@ pub fn agent_label(agent: &AgentConnection) -> String {
 
 fn is_model_option_key(key: &str, model_option_id: &str) -> bool {
     let key = key.trim();
-    key == model_option_id || service::normalized_config_key(key) == "model"
+    key == model_option_id
+        || matches!(
+            service::normalized_config_key(key).as_str(),
+            "model" | "devinversion"
+        )
 }
 
 fn layer_explicit_model(
@@ -1301,13 +1501,14 @@ fn layer_explicit_model(
     {
         return Some((v.trim().to_string(), Some(k.trim().to_string())));
     }
-    layer
-        .config_options
-        .iter()
-        .find(|(k, v)| {
-            service::normalized_config_key(k.trim()) == "model" && !v.trim().is_empty()
-        })
-        .map(|(k, v)| (v.trim().to_string(), Some(k.trim().to_string())))
+    for normalized in ["model", "devinversion"] {
+        if let Some((k, v)) = layer.config_options.iter().find(|(k, v)| {
+            service::normalized_config_key(k.trim()) == normalized && !v.trim().is_empty()
+        }) {
+            return Some((v.trim().to_string(), Some(k.trim().to_string())));
+        }
+    }
+    None
 }
 
 fn layer_agent_reference_label(layer: &AgentBindingLayer) -> String {
@@ -1407,81 +1608,40 @@ fn model_issue_path(
 
 /// Extracts declared (non-resolved) agent/model/config fields from explicit layers,
 /// highest precedence first. Implicit runtime/project/agent/global defaults are excluded.
+/// Delegates the per-field precedence to the shared pure layer resolver
+/// (`bindings::resolve_binding_layers`) so declared extraction and local/worker
+/// resolution cannot drift.
 pub fn extract_declared_binding(layers: &[AgentBindingLayer]) -> DeclaredAgentBinding {
-    let mut declared = DeclaredAgentBinding::default();
-    for layer in layers {
-        if layer.implicit_model
-            || matches!(
-                layer.source,
-                BindingSource::RuntimeDefaults
-                    | BindingSource::ProjectDefaults
-                    | BindingSource::AgentDefault
-                    | BindingSource::GlobalDefault
-            )
-        {
-            continue;
-        }
-        if !declared.declares_agent() && layer.declares_agent_ref() {
-            declared.agent_connection_id = layer
-                .agent_connection_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            declared.agent_kind = layer
-                .agent_kind
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(normalize_agent_kind);
-            declared.agent_name = layer
-                .agent_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            declared.agent_source = Some(layer.source.clone());
-        }
-        if declared.model.is_none() {
-            if let Some((raw, key)) = layer_explicit_model(layer, "model") {
-                declared.model = Some(raw);
-                declared.model_source = Some(layer.source.clone());
-                declared.model_config_key = key;
-            } else if let Some((raw, key)) = layer_explicit_model(layer, "devinVersion") {
-                declared.model = Some(raw);
-                declared.model_source = Some(layer.source.clone());
-                declared.model_config_key = key;
-            }
-        }
+    let explicit: Vec<AgentBindingLayer> = layers
+        .iter()
+        .filter(|layer| !layer.implicit_model && is_explicit_agent_layer(&layer.source))
+        .cloned()
+        .collect();
+    if explicit.is_empty() {
+        return DeclaredAgentBinding::default();
     }
-    // Merge non-model declared config options low -> high.
-    for layer in layers.iter().rev() {
-        if layer.implicit_model
-            || matches!(
-                layer.source,
-                BindingSource::RuntimeDefaults
-                    | BindingSource::ProjectDefaults
-                    | BindingSource::AgentDefault
-                    | BindingSource::GlobalDefault
-            )
-        {
-            continue;
-        }
-        for (k, v) in &layer.config_options {
-            let key = k.trim();
-            let value = v.trim();
-            if key.is_empty() || value.is_empty() {
-                continue;
-            }
-            let normalized = service::normalized_config_key(key);
-            if key == DEFAULT_MODEL_OPTION_ID || normalized == "model" || normalized == "devinversion"
-            {
-                continue;
-            }
-            declared.config_options.insert(key.to_string(), value.to_string());
-        }
+    let resolved = super::bindings::resolve_binding_layers(&explicit, None);
+    let model_option_id = resolved.model_option_id.clone();
+    let config_options = resolved
+        .config_options
+        .into_iter()
+        .filter(|(key, _)| !is_model_option_key(key, &model_option_id))
+        .collect();
+    DeclaredAgentBinding {
+        agent_connection_id: resolved.agent_connection_id,
+        agent_kind: resolved
+            .agent_kind
+            .as_deref()
+            .map(normalize_agent_kind)
+            .filter(|k| !k.is_empty()),
+        agent_name: resolved.agent_name,
+        model: resolved.explicit_model,
+        model_config_key: resolved.model_source_config_key,
+        config_options,
+        agent_source: resolved.agent_source,
+        model_source: resolved.model_source,
+        remote_layers: Vec::new(),
     }
-    declared
 }
 
 fn remote_report_entry(

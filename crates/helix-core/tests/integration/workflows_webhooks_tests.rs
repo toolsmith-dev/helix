@@ -2133,6 +2133,132 @@ async fn inbound_webhook_strict_binding_failure_422_rejected_bindings_and_replay
 }
 
 #[tokio::test]
+async fn inbound_webhook_strict_target_node_failure_is_422_rejected_bindings() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let ws = TempDir::new("helix-wf-whk-target-node");
+    let default_agent = service::create_agent_connection_with_kind(
+        &db,
+        "Target Mock Agent".to_string(),
+        "stdio".to_string(),
+        json!({"command": "mock-agent", "args": []}).to_string(),
+        None,
+        Some("mock-kind".to_string()),
+    )
+    .await
+    .expect("seed default agent");
+    let project = service::create_project(
+        &db,
+        "Webhook Target Project".to_string(),
+        String::new(),
+        String::new(),
+        ws.path.to_string_lossy().to_string(),
+        Some(default_agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let node = service::create_worker_node(
+        &db,
+        &acp,
+        helix_core::worker_nodes::UpsertWorkerNodeInput {
+            name: "Ghost Target".to_string(),
+            kind: "remote_helix".to_string(),
+            url: "http://127.0.0.1:49999".to_string(),
+            auth_token: Some("tok".to_string()),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create temporary worker node");
+
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: target-strict-webhook
+name: Target Strict Webhook
+version: 1
+mode: strict
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: remote_step
+        kind: agent
+        title: Remote Step
+        targetNodeName: Ghost Target
+        prompt: "Do the work"
+"#;
+    let wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("target-strict-webhook".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save target workflow while node exists");
+    service::delete_worker_node(&db, node.id.clone())
+        .await
+        .expect("remove node before webhook launch");
+
+    let created = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(project.id.clone()),
+            workflow_id: wf.summary.workflow_id.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create endpoint");
+    let secret = created.signing_secret.expect("secret");
+    let body = serde_json::to_vec(&json!({})).unwrap();
+    let mut headers = HashMap::new();
+    headers.insert(
+        "X-Helix-Signature-256".to_string(),
+        format!("sha256={}", compute_hmac_sha256_hex(&secret, &body)),
+    );
+    headers.insert("X-Delivery-Id".to_string(), "target-strict-1".to_string());
+    let rejected = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "target-strict-webhook",
+        Some(&project.id),
+        headers,
+        &body,
+    )
+    .await;
+    assert_eq!(rejected.http_status, 422);
+    assert_eq!(rejected.status, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS);
+    assert_eq!(rejected.code.as_deref(), Some("TARGET_NODE_NOT_FOUND"));
+    assert!(
+        rejected
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Ghost Target")),
+        "error={:?}",
+        rejected.error
+    );
+    let details = rejected.details.as_ref().expect("target details");
+    assert!(
+        details
+            .iter()
+            .any(|d| d.code == "TARGET_NODE_NOT_FOUND" && d.path.as_deref() == Some("stages[0].steps[0].targetNodeName")),
+        "details={:?}",
+        details
+    );
+    assert!(rejected.run_id.is_none());
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+}
+
+#[tokio::test]
 async fn inbound_webhook_fallback_run_persists_binding_audit_and_started_event_payload() {
     set_outbound_retry_base_delay_ms(10);
     let db = init_memory_db().await.expect("init memory db");
@@ -2227,6 +2353,17 @@ async fn inbound_webhook_fallback_run_persists_binding_audit_and_started_event_p
     assert_eq!(accepted.status, WORKFLOW_DELIVERY_STATUS_ACCEPTED);
     assert!(accepted.code.is_none());
     assert!(accepted.details.is_none());
+    assert!(
+        accepted.binding_report.iter().any(|entry| !entry.actor.is_empty()),
+        "202 outcome must carry bindingReport"
+    );
+    assert!(
+        accepted
+            .binding_warnings
+            .iter()
+            .any(|warning| warning.code == "UNKNOWN_AGENT_KIND"),
+        "202 outcome must carry bindingWarnings"
+    );
     let run_id = accepted.run_id.clone().expect("run id");
 
     // Binding audit persisted in teamwork_runs.config_json (report + warnings).

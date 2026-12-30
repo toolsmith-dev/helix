@@ -18,6 +18,7 @@ export interface ParsedTeamworkRunConfig {
   autoApproveWorkers: boolean;
   autoMergeWorktrees: boolean;
   autoRoles?: boolean;
+  bindingPolicy?: "strict" | "fallback" | string;
 }
 
 export function parseTeamworkRunConfig(
@@ -53,6 +54,10 @@ export function parseTeamworkRunConfig(
           ? parsed.autoMergeWorktrees
           : true,
       autoRoles: Boolean(parsed.autoRoles),
+      ...(typeof parsed.bindingPolicy === "string" &&
+      parsed.bindingPolicy.trim().toLowerCase() === "fallback"
+        ? { bindingPolicy: "fallback" as const }
+        : {}),
     };
   } catch {
     return defaults;

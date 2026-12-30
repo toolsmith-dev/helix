@@ -223,6 +223,7 @@ describe("AgentConnectionPanel", () => {
       "stdio",
       savedAgent.config,
       "{}",
+      "",
     );
 
     const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
@@ -266,6 +267,46 @@ describe("AgentConnectionPanel", () => {
       kindSaved.config,
       "{}",
       "omp",
+    );
+  });
+
+  it("clears a persisted agent kind by sending an explicit empty string", async () => {
+    const user = userEvent.setup();
+    const kindSaved: AgentConnection = {
+      ...savedAgent,
+      agent_kind: "claude-code",
+    };
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      kindSaved,
+      secondaryAgent,
+    ]);
+    vi.mocked(api.updateAgentConnection).mockResolvedValue({
+      ...kindSaved,
+      agent_kind: null,
+    });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-kind-badge-a1")).toHaveTextContent(
+        "claude-code",
+      );
+    });
+
+    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await user.click(screen.getByTestId("agent-kind-select"));
+    await user.click(
+      screen.getByRole("option", { name: /Auto-detect from config/i }),
+    );
+    await user.click(screen.getByRole("button", { name: "Update agent" }));
+
+    expect(api.updateAgentConnection).toHaveBeenCalledWith(
+      "a1",
+      "Antigravity",
+      "stdio",
+      kindSaved.config,
+      "{}",
+      "",
     );
   });
 
@@ -473,6 +514,7 @@ describe("AgentConnectionPanel", () => {
       "stdio",
       savedAgent.config,
       JSON.stringify({ model: "opus" }),
+      "",
     );
   });
 
@@ -1003,6 +1045,7 @@ describe("AgentConnectionPanel", () => {
         2,
       ),
       "{}",
+      "",
     );
   });
 

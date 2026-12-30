@@ -1902,6 +1902,7 @@ pub async fn validate_definition_with_db_scoped(
         }
     };
     let project_default_agent_id = resolver.project_default_agent_connection_id.clone();
+    let global_default_agent_id = resolver.global_default_agent_id();
 
     // Resolve workflow default team preset (if any) for preset-role precedence layers.
     // An unresolved YAML `team.preset` is a soft warning, never an error.
@@ -2045,7 +2046,7 @@ pub async fn validate_definition_with_db_scoped(
                         session_agent_connection_id: None,
                         project_agent_connection_id: project_default_agent_id.as_deref(),
                         project_config_options: None,
-                        global_default_agent_connection_id: None,
+                        global_default_agent_connection_id: global_default_agent_id.as_deref(),
                         policy,
                         remote,
                         mode: ResolutionMode::Validation,
@@ -2152,7 +2153,7 @@ pub async fn validate_definition_with_db_scoped(
                             project_default_agent_id.as_deref()
                         },
                         project_config_options: None,
-                        global_default_agent_connection_id: None,
+                        global_default_agent_connection_id: global_default_agent_id.as_deref(),
                         policy,
                         remote: container_target_remote,
                         mode: ResolutionMode::Validation,
@@ -2190,7 +2191,7 @@ pub async fn validate_definition_with_db_scoped(
                                 project_default_agent_id.as_deref()
                             },
                             project_config_options: None,
-                            global_default_agent_connection_id: None,
+                            global_default_agent_connection_id: global_default_agent_id.as_deref(),
                             policy,
                             remote,
                             mode: ResolutionMode::Validation,
@@ -2237,7 +2238,7 @@ pub async fn validate_definition_with_db_scoped(
             session_agent_connection_id: None,
             project_agent_connection_id: project_default_agent_id.as_deref(),
             project_config_options: None,
-            global_default_agent_connection_id: None,
+            global_default_agent_connection_id: global_default_agent_id.as_deref(),
             policy,
             remote,
             mode: ResolutionMode::Validation,
@@ -2269,7 +2270,7 @@ pub async fn validate_definition_with_db_scoped(
                     session_agent_connection_id: None,
                     project_agent_connection_id: project_default_agent_id.as_deref(),
                     project_config_options: None,
-                    global_default_agent_connection_id: None,
+                    global_default_agent_connection_id: global_default_agent_id.as_deref(),
                     policy,
                     remote: false,
                     mode: ResolutionMode::Validation,

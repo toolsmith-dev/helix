@@ -787,10 +787,9 @@ stages:
     assert_eq!(cfg_a.max_parallel_workers, 5);
 
     let a_by_key: HashMap<&str, _> = tasks_a.iter().map(|t| (t.task_key.as_str(), t)).collect();
-    assert_eq!(
-        a_by_key["review_step"].agent_connection_id.as_deref(),
-        Some(agent_reviewer.as_str())
-    );
+    // Remote-target task: coordinator-local preset pin is converted to logical refs
+    // and never forwarded to the worker as a coordinator UUID.
+    assert_eq!(a_by_key["review_step"].agent_connection_id, None);
     assert_eq!(
         a_by_key["review_step"].target_node_id.as_deref(),
         Some(remote_node.id.as_str())
@@ -807,6 +806,8 @@ stages:
     let rev_node_cfg =
         parse_workflow_node_config(a_by_key["review_step"].node_config_json.as_deref())
             .expect("review node config");
+    assert_eq!(rev_node_cfg.agent_connection_id, None);
+    assert_eq!(rev_node_cfg.agent_name.as_deref(), Some("Reviewer Agent"));
     assert_eq!(rev_node_cfg.model.as_deref(), Some("preset-review-model"));
     assert_eq!(rev_node_cfg.binding_policy.as_deref(), Some("strict"));
 
@@ -2952,9 +2953,10 @@ stages:
     let ev = cfg.evaluator.expect("resolved evaluator");
     assert_eq!(ev.role.as_deref(), Some("reviewer"));
     assert_eq!(ev.use_worktree, Some(false));
-    // Preset role target is remote: explicit pin + logical model preserved raw, no local
-    // canonicalization; non-model options still merge (thought_level/effort).
-    assert_eq!(ev.agent_connection_id.as_deref(), Some(agent_reviewer.as_str()));
+    // Preset role target is remote: coordinator-local pin converts to logical name, model
+    // is preserved raw with no local canonicalization; non-model options still merge.
+    assert_eq!(ev.agent_connection_id, None);
+    assert_eq!(ev.agent_name.as_deref(), Some("Loop Reviewer Agent"));
     assert_eq!(ev.target_node_id.as_deref(), Some(remote_node.id.as_str()));
     assert_eq!(ev.model.as_deref(), Some("reviewer-model"));
     assert_eq!(ev.config_options.get("model"), None);

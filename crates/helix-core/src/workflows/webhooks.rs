@@ -321,6 +321,12 @@ pub struct InboundWorkflowWebhookOutcome {
     /// Structured per-actor binding failure details when `code` is `BINDING_UNRESOLVED`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Vec<super::binding_policy::WorkflowLaunchErrorDetail>>,
+    /// Binding audit report included on accepted/fallback responses (decision 10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_report: Vec<super::bindings::BindingReportEntry>,
+    /// Binding warnings included on accepted/fallback responses (decision 10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_warnings: Vec<super::bindings::BindingWarning>,
     #[serde(default)]
     pub duplicate: bool,
 }
@@ -2068,6 +2074,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
         Err(err) => {
@@ -2088,6 +2096,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2138,6 +2148,8 @@ pub async fn process_inbound_workflow_webhook(
                     code: None,
                     details: None,
                     duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
                 };
             }
             Err(err) => {
@@ -2176,6 +2188,8 @@ pub async fn process_inbound_workflow_webhook(
                     code: None,
                     details: None,
                     duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
                 };
             }
         },
@@ -2215,6 +2229,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2260,6 +2276,8 @@ pub async fn process_inbound_workflow_webhook(
                     code: None,
                     details: None,
                     duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
                 };
             }
         };
@@ -2304,6 +2322,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2349,6 +2369,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2400,6 +2422,8 @@ pub async fn process_inbound_workflow_webhook(
             code: None,
             details: None,
             duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
         };
     }
 
@@ -2442,6 +2466,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2509,6 +2535,8 @@ pub async fn process_inbound_workflow_webhook(
                     code: None,
                     details: None,
                     duplicate: true,
+                    binding_report: Vec::new(),
+                    binding_warnings: Vec::new(),
                 };
             }
             return InboundWorkflowWebhookOutcome {
@@ -2528,6 +2556,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
         Err(err) => {
@@ -2548,6 +2578,8 @@ pub async fn process_inbound_workflow_webhook(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2594,6 +2626,8 @@ pub async fn process_inbound_workflow_webhook(
             code: None,
             details: None,
             duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
         };
     }
 
@@ -2680,6 +2714,8 @@ async fn launch_workflow_for_delivery(
                     code: None,
                     details: None,
                     duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
                 };
             }
         };
@@ -2715,6 +2751,8 @@ async fn launch_workflow_for_delivery(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2764,6 +2802,8 @@ async fn launch_workflow_for_delivery(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             };
         }
     };
@@ -2783,7 +2823,12 @@ async fn launch_workflow_for_delivery(
 
     match start_workflow_run_detailed(sink, db.clone(), acp_manager, launch_input).await {
         Ok(started) => {
-            let run = started.run;
+            let super::compiler::StartedWorkflowRun {
+                run,
+                binding_report,
+                binding_warnings,
+                ..
+            } = started;
             let _ = update_inbound_delivery_row(
                 &db,
                 delivery_record_id,
@@ -2811,11 +2856,16 @@ async fn launch_workflow_for_delivery(
                 code: None,
                 details: None,
                 duplicate: false,
+                binding_report,
+                binding_warnings,
             }
         }
-        Err(err) if err.is_binding_unresolved() => {
-            // Headless triggers are strict by default: unresolved bindings are a
-            // non-retryable 422 (`rejected_bindings`) with structured per-actor details,
+        Err(err)
+            if err.is_binding_unresolved()
+                || err.code == super::binding_policy::CODE_TARGET_NODE_NOT_FOUND =>
+        {
+            // Headless triggers are strict by default: unresolved bindings/targets are
+            // a non-retryable 422 (`rejected_bindings`) with structured per-actor details,
             // and no workflow run row is persisted.
             let delivery_error = format!("{}: {}", err.code, err.message);
             let _ = update_inbound_delivery_row(
@@ -2845,6 +2895,8 @@ async fn launch_workflow_for_delivery(
                 code: Some(err.code),
                 details: Some(err.details),
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             }
         }
         Err(err) => {
@@ -2876,6 +2928,8 @@ async fn launch_workflow_for_delivery(
                 code: None,
                 details: None,
                 duplicate: false,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             }
         }
     }

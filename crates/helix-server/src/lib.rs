@@ -597,6 +597,8 @@ async fn inbound_workflow_webhook_handler(
             )),
             code: None,
             details: None,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             duplicate: false,
         };
         return (StatusCode::TOO_MANY_REQUESTS, Json(outcome)).into_response();

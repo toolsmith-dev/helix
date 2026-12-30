@@ -1089,33 +1089,25 @@ export default function AgentConnectionPanel({
       applyAgentMemoryOwnerToParsed(parsed, memoryOwner);
 
       const finalConfig = JSON.stringify(parsed, null, 2);
-      const kindForSave = agentKind.trim() || undefined;
+      const trimmedKind = agentKind.trim();
       if (editing) {
-        if (kindForSave !== undefined) {
-          await updateAgentConnection(
-            editing.id,
-            name.trim(),
-            transport,
-            finalConfig,
-            JSON.stringify(defaultConfigOptions),
-            kindForSave,
-          );
-        } else {
-          await updateAgentConnection(
-            editing.id,
-            name.trim(),
-            transport,
-            finalConfig,
-            JSON.stringify(defaultConfigOptions),
-          );
-        }
-      } else if (kindForSave !== undefined) {
+        // Always send the kind when editing: an explicit empty string clears the
+        // stored kind (Auto-detect from config / custom with no inferred kind).
+        await updateAgentConnection(
+          editing.id,
+          name.trim(),
+          transport,
+          finalConfig,
+          JSON.stringify(defaultConfigOptions),
+          trimmedKind,
+        );
+      } else if (trimmedKind) {
         await createAgentConnection(
           name.trim(),
           transport,
           finalConfig,
           undefined,
-          kindForSave,
+          trimmedKind,
         );
       } else {
         await createAgentConnection(name.trim(), transport, finalConfig);
@@ -1560,11 +1552,11 @@ export default function AgentConnectionPanel({
 
                   <div className="space-y-1">
                     <label className="text-[11px] font-medium text-muted-foreground">
-                      Agent name
+                      {t("agents.agentNameLabel")}
                     </label>
                     <Input
                       className="h-8 text-xs"
-                      placeholder="Agent name"
+                      placeholder={t("agents.agentNamePlaceholder")}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                     />
@@ -1573,11 +1565,11 @@ export default function AgentConnectionPanel({
               ) : (
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-muted-foreground">
-                    Agent name
+                    {t("agents.agentNameLabel")}
                   </label>
                   <Input
                     className="h-8 text-xs"
-                    placeholder="Agent name"
+                    placeholder={t("agents.agentNamePlaceholder")}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                   />
@@ -1586,25 +1578,25 @@ export default function AgentConnectionPanel({
 
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-muted-foreground">
-                  Agent kind
+                  {t("agents.agentKindLabel")}
                 </label>
                 <SearchableConfigSelect
                   dataTestId="agent-kind-select"
-                  ariaLabel="Agent kind"
-                  optionName="Agent kind"
+                  ariaLabel={t("agents.agentKindLabel")}
+                  optionName={t("agents.agentKindLabel")}
                   choices={ACP_PRESETS.map((preset) => ({
                     value: preset.id,
                     name: preset.label,
                     description: preset.id,
                   }))}
                   value={agentKind}
-                  emptyOptionLabel="Auto-detect from config"
+                  emptyOptionLabel={t("agents.agentKindEmptyOption")}
                   variant="compact"
                   triggerClassName="h-8 px-2.5 rounded-md text-xs"
                   onChange={(val) => setAgentKind(val)}
                 />
                 <p className="text-[10.5px] text-muted-foreground">
-                  Canonical product kind persisted for portable workflow bindings.
+                  {t("agents.agentKindHint")}
                 </p>
               </div>
 

@@ -519,6 +519,57 @@ describe("extractWorkflowFromRun", () => {
     );
   });
 
+  it("extracts portable bindings from remote-target node config and worker resolved snapshots", () => {
+    const run = makeRun({ workflow_slug: "remote-portable-extract" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-remote",
+        task_key: "implement",
+        title: "Implement remote feature",
+        assigned_role: "implementer",
+        agent_connection_id: null,
+        config_options_json: "{}",
+        node_config_json: JSON.stringify({
+          stageId: "work",
+          stageName: "Work",
+          stageIndex: 0,
+          agentKind: "omp",
+          agentName: "Declared OMP",
+          model: "Auto (Homelab)",
+          bindingPolicy: "fallback",
+          resolvedBinding: {
+            agent: {
+              id: "worker-local-omp-id",
+              name: "Oh My Pi",
+              kind: "omp",
+              isDefault: true,
+              source: "workflowRole:implementer",
+            },
+            model: {
+              value: "homelab/auto",
+              displayName: "Auto (Homelab)",
+              status: "canonical",
+              source: "workflowRole:implementer",
+            },
+            warnings: [],
+          },
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.agentConnectionId).toBeUndefined();
+    expect(step.agentKind).toBe("omp");
+    expect(step.agentName).toBe("Oh My Pi");
+    expect(step.model).toBe("homelab/auto");
+    expect(draft.definition.bindingPolicy).toBe("fallback");
+    expect(draft.rawYaml).toContain("agentKind: omp");
+    expect(draft.rawYaml).toContain("agentName: Oh My Pi");
+    expect(draft.rawYaml).toContain("model: homelab/auto");
+    expect(draft.rawYaml).toContain("bindingPolicy: fallback");
+    expect(draft.rawYaml).not.toContain("worker-local-omp-id");
+  });
+
   it("keeps local pins and reports non-portable notes when kind/node metadata is unavailable", () => {
     const agentUuid = "11111111-2222-4333-8444-555555555555";
     const nodeUuid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
