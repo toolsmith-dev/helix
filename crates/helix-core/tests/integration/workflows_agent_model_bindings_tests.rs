@@ -2429,6 +2429,51 @@ async fn validation_db_evaluator_only_and_optimizer_only_remote_targets_keep_rem
 }
 
 #[tokio::test]
+async fn validation_db_all_remote_loop_explicit_container_role_is_consistent_with_compiler() {
+    let fx = setup_validation_fixture().await;
+
+    // Both loop actors target remote and use roles distinct from the explicit container
+    // role `reviewer`, whose workflow binding names a remote-only agent. Validation and
+    // save must treat the non-executing container role as opaque remote scope, matching
+    // compiler role resolution.
+    let yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "",
+            "          role: evaluator\n          targetNodeId: node-remote-1\n",
+            "          role: implementer\n          targetNodeId: node-remote-1\n",
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
+    assert!(
+        result.valid,
+        "all-remote loop explicit container role must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected all-remote container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml,
+        },
+    )
+    .await
+    .expect("all-remote loop explicit container role must save");
+}
+
+#[tokio::test]
 async fn validation_db_targetless_remote_role_still_requires_static_remote_target() {
     let fx = setup_validation_fixture().await;
 

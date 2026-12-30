@@ -669,6 +669,10 @@ pub async fn compile_workflow_plan(
     let mut actor_role_keys: HashSet<String> = HashSet::new();
     let mut role_has_local_actor: HashSet<String> = HashSet::new();
     let mut role_has_remote_actor: HashSet<String> = HashSet::new();
+    // Container roles of loops whose actors all target remote workers are not local
+    // role consumers either: when such a role is not used by any local actor, its
+    // workflow/preset/run/team bindings resolve opaquely like remote actor roles.
+    let mut all_remote_loop_container_roles: HashSet<String> = HashSet::new();
     let mut existing_role_keys: HashSet<String> =
         roles.iter().map(|r| normalize_role_key(&r.role)).collect();
     let synthesized_role_target = match &run_worker_override {
@@ -701,6 +705,7 @@ pub async fn compile_workflow_plan(
         for step in &stage.steps {
             let mut actor_roles: Vec<(String, Option<&str>)> = Vec::new();
             let mut container_role: Option<String> = None;
+            let mut loop_actor_remotes: Vec<bool> = Vec::new();
             match step.kind {
                 WorkflowStepKind::Agent => {
                     actor_roles.push((resolve_step_role(step), None));
@@ -754,10 +759,18 @@ pub async fn compile_workflow_plan(
                 } else {
                     role_has_local_actor.insert(role_key.clone());
                 }
+                if step.kind == WorkflowStepKind::Loop {
+                    loop_actor_remotes.push(target_remote);
+                }
                 actor_role_keys.insert(role_key.clone());
                 ensure_role(&mut roles, &mut existing_role_keys, &role_key);
             }
             if let Some(container_key) = container_role {
+                if !loop_actor_remotes.is_empty()
+                    && loop_actor_remotes.iter().all(|remote| *remote)
+                {
+                    all_remote_loop_container_roles.insert(container_key.clone());
+                }
                 ensure_role(&mut roles, &mut existing_role_keys, &container_key);
             }
         }
@@ -784,10 +797,11 @@ pub async fn compile_workflow_plan(
         }
         let preset_role = find_preset_role(&preset_roles, role_key);
         let role_target_remote = target_ref_is_remote(role.target_node_id.as_deref());
-        let all_actors_remote = is_step_actor
-            && role_has_remote_actor.contains(role_key)
+        let has_remote_actor = is_step_actor && role_has_remote_actor.contains(role_key);
+        let all_actors_remote = has_remote_actor && !role_has_local_actor.contains(role_key);
+        let all_remote_loop_container = all_remote_loop_container_roles.contains(role_key)
             && !role_has_local_actor.contains(role_key);
-        let remote_resolution = role_target_remote || all_actors_remote;
+        let remote_resolution = role_target_remote || all_actors_remote || all_remote_loop_container;
         let layers = build_binding_layers(&BindingLayerRequest {
             loop_spec: None,
             step: None,
@@ -798,7 +812,11 @@ pub async fn compile_workflow_plan(
                 .flatten(),
             run_config_options: is_step_actor.then_some(&run_config_options),
             team_defaults: def.team.as_ref(),
-            runtime_agent_connection_id: if remote_resolution {
+            // Shared roles consumed by both local and remote actors must not bake the
+            // local runtime/session/project default agent into `run_config.roles`: remote
+            // dispatch falls back to the role agent before the remote mapping/node default,
+            // while local tasks still resolve the runtime default at their own task layer.
+            runtime_agent_connection_id: if remote_resolution || has_remote_actor {
                 None
             } else {
                 runtime_agent_connection_id.as_deref()

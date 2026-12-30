@@ -4282,10 +4282,17 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
-            .or_else(|| clean_opt(before_task.agent_connection_id.as_deref()));
+        let parent_target = clean_opt(before_task.target_node_id.as_deref());
+        let parent_agent = clean_opt(before_task.agent_connection_id.as_deref());
         let sub_target_node = clean_opt(req.spec.target_node_id.as_deref())
-            .or_else(|| clean_opt(before_task.target_node_id.as_deref()));
+            .or_else(|| parent_target.clone());
+        // Only fall back to the parent loop task's agent when the substep runs on the
+        // same target as the parent: a remote-targeted substep must never inherit the
+        // local parent's resolved runtime default agent (remote dispatch should reach
+        // the remote mapping/node default instead).
+        let inherit_parent_agent = sub_target_node == parent_target;
+        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
+            .or_else(|| inherit_parent_agent.then_some(parent_agent).flatten());
         // The compiler resolves the substep's full layered config (parent step layer + its own
         // spec > workflow role > preset role > run/team defaults). Do not copy the parent
         // loop-task's merged options here: that map also carries the parent task's role-level
