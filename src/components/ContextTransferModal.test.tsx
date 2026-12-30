@@ -310,6 +310,9 @@ describe("ContextTransferModal", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Fresh start"));
+    expect(
+      screen.getByText(/Fresh start transfers no prior context/i),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Switch" }));
     await waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith({

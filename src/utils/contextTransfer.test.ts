@@ -7,18 +7,42 @@ import {
 
 function message(
   id: string,
-  role: "user" | "assistant",
+  role: string,
   content: string,
   metadata_json?: string | null,
+  attachments?: string,
 ): Message {
   return {
     id,
     session_id: "s1",
     role,
     content,
+    attachments: attachments ?? "[]",
     metadata_json: metadata_json ?? null,
     created_at: "2026-01-01T00:00:00Z",
   };
+}
+
+function askQuestionToolMessage(
+  id: string,
+  question: string,
+  status = "in_progress",
+): Message {
+  return message(
+    id,
+    "tool",
+    JSON.stringify({
+      toolCallId: "tc-q1",
+      name: "ask_question",
+      title: "ask_question",
+      status,
+      rawInput: {
+        questions: [
+          { question, options: [{ label: "Yes" }, { label: "No" }] },
+        ],
+      },
+    }),
+  );
 }
 
 describe("contextTransfer preflight detection", () => {
@@ -108,6 +132,88 @@ describe("contextTransfer preflight detection", () => {
         [message("u1", "user", "Add workflow scheduling")],
       ),
     ).toBeNull();
+  });
+
+  it("does not treat a completed ask_question or tool-only turn as a failed pending turn", () => {
+    const completed = {
+      completion_state: "completed",
+      failure_category: null,
+      completion_error: null,
+    };
+    const question = askQuestionToolMessage(
+      "t1",
+      "Deploy the workflow scheduler to staging?",
+    );
+    expect(
+      detectPendingTurnPreflight(completed, [
+        message("u1", "user", "Add workflow scheduling"),
+        question,
+      ]),
+    ).toBeNull();
+    // Even without a recorded completion state, a pending ask_question card means
+    // the agent is waiting for the user's answer, not that the turn failed.
+    expect(
+      detectPendingTurnPreflight(
+        { completion_state: null, failure_category: null, completion_error: null },
+        [message("u1", "user", "Add workflow scheduling"), question],
+      ),
+    ).toBeNull();
+    // A generic completed tool-only turn is likewise not pending.
+    expect(
+      detectPendingTurnPreflight(completed, [
+        message("u1", "user", "Run the test suite"),
+        message(
+          "t2",
+          "tool",
+          JSON.stringify({ name: "bash", title: "Run tests", status: "completed" }),
+        ),
+      ]),
+    ).toBeNull();
+  });
+
+  it("still detects a pending request when the user's answer after an ask_question failed", () => {
+    const pending = detectPendingTurnPreflight(
+      {
+        completion_state: "credits_exceeded",
+        failure_category: "credits",
+        completion_error: null,
+      },
+      [
+        message("u1", "user", "Add workflow scheduling"),
+        askQuestionToolMessage("t1", "Deploy the workflow scheduler to staging?"),
+        message("u2", "user", "Yes"),
+        message(
+          "a1",
+          "assistant",
+          "⚠ Your AI credits balance is too low to continue.",
+        ),
+      ],
+    );
+    expect(pending).toEqual({
+      messageId: "u2",
+      failureCategory: "credits",
+      alreadyReplayed: false,
+    });
+  });
+
+  it("detects attachment-only user messages as pending requests", () => {
+    const attachments = JSON.stringify([
+      { id: "att-1", kind: "file", mime_type: "image/png", name: "spec.png" },
+    ]);
+    expect(
+      detectPendingTurnPreflight(
+        {
+          completion_state: "credits_exceeded",
+          failure_category: "credits",
+          completion_error: null,
+        },
+        [message("u1", "user", "", null, attachments)],
+      ),
+    ).toEqual({
+      messageId: "u1",
+      failureCategory: "credits",
+      alreadyReplayed: false,
+    });
   });
 
   it("treats an unanswered user message as pending unless it was already durably replayed", () => {

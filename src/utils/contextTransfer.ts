@@ -68,11 +68,80 @@ const BANNER_PREFIXES: ReadonlyArray<[string, PendingTurnFailureCategory]> = [
   ["out of credits", "credits"],
 ];
 
+const FAILED_TOOL_STATUSES: Record<string, true> = {
+  failed: true,
+  error: true,
+  cancelled: true,
+  canceled: true,
+  killed: true,
+  stopped: true,
+};
+const PENDING_TOOL_STATUSES: Record<string, true> = {
+  "": true,
+  pending: true,
+  in_progress: true,
+  running: true,
+};
+
+function messageHasAttachments(message: Message): boolean {
+  const raw = message.attachments?.trim();
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function isChatMessage(message: Message): boolean {
-  return (
-    (message.role === "user" || message.role === "assistant") &&
-    message.content.trim().length > 0
+  if (message.role === "user") {
+    // Attachment-only user messages have empty content but are still real turns.
+    return message.content.trim().length > 0 || messageHasAttachments(message);
+  }
+  return message.role === "assistant" && message.content.trim().length > 0;
+}
+
+function isAskQuestionToolName(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  return normalized === "ask_question" || normalized === "run ask_question";
+}
+
+function parseToolMessage(message: Message): { name: string; status: string } | null {
+  if (message.role !== "tool") return null;
+  try {
+    const parsed = JSON.parse(message.content) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const rawName =
+      typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim()
+        : typeof obj.title === "string"
+          ? obj.title.trim()
+          : "";
+    if (!rawName) return null;
+    const status =
+      typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+    return { name: rawName, status };
+  } catch {
+    return null;
+  }
+}
+
+function isPendingAskQuestionToolMessage(message: Message): boolean {
+  const tool = parseToolMessage(message);
+  return Boolean(
+    tool &&
+      isAskQuestionToolName(tool.name) &&
+      PENDING_TOOL_STATUSES[tool.status] === true,
   );
+}
+
+function isFailedToolMessage(message: Message): boolean {
+  const tool = parseToolMessage(message);
+  return Boolean(tool && FAILED_TOOL_STATUSES[tool.status] === true);
 }
 
 /**
@@ -191,6 +260,13 @@ function completionStateIsCancelled(session: CompletionFields): boolean {
   return state === "cancelled" || state === "canceled";
 }
 
+function completionStateIsCompletedOrRunning(
+  session: CompletionFields,
+): boolean {
+  const state = (session.completion_state ?? "").trim().toLowerCase();
+  return state === "completed" || state === "running";
+}
+
 function messageWasHandoffReplayed(message: Message): boolean {
   const raw = message.metadata_json;
   if (!raw) return false;
@@ -232,15 +308,34 @@ export function detectPendingTurnPreflight(
   if (lastUserIndex < 0) return null;
 
   const pendingMessage = messages[lastUserIndex];
-  const trailingAssistants = messages
-    .slice(lastUserIndex + 1)
-    .filter((message) => isChatMessage(message) && message.role === "assistant");
+  const trailingMessages = messages.slice(lastUserIndex + 1);
+  const trailingAssistants = trailingMessages.filter(
+    (message) => isChatMessage(message) && message.role === "assistant",
+  );
+  const trailingTools = trailingMessages.filter(
+    (message) => message.role === "tool",
+  );
+  const pendingAskQuestion = trailingTools.some(
+    isPendingAskQuestionToolMessage,
+  );
+  const toolOnlyAnswered =
+    trailingTools.length > 0 && !trailingTools.some(isFailedToolMessage);
   const stateFailure = completionStateFailureCategory(session);
 
   let failureCategory: PendingTurnFailureCategory | null = null;
   if (trailingAssistants.length === 0) {
     if (completionStateIsCancelled(session)) return null;
-    failureCategory = stateFailure ?? "unknown";
+    if (stateFailure) {
+      failureCategory = stateFailure;
+    } else if (completionStateIsCompletedOrRunning(session)) {
+      // A normal completed/running turn can be tool-only (including a pending
+      // ask_question card) without any assistant chat message; it is not pending.
+      return null;
+    } else if (pendingAskQuestion || toolOnlyAnswered) {
+      return null;
+    } else {
+      failureCategory = "unknown";
+    }
   } else {
     const lastAssistant = trailingAssistants[trailingAssistants.length - 1];
     failureCategory =

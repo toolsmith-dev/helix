@@ -296,6 +296,7 @@
       "replayLabelNoReason": "Le dernier tour a échoué — renvoyer votre demande au nouvel agent ?",
       "description": "Votre dernier message est resté sans réponse. Le renvoi l'envoie une fois au nouvel agent après le basculement afin qu'il ne soit pas perdu.",
       "offHint": "Renvoi désactivé — votre message figure uniquement dans le contexte transféré.",
+      "offHintFresh": "Renvoi désactivé — Un nouveau départ ne transfère aucun contexte antérieur, ce message ne sera donc pas envoyé.",
       "alreadyReplayed": "Votre demande sans réponse a déjà été renvoyée au nouvel agent ; elle ne sera plus renvoyée automatiquement.",
       "reasons": {
         "credits": "crédits",
@@ -310,7 +311,7 @@
       "description": "L'agent précédent n'a pas renvoyé de résumé de passation exploitable ; un extrait déterministe des messages récents a donc été utilisé."
     },
     "replay": {
-      "replayedNotice": "Demande en attente envoyée au nouvel agent",
+      "replayedNotice": "Demande en attente transmise au nouvel agent",
       "alreadyReplayedNotice": "La demande en attente a déjà été renvoyée précédemment",
       "disabledNotice": "La demande en attente est uniquement incluse dans le contexte",
       "notReplayedNotice": "La demande en attente n'a pas pu être renvoyée automatiquement — renvoyez-la si nécessaire"

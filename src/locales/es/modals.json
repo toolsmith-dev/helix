@@ -296,6 +296,7 @@
       "replayLabelNoReason": "La última interacción falló — ¿reenviar tu solicitud al nuevo agente?",
       "description": "Tu último mensaje quedó sin respuesta. Reenviarlo lo envía una vez al nuevo agente tras el cambio para no perderlo.",
       "offHint": "Reenvío desactivado — tu mensaje solo se incluye en el contexto transferido.",
+      "offHintFresh": "Reenvío desactivado — Empezar de cero no transfiere contexto previo, así que este mensaje no se enviará.",
       "alreadyReplayed": "Tu solicitud sin respuesta ya se reenvió al nuevo agente; no se enviará de nuevo automáticamente.",
       "reasons": {
         "credits": "créditos",
@@ -310,7 +311,7 @@
       "description": "El agente anterior no devolvió un resumen de traspaso utilizable, así que se usó un extracto determinista de los mensajes recientes."
     },
     "replay": {
-      "replayedNotice": "Solicitud pendiente enviada al nuevo agente",
+      "replayedNotice": "Solicitud pendiente despachada al nuevo agente",
       "alreadyReplayedNotice": "La solicitud pendiente ya se había reenviado antes",
       "disabledNotice": "La solicitud pendiente solo se incluyó en el contexto",
       "notReplayedNotice": "No se pudo reenviar la solicitud pendiente automáticamente — envíala de nuevo si es necesario"

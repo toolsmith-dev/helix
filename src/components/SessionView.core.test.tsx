@@ -1939,7 +1939,7 @@ describe("SessionView (core)", () => {
         "Compacted summary unavailable — using transcript excerpt",
       );
       expect(screen.getByTestId("context-transfer-replay-notice")).toHaveTextContent(
-        "Pending request sent to the new agent",
+        "Pending request dispatched to the new agent",
       );
     });
 
@@ -1998,7 +1998,7 @@ describe("SessionView (core)", () => {
         "Compacted summary unavailable — using transcript excerpt",
       );
       expect(screen.getByTestId("context-transfer-replay-notice")).toHaveTextContent(
-        "Pending request sent to the new agent",
+        "Pending request dispatched to the new agent",
       );
     });
 

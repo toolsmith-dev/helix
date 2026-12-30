@@ -38,6 +38,22 @@ fn make_msg(role: &str, content: &str) -> Message {
     }
 }
 
+fn ask_question_tool_content(question: &str, status: &str) -> String {
+    json!({
+        "toolCallId": uuid::Uuid::new_v4().to_string(),
+        "name": "ask_question",
+        "title": "ask_question",
+        "status": status,
+        "rawInput": {
+            "questions": [{
+                "question": question,
+                "options": [{ "label": "Yes" }, { "label": "No" }]
+            }]
+        }
+    })
+    .to_string()
+}
+
 struct MockTransferTransport {
     prompts_received: StdMutex<Vec<String>>,
     config_calls: StdMutex<Vec<(String, String)>>,
@@ -1374,6 +1390,21 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
     assert!(validate_handoff_summary(structured, Some("end_turn"), None).is_ok());
     assert!(validate_handoff_summary("Compacted handoff brief from Agent A.", None, None).is_ok());
 
+    // Ordinary short summaries that merely mention failure-adjacent nouns must pass.
+    for legit in [
+        "Goal: finish the rate limit middleware and tests.",
+        "Fixed invalid API key handling in the provider client.",
+        "Rate limit exceeded handling was added with backoff.",
+        "Invalid API key handling was fixed in the provider client.",
+        "Quota exceeded handling now retries with exponential backoff.",
+    ] {
+        assert!(
+            validate_handoff_summary(legit, Some("end_turn"), None).is_ok(),
+            "legitimate summary was false-positive rejected: {}",
+            legit
+        );
+    }
+
     // Our deterministic degraded summaries must remain valid for anchors and payload reuse.
     let degraded = format!(
         "{}\nrate limit exceeded",
@@ -1384,6 +1415,34 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         Some("rate_limit")
     );
     assert!(validate_handoff_summary(&degraded, None, None).is_ok());
+}
+
+#[test]
+fn legitimate_short_summaries_remain_valid_recent_and_full_anchors() {
+    for summary in [
+        "Goal: finish the rate limit middleware and tests.",
+        "Fixed invalid API key handling in the provider client.",
+    ] {
+        let msgs = vec![
+            make_msg("user", "History before handoff that should be skipped"),
+            make_msg("assistant", "Old reply before handoff."),
+            make_handoff_message(Some(summary)),
+            make_msg("user", "Recent message after handoff"),
+            make_msg("assistant", "Recent reply after handoff."),
+        ];
+        for mode in [ContextTransferMode::Recent, ContextTransferMode::Full] {
+            let out = build_transfer_context(&msgs, "New prompt", mode, None);
+            assert!(
+                out.contains(&format!("[Prior Context Summary]\n{}", summary)),
+                "mode {:?} skipped legitimate summary: {}; output: {}",
+                mode,
+                summary,
+                out
+            );
+            assert!(out.contains("Recent message after handoff"));
+            assert!(!out.contains("History before handoff"));
+        }
+    }
 }
 
 #[test]
@@ -1522,15 +1581,20 @@ fn build_transfer_context_compacted_replaces_error_payload_with_degraded_excerpt
     assert!(out.contains("[Pending User Request]\nPending request after failure"));
     assert!(out.ends_with("[Current Message]\n"));
 
-    // A poisoned handoff divider with no custom payload must not emit a summary block.
+    // When every stored anchor is poisoned and no custom summary is supplied, compacted
+    // mode must still emit a deterministic transcript excerpt instead of a summary-less
+    // payload with no history.
     let divider_only = vec![
         make_msg("user", "Before bad divider"),
         make_handoff_message(Some(poison)),
         make_msg("user", "After bad divider"),
     ];
     let out2 = build_transfer_context(&divider_only, "Go", ContextTransferMode::Compacted, None);
-    assert!(!out2.contains("[Session Handoff Summary]"));
+    assert!(out2.contains("[Session Handoff Summary]\n[Degraded Handoff Summary]"));
+    assert!(out2.contains("User: Before bad divider"));
+    assert!(out2.contains("[Pending User Request]\nAfter bad divider"));
     assert!(!out2.contains(poison));
+    assert!(!out2.contains("credits balance is too low"));
 }
 
 #[tokio::test]
@@ -3740,7 +3804,7 @@ async fn switch_session_context_combined_degraded_summary_and_replay_fields() {
 }
 
 #[tokio::test]
-async fn switch_session_context_same_acp_native_compact_replays_pending_request() {
+async fn switch_session_context_same_acp_failed_source_skips_native_compact_and_replays_pending_request() {
     let db = init_memory_db().await.expect("init db");
     let acp_manager = Arc::new(AcpSessionManager::default());
     let agent = create_agent_connection(
@@ -3792,6 +3856,17 @@ async fn switch_session_context_same_acp_native_compact_replays_pending_request(
             vec![model_config_option("claude-sonnet")],
         ),
     );
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), vec![model_config_option("claude-sonnet")]);
+    let replay_transport = MockTransferTransport::new("Degraded replay answer.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent.id.clone(), replay_transport.clone());
 
     let result = switch_session_context_with_replay(
         None,
@@ -3806,11 +3881,19 @@ async fn switch_session_context_same_acp_native_compact_replays_pending_request(
         None,
     )
     .await
-    .expect("native compact with default replay");
+    .expect("failed source should skip native compact, degrade, and replay");
 
-    assert!(result.used_native_compact);
-    assert!(!result.summary_degraded);
-    assert_eq!(result.summary_degraded_reason, None);
+    assert!(!result.used_native_compact);
+    assert!(result.summary_degraded);
+    let degraded_reason = result
+        .summary_degraded_reason
+        .as_deref()
+        .expect("degraded reason");
+    assert!(
+        degraded_reason.contains("same failed outgoing agent"),
+        "unexpected reason: {}",
+        degraded_reason
+    );
     assert!(result.pending_request_detected);
     assert_eq!(
         result.pending_request_message_id.as_deref(),
@@ -3822,29 +3905,34 @@ async fn switch_session_context_same_acp_native_compact_replays_pending_request(
         .as_deref()
         .is_some_and(|r| r.contains("dispatched")));
 
+    // The failed cached source session was never prompted with /compact and was torn down.
+    assert!(
+        transport.prompts_received.lock().unwrap().is_empty(),
+        "failed source must not receive /compact"
+    );
+    assert!(transport.closed.load(Ordering::SeqCst));
+    assert!(acp_manager.sessions.lock().await.is_empty());
+
     let divider: HandoffDividerPayload =
         serde_json::from_str(&result.handoff_message.content).expect("parse divider");
     let summary = divider.summary.as_deref().expect("divider summary");
-    assert!(summary.contains("Native compact summary text."));
+    assert!(summary.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER));
     assert!(summary.contains(&format!("[Pending User Request]\n{}", pending)));
     assert_eq!(summary.matches("[Pending User Request]").count(), 1);
     assert!(!summary.contains("credits balance is too low"));
+    assert!(!summary.contains("Native compact summary text."));
 
-    // `/compact` first, then exactly one replayed continuation prompt on the same live session.
+    // Replay runs once on the new model session connection (test transport for this agent).
     wait_until_sync(std::time::Duration::from_secs(5), || {
-        transport.prompts_received.lock().unwrap().len() == 2
+        replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
-    let prompts = transport.prompts_received.lock().unwrap().clone();
-    assert_eq!(prompts[0], "/compact");
-    // Native /compact keeps the live ACP session; the replay prompt itself embeds the
-    // unanswered user request so it cannot be dropped even without history reinjection.
-    assert!(prompts[1].contains(HANDOFF_REPLAY_PROMPT_PREFIX), "prompt: {}", prompts[1]);
-    assert!(prompts[1].contains(pending), "prompt: {}", prompts[1]);
-    assert!(!prompts[1].contains("credits balance is too low"));
-    assert!(!transport.closed.load(Ordering::SeqCst));
+    let prompts = replay_transport.prompts_received.lock().unwrap().clone();
+    assert!(prompts[0].contains(HANDOFF_REPLAY_PROMPT_PREFIX), "prompt: {}", prompts[0]);
+    assert!(prompts[0].contains(pending), "prompt: {}", prompts[0]);
+    assert!(!prompts[0].contains("credits balance is too low"));
 
-    wait_for_message(&db, &session.id, "assistant", "Native compact replay answer.").await;
+    wait_for_message(&db, &session.id, "assistant", "Degraded replay answer.").await;
 }
 
 #[tokio::test]
@@ -3920,4 +4008,786 @@ async fn switch_session_context_recent_mode_replay_uses_raw_history_without_dupl
     assert_eq!(prompts[0].matches(pending).count(), 2);
 
     wait_for_message(&db, &session.id, "assistant", "Recent replay answer.").await;
+}
+
+#[tokio::test]
+async fn switch_session_context_compacted_rejects_poisoned_summary_override() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let session = create_session(
+        &db,
+        None,
+        "Poisoned override".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Earlier context").await;
+    seed_message(&db, &session.id, "assistant", "Earlier answer.").await;
+    seed_message(&db, &session.id, "user", "Pending request from the user").await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        Some(poison.to_string()),
+        Some(false),
+    )
+    .await
+    .expect("poisoned override must degrade, not persist");
+
+    assert!(switch_res.summary_degraded);
+    let reason = switch_res
+        .summary_degraded_reason
+        .as_deref()
+        .expect("degraded reason");
+    assert!(
+        reason.contains("Outgoing agent returned an error instead of a handoff summary"),
+        "unexpected reason: {}",
+        reason
+    );
+    assert!(!reason.contains("credits balance is too low"));
+
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER), "payload: {}", payload);
+    assert!(payload.contains("Earlier answer."));
+    assert!(payload.contains("[Pending User Request]\nPending request from the user"));
+    assert!(!payload.contains(poison));
+    assert!(!payload.contains("credits balance is too low"));
+
+    let divider: HandoffDividerPayload =
+        serde_json::from_str(&switch_res.handoff_message.content).expect("parse divider");
+    assert_eq!(divider.summary.as_deref(), Some(payload));
+
+    let persisted = get_session(&db, session.id.clone())
+        .await
+        .expect("session after switch");
+    assert_eq!(persisted.pending_context_payload.as_deref(), Some(payload));
+    let serialized = serde_json::to_value(&switch_res).expect("serialize result");
+    assert_eq!(serialized["summaryDegraded"], true);
+}
+
+#[tokio::test]
+async fn switch_session_context_same_agent_native_compact_skips_failed_source() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+
+    let agent_a = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent A");
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_a.id.clone(), Vec::new());
+    acp_manager.probed_available_commands.lock().await.insert(
+        agent_a.id.clone(),
+        vec![AvailableCommand {
+            name: "compact".to_string(),
+            description: "Compact context".to_string(),
+            input_hint: None,
+        }],
+    );
+
+    let session = create_session(
+        &db,
+        None,
+        "Failed native compact".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Pending request that failed").await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+
+    let transport_a =
+        MockTransferTransport::with_compaction_summary("", "Native summary that must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.id.clone(), transport_a.clone(), true, Vec::new()),
+    );
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_a.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("same-agent failed source should degrade without native /compact");
+
+    assert!(!switch_res.used_native_compact);
+    assert!(
+        transport_a.prompts_received.lock().unwrap().is_empty(),
+        "failed outgoing source must not receive /compact"
+    );
+    assert!(switch_res.summary_degraded);
+    let reason = switch_res
+        .summary_degraded_reason
+        .as_deref()
+        .expect("degraded reason");
+    assert!(
+        reason.contains("same failed outgoing agent"),
+        "unexpected reason: {}",
+        reason
+    );
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER));
+    assert!(payload.contains("[Pending User Request]\nPending request that failed"));
+    assert!(!payload.contains(poison));
+    assert!(transport_a.closed.load(Ordering::SeqCst));
+    assert!(acp_manager.sessions.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn switch_session_context_ask_question_completed_turn_is_not_pending_and_preserves_question_context() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+
+    let session = create_session(
+        &db,
+        None,
+        "Ask question completed".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(
+        &db,
+        &session.id,
+        "user",
+        "Should we deploy the workflow scheduler to staging?",
+    )
+    .await;
+    seed_message(
+        &db,
+        &session.id,
+        "tool",
+        &ask_question_tool_content(
+            "Deploy the workflow scheduler to staging?",
+            "in_progress",
+        ),
+    )
+    .await;
+    record_session_completion(&acp_manager, &db, &session.id, "completed", None, None).await;
+
+    // Healthy (completed) source is allowed to be prompted, but the returned banner fails
+    // validation and degrades to an excerpt that must retain the ask_question content.
+    let source_transport =
+        MockTransferTransport::new("⚠ Your AI credits balance is too low to continue.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    let replay_transport = MockTransferTransport::new("Must not replay.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_transport.clone());
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        None,
+    )
+    .await
+    .expect("switch completed ask_question turn");
+
+    assert!(!switch_res.pending_request_detected);
+    assert!(!switch_res.pending_request_replayed);
+    assert_eq!(switch_res.pending_request_message_id, None);
+    assert_eq!(switch_res.pending_request_replay_reason, None);
+    assert_eq!(source_transport.prompts_received.lock().unwrap().len(), 1);
+    assert!(switch_res.summary_degraded);
+
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER));
+    assert!(
+        payload.contains("[ask_question] Deploy the workflow scheduler to staging?"),
+        "question context was omitted from degraded summary: {}",
+        payload
+    );
+    assert!(payload.contains("User: Should we deploy the workflow scheduler to staging?"));
+    assert!(!payload.contains("[Pending User Request]"));
+    assert!(!payload.contains("credits balance is too low"));
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(replay_transport.prompts_received.lock().unwrap().is_empty());
+    assert_eq!(replay_transport.initialize_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn switch_session_context_ask_question_answer_failure_preserves_question_in_target_context() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let session = create_session(
+        &db,
+        None,
+        "Ask question answer failed".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Should we deploy the workflow scheduler?").await;
+    seed_message(
+        &db,
+        &session.id,
+        "tool",
+        &ask_question_tool_content("Deploy the workflow scheduler to staging?", "in_progress"),
+    )
+    .await;
+    let answer_id = seed_message(&db, &session.id, "user", "Yes").await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+    record_session_completion(
+        &acp_manager,
+        &db,
+        &session.id,
+        "credits_exceeded",
+        Some(poison),
+        Some("credits"),
+    )
+    .await;
+
+    let source_transport = MockTransferTransport::new("Source summary that must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    let target_transport = MockTransferTransport::new(VALID_TARGET_SUMMARY);
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), target_transport.clone());
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("switch target summarizer");
+
+    assert!(!switch_res.summary_degraded);
+    assert!(switch_res.pending_request_detected);
+    assert_eq!(
+        switch_res.pending_request_message_id.as_deref(),
+        Some(answer_id.as_str())
+    );
+    assert!(!switch_res.pending_request_replayed);
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+
+    let target_prompts = target_transport.prompts_received.lock().unwrap().clone();
+    assert_eq!(target_prompts.len(), 1);
+    assert!(
+        target_prompts[0]
+            .contains("[ask_question] Deploy the workflow scheduler to staging?"),
+        "target prompt omitted question context: {}",
+        target_prompts[0]
+    );
+    assert!(target_prompts[0].contains("[Pending User Request]\nYes"));
+    assert!(target_prompts[0].contains("User: Should we deploy the workflow scheduler?"));
+    assert!(!target_prompts[0].contains("credits balance is too low"));
+    assert!(target_transport.closed.load(Ordering::SeqCst));
+
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with(VALID_TARGET_SUMMARY));
+    assert!(payload.contains("[Pending User Request]\nYes"));
+    assert!(!payload.contains("credits balance is too low"));
+}
+
+#[tokio::test]
+async fn switch_session_context_stale_credit_banner_before_last_user_does_not_mark_healthy_turn_failed() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+
+    let session = create_session(
+        &db,
+        None,
+        "Stale banner scoped".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Old request that failed").await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+    seed_message(&db, &session.id, "user", "New healthy request").await;
+    seed_message(&db, &session.id, "assistant", "New healthy reply.").await;
+    record_session_completion(&acp_manager, &db, &session.id, "completed", None, None).await;
+
+    let source_transport = MockTransferTransport::new("Healthy source summary.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    let target_transport = MockTransferTransport::new("Target summary that must not be used.");
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), target_transport.clone());
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("healthy turn must use source summary");
+
+    assert!(!switch_res.summary_degraded);
+    assert_eq!(switch_res.summary_degraded_reason, None);
+    assert!(!switch_res.pending_request_detected);
+    assert_eq!(
+        switch_res.session.pending_context_payload.as_deref(),
+        Some("Healthy source summary.")
+    );
+    assert_eq!(source_transport.prompts_received.lock().unwrap().len(), 1);
+    assert!(target_transport.prompts_received.lock().unwrap().is_empty());
+    assert_eq!(target_transport.initialize_calls.load(Ordering::SeqCst), 0);
+
+    // Legacy row without completion_state: the stale banner is still before the last user
+    // boundary, so only the current outgoing turn is inspected and the source is used.
+    let legacy = create_session(
+        &db,
+        None,
+        "Stale banner legacy".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create legacy session");
+    seed_message(&db, &legacy.id, "user", "Old request").await;
+    seed_message(&db, &legacy.id, "assistant", poison).await;
+    seed_message(&db, &legacy.id, "user", "Follow-up request").await;
+    seed_message(&db, &legacy.id, "assistant", "Follow-up healthy reply.").await;
+    let source_transport_legacy = MockTransferTransport::new("Legacy healthy source summary.");
+    acp_manager.sessions.lock().await.insert(
+        legacy.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport_legacy.clone(), true, Vec::new()),
+    );
+    let legacy_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        legacy.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("legacy healthy turn must use source summary");
+    assert!(!legacy_res.summary_degraded);
+    assert_eq!(
+        legacy_res.session.pending_context_payload.as_deref(),
+        Some("Legacy healthy source summary.")
+    );
+    assert_eq!(source_transport_legacy.prompts_received.lock().unwrap().len(), 1);
+    assert!(target_transport.prompts_received.lock().unwrap().is_empty());
+
+    // A legacy completed state must not hide a trailing error banner in the CURRENT outgoing
+    // turn: that is still a failed source and must route to the target summarizer.
+    let current_banner = create_session(
+        &db,
+        None,
+        "Current banner with completed state".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create current banner session");
+    seed_message(&db, &current_banner.id, "user", "Earlier request").await;
+    seed_message(&db, &current_banner.id, "assistant", "Earlier healthy reply.").await;
+    seed_message(&db, &current_banner.id, "user", "Current request").await;
+    seed_message(&db, &current_banner.id, "assistant", poison).await;
+    record_session_completion(&acp_manager, &db, &current_banner.id, "completed", None, None)
+        .await;
+    let source_transport_current = MockTransferTransport::new("Source summary that must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        current_banner.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport_current.clone(), true, Vec::new()),
+    );
+    let current_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        current_banner.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("current trailing banner must use target summarizer");
+    assert!(!current_res.summary_degraded);
+    assert!(source_transport_current.prompts_received.lock().unwrap().is_empty());
+    assert_eq!(target_transport.prompts_received.lock().unwrap().len(), 1);
+    let payload = current_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with("Target summary that must not be used."));
+    assert!(payload.contains("[Pending User Request]\nCurrent request"));
+}
+
+#[tokio::test]
+async fn switch_session_context_modal_degraded_override_retries_target_summarizer_for_failed_source() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+
+    let session = create_session(
+        &db,
+        None,
+        "Modal preview retries target".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Pending workflows request").await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+    record_session_completion(
+        &acp_manager,
+        &db,
+        &session.id,
+        "credits_exceeded",
+        Some(poison),
+        Some("credits"),
+    )
+    .await;
+
+    let source_transport = MockTransferTransport::new("Source summary that must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    let target_transport = MockTransferTransport::new(VALID_TARGET_SUMMARY);
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), target_transport.clone());
+
+    // Modal preview path returns a degraded placeholder without prompting the failed source.
+    let preview = generate_session_handoff_summary(None, &db, &acp_manager, session.id.clone())
+        .await
+        .expect("preview summary");
+    assert!(preview.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER));
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+    assert!(target_transport.prompts_received.lock().unwrap().is_empty());
+
+    // Confirming the switch with that placeholder must still invoke target summarisation.
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        Some(preview),
+        Some(false),
+    )
+    .await
+    .expect("switch with modal degraded override");
+
+    assert!(!switch_res.summary_degraded);
+    assert_eq!(switch_res.summary_degraded_reason, None);
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+    let target_prompts = target_transport.prompts_received.lock().unwrap().clone();
+    assert_eq!(target_prompts.len(), 1);
+    assert!(target_transport.closed.load(Ordering::SeqCst));
+    assert!(acp_manager.sessions.lock().await.is_empty());
+
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with(VALID_TARGET_SUMMARY));
+    assert!(payload.contains("[Pending User Request]\nPending workflows request"));
+}
+
+#[tokio::test]
+async fn raw_compact_persistence_replaces_poisoned_compaction_summary() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let agent = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let session = create_session(
+        &db,
+        None,
+        "Raw compact sanitize".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Earlier request").await;
+    seed_message(&db, &session.id, "assistant", "Earlier reply.").await;
+
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let transport = MockTransferTransport::with_compaction_summary("", poison);
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent.id.clone(), transport.clone(), true, Vec::new()),
+    );
+
+    send_prompt(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        "/compact".to_string(),
+        None,
+    )
+    .await
+    .expect("send /compact");
+
+    let msgs = list_messages_for_session(&db, session.id.clone())
+        .await
+        .expect("list messages");
+    let compaction_msgs: Vec<&Message> = msgs.iter().filter(|m| m.role == "compaction").collect();
+    assert_eq!(
+        compaction_msgs.len(),
+        1,
+        "expected one persisted compaction message"
+    );
+    let compaction: PersistedCompaction =
+        serde_json::from_str(&compaction_msgs[0].content).expect("parse persisted compaction");
+    assert_eq!(compaction.status, "completed");
+    let summary = compaction.summary.as_deref().expect("sanitized summary");
+    assert!(
+        summary.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER),
+        "summary was not degraded: {}",
+        summary
+    );
+    assert!(summary.contains("Earlier request") || summary.contains("Earlier reply."));
+    assert!(!summary.contains(poison));
+    assert!(!summary.contains("credits balance is too low"));
+
+    // The sanitized compaction row remains a valid anchor for later recent/full transfers.
+    let out = build_transfer_context(&msgs, "Next prompt", ContextTransferMode::Recent, None);
+    assert!(out.contains("[Prior Context Summary]\n[Degraded Handoff Summary]"));
+    assert!(!out.contains(poison));
+}
+
+#[tokio::test]
+async fn switch_session_context_replay_triggers_post_turn_pending_queue_drain_for_unpaused_queue() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let pending = "Pending workflows feature request";
+    let session = create_session(
+        &db,
+        None,
+        "Replay drains unpaused queue".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", pending).await;
+    seed_message(&db, &session.id, "assistant", poison).await;
+
+    let source_transport = MockTransferTransport::new("Source summary that must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
+    let replay_transport = MockTransferTransport::new("Replay answer.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_transport.clone());
+
+    // Unpaused unrelated queued item; replay's post-turn hook should drain it.
+    let _ = acp_manager.pending_messages.enqueue(
+        &session.id,
+        PendingMessageInput {
+            text: "Unrelated queued follow-up".to_string(),
+            ..Default::default()
+        },
+    );
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        None,
+    )
+    .await
+    .expect("switch with default replay");
+    assert!(switch_res.pending_request_detected);
+    assert!(switch_res.pending_request_replayed);
+
+    wait_until_sync(std::time::Duration::from_secs(5), || {
+        replay_transport.prompts_received.lock().unwrap().len() >= 2
+    })
+    .await;
+    let prompts = replay_transport.prompts_received.lock().unwrap().clone();
+    assert!(prompts[0].contains(HANDOFF_REPLAY_PROMPT_PREFIX));
+    assert!(prompts[0].contains(pending));
+    assert!(prompts[1].contains("Unrelated queued follow-up"));
+
+    wait_until_sync(std::time::Duration::from_secs(5), || {
+        get_pending_messages(&acp_manager, session.id.clone())
+            .items
+            .is_empty()
+    })
+    .await;
+}
+
+#[test]
+fn attachment_only_pending_user_message_is_detected_and_included() {
+    let mut attachment_only = make_msg("user", "");
+    attachment_only.attachments = json!([
+        {
+            "id": "att-1",
+            "kind": "file",
+            "mimeType": "image/png",
+            "name": "spec.png"
+        }
+    ])
+    .to_string();
+    let msgs = vec![
+        make_msg("user", "Earlier request"),
+        make_msg("assistant", "Earlier reply."),
+        attachment_only,
+    ];
+    let compacted = build_transfer_context(
+        &msgs,
+        "Proceed",
+        ContextTransferMode::Compacted,
+        Some("Goal: continue with the attached spec."),
+    );
+    assert!(compacted.contains("[Pending User Request]\n[Attached files: spec.png]"));
+    assert!(compacted.contains("Goal: continue with the attached spec."));
+
+    for mode in [ContextTransferMode::Recent, ContextTransferMode::Full] {
+        let out = build_transfer_context(&msgs, "Proceed", mode, None);
+        assert!(out.contains("User: [Attached files: spec.png]"), "mode {:?}", mode);
+        assert!(!out.contains("[Pending User Request]"), "mode {:?}", mode);
+    }
 }

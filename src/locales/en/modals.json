@@ -296,6 +296,7 @@
       "replayLabelNoReason": "Last turn failed — replay your request to the new agent?",
       "description": "Your last message was not answered. Replay sends it to the new agent once after the switch so it isn't lost.",
       "offHint": "Replay is off — your message is only included in the transferred context.",
+      "offHintFresh": "Replay is off — Fresh start transfers no prior context, so this message will not be sent.",
       "alreadyReplayed": "Your unanswered request was already replayed to the new agent; it won't be sent again automatically.",
       "reasons": {
         "credits": "credits",
@@ -310,7 +311,7 @@
       "description": "The previous agent did not return a usable handoff summary, so an excerpt of recent messages was used instead."
     },
     "replay": {
-      "replayedNotice": "Pending request sent to the new agent",
+      "replayedNotice": "Pending request dispatched to the new agent",
       "alreadyReplayedNotice": "Pending request was already replayed earlier",
       "disabledNotice": "Pending request was included in the context only",
       "notReplayedNotice": "Pending request could not be replayed automatically — resend it if needed"

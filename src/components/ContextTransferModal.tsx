@@ -275,7 +275,9 @@ export default function ContextTransferModal({
         >
           {replayPendingRequest
             ? t("contextTransfer.preflight.description")
-            : t("contextTransfer.preflight.offHint")}
+            : mode === "fresh"
+              ? t("contextTransfer.preflight.offHintFresh")
+              : t("contextTransfer.preflight.offHint")}
         </p>
       </div>
     )
