@@ -28,6 +28,7 @@
   },
   "tabs": {
     "appearance": "Apparence",
+    "navigation": "Navigation",
     "chat": "Chat",
     "voice": "Voix",
     "shortcuts": "Raccourcis",
@@ -134,22 +135,6 @@
         "fr": "Français"
       }
     },
-    "sidebarNavigation": {
-      "title": "Navigation de la barre latérale",
-      "description": "Choisissez les vues d'espace de travail affichées en haut de la barre latérale. Les vues masquées restent accessibles via les raccourcis clavier ou Ctrl+K.",
-      "showMissionControlLabel": "Afficher le Centre de mission",
-      "showMissionControlDescription": "Afficher le Centre de mission dans la barre latérale.",
-      "showMissionControlDescriptionWithShortcut": "Afficher le Centre de mission dans la barre latérale ({{shortcut}}).",
-      "showInboxLabel": "Afficher la Boîte de réception",
-      "showInboxDescription": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale.",
-      "showInboxDescriptionWithShortcut": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale ({{shortcut}}).",
-      "showPullRequestsLabel": "Afficher les Pull Requests",
-      "showPullRequestsDescription": "Afficher la boîte de réception des Pull Requests dans la barre latérale.",
-      "showPullRequestsDescriptionWithShortcut": "Afficher la boîte de réception des Pull Requests dans la barre latérale ({{shortcut}}).",
-      "showIssuesLabel": "Afficher les Tickets et éléments de travail",
-      "showIssuesDescription": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale.",
-      "showIssuesDescriptionWithShortcut": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale ({{shortcut}})."
-    },
     "reset": {
       "title": "Réinitialiser l'apparence",
       "description": "Restaurer le mode couleur, le thème, la couleur d'accentuation, la taille de police et le rayon des coins par défaut.",
@@ -157,6 +142,25 @@
       "confirmButton": "Confirmer la réinitialisation",
       "button": "Réinitialiser l'apparence"
     }
+  },
+  "navigation": {
+    "title": "Navigation de la barre latérale",
+    "description": "Choisissez les vues d'espace de travail affichées en haut de la barre latérale et dans les barres de navigation. Les vues masquées restent accessibles via les raccourcis clavier ou Ctrl+K.",
+    "resetButton": "Réinitialiser la navigation",
+    "showMissionControlLabel": "Afficher le Centre de mission",
+    "showMissionControlDescription": "Afficher le Centre de mission dans la barre latérale.",
+    "showMissionControlDescriptionWithShortcut": "Afficher le Centre de mission dans la barre latérale ({{shortcut}}).",
+    "showWorkflowsLabel": "Afficher les Workflows",
+    "showWorkflowsDescription": "Afficher la bibliothèque de Workflows dans la barre latérale.",
+    "showInboxLabel": "Afficher la Boîte de réception",
+    "showInboxDescription": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale.",
+    "showInboxDescriptionWithShortcut": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale ({{shortcut}}).",
+    "showPullRequestsLabel": "Afficher les Pull Requests",
+    "showPullRequestsDescription": "Afficher la boîte de réception des Pull Requests dans la barre latérale.",
+    "showPullRequestsDescriptionWithShortcut": "Afficher la boîte de réception des Pull Requests dans la barre latérale ({{shortcut}}).",
+    "showIssuesLabel": "Afficher les Tickets et éléments de travail",
+    "showIssuesDescription": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale.",
+    "showIssuesDescriptionWithShortcut": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale ({{shortcut}})."
   },
   "chat": {
     "workspaceMode": {

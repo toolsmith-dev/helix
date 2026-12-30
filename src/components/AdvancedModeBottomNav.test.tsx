@@ -682,25 +682,28 @@ describe("MobileAdvancedMoreSheet", () => {
     expect(onClose).toHaveBeenCalledTimes(3);
   });
 
-  it("respects optional PR/Issues visibility, clamps PR badge, toggles Dark Mode label, and disables creation when busy", () => {
+  it("respects optional Workflows/PR/Issues visibility, clamps PR badge, toggles Dark Mode label, and disables creation when busy", () => {
     render(
       <MobileAdvancedMoreSheet
         open={true}
         onClose={vi.fn()}
         onNewChat={vi.fn()}
         onNewCaptain={vi.fn()}
+        onOpenWorkflows={vi.fn()}
         onOpenPullRequests={vi.fn()}
         onOpenIssues={vi.fn()}
         onOpenCommandPalette={vi.fn()}
         onOpenSettings={vi.fn()}
         darkMode={false}
         onToggleDarkMode={vi.fn()}
+        showWorkflows={false}
         showPullRequests={false}
         showIssues={false}
         isCreatingSession={true}
       />,
     );
 
+    expect(screen.queryByTestId("mobile-more-workflows")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mobile-more-prs")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mobile-more-issues")).not.toBeInTheDocument();
     expect(screen.getByTestId("mobile-more-toggle-theme")).toHaveTextContent(

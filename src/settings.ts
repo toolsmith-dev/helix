@@ -493,6 +493,7 @@ export interface AppSettings {
   desktopNotificationsEnabled: boolean;
   experimentalProjectWorkerSync: boolean;
   showSidebarMissionControl: boolean;
+  showSidebarWorkflows: boolean;
   showSidebarInbox: boolean;
   showSidebarPullRequests: boolean;
   showSidebarIssues: boolean;
@@ -547,6 +548,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   desktopNotificationsEnabled: false,
   experimentalProjectWorkerSync: false,
   showSidebarMissionControl: true,
+  showSidebarWorkflows: true,
   showSidebarInbox: true,
   showSidebarPullRequests: true,
   showSidebarIssues: true,
@@ -663,6 +665,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.showSidebarMissionControl === "boolean"
         ? parsed.showSidebarMissionControl
         : DEFAULT_SETTINGS.showSidebarMissionControl,
+    showSidebarWorkflows:
+      typeof parsed.showSidebarWorkflows === "boolean"
+        ? parsed.showSidebarWorkflows
+        : DEFAULT_SETTINGS.showSidebarWorkflows,
     showSidebarInbox:
       typeof parsed.showSidebarInbox === "boolean"
         ? parsed.showSidebarInbox

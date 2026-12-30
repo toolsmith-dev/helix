@@ -28,6 +28,7 @@ import {
   MessageSquare,
   Mic,
   Palette,
+  PanelLeft,
   RotateCcw,
   Search,
   Send,
@@ -202,6 +203,7 @@ export type SettingsTab =
   | "browser"
   | "storage"
   | "appearance"
+  | "navigation"
   | "shortcuts"
   | "about";
 
@@ -563,6 +565,14 @@ export default function SettingsModal({
     settings.workspaceShortcuts,
     DEFAULT_WORKSPACE_SHORTCUTS,
   );
+  const sidebarNavigationAtDefaults =
+    settings.showSidebarMissionControl ===
+      DEFAULT_SETTINGS.showSidebarMissionControl &&
+    settings.showSidebarWorkflows === DEFAULT_SETTINGS.showSidebarWorkflows &&
+    settings.showSidebarInbox === DEFAULT_SETTINGS.showSidebarInbox &&
+    settings.showSidebarPullRequests ===
+      DEFAULT_SETTINGS.showSidebarPullRequests &&
+    settings.showSidebarIssues === DEFAULT_SETTINGS.showSidebarIssues;
 
   useEffect(() => {
     setConfirmingResetTab(null);
@@ -874,6 +884,7 @@ export default function SettingsModal({
     () =>
       ({
         appearance: { id: "appearance", label: t("settings:tabs.appearance"), icon: Palette },
+        navigation: { id: "navigation", label: t("settings:tabs.navigation"), icon: PanelLeft },
         chat: { id: "chat", label: t("settings:tabs.chat"), icon: MessageSquare },
         voice: { id: "voice", label: t("settings:tabs.voice"), icon: Mic },
         shortcuts: { id: "shortcuts", label: t("settings:tabs.shortcuts"), icon: Keyboard },
@@ -3415,80 +3426,6 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="pt-4 space-y-2 border-t border-border/60">
-                  <div>
-                    <h3 className="text-sm font-semibold">
-                      {t("settings:appearance.sidebarNavigation.title")}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      {t("settings:appearance.sidebarNavigation.description")}
-                    </p>
-                  </div>
-
-                  <div className="divide-y divide-border/60">
-                    <ToggleRow
-                      id="setting-show-sidebar-mission-control"
-                      label={t("settings:appearance.sidebarNavigation.showMissionControlLabel")}
-                      description={
-                        settings.workspaceShortcuts.missionControl
-                          ? t("settings:appearance.sidebarNavigation.showMissionControlDescriptionWithShortcut", {
-                              shortcut: settings.workspaceShortcuts.missionControl,
-                            })
-                          : t("settings:appearance.sidebarNavigation.showMissionControlDescription")
-                      }
-                      checked={settings.showSidebarMissionControl}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarMissionControl: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-inbox"
-                      label={t("settings:appearance.sidebarNavigation.showInboxLabel")}
-                      description={
-                        settings.workspaceShortcuts.inbox
-                          ? t("settings:appearance.sidebarNavigation.showInboxDescriptionWithShortcut", {
-                              shortcut: settings.workspaceShortcuts.inbox,
-                            })
-                          : t("settings:appearance.sidebarNavigation.showInboxDescription")
-                      }
-                      checked={settings.showSidebarInbox}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarInbox: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-pull-requests"
-                      label={t("settings:appearance.sidebarNavigation.showPullRequestsLabel")}
-                      description={
-                        settings.workspaceShortcuts.pullRequests
-                          ? t("settings:appearance.sidebarNavigation.showPullRequestsDescriptionWithShortcut", {
-                              shortcut: settings.workspaceShortcuts.pullRequests,
-                            })
-                          : t("settings:appearance.sidebarNavigation.showPullRequestsDescription")
-                      }
-                      checked={settings.showSidebarPullRequests}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarPullRequests: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-issues"
-                      label={t("settings:appearance.sidebarNavigation.showIssuesLabel")}
-                      description={
-                        settings.workspaceShortcuts.issues
-                          ? t("settings:appearance.sidebarNavigation.showIssuesDescriptionWithShortcut", {
-                              shortcut: settings.workspaceShortcuts.issues,
-                            })
-                          : t("settings:appearance.sidebarNavigation.showIssuesDescription")
-                      }
-                      checked={settings.showSidebarIssues}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarIssues: v })
-                      }
-                    />
-                  </div>
-                </div>
-
                 <div
                   id="setting-appearance-reset"
                   data-setting-id="setting-appearance-reset"
@@ -3540,6 +3477,141 @@ export default function SettingsModal({
                       {t("settings:appearance.reset.button")}
                     </Button>
                   )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "navigation" && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                        <PanelLeft
+                          className="h-4 w-4 text-primary shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{t("settings:navigation.title")}</span>
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings:navigation.description")}
+                      </p>
+                    </div>
+                    {!sidebarNavigationAtDefaults && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="shrink-0"
+                        onClick={() =>
+                          onUpdateSettings({
+                            showSidebarMissionControl:
+                              DEFAULT_SETTINGS.showSidebarMissionControl,
+                            showSidebarWorkflows:
+                              DEFAULT_SETTINGS.showSidebarWorkflows,
+                            showSidebarInbox: DEFAULT_SETTINGS.showSidebarInbox,
+                            showSidebarPullRequests:
+                              DEFAULT_SETTINGS.showSidebarPullRequests,
+                            showSidebarIssues:
+                              DEFAULT_SETTINGS.showSidebarIssues,
+                          })
+                        }
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {t("settings:navigation.resetButton")}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="border-t border-border/60 divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-show-sidebar-mission-control"
+                      label={t("settings:navigation.showMissionControlLabel")}
+                      description={
+                        settings.workspaceShortcuts.missionControl
+                          ? t(
+                              "settings:navigation.showMissionControlDescriptionWithShortcut",
+                              {
+                                shortcut:
+                                  settings.workspaceShortcuts.missionControl,
+                              },
+                            )
+                          : t(
+                              "settings:navigation.showMissionControlDescription",
+                            )
+                      }
+                      checked={settings.showSidebarMissionControl}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarMissionControl: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-workflows"
+                      label={t("settings:navigation.showWorkflowsLabel")}
+                      description={t(
+                        "settings:navigation.showWorkflowsDescription",
+                      )}
+                      checked={settings.showSidebarWorkflows}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarWorkflows: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-inbox"
+                      label={t("settings:navigation.showInboxLabel")}
+                      description={
+                        settings.workspaceShortcuts.inbox
+                          ? t(
+                              "settings:navigation.showInboxDescriptionWithShortcut",
+                              {
+                                shortcut: settings.workspaceShortcuts.inbox,
+                              },
+                            )
+                          : t("settings:navigation.showInboxDescription")
+                      }
+                      checked={settings.showSidebarInbox}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarInbox: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-pull-requests"
+                      label={t("settings:navigation.showPullRequestsLabel")}
+                      description={
+                        settings.workspaceShortcuts.pullRequests
+                          ? t(
+                              "settings:navigation.showPullRequestsDescriptionWithShortcut",
+                              {
+                                shortcut:
+                                  settings.workspaceShortcuts.pullRequests,
+                              },
+                            )
+                          : t("settings:navigation.showPullRequestsDescription")
+                      }
+                      checked={settings.showSidebarPullRequests}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarPullRequests: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-issues"
+                      label={t("settings:navigation.showIssuesLabel")}
+                      description={
+                        settings.workspaceShortcuts.issues
+                          ? t(
+                              "settings:navigation.showIssuesDescriptionWithShortcut",
+                              {
+                                shortcut: settings.workspaceShortcuts.issues,
+                              },
+                            )
+                          : t("settings:navigation.showIssuesDescription")
+                      }
+                      checked={settings.showSidebarIssues}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarIssues: v })
+                      }
+                    />
+                  </div>
                 </div>
               </div>
             )}

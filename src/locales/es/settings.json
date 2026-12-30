@@ -28,6 +28,7 @@
   },
   "tabs": {
     "appearance": "Apariencia",
+    "navigation": "Navegación",
     "chat": "Chat",
     "voice": "Voz",
     "shortcuts": "Atajos",
@@ -134,22 +135,6 @@
         "fr": "Français"
       }
     },
-    "sidebarNavigation": {
-      "title": "Navegación de la barra lateral",
-      "description": "Elige qué vistas del espacio de trabajo aparecen en la parte superior de la barra lateral. Las vistas ocultas siguen accesibles mediante atajos de teclado o Ctrl+K.",
-      "showMissionControlLabel": "Mostrar Centro de Misión",
-      "showMissionControlDescription": "Mostrar el Centro de Misión en la barra lateral.",
-      "showMissionControlDescriptionWithShortcut": "Mostrar el Centro de Misión en la barra lateral ({{shortcut}}).",
-      "showInboxLabel": "Mostrar Bandeja de entrada",
-      "showInboxDescription": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral.",
-      "showInboxDescriptionWithShortcut": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral ({{shortcut}}).",
-      "showPullRequestsLabel": "Mostrar Pull Requests",
-      "showPullRequestsDescription": "Mostrar la bandeja de Pull Requests en la barra lateral.",
-      "showPullRequestsDescriptionWithShortcut": "Mostrar la bandeja de Pull Requests en la barra lateral ({{shortcut}}).",
-      "showIssuesLabel": "Mostrar Issues y elementos de trabajo",
-      "showIssuesDescription": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral.",
-      "showIssuesDescriptionWithShortcut": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral ({{shortcut}})."
-    },
     "reset": {
       "title": "Restablecer apariencia",
       "description": "Restaura el modo de color, el tema, el color de acento, el tamaño de fuente y el radio de esquinas a sus valores predeterminados.",
@@ -157,6 +142,25 @@
       "confirmButton": "Confirmar restablecimiento",
       "button": "Restablecer apariencia"
     }
+  },
+  "navigation": {
+    "title": "Navegación de la barra lateral",
+    "description": "Elige qué vistas del espacio de trabajo aparecen en la parte superior de la barra lateral y en las barras de navegación. Las vistas ocultas siguen accesibles mediante atajos de teclado o Ctrl+K.",
+    "resetButton": "Restablecer navegación",
+    "showMissionControlLabel": "Mostrar Centro de Misión",
+    "showMissionControlDescription": "Mostrar el Centro de Misión en la barra lateral.",
+    "showMissionControlDescriptionWithShortcut": "Mostrar el Centro de Misión en la barra lateral ({{shortcut}}).",
+    "showWorkflowsLabel": "Mostrar Flujos",
+    "showWorkflowsDescription": "Mostrar la biblioteca de Flujos en la barra lateral.",
+    "showInboxLabel": "Mostrar Bandeja de entrada",
+    "showInboxDescription": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral.",
+    "showInboxDescriptionWithShortcut": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral ({{shortcut}}).",
+    "showPullRequestsLabel": "Mostrar Pull Requests",
+    "showPullRequestsDescription": "Mostrar la bandeja de Pull Requests en la barra lateral.",
+    "showPullRequestsDescriptionWithShortcut": "Mostrar la bandeja de Pull Requests en la barra lateral ({{shortcut}}).",
+    "showIssuesLabel": "Mostrar Issues y elementos de trabajo",
+    "showIssuesDescription": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral.",
+    "showIssuesDescriptionWithShortcut": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral ({{shortcut}})."
   },
   "chat": {
     "workspaceMode": {

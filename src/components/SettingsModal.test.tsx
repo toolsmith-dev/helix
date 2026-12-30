@@ -1406,7 +1406,7 @@ describe("SettingsModal", () => {
     expect(nav.className).not.toContain("sm:overflow-visible");
   });
 
-  it("toggles sidebar workspace navigation visibility in Appearance and records/clears/resets workspace shortcuts", async () => {
+  it("toggles sidebar workspace navigation visibility in dedicated Navigation section (including Workflows) and records/clears/resets workspace shortcuts", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
     const { rerender } = render(
@@ -1414,7 +1414,7 @@ describe("SettingsModal", () => {
         settings={DEFAULT_SETTINGS}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
-        initialTab="appearance"
+        initialTab="navigation"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -1423,11 +1423,64 @@ describe("SettingsModal", () => {
       />,
     );
 
+    expect(screen.getByRole("tab", { name: "Navigation" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByText("Sidebar Navigation")).toBeInTheDocument();
+
     const mcToggle = screen.getByRole("switch", { name: "Show Mission Control" });
     expect(mcToggle).toHaveAttribute("aria-checked", "true");
     await user.click(mcToggle);
     expect(onUpdateSettings).toHaveBeenCalledWith({
       showSidebarMissionControl: false,
+    });
+
+    const wfToggle = screen.getByRole("switch", { name: "Show Workflows" });
+    expect(wfToggle).toHaveAttribute("aria-checked", "true");
+    await user.click(wfToggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      showSidebarWorkflows: false,
+    });
+
+    // Sidebar Navigation is no longer under Appearance or Chat
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.queryByText("Sidebar Navigation")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Show Workflows" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Chat" }));
+    expect(screen.queryByText("Sidebar Navigation")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Show Workflows" }),
+    ).not.toBeInTheDocument();
+
+    // Reset navigation button appears when any sidebar toggle is off and restores defaults
+    rerender(
+      <SettingsModal
+        settings={{
+          ...DEFAULT_SETTINGS,
+          showSidebarWorkflows: false,
+        }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="navigation"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("tab", { name: "Navigation" }));
+    await user.click(screen.getByRole("button", { name: "Reset navigation" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      showSidebarMissionControl: true,
+      showSidebarWorkflows: true,
+      showSidebarInbox: true,
+      showSidebarPullRequests: true,
+      showSidebarIssues: true,
     });
 
     await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
@@ -1607,6 +1660,7 @@ describe("SettingsModal", () => {
       .map((el) => el.textContent?.trim());
     expect(desktopTabLabels).toEqual([
       "Appearance",
+      "Navigation",
       "Chat",
       "Voice",
       "Shortcuts",
@@ -1649,6 +1703,7 @@ describe("SettingsModal", () => {
         .map((el) => el.textContent?.trim());
       expect(webTabLabels).toEqual([
         "Appearance",
+        "Navigation",
         "Chat",
         "Shortcuts",
         "ACP Agents",
@@ -1709,7 +1764,7 @@ describe("SettingsModal", () => {
       "aria-selected",
       "true",
     );
-    expect(screen.getAllByRole("tab")).toHaveLength(18);
+    expect(screen.getAllByRole("tab")).toHaveLength(19);
   });
 
   it("searches by individual setting title, description, and keyword and jumps/highlights the matched setting", async () => {
@@ -1835,7 +1890,7 @@ describe("SettingsModal", () => {
     await user.click(clearButtons[0]);
     expect(searchInput).toHaveValue("");
     expect(screen.queryByText("No settings found")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(18);
+    expect(screen.getAllByRole("tab")).toHaveLength(19);
 
     // Pressing Escape when search is non-empty clears search instead of closing modal
     await user.type(searchInput, "worktree");
@@ -2367,7 +2422,7 @@ describe("SettingsModal", () => {
     expect(tablist.className).toContain("sm:p-2");
   });
 
-  it("moves Captain Mode to its dedicated tab, Sidebar Navigation to Appearance, Worktrees defaults to Worktrees, and updates search jump targets", async () => {
+  it("moves Captain Mode to its dedicated tab, Sidebar Navigation to Navigation, Worktrees defaults to Worktrees, and updates search jump targets", async () => {
     const user = userEvent.setup();
     const scrollIntoViewMock = vi.fn();
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -2401,18 +2456,33 @@ describe("SettingsModal", () => {
         name: "Search settings",
       });
 
-      // Searching "mission control" jumps to Appearance -> Sidebar Navigation
+      // Searching "mission control" jumps to Navigation -> Sidebar Navigation
       await user.type(searchInput, "mission control");
       await user.click(
         screen.getByRole("button", { name: /Show Mission Control/i }),
       );
-      expect(screen.getByRole("tab", { name: "Appearance" })).toHaveAttribute(
+      expect(screen.getByRole("tab", { name: "Navigation" })).toHaveAttribute(
         "aria-selected",
         "true",
       );
       expect(
         document.querySelector(
           '[data-setting-id="setting-show-sidebar-mission-control"]',
+        ),
+      ).toHaveAttribute("data-setting-highlighted", "true");
+
+      // Searching "workflows" jumps to Navigation -> Show Workflows
+      await user.type(searchInput, "workflows");
+      await user.click(
+        screen.getByRole("button", { name: /Show Workflows/i }),
+      );
+      expect(screen.getByRole("tab", { name: "Navigation" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        document.querySelector(
+          '[data-setting-id="setting-show-sidebar-workflows"]',
         ),
       ).toHaveAttribute("data-setting-highlighted", "true");
 

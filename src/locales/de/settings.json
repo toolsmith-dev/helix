@@ -28,6 +28,7 @@
   },
   "tabs": {
     "appearance": "Erscheinungsbild",
+    "navigation": "Navigation",
     "chat": "Chat",
     "voice": "Spracheingabe",
     "shortcuts": "Tastenkürzel",
@@ -134,22 +135,6 @@
         "fr": "Français"
       }
     },
-    "sidebarNavigation": {
-      "title": "Seitenleisten-Navigation",
-      "description": "Wähle aus, welche Arbeitsbereichsansichten oben in der Seitenleiste erscheinen. Ausgeblendete Ansichten bleiben über Tastenkürzel oder Strg+K erreichbar.",
-      "showMissionControlLabel": "Mission Control anzeigen",
-      "showMissionControlDescription": "Mission Control in der Seitenleiste anzeigen.",
-      "showMissionControlDescriptionWithShortcut": "Mission Control in der Seitenleiste anzeigen ({{shortcut}}).",
-      "showInboxLabel": "Posteingang anzeigen",
-      "showInboxDescription": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen.",
-      "showInboxDescriptionWithShortcut": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen ({{shortcut}}).",
-      "showPullRequestsLabel": "Pull Requests anzeigen",
-      "showPullRequestsDescription": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen.",
-      "showPullRequestsDescriptionWithShortcut": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen ({{shortcut}}).",
-      "showIssuesLabel": "Issues & Arbeitselemente anzeigen",
-      "showIssuesDescription": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen.",
-      "showIssuesDescriptionWithShortcut": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen ({{shortcut}})."
-    },
     "reset": {
       "title": "Darstellung zurücksetzen",
       "description": "Farbmodus, Design-Vorlage, Akzentfarbe, Schriftgröße und Eckenradius auf Standardwerte zurücksetzen.",
@@ -157,6 +142,25 @@
       "confirmButton": "Zurücksetzen bestätigen",
       "button": "Darstellung zurücksetzen"
     }
+  },
+  "navigation": {
+    "title": "Seitenleisten-Navigation",
+    "description": "Wähle aus, welche Arbeitsbereichsansichten oben in der Seitenleiste und in den Navigationsleisten erscheinen. Ausgeblendete Ansichten bleiben über Tastenkürzel oder Strg+K erreichbar.",
+    "resetButton": "Navigation zurücksetzen",
+    "showMissionControlLabel": "Mission Control anzeigen",
+    "showMissionControlDescription": "Mission Control in der Seitenleiste anzeigen.",
+    "showMissionControlDescriptionWithShortcut": "Mission Control in der Seitenleiste anzeigen ({{shortcut}}).",
+    "showWorkflowsLabel": "Workflows anzeigen",
+    "showWorkflowsDescription": "Die Workflows-Bibliothek in der Seitenleiste anzeigen.",
+    "showInboxLabel": "Posteingang anzeigen",
+    "showInboxDescription": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen.",
+    "showInboxDescriptionWithShortcut": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen ({{shortcut}}).",
+    "showPullRequestsLabel": "Pull Requests anzeigen",
+    "showPullRequestsDescription": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen.",
+    "showPullRequestsDescriptionWithShortcut": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen ({{shortcut}}).",
+    "showIssuesLabel": "Issues & Arbeitselemente anzeigen",
+    "showIssuesDescription": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen.",
+    "showIssuesDescriptionWithShortcut": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen ({{shortcut}})."
   },
   "chat": {
     "workspaceMode": {

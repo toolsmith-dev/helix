@@ -28,6 +28,7 @@
   },
   "tabs": {
     "appearance": "外观",
+    "navigation": "导航",
     "chat": "对话",
     "voice": "语音",
     "shortcuts": "快捷键",
@@ -134,22 +135,6 @@
         "fr": "Français"
       }
     },
-    "sidebarNavigation": {
-      "title": "侧边栏导航",
-      "description": "选择显示在侧边栏顶部的工作区视图。隐藏的视图仍可通过快捷键或 Ctrl+K 访问。",
-      "showMissionControlLabel": "显示任务控制台",
-      "showMissionControlDescription": "在侧边栏中显示任务控制台。",
-      "showMissionControlDescriptionWithShortcut": "在侧边栏中显示任务控制台（{{shortcut}}）。",
-      "showInboxLabel": "显示收件箱",
-      "showInboxDescription": "在侧边栏中显示待处理事项与通知收件箱。",
-      "showInboxDescriptionWithShortcut": "在侧边栏中显示待处理事项与通知收件箱（{{shortcut}}）。",
-      "showPullRequestsLabel": "显示拉取请求",
-      "showPullRequestsDescription": "在侧边栏中显示拉取请求收件箱。",
-      "showPullRequestsDescriptionWithShortcut": "在侧边栏中显示拉取请求收件箱（{{shortcut}}）。",
-      "showIssuesLabel": "显示议题与工作项",
-      "showIssuesDescription": "在侧边栏中显示议题与工作项收件箱。",
-      "showIssuesDescriptionWithShortcut": "在侧边栏中显示议题与工作项收件箱（{{shortcut}}）。"
-    },
     "reset": {
       "title": "重置外观",
       "description": "将颜色模式、主题预设、强调色、字体大小和圆角半径恢复为默认设置。",
@@ -157,6 +142,25 @@
       "confirmButton": "确认重置",
       "button": "重置外观"
     }
+  },
+  "navigation": {
+    "title": "侧边栏导航",
+    "description": "选择显示在侧边栏顶部和导航栏中的工作区视图。隐藏的视图仍可通过快捷键或 Ctrl+K 访问。",
+    "resetButton": "重置导航",
+    "showMissionControlLabel": "显示任务控制台",
+    "showMissionControlDescription": "在侧边栏中显示任务控制台。",
+    "showMissionControlDescriptionWithShortcut": "在侧边栏中显示任务控制台（{{shortcut}}）。",
+    "showWorkflowsLabel": "显示工作流",
+    "showWorkflowsDescription": "在侧边栏中显示工作流库。",
+    "showInboxLabel": "显示收件箱",
+    "showInboxDescription": "在侧边栏中显示待处理事项与通知收件箱。",
+    "showInboxDescriptionWithShortcut": "在侧边栏中显示待处理事项与通知收件箱（{{shortcut}}）。",
+    "showPullRequestsLabel": "显示拉取请求",
+    "showPullRequestsDescription": "在侧边栏中显示拉取请求收件箱。",
+    "showPullRequestsDescriptionWithShortcut": "在侧边栏中显示拉取请求收件箱（{{shortcut}}）。",
+    "showIssuesLabel": "显示议题与工作项",
+    "showIssuesDescription": "在侧边栏中显示议题与工作项收件箱。",
+    "showIssuesDescriptionWithShortcut": "在侧边栏中显示议题与工作项收件箱（{{shortcut}}）。"
   },
   "chat": {
     "workspaceMode": {

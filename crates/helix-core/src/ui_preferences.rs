@@ -289,6 +289,8 @@ pub struct UiSettings {
     #[serde(default = "default_true")]
     pub show_sidebar_mission_control: bool,
     #[serde(default = "default_true")]
+    pub show_sidebar_workflows: bool,
+    #[serde(default = "default_true")]
     pub show_sidebar_inbox: bool,
     #[serde(default = "default_true")]
     pub show_sidebar_pull_requests: bool,
@@ -379,6 +381,7 @@ impl Default for UiSettings {
             desktop_notifications_enabled: false,
             experimental_project_worker_sync: false,
             show_sidebar_mission_control: true,
+            show_sidebar_workflows: true,
             show_sidebar_inbox: true,
             show_sidebar_pull_requests: true,
             show_sidebar_issues: true,

@@ -452,6 +452,7 @@ async fn ui_settings_persists_sidebar_visibility_and_workspace_shortcuts() {
 
     let next_settings = UiSettings {
         show_sidebar_mission_control: false,
+        show_sidebar_workflows: false,
         show_sidebar_inbox: false,
         show_sidebar_pull_requests: true,
         show_sidebar_issues: false,
@@ -476,6 +477,7 @@ async fn ui_settings_persists_sidebar_visibility_and_workspace_shortcuts() {
     let events = recorder.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1["settings"]["showSidebarMissionControl"], false);
+    assert_eq!(events[0].1["settings"]["showSidebarWorkflows"], false);
     assert_eq!(events[0].1["settings"]["showSidebarInbox"], false);
     assert_eq!(events[0].1["settings"]["showSidebarPullRequests"], true);
     assert_eq!(events[0].1["settings"]["showSidebarIssues"], false);
@@ -547,4 +549,57 @@ async fn ui_settings_persists_and_clamps_resource_guard_settings() {
     assert_eq!(persisted.max_concurrent_local_workstreams, 1);
     assert_eq!(persisted.resource_guard_max_ram_percent, 100);
     assert_eq!(persisted.resource_guard_max_cpu_percent, 100);
+}
+
+#[tokio::test]
+async fn ui_settings_show_sidebar_workflows_defaults_true_for_legacy_json_and_round_trips() {
+    let db = init_memory_db().await.expect("init memory db");
+    let recorder = Arc::new(RecordingEventSink::new());
+    let sink: Arc<dyn EventSink> = recorder.clone();
+
+    // Legacy JSON without showSidebarWorkflows must default to true
+    service::set_app_setting(
+        &db,
+        UI_SETTINGS_APP_SETTING_KEY,
+        r#"{"showSidebarMissionControl":false,"showSidebarInbox":false,"showSidebarPullRequests":false,"showSidebarIssues":false}"#,
+    )
+    .await
+    .expect("seed legacy sidebar json");
+
+    let loaded_legacy = service::get_ui_settings(&db).await;
+    assert!(loaded_legacy.show_sidebar_workflows);
+    assert!(!loaded_legacy.show_sidebar_mission_control);
+    assert!(!loaded_legacy.show_sidebar_inbox);
+    assert!(!loaded_legacy.show_sidebar_pull_requests);
+    assert!(!loaded_legacy.show_sidebar_issues);
+
+    // Round-trip false
+    let hidden = UiSettings {
+        show_sidebar_workflows: false,
+        ..Default::default()
+    };
+    let saved_hidden = service::update_ui_settings(&db, hidden.clone(), Some(&sink))
+        .await
+        .expect("save show_sidebar_workflows=false");
+    assert!(!saved_hidden.show_sidebar_workflows);
+    assert!(!service::get_ui_settings(&db).await.show_sidebar_workflows);
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["settings"]["showSidebarWorkflows"], false);
+
+    // Round-trip true
+    let shown = UiSettings {
+        show_sidebar_workflows: true,
+        ..hidden
+    };
+    let saved_shown = service::update_ui_settings(&db, shown, Some(&sink))
+        .await
+        .expect("save show_sidebar_workflows=true");
+    assert!(saved_shown.show_sidebar_workflows);
+    assert!(service::get_ui_settings(&db).await.show_sidebar_workflows);
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["settings"]["showSidebarWorkflows"], true);
 }

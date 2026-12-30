@@ -995,6 +995,7 @@ export interface MobileAdvancedMoreSheetProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   prBadgeCount?: number;
+  showWorkflows?: boolean;
   showPullRequests?: boolean;
   showIssues?: boolean;
   isCreatingSession?: boolean;
@@ -1013,6 +1014,7 @@ export function MobileAdvancedMoreSheet({
   darkMode,
   onToggleDarkMode,
   prBadgeCount = 0,
+  showWorkflows = true,
   showPullRequests = true,
   showIssues = true,
   isCreatingSession = false,
@@ -1093,7 +1095,7 @@ export function MobileAdvancedMoreSheet({
 
           <div className="my-1.5 border-t border-border/60" />
 
-          {onOpenWorkflows && (
+          {showWorkflows && onOpenWorkflows && (
             <button
               type="button"
               data-testid="mobile-more-workflows"

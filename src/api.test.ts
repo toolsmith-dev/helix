@@ -1157,6 +1157,7 @@ describe("api Tauri invoke wrappers", () => {
       desktopNotificationsEnabled: true,
       experimentalProjectWorkerSync: false,
       showSidebarMissionControl: true,
+      showSidebarWorkflows: true,
       showSidebarInbox: true,
       showSidebarPullRequests: true,
       showSidebarIssues: true,
