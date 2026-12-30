@@ -11,7 +11,7 @@ import { clearAllSessionTeamworkCanvasTabs } from "../utils/sessionTeamworkViewS
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import { encodeChatBadgesForMessage } from "../utils/chatMessageBadges";
-import type { Session } from "../types";
+import type { Session, SwitchSessionContextResult } from "../types";
 import { baseSession, resetSessionViewMocks, sampleOptions } from "./sessionViewTestHelpers";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -1421,6 +1421,9 @@ describe("SessionView (core)", () => {
       expect(
         await screen.findByRole("heading", { name: "Switch Agent" }),
       ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("context-transfer-replay-preflight"),
+      ).not.toBeInTheDocument();
       fireEvent.click(screen.getByText("Transfer recent context"));
       fireEvent.click(screen.getByRole("button", { name: "Switch" }));
 
@@ -1432,6 +1435,7 @@ describe("SessionView (core)", () => {
           targetModelValue: null,
           mode: "recent",
           summaryOverride: null,
+          replayPendingRequest: true,
         });
       });
 
@@ -1497,6 +1501,7 @@ describe("SessionView (core)", () => {
           targetModelValue: null,
           mode: "fresh",
           summaryOverride: null,
+          replayPendingRequest: true,
         });
       });
       expect(screen.queryByRole("heading", { name: "Switch Agent" })).not.toBeInTheDocument();
@@ -1580,6 +1585,7 @@ describe("SessionView (core)", () => {
           targetModelValue: "claude-sonnet-5-5",
           mode: "compacted",
           summaryOverride: null,
+          replayPendingRequest: true,
         });
       });
       expect(
@@ -1821,6 +1827,227 @@ describe("SessionView (core)", () => {
       expect(
         screen.queryByTestId("pending-context-indicator"),
       ).not.toBeInTheDocument();
+    });
+
+    const failedCreditMessages = [
+      {
+        id: "m-failed-user",
+        session_id: "s1",
+        role: "user",
+        content: "Please add a workflow builder feature.",
+        created_at: "2026-01-01T00:00:05Z",
+      },
+      {
+        id: "m-failed-assistant",
+        session_id: "s1",
+        role: "assistant",
+        content: "⚠ Your AI credits balance is too low to continue.",
+        created_at: "2026-01-01T00:00:06Z",
+      },
+    ];
+
+    const makeHandoffResult = (
+      overrides: Partial<SwitchSessionContextResult> = {},
+    ) => ({
+      session: {
+        ...baseSession,
+        agent_connection_id: "a2",
+        pending_context_mode: "compacted" as const,
+        pending_context_payload: "Handoff context",
+      },
+      configOptions: sampleOptions,
+      handoffMessage: {
+        id: "m-handoff-context",
+        session_id: "s1",
+        role: "handoff",
+        content: JSON.stringify({
+          handoffId: "h-context",
+          fromAgentName: "Claude Code",
+          toAgentName: "Gemini CLI",
+          mode: "compacted",
+          messageCount: 2,
+          estimatedTokens: 30,
+          summary: "Handoff summary",
+        }),
+        created_at: "2026-01-01T00:00:07Z",
+      },
+      usedNativeCompact: false,
+      summaryDegraded: false,
+      summaryDegradedReason: null,
+      pendingRequestDetected: false,
+      pendingRequestMessageId: null,
+      pendingRequestReplayed: false,
+      pendingRequestReplayReason: null,
+      ...overrides,
+    });
+
+    it("auto-switch passes replayPendingRequest true by default and surfaces degraded + replayed notices", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        failedCreditMessages,
+      );
+      vi.mocked(api.switchSessionContext).mockResolvedValue(
+        makeHandoffResult({
+          summaryDegraded: true,
+          summaryDegradedReason:
+            "the outgoing agent's last turn failed (credits)",
+          pendingRequestDetected: true,
+          pendingRequestMessageId: "m-failed-user",
+          pendingRequestReplayed: true,
+          pendingRequestReplayReason: "pending request dispatched to the new agent",
+        }),
+      );
+
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          settings={{
+            ...DEFAULT_SETTINGS,
+            contextTransferDefault: "compacted",
+          }}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Please add a workflow builder feature."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a2",
+          targetModelConfigId: null,
+          targetModelValue: null,
+          mode: "compacted",
+          summaryOverride: null,
+          replayPendingRequest: true,
+        });
+      });
+      expect(
+        screen.queryByRole("heading", { name: "Switch Agent" }),
+      ).not.toBeInTheDocument();
+      expect(
+        await screen.findByTestId("context-transfer-degraded-notice"),
+      ).toHaveTextContent(
+        "Compacted summary unavailable — using transcript excerpt",
+      );
+      expect(screen.getByTestId("context-transfer-replay-notice")).toHaveTextContent(
+        "Pending request sent to the new agent",
+      );
+    });
+
+    it("shows the modal replay preflight for a failed banner turn, defaults checked, and surfaces degraded notice after switch", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        failedCreditMessages,
+      );
+      vi.mocked(api.switchSessionContext).mockResolvedValue(
+        makeHandoffResult({
+          summaryDegraded: true,
+          summaryDegradedReason:
+            "the outgoing agent's last turn failed (credits)",
+          pendingRequestDetected: true,
+          pendingRequestMessageId: "m-failed-user",
+          pendingRequestReplayed: true,
+          pendingRequestReplayReason: "pending request dispatched to the new agent",
+        }),
+      );
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      expect(
+        await screen.findByText("Please add a workflow builder feature."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+      const preflightCheckbox = screen.getByRole("checkbox", {
+        name: /Last turn failed \(credits\) — replay your request to the new agent\?/i,
+      });
+      expect(preflightCheckbox).toBeChecked();
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a2",
+          targetModelConfigId: null,
+          targetModelValue: null,
+          mode: "compacted",
+          summaryOverride: null,
+          replayPendingRequest: true,
+        });
+      });
+      expect(
+        await screen.findByTestId("context-transfer-degraded-notice"),
+      ).toHaveTextContent(
+        "Compacted summary unavailable — using transcript excerpt",
+      );
+      expect(screen.getByTestId("context-transfer-replay-notice")).toHaveTextContent(
+        "Pending request sent to the new agent",
+      );
+    });
+
+    it("sends replayPendingRequest false when the modal preflight is unchecked and surfaces the disabled replay notice", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        failedCreditMessages,
+      );
+      vi.mocked(api.switchSessionContext).mockResolvedValue(
+        makeHandoffResult({
+          pendingRequestDetected: true,
+          pendingRequestMessageId: "m-failed-user",
+          pendingRequestReplayed: false,
+          pendingRequestReplayReason: "pending request replay was disabled",
+        }),
+      );
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      expect(
+        await screen.findByText("Please add a workflow builder feature."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+
+      const preflightCheckbox = await screen.findByRole("checkbox", {
+        name: /Last turn failed \(credits\) — replay your request to the new agent\?/i,
+      });
+      fireEvent.click(preflightCheckbox);
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a2",
+          targetModelConfigId: null,
+          targetModelValue: null,
+          mode: "compacted",
+          summaryOverride: null,
+          replayPendingRequest: false,
+        });
+      });
+      expect(
+        await screen.findByTestId("context-transfer-replay-notice"),
+      ).toHaveTextContent("Pending request was included in the context only");
     });
   });
 

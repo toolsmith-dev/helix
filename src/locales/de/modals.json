@@ -289,5 +289,34 @@
       "triageReplyOrSearch": "Antworten oder Suchfeld fokussieren",
       "triageOpenExternal": "Ausgewähltes Element im Browser öffnen"
     }
+  },
+  "contextTransfer": {
+    "preflight": {
+      "replayLabel": "Letzte Runde fehlgeschlagen ({{reason}}) — deine Anfrage an den neuen Agenten erneut senden?",
+      "replayLabelNoReason": "Letzte Runde fehlgeschlagen — deine Anfrage an den neuen Agenten erneut senden?",
+      "description": "Deine letzte Nachricht blieb unbeantwortet. Beim erneuten Senden wird sie nach dem Wechsel einmal an den neuen Agenten geschickt, damit sie nicht verloren geht.",
+      "offHint": "Erneutes Senden deaktiviert — deine Nachricht ist nur im übertragenen Kontext enthalten.",
+      "alreadyReplayed": "Deine unbeantwortete Anfrage wurde bereits an den neuen Agenten gesendet; sie wird nicht erneut automatisch gesendet.",
+      "reasons": {
+        "credits": "Guthaben",
+        "quota": "Kontingent",
+        "rateLimit": "Ratenlimit",
+        "providerUnavailable": "Anbieter nicht verfügbar",
+        "auth": "Authentifizierung"
+      }
+    },
+    "degraded": {
+      "notice": "Kompaktierte Zusammenfassung nicht verfügbar — verwende Transkriptauszug",
+      "description": "Der vorherige Agent lieferte keine verwendbare Übergabezusammenfassung, daher wurde stattdessen ein deterministischer Auszug der letzten Nachrichten verwendet."
+    },
+    "replay": {
+      "replayedNotice": "Ausstehende Anfrage an den neuen Agenten gesendet",
+      "alreadyReplayedNotice": "Ausstehende Anfrage wurde bereits zuvor gesendet",
+      "disabledNotice": "Ausstehende Anfrage nur im Kontext enthalten",
+      "notReplayedNotice": "Ausstehende Anfrage konnte nicht automatisch gesendet werden — sende sie bei Bedarf erneut"
+    },
+    "notice": {
+      "dismissAria": "Benachrichtigung zum Kontextwechsel schließen"
+    }
   }
 }
