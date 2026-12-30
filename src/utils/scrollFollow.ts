@@ -114,6 +114,7 @@ export function useScrollFollow({
   onReturnToBottom,
 }: UseScrollFollowOptions): UseScrollFollowResult {
   const isNearBottomRef = useRef(true);
+  const lastKnownScrollTopRef = useRef(0);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const initializedRef = useRef(false);
@@ -124,9 +125,18 @@ export function useScrollFollow({
   const onReturnRef = useRef(onReturnToBottom);
   onReturnRef.current = onReturnToBottom;
 
+  const scrollToBottom = useCallback(() => {
+    const el = containerRef.current;
+    scrollElementToBottom(el);
+    if (el) {
+      lastKnownScrollTopRef.current = el.scrollTop;
+    }
+  }, [containerRef]);
+
   const handleScroll = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
+    lastKnownScrollTopRef.current = el.scrollTop;
     const nearBottom = isElementNearBottom(el);
     isNearBottomRef.current = nearBottom;
     if (nearBottom) {
@@ -144,8 +154,8 @@ export function useScrollFollow({
     setShowJumpToLatest(false);
     setHasUnreadBelow(false);
     onReturnToBottom?.();
-    scrollElementToBottom(containerRef.current);
-  }, [containerRef, onReturnToBottom]);
+    scrollToBottom();
+  }, [onReturnToBottom, scrollToBottom]);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
@@ -155,6 +165,7 @@ export function useScrollFollow({
       initializedRef.current = false;
       hadContentRef.current = hasContent;
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el?.scrollTop ?? 0;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
     }
@@ -178,8 +189,11 @@ export function useScrollFollow({
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       onReturnRef.current?.();
-      if (el && enabled && hasContent) {
-        scrollElementToBottom(el);
+      if (el) {
+        lastKnownScrollTopRef.current = el.scrollTop;
+        if (enabled && hasContent) {
+          scrollToBottom();
+        }
       }
       return;
     }
@@ -188,6 +202,7 @@ export function useScrollFollow({
 
     if (!hasContent) {
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el.scrollTop;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       onReturnRef.current?.();
@@ -198,25 +213,43 @@ export function useScrollFollow({
     // the initial load rather than an unread append while the user is at bottom.
     if (contentChanged && wasEmpty) {
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el.scrollTop;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       if (enabled) {
-        scrollElementToBottom(el);
+        scrollToBottom();
       }
       return;
     }
+
+    // Detect a manual scroll-up even if no scroll event landed between
+    // content updates (native scrollbar drag, touch, or wheel race). Ignore
+    // decreases caused by browser clamping when content shrinks at bottom.
+    const scrolledUp =
+      enabled &&
+      el.scrollTop < lastKnownScrollTopRef.current - 2 &&
+      distanceFromBottom(el) > 8;
 
     if (!contentChanged) {
       if (enabled && isNearBottomRef.current) {
-        scrollElementToBottom(el);
+        if (scrolledUp) {
+          isNearBottomRef.current = false;
+          lastKnownScrollTopRef.current = el.scrollTop;
+          if (hasScrollOverflow(el)) {
+            setShowJumpToLatest(true);
+          }
+          return;
+        }
+        scrollToBottom();
       }
       return;
     }
 
-    if (enabled && isNearBottomRef.current) {
-      scrollElementToBottom(el);
+    if (enabled && isNearBottomRef.current && !scrolledUp) {
+      scrollToBottom();
       return;
     }
+    lastKnownScrollTopRef.current = el.scrollTop;
 
     // Scrolled up or auto-scroll disabled: never yank; surface the affordance.
     isNearBottomRef.current = false;
@@ -231,6 +264,7 @@ export function useScrollFollow({
     resetKey,
     hasContent,
     containerRef,
+    scrollToBottom,
   ]);
 
   return {

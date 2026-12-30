@@ -76,6 +76,96 @@ describe("useScrollFollow", () => {
     expect(state.scrollTop).toBe(300);
   });
 
+  it("pauses follow when scrollTop decreases without a scroll event before content updates", () => {
+    const { el, state } = createScrollElement(2000, 500, 0);
+    const containerRef = { current: el };
+
+    const { result, rerender } = renderHook(
+      ({ contentKey }) =>
+        useScrollFollow({
+          containerRef,
+          enabled: true,
+          contentKey,
+          hasContent: true,
+        }),
+      { initialProps: { contentKey: ["a"] } },
+    );
+    expect(state.scrollTop).toBe(2000);
+
+    state.scrollTop = 900;
+    rerender({ contentKey: ["a", "b"] });
+    expect(state.scrollTop).toBe(900);
+    expect(result.current.isNearBottomRef.current).toBe(false);
+    expect(result.current.hasUnreadBelow).toBe(true);
+    expect(result.current.showJumpToLatest).toBe(true);
+
+    state.scrollTop = 2000;
+    act(() => result.current.handleScroll());
+    expect(result.current.isNearBottomRef.current).toBe(true);
+    rerender({ contentKey: ["a", "b", "c"] });
+    expect(state.scrollTop).toBe(2000);
+  });
+
+  it("keeps following when content shrinks and the browser clamps scrollTop at bottom", () => {
+    const { el, state } = createScrollElement(2000, 500, 0);
+    const containerRef = { current: el };
+
+    const { result, rerender } = renderHook(
+      ({ contentKey }) =>
+        useScrollFollow({
+          containerRef,
+          enabled: true,
+          contentKey,
+          hasContent: true,
+        }),
+      { initialProps: { contentKey: ["a"] } },
+    );
+    expect(state.scrollTop).toBe(2000);
+
+    // Capped content list shrinks; browser clamps scrollTop to the new max.
+    state.scrollHeight = 1900;
+    state.scrollTop = 1400;
+    rerender({ contentKey: ["a", "b"] });
+    expect(state.scrollTop).toBe(1900);
+    expect(result.current.isNearBottomRef.current).toBe(true);
+    expect(result.current.hasUnreadBelow).toBe(false);
+    expect(result.current.showJumpToLatest).toBe(false);
+  });
+
+  it("resets its last known scroll position when resetKey changes while auto-scroll is off", () => {
+    const { el, state } = createScrollElement(2000, 500, 0);
+    const containerRef = { current: el };
+
+    const { result, rerender } = renderHook(
+      ({ enabled, contentKey, resetKey }) =>
+        useScrollFollow({
+          containerRef,
+          enabled,
+          contentKey,
+          resetKey,
+          hasContent: true,
+        }),
+      {
+        initialProps: {
+          enabled: true,
+          contentKey: ["a"],
+          resetKey: "r1",
+        },
+      },
+    );
+    expect(state.scrollTop).toBe(2000);
+
+    state.scrollTop = 0;
+    rerender({ enabled: false, contentKey: ["a"], resetKey: "r2" });
+    expect(state.scrollTop).toBe(0);
+    expect(result.current.isNearBottomRef.current).toBe(true);
+
+    rerender({ enabled: true, contentKey: ["a"], resetKey: "r2" });
+    expect(state.scrollTop).toBe(2000);
+    expect(result.current.isNearBottomRef.current).toBe(true);
+    expect(result.current.showJumpToLatest).toBe(false);
+  });
+
   it("stops following when scrolled up, marks unread, and jump re-enables follow", () => {
     const { el, state } = createScrollElement(2000, 500, 0);
     const containerRef = { current: el };

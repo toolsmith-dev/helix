@@ -109,6 +109,74 @@ describe("OverlayScrollArea", () => {
     expect(screen.queryByTestId("overlay-scrollbar-thumb")).toBeNull();
   });
 
+  it("forwards wheel, pointer, and touch handlers and reports scrollbar interactions", () => {
+    const viewportRef = React.createRef<HTMLDivElement>();
+    const onWheel = vi.fn();
+    const onPointerDown = vi.fn();
+    const onTouchStart = vi.fn();
+    const onTouchMove = vi.fn();
+    const onScrollbarInteractStart = vi.fn();
+    const onScrollbarInteractEnd = vi.fn();
+
+    const { container } = render(
+      <OverlayScrollArea
+        className="h-40"
+        viewportRef={viewportRef}
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onScrollbarInteractStart={onScrollbarInteractStart}
+        onScrollbarInteractEnd={onScrollbarInteractEnd}
+      >
+        <div>Chat content</div>
+      </OverlayScrollArea>
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    const viewport = root.firstElementChild as HTMLElement;
+    mockViewportDimensions(viewport, { clientHeight: 200, scrollHeight: 800 });
+
+    fireEvent.wheel(viewport, { deltaY: -50 });
+    fireEvent.pointerDown(viewport, { clientY: 10 });
+    fireEvent.touchStart(viewport, { touches: [{ clientY: 100 }] });
+    fireEvent.touchMove(viewport, { touches: [{ clientY: 60 }] });
+
+    expect(onWheel).toHaveBeenCalledTimes(1);
+    expect(onPointerDown).toHaveBeenCalledTimes(1);
+    expect(onTouchStart).toHaveBeenCalledTimes(1);
+    expect(onTouchMove).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseEnter(root);
+    const track = screen.getByTestId("overlay-scrollbar-track");
+    const thumb = screen.getByTestId("overlay-scrollbar-thumb");
+
+    fireEvent.pointerDown(thumb, { clientY: 20 });
+    expect(onScrollbarInteractStart).toHaveBeenCalledTimes(1);
+    expect(onScrollbarInteractEnd).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window);
+    expect(onScrollbarInteractEnd).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(track, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        top: 0,
+        left: 0,
+        right: 12,
+        bottom: 200,
+        width: 12,
+        height: 200,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    fireEvent.pointerDown(track, { clientY: 100 });
+    expect(onScrollbarInteractStart).toHaveBeenCalledTimes(2);
+    expect(onScrollbarInteractEnd).toHaveBeenCalledTimes(2);
+    expect(viewport.scrollTop).toBeGreaterThan(0);
+  });
+
   it("forwards viewportRef and onScroll, onMouseUp, and onKeyUp handlers", () => {
     const viewportRef = React.createRef<HTMLDivElement>();
     const onScroll = vi.fn();
