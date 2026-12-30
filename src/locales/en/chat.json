@@ -119,12 +119,28 @@
     "indicatorTooltip": "Running on fallback model {{model}} ({{reason}})",
     "indicatorTooltipWithOriginal": "Switched from {{original}} to {{model}} ({{reason}})",
     "switchedToast": "Switched to {{model}} because {{reason}}",
+    "skippedChip": "Fallback skipped: {{reason}}",
+    "skippedChipWithDetail": "Fallback skipped: {{reason}} ({{detail}})",
+    "skippedTooltip": "Automatic fallback did not run: {{reason}}",
+    "skippedTooltipWithDetail": "Automatic fallback did not run: {{reason}} ({{detail}})",
+    "disabledChip": "Automatic fallback disabled for this session",
+    "disabledTooltip": "Automatic model fallback is disabled for this session.",
     "reasons": {
       "credits": "credits exhausted",
       "quota": "quota exceeded",
       "rateLimit": "rate limited (429)",
       "providerUnavailable": "provider unavailable",
       "auth": "auth expired"
+    },
+    "skipReasons": {
+      "autoFallbackDisabled": "automatic fallback is turned off",
+      "sessionFallbackDisabled": "fallback is disabled for this session",
+      "noChainForAgent": "no fallback chain configured for this agent",
+      "triggerDisabled": "this failure type is not an enabled trigger",
+      "failureNotClassified": "the failure could not be classified",
+      "remoteWorkerSession": "remote worker sessions do not support local fallback",
+      "handoffFailed": "could not switch to the fallback agent",
+      "candidatesExhausted": "all fallback candidates were tried"
     }
   },
   "wakeup": {

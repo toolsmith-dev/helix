@@ -43,7 +43,9 @@ export default function ModelFallbackSettingsSection({
 }: ModelFallbackSettingsSectionProps) {
   const { t } = useTranslation(["settings", "common"]);
   const [loadedAgents, setLoadedAgents] = useState<AgentConnection[]>([]);
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const agents = agentsProp ?? loadedAgents;
+  const agentListKnown = agentsProp !== undefined || agentsLoaded;
 
   useEffect(() => {
     if (agentsProp !== undefined) return;
@@ -53,14 +55,22 @@ export default function ModelFallbackSettingsSection({
       .then((list) => {
         if (active && Array.isArray(list)) setLoadedAgents(list);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setAgentsLoaded(true);
+      });
     return () => {
       active = false;
     };
   }, [agentsProp]);
+
   const [modalOpen, setModalOpen] = useState(false);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>("");
-  const [selectedModelId, setSelectedModelId] = useState<string>("");
+  // Source/chain-owner agent: sessions running on this agent use the chain below.
+  const [sourceAgentId, setSourceAgentId] = useState<string>("");
+  // Target agent: agent connection a session switches to when fallback fires.
+  const [targetAgentId, setTargetAgentId] = useState<string>("");
+  const [targetModelId, setTargetModelId] = useState<string>("");
+  const [autoEnabledNotice, setAutoEnabledNotice] = useState(false);
   const [probedCatalogs, setProbedCatalogs] = useState<
     Record<string, SelectChoice[]>
   >({});
@@ -85,6 +95,9 @@ export default function ModelFallbackSettingsSection({
     [agents],
   );
 
+  const unknownAgentLabel = (id: string) =>
+    t("settings:chat.modelFallback.unknownAgent", { id });
+
   const probeModelsForAgent = async (agentId: string) => {
     if (!agentId) return;
     setProbingAgentId(agentId);
@@ -106,82 +119,142 @@ export default function ModelFallbackSettingsSection({
     }
   };
 
+  // Probe the catalog for the selected TARGET agent (not the source).
   useEffect(() => {
-    if (!modalOpen || !selectedAgentId) return;
-    if (!probedCatalogs[selectedAgentId]) {
-      void probeModelsForAgent(selectedAgentId);
+    if (!modalOpen || !targetAgentId) return;
+    if (!probedCatalogs[targetAgentId]) {
+      void probeModelsForAgent(targetAgentId);
     }
-  }, [modalOpen, selectedAgentId]);
+  }, [modalOpen, targetAgentId]);
 
-  const openAddModal = (preselectedAgentId?: string) => {
-    const initialAgent =
-      preselectedAgentId || agents[0]?.id || "";
-    setSelectedAgentId(initialAgent);
-    setSelectedModelId("");
+  const openAddModal = (preselectedSourceAgentId?: string) => {
+    const initialSource = preselectedSourceAgentId || agents[0]?.id || "";
+    setSourceAgentId(initialSource);
+    setTargetAgentId(initialSource);
+    setTargetModelId("");
     setProbeError(null);
     setModalOpen(true);
   };
 
   const closeModal = () => {
     setModalOpen(false);
-    setSelectedModelId("");
+    setTargetModelId("");
+    setProbeError(null);
+  };
+
+  const handleSourceChange = (nextSourceId: string) => {
+    const previousSource = sourceAgentId;
+    setSourceAgentId(nextSourceId);
+    // Keep target synced with source until the user picks a different target.
+    setTargetAgentId((prev) =>
+      !prev || prev === previousSource ? nextSourceId : prev,
+    );
+    setTargetModelId("");
+    setProbeError(null);
+  };
+
+  const handleTargetChange = (nextTargetId: string) => {
+    setTargetAgentId(nextTargetId);
+    setTargetModelId("");
     setProbeError(null);
   };
 
   const configuredEntries = useMemo(() => {
     return Object.entries(settings.agentFallbackModels).filter(
-      ([, models]) => models.length > 0,
+      ([, targets]) => targets.length > 0,
     );
   }, [settings.agentFallbackModels]);
 
-  const updateChain = (
-    agentId: string,
-    nextTargets: FallbackTarget[],
-  ) => {
+  const anyTriggerEnabled =
+    settings.autoFallbackOnCredits ||
+    settings.autoFallbackOnRateLimit ||
+    settings.autoFallbackOnProviderUnavailable ||
+    settings.autoFallbackOnAuth;
+
+  const chainStatus = (
+    source: string,
+  ): { active: boolean; inertReason: string | null } => {
+    if (!settings.autoFallbackEnabled) {
+      return {
+        active: false,
+        inertReason: t("settings:chat.modelFallback.inertReasonFallbackOff"),
+      };
+    }
+    if (!anyTriggerEnabled) {
+      return {
+        active: false,
+        inertReason: t("settings:chat.modelFallback.inertReasonNoTriggers"),
+      };
+    }
+    if (agentListKnown && !agentMap.has(source)) {
+      return {
+        active: false,
+        inertReason: t(
+          "settings:chat.modelFallback.inertReasonAgentUnavailable",
+        ),
+      };
+    }
+    return { active: true, inertReason: null };
+  };
+
+  const updateChain = (source: string, nextTargets: FallbackTarget[]) => {
     const nextMap: Record<string, FallbackTarget[]> = {
       ...settings.agentFallbackModels,
     };
     if (nextTargets.length === 0) {
-      delete nextMap[agentId];
+      delete nextMap[source];
     } else {
-      nextMap[agentId] = nextTargets;
+      nextMap[source] = nextTargets;
     }
     onUpdateSettings({ agentFallbackModels: nextMap });
   };
 
   const handleAddModel = () => {
-    const cleanAgent = selectedAgentId.trim();
-    const cleanModel = selectedModelId.trim();
-    if (!cleanAgent || !cleanModel) return;
-    const existing = settings.agentFallbackModels[cleanAgent] ?? [];
+    const cleanSource = sourceAgentId.trim();
+    const cleanTarget = (targetAgentId.trim() || cleanSource).trim();
+    const cleanModel = targetModelId.trim();
+    if (!cleanSource || !cleanTarget || !cleanModel) return;
+    const existing = settings.agentFallbackModels[cleanSource] ?? [];
     const alreadyConfigured = existing.some(
       (target) =>
-        target.agentConnectionId === cleanAgent &&
+        target.agentConnectionId === cleanTarget &&
         target.modelId === cleanModel,
     );
     if (!alreadyConfigured) {
-      updateChain(cleanAgent, [
-        ...existing,
-        { agentConnectionId: cleanAgent, modelId: cleanModel },
-      ]);
+      const nextMap: Record<string, FallbackTarget[]> = {
+        ...settings.agentFallbackModels,
+        [cleanSource]: [
+          ...existing,
+          { agentConnectionId: cleanTarget, modelId: cleanModel },
+        ],
+      };
+      const patch: Partial<AppSettings> = {
+        agentFallbackModels: nextMap,
+      };
+      if (!settings.autoFallbackEnabled) {
+        // Auto-enable in the same update so the chain is immediately usable.
+        patch.autoFallbackEnabled = true;
+        setAutoEnabledNotice(true);
+      }
+      onUpdateSettings(patch);
     }
     closeModal();
   };
 
-  const handleMove = (agentId: string, index: number, delta: -1 | 1) => {
-    const existing = settings.agentFallbackModels[agentId] ?? [];
+  const handleMove = (source: string, index: number, delta: -1 | 1) => {
+    const existing = settings.agentFallbackModels[source] ?? [];
     const target = index + delta;
     if (target < 0 || target >= existing.length) return;
     const next = [...existing];
     const [moved] = next.splice(index, 1);
     next.splice(target, 0, moved);
-    updateChain(agentId, next);
+    updateChain(source, next);
   };
 
-  const handleRemove = (agentId: string, target: FallbackTarget) => {
-    const existing = settings.agentFallbackModels[agentId] ?? [];
+  const handleRemove = (source: string, target: FallbackTarget) => {
+    const existing = settings.agentFallbackModels[source] ?? [];
     updateChain(
-      agentId,
+      source,
       existing.filter(
         (entry) =>
           entry.agentConnectionId !== target.agentConnectionId ||
@@ -190,23 +263,25 @@ export default function ModelFallbackSettingsSection({
     );
   };
 
-  const existingForSelectedAgent = useMemo(
+  const existingForModal = useMemo(
     () =>
       new Set(
-        (settings.agentFallbackModels[selectedAgentId] ?? [])
-          .filter((target) => target.agentConnectionId === selectedAgentId)
+        (settings.agentFallbackModels[sourceAgentId] ?? [])
+          .filter(
+            (target) => target.agentConnectionId === targetAgentId,
+          )
           .map((target) => target.modelId),
       ),
-    [settings.agentFallbackModels, selectedAgentId],
+    [settings.agentFallbackModels, sourceAgentId, targetAgentId],
   );
 
   const availableModelChoices: SelectChoice[] = useMemo(() => {
-    const choices = probedCatalogs[selectedAgentId] ?? [];
+    const choices = probedCatalogs[targetAgentId] ?? [];
     return choices.map((c) => ({
       ...c,
-      disabled: existingForSelectedAgent.has(c.value),
+      disabled: existingForModal.has(c.value),
     }));
-  }, [probedCatalogs, selectedAgentId, existingForSelectedAgent]);
+  }, [probedCatalogs, targetAgentId, existingForModal]);
 
   const triggers: Array<{
     key:
@@ -276,11 +351,11 @@ export default function ModelFallbackSettingsSection({
           role="switch"
           aria-checked={settings.autoFallbackEnabled}
           aria-label={t("settings:chat.modelFallback.enableLabel")}
-          onClick={() =>
-            onUpdateSettings({
-              autoFallbackEnabled: !settings.autoFallbackEnabled,
-            })
-          }
+          onClick={() => {
+            const nextEnabled = !settings.autoFallbackEnabled;
+            if (!nextEnabled) setAutoEnabledNotice(false);
+            onUpdateSettings({ autoFallbackEnabled: nextEnabled });
+          }}
           className={cn(
             "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
             settings.autoFallbackEnabled ? "bg-primary" : "bg-muted",
@@ -294,6 +369,24 @@ export default function ModelFallbackSettingsSection({
           />
         </button>
       </div>
+
+      {autoEnabledNotice && (
+        <div
+          role="status"
+          data-testid="fallback-auto-enabled-notice"
+          className="flex items-start justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-[11px] text-foreground"
+        >
+          <span>{t("settings:chat.modelFallback.autoEnabledNotice")}</span>
+          <button
+            type="button"
+            onClick={() => setAutoEnabledNotice(false)}
+            aria-label={t("settings:chat.modelFallback.autoEnabledNoticeDismiss")}
+            className="shrink-0 p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* Trigger categories */}
       <div
@@ -329,7 +422,7 @@ export default function ModelFallbackSettingsSection({
         </div>
       </div>
 
-      {/* Per-agent ordered fallback chains */}
+      {/* Per-source-agent ordered fallback chains (targets may use different agents) */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -359,74 +452,157 @@ export default function ModelFallbackSettingsSection({
           </div>
         ) : (
           <div className="space-y-2">
-            {configuredEntries.map(([agentId, models]) => {
-              const agent = agentMap.get(agentId);
+            {configuredEntries.map(([sourceId, targets]) => {
+              const sourceAgent = agentMap.get(sourceId);
+              const sourceLabel =
+                sourceAgent?.name ?? unknownAgentLabel(sourceId);
+              const status = chainStatus(sourceId);
+              const missingAgentIds = Array.from(
+                new Set(
+                  targets
+                    .filter(
+                      (target) =>
+                        agentListKnown &&
+                        !agentMap.has(target.agentConnectionId),
+                    )
+                    .map((target) => target.agentConnectionId),
+                ),
+              );
               return (
                 <div
-                  key={agentId}
-                  data-testid={`fallback-chain-${agentId}`}
+                  key={sourceId}
+                  data-testid={`fallback-chain-${sourceId}`}
                   className="rounded-lg border border-border/70 bg-background/60 p-2.5 space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground truncate">
-                      {agent?.name ?? agentId}
-                    </span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-foreground break-words">
+                        {t("settings:chat.modelFallback.chainHeading", {
+                          agent: sourceLabel,
+                        })}
+                      </div>
+                      <span
+                        data-testid={`fallback-chain-status-${sourceId}`}
+                        title={
+                          status.active
+                            ? t("settings:chat.modelFallback.statusActive")
+                            : status.inertReason ?? undefined
+                        }
+                        className={cn(
+                          "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                          status.active
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                            : "border-border bg-muted/40 text-muted-foreground",
+                        )}
+                      >
+                        {status.active
+                          ? t("settings:chat.modelFallback.statusActive")
+                          : t("settings:chat.modelFallback.statusInertWithReason", {
+                              reason: status.inertReason ?? "",
+                            })}
+                      </span>
+                    </div>
                     <Button
                       type="button"
                       variant="ghost"
                       size="xs"
-                      onClick={() => openAddModal(agentId)}
+                      data-testid={`fallback-chain-add-${sourceId}`}
+                      onClick={() => openAddModal(sourceId)}
                     >
                       <Plus className="h-3 w-3 mr-1" />
                       {t("settings:chat.modelFallback.addModelShort")}
                     </Button>
                   </div>
+
+                  {missingAgentIds.length > 0 && (
+                    <p
+                      data-testid={`fallback-chain-missing-target-${sourceId}`}
+                      className="flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400"
+                    >
+                      <ShieldAlert className="h-3 w-3 mt-0.5 shrink-0" />
+                      <span>
+                        {t("settings:chat.modelFallback.missingTargetWarning", {
+                          agents: missingAgentIds.join(", "),
+                        })}
+                      </span>
+                    </p>
+                  )}
+
                   <ol className="space-y-1">
-                    {models.map((target, index) => (
-                      <li
-                        key={`${target.agentConnectionId}::${target.modelId}`}
-                        className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
-                            {index + 1}
-                          </span>
-                          <span className="font-mono text-[11px] text-foreground truncate">
-                            {target.agentConnectionId === agentId
-                              ? target.modelId
-                              : `${target.agentConnectionId} / ${target.modelId}`}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={index === 0}
-                            aria-label={t("settings:chat.modelFallback.moveUpAria")}
-                            onClick={() => handleMove(agentId, index, -1)}
-                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={index === models.length - 1}
-                            aria-label={t("settings:chat.modelFallback.moveDownAria")}
-                            onClick={() => handleMove(agentId, index, 1)}
-                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t("settings:chat.modelFallback.removeAria")}
-                            onClick={() => handleRemove(agentId, target)}
-                            className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+                    {targets.map((target, index) => {
+                      const targetAgent = agentMap.get(target.agentConnectionId);
+                      const targetAgentLabel =
+                        targetAgent?.name ??
+                        unknownAgentLabel(target.agentConnectionId);
+                      const targetAgentMissing =
+                        agentListKnown && !targetAgent;
+                      return (
+                        <li
+                          key={`${target.agentConnectionId}::${target.modelId}`}
+                          data-testid={`fallback-target-${sourceId}-${index}`}
+                          className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
+                              {index + 1}
+                            </span>
+                            <span
+                              data-testid={`fallback-target-agent-${sourceId}-${index}`}
+                              className={cn(
+                                "min-w-0 truncate text-[11px]",
+                                targetAgentMissing
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-foreground",
+                              )}
+                            >
+                              {targetAgentLabel}
+                            </span>
+                            <span className="shrink-0 text-muted-foreground">
+                              /
+                            </span>
+                            <span className="font-mono text-[11px] text-foreground truncate">
+                              {target.modelId}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={index === 0}
+                              aria-label={t(
+                                "settings:chat.modelFallback.moveUpAria",
+                              )}
+                              onClick={() =>
+                                handleMove(sourceId, index, -1)
+                              }
+                              className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={index === targets.length - 1}
+                              aria-label={t(
+                                "settings:chat.modelFallback.moveDownAria",
+                              )}
+                              onClick={() => handleMove(sourceId, index, 1)}
+                              className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t(
+                                "settings:chat.modelFallback.removeAria",
+                              )}
+                              onClick={() => handleRemove(sourceId, target)}
+                              className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ol>
                 </div>
               );
@@ -435,7 +611,7 @@ export default function ModelFallbackSettingsSection({
         )}
       </div>
 
-      {/* Dedicated Add Fallback Model modal (portaled at z-[70] so SearchableConfigSelect z-[100] renders above) */}
+      {/* Dedicated Add Fallback Target modal (portaled at z-[70] so SearchableConfigSelect z-[100] renders above) */}
       {modalOpen &&
         typeof document !== "undefined" &&
         createPortal(
@@ -469,35 +645,67 @@ export default function ModelFallbackSettingsSection({
               <div className="space-y-3">
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-foreground">
-                    {t("settings:chat.modelFallback.agentLabel")}
+                    {t("settings:chat.modelFallback.sourceAgentLabel")}
+                  </label>
+                  <SearchableConfigSelect
+                    dataTestId="fallback-modal-source-agent-select"
+                    ariaLabel={t(
+                      "settings:chat.modelFallback.sourceAgentLabel",
+                    )}
+                    optionName={t(
+                      "settings:chat.modelFallback.sourceAgentLabel",
+                    )}
+                    choices={agentChoices}
+                    value={sourceAgentId}
+                    onChange={handleSourceChange}
+                    variant="form"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("settings:chat.modelFallback.sourceAgentHint")}
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-foreground">
+                    {t("settings:chat.modelFallback.targetAgentLabel")}
                   </label>
                   <SearchableConfigSelect
                     dataTestId="fallback-modal-agent-select"
-                    ariaLabel={t("settings:chat.modelFallback.agentLabel")}
-                    optionName={t("settings:chat.modelFallback.agentLabel")}
+                    ariaLabel={t(
+                      "settings:chat.modelFallback.targetAgentLabel",
+                    )}
+                    optionName={t(
+                      "settings:chat.modelFallback.targetAgentLabel",
+                    )}
                     choices={agentChoices}
-                    value={selectedAgentId}
-                    onChange={(val) => {
-                      setSelectedAgentId(val);
-                      setSelectedModelId("");
-                    }}
+                    value={targetAgentId}
+                    onChange={handleTargetChange}
                     variant="form"
                   />
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("settings:chat.modelFallback.targetAgentHint", {
+                      agent:
+                        agentMap.get(sourceAgentId)?.name ??
+                        unknownAgentLabel(sourceAgentId),
+                    })}
+                  </p>
                 </div>
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-xs font-medium text-foreground">
-                      {t("settings:chat.modelFallback.modelLabel")}
+                      {t("settings:chat.modelFallback.targetModelLabel")}
                     </label>
-                    {selectedAgentId && (
+                    {targetAgentId && (
                       <button
                         type="button"
-                        onClick={() => void probeModelsForAgent(selectedAgentId)}
-                        disabled={probingAgentId === selectedAgentId}
+                        onClick={() =>
+                          void probeModelsForAgent(targetAgentId)
+                        }
+                        disabled={probingAgentId === targetAgentId}
                         className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
                       >
-                        {probingAgentId === selectedAgentId ? (
+                        {probingAgentId === targetAgentId ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
                           <RefreshCw className="h-3 w-3" />
@@ -510,12 +718,18 @@ export default function ModelFallbackSettingsSection({
                   {availableModelChoices.length > 0 ? (
                     <SearchableConfigSelect
                       dataTestId="fallback-modal-model-select"
-                      ariaLabel={t("settings:chat.modelFallback.modelLabel")}
-                      optionName={t("settings:chat.modelFallback.modelLabel")}
+                      ariaLabel={t(
+                        "settings:chat.modelFallback.targetModelLabel",
+                      )}
+                      optionName={t(
+                        "settings:chat.modelFallback.targetModelLabel",
+                      )}
                       choices={availableModelChoices}
-                      value={selectedModelId}
-                      onChange={setSelectedModelId}
-                      placeholder={t("settings:chat.modelFallback.modelPlaceholder")}
+                      value={targetModelId}
+                      onChange={setTargetModelId}
+                      placeholder={t(
+                        "settings:chat.modelFallback.modelPlaceholder",
+                      )}
                       alwaysShowSearch
                       variant="form"
                     />
@@ -523,9 +737,11 @@ export default function ModelFallbackSettingsSection({
                     <input
                       type="text"
                       data-testid="fallback-modal-model-input"
-                      value={selectedModelId}
-                      onChange={(e) => setSelectedModelId(e.target.value)}
-                      placeholder={t("settings:chat.modelFallback.modelInputPlaceholder")}
+                      value={targetModelId}
+                      onChange={(e) => setTargetModelId(e.target.value)}
+                      placeholder={t(
+                        "settings:chat.modelFallback.modelInputPlaceholder",
+                      )}
                       className="w-full h-9 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
                     />
                   )}
@@ -541,14 +757,23 @@ export default function ModelFallbackSettingsSection({
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
-                <Button type="button" variant="ghost" size="sm" onClick={closeModal}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={closeModal}
+                >
                   {t("common:actions.cancel")}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   data-testid="fallback-modal-save-btn"
-                  disabled={!selectedAgentId.trim() || !selectedModelId.trim()}
+                  disabled={
+                    !sourceAgentId.trim() ||
+                    !(targetAgentId.trim() || sourceAgentId.trim()) ||
+                    !targetModelId.trim()
+                  }
                   onClick={handleAddModel}
                 >
                   {t("settings:chat.modelFallback.saveButton")}
