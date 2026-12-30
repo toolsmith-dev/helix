@@ -74,25 +74,24 @@ describe("App (simple mode, preferences & windows)", () => {
     resetAppMocks({ api, backend, updater, listen });
   });
 
-  it("shows the title bar update pill without a full-width banner when an app update is available and installs on click", async () => {
+  it("shows the title bar update pill without a full-width banner and opens a release-notes popover", async () => {
     const user = userEvent.setup();
     const install = vi.fn().mockResolvedValue(undefined);
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue({
       version: "0.2.0",
       currentVersion: "0.1.1",
+      notes: "Faster sync\nFixed login bug",
       install,
     });
 
     render(<App />);
 
     const chromeBtn = await screen.findByRole("button", {
-      name: "Install update v0.2.0",
+      name: "Update v0.2.0",
     });
     expect(chromeBtn).toHaveTextContent("Update v0.2.0");
-    expect(chromeBtn).toHaveAttribute(
-      "title",
-      "Helix v0.2.0 is available — click to install and restart",
-    );
+    expect(chromeBtn).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chromeBtn).toHaveAttribute("aria-expanded", "false");
     expect(
       screen.queryByText("Helix v0.2.0 is available"),
     ).not.toBeInTheDocument();
@@ -104,6 +103,21 @@ describe("App (simple mode, preferences & windows)", () => {
     ).not.toBeInTheDocument();
 
     await user.click(chromeBtn);
+    expect(install).not.toHaveBeenCalled();
+    expect(chromeBtn).toHaveAttribute("aria-expanded", "true");
+    const popover = await screen.findByRole("dialog", {
+      name: "Update available",
+    });
+    expect(
+      within(popover).getByText("Helix v0.2.0 is available"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("titlebar-update-release-notes").textContent,
+    ).toBe("Faster sync\nFixed login bug");
+
+    await user.click(
+      within(popover).getByRole("button", { name: "Update & Restart" }),
+    );
     expect(install).toHaveBeenCalledTimes(1);
   });
 
