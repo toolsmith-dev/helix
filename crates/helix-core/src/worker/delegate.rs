@@ -1805,11 +1805,13 @@ async fn execute_remote_delegation(
         sink.clone(),
         Some(db.clone()),
     );
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
     let _ = sqlx::query(
         "UPDATE sessions SET completion_state = 'running', completion_error = NULL, failure_category = NULL, active_turn_started_at = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(Utc::now())
-    .bind(Utc::now())
+    .bind(turn_started_at)
+    .bind(turn_started_at)
     .bind(&child_session.id)
     .execute(db)
     .await;

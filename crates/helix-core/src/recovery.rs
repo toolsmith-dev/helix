@@ -263,7 +263,22 @@ pub async fn reconcile_interrupted_sessions(
 }
 
 /// List all sessions currently marked `completion_state = 'interrupted'`.
+///
+/// Includes sessions whose resume was accepted but is still queued in the workstream
+/// governor. Runtime callers (RPC/Tauri/banner) should prefer
+/// [`list_interrupted_sessions_for_runtime`], which hides queued-for-resume sessions.
 pub async fn list_interrupted_sessions(db: &Db) -> Result<Vec<InterruptedSessionInfo>, String> {
+    list_interrupted_sessions_for_runtime(db, None).await
+}
+
+/// List interrupted sessions after excluding any session whose continuation nudge is
+/// currently queued in the in-memory `LocalWorkstreamGovernor` (e.g. queued because all
+/// local workstream slots are busy). Those sessions already had their resume accepted and
+/// must not keep showing as pending-interrupted in the recovery banner.
+pub async fn list_interrupted_sessions_for_runtime(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+) -> Result<Vec<InterruptedSessionInfo>, String> {
     let rows = query_as::<_, InterruptedSessionRow>(
         "SELECT s.id,
                 s.title,
@@ -287,6 +302,11 @@ pub async fn list_interrupted_sessions(db: &Db) -> Result<Vec<InterruptedSession
 
     Ok(rows
         .into_iter()
+        .filter(|row| {
+            !acp_manager.is_some_and(|acp| {
+                acp.workstream_governor.is_session_queued(&row.id)
+            })
+        })
         .map(|row| InterruptedSessionInfo {
             session_id: row.id,
             title: row.title,
@@ -312,6 +332,12 @@ pub async fn dismiss_interrupted_sessions(
     acp_manager: Option<&AcpSessionManager>,
     session_ids: Option<Vec<String>>,
 ) -> Result<u64, String> {
+    // Serialize with `resume_interrupted_sessions` so a dismiss cannot race a resume that
+    // is queueing a continuation nudge for the same session.
+    let _resume_guard = match acp_manager {
+        Some(acp) => Some(acp.interrupted_resume_lock.lock().await),
+        None => None,
+    };
     let now = Utc::now();
     let mut dismissed: u64 = 0;
     let mut cleared_ids: Vec<String> = Vec::new();
@@ -389,10 +415,18 @@ pub async fn dismiss_interrupted_sessions(
     }
 
     // A dismissed session should not wake its parent Captain with a stale `interrupted`
-    // notification; clear both the durable row and any in-memory buffered event.
+    // notification, and must not run a continuation nudge that was queued before the
+    // dismiss: clear both the durable row and any in-memory buffered event, and cancel
+    // any queued workstream launch for the session.
     for sid in &cleared_ids {
-        let _ = clear_pending_interrupted_events_for_session(db, sid).await;
+        if let Err(err) = clear_pending_interrupted_events_for_session(db, sid).await {
+            eprintln!("[recovery] {}", err);
+        }
         if let Some(acp) = acp_manager {
+            let _ = acp
+                .workstream_governor
+                .cancel_if_queued(sink.cloned(), Some(db), acp, sid)
+                .await;
             acp.captain_manager
                 .clear_pending_events_for_child_kind(sid, CaptainChildEventKind::Interrupted);
         }
@@ -434,7 +468,7 @@ pub async fn resume_interrupted_sessions(
             }
             out
         }
-        None => list_interrupted_sessions(db)
+        None => list_interrupted_sessions_for_runtime(db, Some(acp_manager))
             .await?
             .into_iter()
             .map(|s| s.session_id)

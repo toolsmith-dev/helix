@@ -3566,6 +3566,31 @@ function broadcastWsEvent(event, payload) {
   }
 }
 
+// Mirrors `helix_core::recovery::resolve_interrupted_session_selection`:
+// requires either a non-empty `sessionIds` array or explicit `all: true`.
+function resolveInterruptedSelection(args) {
+  const rawIds = args?.sessionIds;
+  const hasIds = rawIds !== undefined && rawIds !== null;
+  const all = args?.all === true;
+  if (hasIds) {
+    if (all) {
+      throw new Error("Provide either sessionIds or all: true, not both");
+    }
+    if (!Array.isArray(rawIds)) {
+      throw new Error("sessionIds must be an array of session IDs");
+    }
+    const normalized = rawIds.map((s) => String(s).trim()).filter(Boolean);
+    if (normalized.length === 0) {
+      throw new Error("sessionIds must contain at least one non-empty session ID");
+    }
+    return new Set(normalized);
+  }
+  if (all) {
+    return null;
+  }
+  throw new Error("Provide a non-empty sessionIds array or all: true");
+}
+
 function handleRpc(cmd, args) {
   switch (cmd) {
     case "get_ui_preferences":
@@ -4090,14 +4115,7 @@ function handleRpc(cmd, args) {
     case "list_interrupted_sessions":
       return interruptedSessionsList;
     case "resume_interrupted_sessions": {
-      let targetIds;
-      if (Array.isArray(args?.sessionIds)) {
-        targetIds = new Set(args.sessionIds);
-      } else if (args?.all === true) {
-        targetIds = null;
-      } else {
-        throw new Error("Provide a non-empty sessionIds array or all: true");
-      }
+      const targetIds = resolveInterruptedSelection(args);
       const items = [];
       let resumedCount = 0;
       const remaining = [];
@@ -4117,14 +4135,7 @@ function handleRpc(cmd, args) {
       return { resumedCount, queuedCount: 0, skippedCount: 0, items };
     }
     case "dismiss_interrupted_sessions": {
-      let targetIds;
-      if (Array.isArray(args?.sessionIds)) {
-        targetIds = new Set(args.sessionIds);
-      } else if (args?.all === true) {
-        targetIds = null;
-      } else {
-        throw new Error("Provide a non-empty sessionIds array or all: true");
-      }
+      const targetIds = resolveInterruptedSelection(args);
       const before = interruptedSessionsList.length;
       interruptedSessionsList = targetIds
         ? interruptedSessionsList.filter((item) => !targetIds.has(item.sessionId))

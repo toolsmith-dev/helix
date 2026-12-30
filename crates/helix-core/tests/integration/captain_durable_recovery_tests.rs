@@ -22,11 +22,11 @@ use helix_core::host_resources::HostResourceMetrics;
 use helix_core::models::{SESSION_KIND_CAPTAIN, SESSION_KIND_STANDARD};
 use helix_core::recovery::{
     dismiss_interrupted_sessions, list_interrupted_sessions,
-    maybe_auto_resume_interrupted_sessions, reconcile_interrupted_sessions,
-    resolve_interrupted_session_selection, resume_interrupted_sessions,
-    CONTINUATION_NUDGE_PROMPT, DEFAULT_INTERRUPTED_ERROR, EVENT_INTERRUPTED_SESSIONS_UPDATED,
-    MAX_AUTO_RESUME_INTERRUPTION_COUNT, SESSION_COMPLETION_STATE_INTERRUPTED,
-    SESSION_COMPLETION_STATE_RUNNING,
+    list_interrupted_sessions_for_runtime, maybe_auto_resume_interrupted_sessions,
+    reconcile_interrupted_sessions, resolve_interrupted_session_selection,
+    resume_interrupted_sessions, CONTINUATION_NUDGE_PROMPT, DEFAULT_INTERRUPTED_ERROR,
+    EVENT_INTERRUPTED_SESSIONS_UPDATED, MAX_AUTO_RESUME_INTERRUPTION_COUNT,
+    SESSION_COMPLETION_STATE_INTERRUPTED, SESSION_COMPLETION_STATE_RUNNING,
 };
 use helix_core::service::{self, AcpSessionManager, ActiveTurnEntry, CachedAcpSession};
 use helix_core::ui_preferences::UiSettings;
@@ -655,13 +655,19 @@ async fn in_flight_turn_persistence_and_startup_reconciliation_notifies_parent_c
 
     let acp = Arc::new(AcpSessionManager::default());
 
+    // A prior terminal in-memory outcome must be cleared when a new turn starts so
+    // mid-turn snapshots/fingerprints do not read stale `completed` state.
+    acp.record_completion_state("sess-running", "completed", None, None);
+    assert!(acp.get_completion_state("sess-running").is_some());
+
     // Mark turns started for all three, then cleanly complete/cancel two of them.
     service::mark_session_turn_started(&acp, &db, "sess-running").await;
     service::mark_session_turn_started(&acp, &db, "sess-cancelled").await;
     service::mark_session_turn_started(&acp, &db, "sess-completed").await;
 
     // In-memory completion state stores terminal outcomes only; active turns derive
-    // `running` from `active_turns`/SQLite so an aborted turn cannot leave `running` cached.
+    // `running` from `active_turns`/SQLite so an aborted turn cannot leave `running` cached,
+    // and any stale terminal record from the previous turn is cleared.
     assert!(acp.get_completion_state("sess-running").is_none());
     assert!(acp.get_completion_state("sess-completed").is_none());
 
@@ -1340,6 +1346,262 @@ async fn concurrent_resume_calls_do_not_double_nudge() {
     );
     assert_eq!(launched[0].0, "s-race");
     assert_eq!(launched[0].1, CONTINUATION_NUDGE_PROMPT);
+}
+
+#[tokio::test]
+async fn coalesced_payload_changed_before_delivering_is_not_acked_as_delivered() {
+    let db = init_memory_db().await.expect("init db");
+    let (agent_id, project_id) = seed_agent_and_project(&db).await;
+    seed_session(
+        &db,
+        "cap-ack",
+        "Captain Ack",
+        Some(&project_id),
+        &agent_id,
+        None,
+        SESSION_KIND_CAPTAIN,
+    )
+    .await;
+    seed_session(
+        &db,
+        "child-ack",
+        "Ack Child",
+        Some(&project_id),
+        &agent_id,
+        Some("cap-ack"),
+        SESSION_KIND_STANDARD,
+    )
+    .await;
+
+    let acp = Arc::new(AcpSessionManager::default());
+    // Long debounce so the flush only runs when explicitly triggered below.
+    acp.captain_manager.set_wakeup_debounce_ms(30_000);
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        "cap-ack".to_string(),
+        make_cached_session(
+            transport.clone(),
+            &agent_id,
+            "/nonexistent-durable-recovery-test-cwd",
+        ),
+    );
+
+    let e1 = CaptainPendingChildEvent {
+        captain_session_id: "cap-ack".to_string(),
+        child_session_id: "child-ack".to_string(),
+        child_title: "Ack Child".to_string(),
+        project_id: Some(project_id.clone()),
+        project_name: Some("Helix Recovery".to_string()),
+        worktree_branch: None,
+        event_kind: CaptainChildEventKind::TurnCompleted,
+        summary: Some("Delivered payload E1".to_string()),
+        timestamp: "2026-12-30T10:00:00Z".to_string(),
+        requeue_on_loop_guard: false,
+    };
+    acp.captain_manager
+        .enqueue_child_event_durable(
+            db.clone(),
+            Arc::downgrade(&acp),
+            None,
+            e1.clone(),
+        )
+        .await;
+
+    // Simulate a newer event coalescing into the same pending row after the in-memory
+    // batch was drained (E1) but before `mark_captain_events_delivering` runs.
+    let e2 = CaptainPendingChildEvent {
+        summary: Some("Coalesced payload E2".to_string()),
+        timestamp: "2026-12-30T10:00:01Z".to_string(),
+        ..e1
+    };
+    persist_pending_captain_event(&db, &e2)
+        .await
+        .expect("upsert newer payload");
+
+    acp.captain_manager.flush_wakeups_immediately(
+        db.clone(),
+        Arc::downgrade(&acp),
+        None,
+        "cap-ack",
+    );
+
+    wait_for_wakeup_prompts(&transport, 1).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while acp.captain_manager.is_in_turn("cap-ack") {
+        assert!(tokio::time::Instant::now() < deadline, "wakeup turn did not finish");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The delivered prompt carried E1; the row now holds E2 and must remain pending
+    // (old behavior marked/acked the E2 row as if E2 had been delivered).
+    let prompts = transport.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Delivered payload E1"));
+    let pending = list_pending_captain_events(&db, Some("cap-ack"), false)
+        .await
+        .expect("list pending after first flush");
+    assert_eq!(
+        pending.len(),
+        1,
+        "coalesced newer payload must stay pending instead of being acked"
+    );
+    assert_eq!(pending[0].status, CAPTAIN_PENDING_EVENT_STATUS_PENDING);
+    assert!(pending[0].payload_json.contains("Coalesced payload E2"));
+
+    // A restart replay delivers the still-pending E2 payload and acknowledges it.
+    let restarted = Arc::new(AcpSessionManager::default());
+    restarted.captain_manager.set_wakeup_debounce_ms(20);
+    let transport2 = MockWakeupTransport::new();
+    restarted.sessions.lock().await.insert(
+        "cap-ack".to_string(),
+        make_cached_session(
+            transport2.clone(),
+            &agent_id,
+            "/nonexistent-durable-recovery-test-cwd",
+        ),
+    );
+    let replayed = replay_pending_captain_events(&db, &restarted, None)
+        .await
+        .expect("replay pending E2");
+    assert_eq!(replayed, 1);
+    wait_for_wakeup_prompts(&transport2, 1).await;
+    wait_for_no_pending_captain_events(&db, "cap-ack").await;
+    assert!(transport2.prompts()[0].contains("Coalesced payload E2"));
+    let all_rows = list_pending_captain_events(&db, Some("cap-ack"), true)
+        .await
+        .expect("list rows after replay");
+    assert!(all_rows
+        .iter()
+        .any(|r| r.status == CAPTAIN_PENDING_EVENT_STATUS_ACKNOWLEDGED));
+}
+
+#[tokio::test]
+async fn dismissing_queued_resumed_session_cancels_queued_nudge() {
+    let db = init_memory_db().await.expect("init db");
+    let (agent_id, project_id) = seed_agent_and_project(&db).await;
+    seed_session(
+        &db,
+        "busy-session",
+        "Busy Session",
+        Some(&project_id),
+        &agent_id,
+        None,
+        SESSION_KIND_STANDARD,
+    )
+    .await;
+    seed_session(
+        &db,
+        "queued-session",
+        "Queued Resume",
+        Some(&project_id),
+        &agent_id,
+        None,
+        SESSION_KIND_STANDARD,
+    )
+    .await;
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE sessions
+         SET completion_state = 'interrupted',
+             completion_error = ?,
+             failure_category = 'interrupted',
+             interrupted_turn_count = 1,
+             last_interrupted_at = ?,
+             updated_at = ?
+         WHERE id = 'queued-session'",
+    )
+    .bind(DEFAULT_INTERRUPTED_ERROR)
+    .bind(now)
+    .bind(now)
+    .execute(&db)
+    .await
+    .expect("seed interrupted");
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("set concurrency");
+
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.workstream_governor.set_metrics_override(Some(calm_metrics()));
+    let launched: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+    let launched_clone = Arc::clone(&launched);
+    acp.workstream_governor.set_launch_override(Some(Arc::new(
+        move |entry: QueuedWorkstreamEntry| {
+            let launched = Arc::clone(&launched_clone);
+            Box::pin(async move {
+                launched.lock().unwrap().push(entry.session_id);
+            })
+        },
+    )));
+
+    // Occupy the only local workstream slot so the resume is queued in memory.
+    acp.workstream_governor.mark_in_flight("busy-session");
+
+    let resume_res = resume_interrupted_sessions(
+        None,
+        &db,
+        &acp,
+        Some(vec!["queued-session".to_string()]),
+        false,
+    )
+    .await
+    .expect("resume queued");
+    assert_eq!(resume_res.queued_count, 1);
+    assert_eq!(resume_res.resumed_count, 0);
+    assert!(acp.workstream_governor.is_session_queued("queued-session"));
+
+    // Queued-for-resume sessions stay persisted as interrupted (crash recoverable) but
+    // are hidden from the runtime list that feeds the recovery banner.
+    let runtime_list = list_interrupted_sessions_for_runtime(&db, Some(&acp))
+        .await
+        .expect("list runtime interrupted");
+    assert!(
+        runtime_list.is_empty(),
+        "queued resume must not show as pending-interrupted in the banner list"
+    );
+    let raw_list = list_interrupted_sessions(&db)
+        .await
+        .expect("list raw interrupted");
+    assert_eq!(raw_list.len(), 1);
+
+    // Dismissing the queued session cancels the queued continuation nudge.
+    let dismissed = dismiss_interrupted_sessions(
+        None,
+        &db,
+        Some(&acp),
+        Some(vec!["queued-session".to_string()]),
+    )
+    .await
+    .expect("dismiss queued session");
+    assert_eq!(dismissed, 1);
+    assert!(!acp.workstream_governor.is_session_queued("queued-session"));
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    let after_dismiss = service::get_session(&db, "queued-session".to_string())
+        .await
+        .expect("fetch after dismiss");
+    assert!(after_dismiss.completion_state.is_none());
+    assert_eq!(after_dismiss.interrupted_turn_count, 0);
+
+    // Release the busy slot and drain: the dismissed session must never launch.
+    acp.workstream_governor.unmark_in_flight("busy-session");
+    let drained = acp
+        .workstream_governor
+        .drain_ready(None, db.clone(), Arc::clone(&acp))
+        .await;
+    assert_eq!(drained, 0, "dismissed queued resume must not drain/launch");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        launched.lock().unwrap().is_empty(),
+        "dismissed session launched a continuation prompt: {:?}",
+        launched.lock().unwrap()
+    );
 }
 
 #[test]

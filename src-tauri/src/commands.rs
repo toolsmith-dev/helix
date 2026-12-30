@@ -859,8 +859,13 @@ pub async fn cancel_captain_wakeup(
 #[tauri::command]
 pub async fn list_interrupted_sessions(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<Vec<helix_core::recovery::InterruptedSessionInfo>, String> {
-    helix_core::recovery::list_interrupted_sessions(&db).await
+    helix_core::recovery::list_interrupted_sessions_for_runtime(
+        &db,
+        Some(acp_manager.inner().as_ref()),
+    )
+    .await
 }
 
 #[tauri::command]

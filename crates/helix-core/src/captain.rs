@@ -1054,9 +1054,12 @@ pub async fn clear_all_pending_captain_events_in_db(
     Ok(res.rows_affected())
 }
 
-/// Mark pending rows for the drained events as `delivering` and return `(id, payload_json)`
-/// pairs. Capturing the payload lets acknowledgement detect a newer event that coalesced
-/// into the same row after the in-memory batch was drained but before this update ran.
+/// Mark pending rows as `delivering` only when the persisted payload still matches the
+/// exact event drained into the wakeup prompt. If a newer event coalesced into the same
+/// pending row between the in-memory drain and this update, the row is left `pending`
+/// (for the next flush or startup replay) instead of being marked and later acknowledged
+/// as if the newer payload had been delivered. Returns `(id, payload_json)` pairs for the
+/// rows that were actually marked.
 async fn mark_captain_events_delivering(
     db: &Db,
     captain_session_id: &str,
@@ -1066,29 +1069,35 @@ async fn mark_captain_events_delivering(
         return Vec::new();
     }
     let now = Utc::now();
-    let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> = sqlx::QueryBuilder::new(
-        "UPDATE captain_pending_events SET status = 'delivering', delivered_at = ",
-    );
-    qb.push_bind(now);
-    qb.push(" WHERE captain_session_id = ");
-    qb.push_bind(captain_session_id);
-    qb.push(" AND status = 'pending' AND (");
-    for (idx, ev) in events.iter().enumerate() {
-        if idx > 0 {
-            qb.push(" OR ");
-        }
-        qb.push("(child_session_id = ");
-        qb.push_bind(&ev.child_session_id);
-        qb.push(" AND event_kind = ");
-        qb.push_bind(ev.event_kind.as_str());
-        qb.push(")");
-    }
-    qb.push(") RETURNING id, payload_json");
-
-    qb.build_query_as::<(String, String)>()
-        .fetch_all(db)
+    let mut marked: Vec<(String, String)> = Vec::with_capacity(events.len());
+    for ev in events {
+        let Ok(expected_payload) = serde_json::to_string(ev) else {
+            continue;
+        };
+        let row: Option<(String, String)> = sqlx::query_as(
+            "UPDATE captain_pending_events
+             SET status = 'delivering', delivered_at = ?
+             WHERE captain_session_id = ?
+               AND child_session_id = ?
+               AND event_kind = ?
+               AND status = 'pending'
+               AND payload_json = ?
+             RETURNING id, payload_json",
+        )
+        .bind(now)
+        .bind(captain_session_id)
+        .bind(&ev.child_session_id)
+        .bind(ev.event_kind.as_str())
+        .bind(&expected_payload)
+        .fetch_optional(db)
         .await
-        .unwrap_or_default()
+        .ok()
+        .flatten();
+        if let Some(row) = row {
+            marked.push(row);
+        }
+    }
+    marked
 }
 
 /// Acknowledge delivered rows only when their persisted payload still matches what was

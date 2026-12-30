@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{query, query_as};
@@ -243,6 +243,9 @@ pub(crate) struct ActiveTurnGuard {
     last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
     sink: Option<Arc<dyn EventSink>>,
     db: Option<Db>,
+    /// Exact `active_turn_started_at` timestamp persisted for this turn, used to scope
+    /// drop cleanup so it cannot wipe a newer turn's in-flight state.
+    turn_started_at: StdMutex<Option<DateTime<Utc>>>,
     disarmed: AtomicBool,
 }
 
@@ -276,7 +279,16 @@ impl ActiveTurnGuard {
             last_activity,
             sink,
             db,
+            turn_started_at: StdMutex::new(None),
             disarmed: AtomicBool::new(false),
+        }
+    }
+
+    /// Record the exact `active_turn_started_at` timestamp written to SQLite for this
+    /// turn so `Drop` cleanup is scoped to this turn's row state.
+    pub(crate) fn set_turn_started_at(&self, started_at: DateTime<Utc>) {
+        if let Ok(mut slot) = self.turn_started_at.lock() {
+            *slot = Some(started_at);
         }
     }
 
@@ -312,6 +324,11 @@ impl Drop for ActiveTurnGuard {
             if !self.disarmed.load(Ordering::Acquire) {
                 if let Some(db) = self.db.clone() {
                     let sid = self.session_id.clone();
+                    let started_at = self
+                        .turn_started_at
+                        .lock()
+                        .ok()
+                        .and_then(|slot| *slot);
                     let active_turns = Arc::clone(&self.active_turns);
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
                         handle.spawn(async move {
@@ -324,7 +341,15 @@ impl Drop for ActiveTurnGuard {
                             {
                                 return;
                             }
-                            clear_session_in_flight_state(&db, &sid).await;
+                            if let Some(started_at) = started_at {
+                                // Scoped to the exact `active_turn_started_at` this turn
+                                // persisted: if a newer turn overwrote it between the check
+                                // above and this update, the WHERE clause matches nothing.
+                                clear_session_in_flight_state_for_turn(&db, &sid, started_at)
+                                    .await;
+                            } else {
+                                clear_session_in_flight_state(&db, &sid).await;
+                            }
                         });
                     }
                 }
@@ -344,6 +369,25 @@ pub(crate) async fn clear_session_in_flight_state(db: &Db, session_id: &str) {
          WHERE id = ? AND (active_turn_started_at IS NOT NULL OR completion_state = 'running')",
     )
     .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Turn-scoped variant of [`clear_session_in_flight_state`]: only clears in-flight state
+/// when `active_turn_started_at` still equals the timestamp persisted for this turn.
+pub(crate) async fn clear_session_in_flight_state_for_turn(
+    db: &Db,
+    session_id: &str,
+    started_at: DateTime<Utc>,
+) {
+    let _ = query(
+        "UPDATE sessions
+         SET active_turn_started_at = NULL,
+             completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
+         WHERE id = ? AND active_turn_started_at = ?",
+    )
+    .bind(session_id)
+    .bind(started_at)
     .execute(db)
     .await;
 }
@@ -1489,24 +1533,20 @@ pub fn classify_turn_completion(
 
 /// Persist in-flight turn start metadata in SQLite so a crash or restart mid-turn can be
 /// detected and reconciled on next startup.
-pub async fn mark_session_turn_started(
+pub async fn mark_session_turn_started_at(
     acp_manager: &AcpSessionManager,
     db: &Db,
     session_id: &str,
+    now: DateTime<Utc>,
 ) {
     // In-memory completion state stores terminal outcomes only: active turns report
-    // `running` from `active_turns` and SQLite `completion_state`. Dropping the stale
-    // marker here (e.g. `interrupted` for a queued resume) keeps live state/captain
-    // fingerprints consistent and prevents an aborted turn from leaving `running` cached.
+    // `running` from `active_turns` and SQLite `completion_state`. Clear any cached
+    // record (including a prior turn's completed/failed outcome) so mid-turn snapshots
+    // and Captain child fingerprints read the active turn + SQLite instead of stale
+    // terminal state, and an aborted turn cannot leave `running` cached.
     if let Ok(mut map) = acp_manager.session_completion_state.lock() {
-        if map
-            .get(session_id)
-            .is_some_and(|rec| rec.state == "running" || rec.state == "interrupted")
-        {
-            map.remove(session_id);
-        }
+        map.remove(session_id);
     }
-    let now = Utc::now();
     let _ = query(
         "UPDATE sessions
          SET completion_state = 'running',
@@ -1521,6 +1561,18 @@ pub async fn mark_session_turn_started(
     .bind(session_id)
     .execute(db)
     .await;
+}
+
+/// Persist in-flight turn start metadata for a new turn using a fresh timestamp.
+/// Returns the timestamp written to `active_turn_started_at`.
+pub async fn mark_session_turn_started(
+    acp_manager: &AcpSessionManager,
+    db: &Db,
+    session_id: &str,
+) -> DateTime<Utc> {
+    let now = Utc::now();
+    mark_session_turn_started_at(acp_manager, db, session_id, now).await;
+    now
 }
 
 /// Record a terminal turn outcome in memory (for live-state/status queries) and in the
@@ -13464,7 +13516,9 @@ async fn send_prompt_inner(
         sink.clone(),
         Some(db.clone()),
     );
-    mark_session_turn_started(acp_manager, db, &session_id).await;
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
+    mark_session_turn_started_at(acp_manager, db, &session_id, turn_started_at).await;
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();

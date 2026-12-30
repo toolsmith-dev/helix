@@ -2846,7 +2846,11 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_interrupted_sessions" => {
-            let res = helix_core::recovery::list_interrupted_sessions(db).await?;
+            let res = helix_core::recovery::list_interrupted_sessions_for_runtime(
+                db,
+                Some(acp.as_ref()),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "resume_interrupted_sessions" => {

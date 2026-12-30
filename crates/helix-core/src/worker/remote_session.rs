@@ -1592,7 +1592,9 @@ pub async fn send_remote_bound_prompt_with_timing(
         sink.clone(),
         Some(db.clone()),
     );
-    service::mark_session_turn_started(acp_manager, db, &session.id).await;
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
+    service::mark_session_turn_started_at(acp_manager, db, &session.id, turn_started_at).await;
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid).await;
     }
