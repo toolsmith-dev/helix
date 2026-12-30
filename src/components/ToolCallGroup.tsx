@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import {
   Archive,
   Check,
@@ -218,7 +218,13 @@ function ToolCallRow({
   nested = false,
   workingDir,
   showStatusBadge = true,
-}: ToolCallRowProps & { showStatusBadge?: boolean }) {
+  previewRow = false,
+  previewExtraCount = 0,
+}: ToolCallRowProps & {
+  showStatusBadge?: boolean;
+  previewRow?: boolean;
+  previewExtraCount?: number;
+}) {
   const { isSuccess, isFailure, isActive, displayStatus, badgeClass } =
     getToolStatusMeta(tc.status);
   const isTerminal = isTerminalToolCall(tc);
@@ -243,7 +249,8 @@ function ToolCallRow({
         aria-expanded={isExpanded}
         onClick={() => onToggle(itemKey)}
         className={cn(
-          "w-full flex items-center justify-between gap-2 py-1.5 hover:bg-accent/50 transition-colors text-left",
+          "w-full flex items-center justify-between gap-2 py-1.5 whitespace-nowrap hover:bg-accent/50 transition-colors text-left",
+          previewRow && "h-8",
           nested ? "pl-6 pr-3" : "px-3",
         )}
       >
@@ -291,6 +298,14 @@ function ToolCallRow({
             </span>
           ) : null}
         </span>
+        {previewExtraCount > 0 && (
+          <span
+            title={`${previewExtraCount} more active`}
+            className="text-[10px] leading-4 px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0 tabular-nums"
+          >
+            +{previewExtraCount} more
+          </span>
+        )}
         {showStatusBadge &&
           (nested && isSuccess ? (
             <span
@@ -536,6 +551,13 @@ export const ToolCallGroup = memo(function ToolCallGroup({
     items.length > 1 && activeCount > 0,
     isLive && items.length > 1,
   );
+  // Remembers the last preview shown while the header is held in its active
+  // state so the preview row does not unmount mid-hold when a tool completes.
+  const previewSnapshotRef = useRef<{
+    key: string;
+    item: ToolCallGroupItem;
+    extraCount: number;
+  } | null>(null);
 
   if (items.length === 0) return null;
 
@@ -559,6 +581,25 @@ export const ToolCallGroup = memo(function ToolCallGroup({
     items,
     (item) => item.toolCall,
   );
+  // Single fixed-height preview row: show the first primary active tool (plus
+  // an inline "+N more" count for parallel active tools), or retain the last
+  // preview during the stabilized active hold until the header settles with it.
+  let previewItem: ToolCallGroupItem | null = null;
+  let previewExtraCount = 0;
+  if (primaryActiveItems.length > 0) {
+    previewItem = primaryActiveItems[0];
+    previewExtraCount = primaryActiveItems.length - 1;
+    previewSnapshotRef.current = {
+      key: previewItem.key,
+      item: previewItem,
+      extraCount: previewExtraCount,
+    };
+  } else if (effectiveActive && previewSnapshotRef.current) {
+    const snapshot = previewSnapshotRef.current;
+    previewItem =
+      items.find((item) => item.key === snapshot.key) ?? snapshot.item;
+    previewExtraCount = snapshot.extraCount;
+  }
   const collapsedEntries = collapseConsecutiveToolCalls(
     items,
     (item) => item.toolCall,
@@ -593,7 +634,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         type="button"
         aria-expanded={isGroupExpanded}
         onClick={() => onToggleGroup(groupKey)}
-        className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
+        className="w-full flex items-center justify-between gap-2 px-3 py-1.5 whitespace-nowrap hover:bg-accent/50 transition-colors text-left"
       >
         <span className="flex items-center gap-1.5 min-w-0">
           {isGroupExpanded ? (
@@ -639,28 +680,23 @@ export const ToolCallGroup = memo(function ToolCallGroup({
           {summaryStatusText}
         </span>
       </button>
-      {!isGroupExpanded && effectiveActive && primaryActiveItems.length > 0 && (
+      {!isGroupExpanded && effectiveActive && previewItem && (
         <div
           data-testid="tool-call-group-active-preview"
-          className="border-t border-primary/20 divide-y divide-border/50 bg-primary/[0.04]"
+          className="border-t border-primary/20 bg-primary/[0.04]"
         >
-          {primaryActiveItems.slice(0, 2).map((item) => (
-            <ToolCallRow
-              key={item.key}
-              tc={item.toolCall}
-              itemKey={item.key}
-              isExpanded={!!expandedItems[item.key]}
-              onToggle={onToggleItem}
-              nested
-              workingDir={workingDir}
-              showStatusBadge={false}
-            />
-          ))}
-          {primaryActiveItems.length > 2 && (
-            <div className="pl-6 pr-3 py-1 text-[10px] text-muted-foreground">
-              +{primaryActiveItems.length - 2} more running
-            </div>
-          )}
+          <ToolCallRow
+            key={previewItem.key}
+            tc={previewItem.toolCall}
+            itemKey={previewItem.key}
+            isExpanded={!!expandedItems[previewItem.key]}
+            onToggle={onToggleItem}
+            nested
+            workingDir={workingDir}
+            showStatusBadge={false}
+            previewRow
+            previewExtraCount={previewExtraCount}
+          />
         </div>
       )}
       {isGroupExpanded && (

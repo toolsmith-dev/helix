@@ -2928,4 +2928,118 @@ describe("SessionView (streaming & queue)", () => {
       }
     });
   });
+
+  it("keeps the read-only child session live footer cluster mounted and stable across rapid tool cycles", async () => {
+    const handlers: Record<string, (event: { payload: unknown }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as (event: { payload: unknown }) => void;
+      return () => {};
+    });
+
+    const childSession: Session = {
+      ...baseSession,
+      id: "child-1",
+      parent_session_id: "parent-1",
+    };
+
+    render(<SessionView session={childSession} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(handlers["prompt-update"]).toBeDefined();
+    });
+    await screen.findByTestId("readonly-child-empty-state");
+
+    const emit = (payload: Record<string, unknown>) => {
+      act(() => {
+        handlers["prompt-update"]({
+          payload: { session_id: "child-1", ...payload },
+        });
+      });
+    };
+    const emitTool = (toolCallId: string, status: string) =>
+      emit({
+        type: "toolCall",
+        toolCallId,
+        name: "read_file",
+        title: `src/${toolCallId}.ts`,
+        kind: "read",
+        status,
+      });
+
+    emit({ type: "thoughtDelta", delta: "Inspecting the repository" });
+
+    const thoughtCard = screen.getByTestId("live-thought-process-card");
+    expect(
+      within(thoughtCard).getByRole("button", { name: "Thought process" }),
+    ).toBeInTheDocument();
+    const workingPill = screen.getByRole("status", {
+      name: "Agent is working",
+    });
+    expect(workingPill).toHaveTextContent("Thinking…");
+    expect(screen.getAllByTestId("live-thought-process-card")).toHaveLength(1);
+
+    // First tool: single-row live tool card mounts; card + pill stay mounted.
+    emitTool("tc-1", "in_progress");
+    expect(screen.getByRole("button", { name: /read_file: src\/tc-1\.ts/ })).toBeInTheDocument();
+    expect(screen.getByTestId("live-thought-process-card")).toBe(thoughtCard);
+    expect(screen.getByRole("status", { name: "Agent is working" })).toBe(workingPill);
+    emitTool("tc-1", "completed");
+    expect(screen.getByText("completed")).toBeInTheDocument();
+
+    // Second tool: group preview appears; thought card / pill keep positions + identity.
+    emitTool("tc-2", "in_progress");
+    expect(screen.getByText("Executing tools")).toBeInTheDocument();
+    const preview = screen.getByTestId("tool-call-group-active-preview");
+    expect(within(preview).getAllByRole("button")).toHaveLength(1);
+    expect(preview).toHaveTextContent(/read_file: src\/tc-2\.ts/);
+    const groupHeader = screen.getByRole("button", { name: /Executing tools/i });
+    const groupRoot = groupHeader.parentElement!;
+    expect(thoughtCard.compareDocumentPosition(groupRoot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(groupRoot.compareDocumentPosition(workingPill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("live-thought-process-card")).toBe(thoughtCard);
+    expect(screen.getByRole("status", { name: "Agent is working" })).toBe(workingPill);
+    expect(screen.getAllByTestId("live-thought-process-card")).toHaveLength(1);
+
+    // Completion during the live turn: header holds Executing tools and preview
+    // stays mounted (height/position do not oscillate while tools run rapidly).
+    emitTool("tc-2", "completed");
+    expect(screen.getByText("Executing tools")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-call-group-active-preview")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("tool-call-group-active-preview")).getAllByRole("button"),
+    ).toHaveLength(1);
+    expect(screen.getByTestId("live-thought-process-card")).toBe(thoughtCard);
+    expect(screen.getByRole("status", { name: "Agent is working" })).toBe(workingPill);
+
+    // Third tool starts/completes within the hold: still one row and one card/pill.
+    emitTool("tc-3", "in_progress");
+    expect(screen.getByText("Executing tools")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-call-group-active-preview")).toHaveTextContent(
+      /read_file: src\/tc-3\.ts/,
+    );
+    expect(
+      within(screen.getByTestId("tool-call-group-active-preview")).getAllByRole("button"),
+    ).toHaveLength(1);
+    emitTool("tc-3", "completed");
+    expect(screen.getByText("Executing tools")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("tool-call-group-active-preview")).getAllByRole("button"),
+    ).toHaveLength(1);
+    expect(screen.getAllByTestId("live-thought-process-card")).toHaveLength(1);
+    expect(screen.getAllByRole("status", { name: "Agent is working" })).toHaveLength(1);
+
+    // Hold settles: preview collapses together with the header switching to Used.
+    await waitFor(
+      () => {
+        expect(screen.getByText("Used 3 tools")).toBeInTheDocument();
+      },
+      { timeout: 2000 },
+    );
+    expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("tool-call-group-active-preview"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Executing tools")).not.toBeInTheDocument();
+    expect(screen.getByTestId("live-thought-process-card")).toBe(thoughtCard);
+    expect(screen.getByRole("status", { name: "Agent is working" })).toBe(workingPill);
+  });
 });
