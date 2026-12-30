@@ -909,6 +909,20 @@ interface SessionViewProps {
   onOpenIssue?: (link: import("../types").SessionSourceControlLink) => void;
   onTeamworkStarted?: () => void;
   onDraftActivity?: () => void;
+  workflowsRefreshKey?: number;
+  pendingWorkflowToSelect?: {
+    workflow: WorkflowSummary;
+    nonce: number;
+  } | null;
+  onConsumePendingWorkflowSelection?: (nonce: number) => void;
+  onBrowseWorkflowLibrary?: (projectId: string | null) => void;
+  onCreateNewWorkflow?: (projectId: string | null) => void;
+  onSaveAsWorkflow?: (snapshot: {
+    run: TeamworkRun;
+    tasks: TeamworkTask[];
+    notes: TeamworkNote[];
+    projectId: string | null;
+  }) => void;
   onRegisterControlHandle?: (
     sessionId: string,
     handle: SessionControlHandle,
@@ -1194,6 +1208,12 @@ export default function SessionView({
   onOpenIssue,
   onTeamworkStarted,
   onDraftActivity,
+  workflowsRefreshKey = 0,
+  pendingWorkflowToSelect = null,
+  onConsumePendingWorkflowSelection,
+  onBrowseWorkflowLibrary,
+  onCreateNewWorkflow,
+  onSaveAsWorkflow,
   onRegisterControlHandle,
 }: SessionViewProps) {
   const { t } = useTranslation(["chat", "captain", "teamwork", "workflows"]);
@@ -6085,7 +6105,76 @@ export default function SessionView({
     return () => {
       active = false;
     };
-  }, [session.id, effectiveWorkflowProjectId]);
+  }, [session.id, effectiveWorkflowProjectId, workflowsRefreshKey]);
+
+  const consumedPendingWorkflowNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingWorkflowToSelect) return;
+    if (consumedPendingWorkflowNonceRef.current === pendingWorkflowToSelect.nonce) {
+      return;
+    }
+    consumedPendingWorkflowNonceRef.current = pendingWorkflowToSelect.nonce;
+    const wf = pendingWorkflowToSelect.workflow;
+    setAvailableWorkflows((prev) =>
+      prev.some((item) => item.workflowId === wf.workflowId)
+        ? prev
+        : [wf, ...prev],
+    );
+    selectWorkflowForComposer(wf);
+    onConsumePendingWorkflowSelection?.(pendingWorkflowToSelect.nonce);
+    window.requestAnimationFrame(() => {
+      composerInputRef.current?.focus();
+    });
+  }, [
+    pendingWorkflowToSelect,
+    selectWorkflowForComposer,
+    onConsumePendingWorkflowSelection,
+  ]);
+
+  const handleWorkflowGateResolved = useCallback(
+    (result: import("../types").ResolveWorkflowGateResult) => {
+      const targetRunId = result.runId || activeTeamworkRun?.id;
+      if (targetRunId && typeof getTeamworkRunSnapshot === "function") {
+        void getTeamworkRunSnapshot(targetRunId)
+          ?.then((snap) => {
+            if (!snap) return;
+            setActiveTeamworkRun(snap.run);
+            setTeamworkTasks(snap.tasks);
+            setTeamworkNotes(snap.notes);
+            setTeamworkStats(snap.stats ?? null);
+            setTeamworkArtifacts(snap.artifacts ?? []);
+          })
+          .catch(() => {});
+      }
+      onInboxSummaryNeedsRefresh?.();
+    },
+    [activeTeamworkRun?.id, onInboxSummaryNeedsRefresh],
+  );
+
+  const handleSaveAsWorkflowFromRun = useCallback(
+    (run: TeamworkRun, tasks: TeamworkTask[], notes: TeamworkNote[]) => {
+      if (onSaveAsWorkflow) {
+        onSaveAsWorkflow({
+          run,
+          tasks,
+          notes,
+          projectId: effectiveWorkflowProjectId,
+        });
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent("helix:save-as-workflow", {
+          detail: {
+            run,
+            tasks,
+            notes,
+            projectId: effectiveWorkflowProjectId,
+          },
+        }),
+      );
+    },
+    [effectiveWorkflowProjectId, onSaveAsWorkflow],
+  );
 
   useEffect(() => {
     if (
@@ -12887,6 +12976,8 @@ export default function SessionView({
                 mergingTaskIds={mergingTaskIds}
                 mergeErrorsByTaskId={mergeErrorsByTaskId}
                 onMergeWorktree={handleMergeWorktree}
+                onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
+                onGateResolved={handleWorkflowGateResolved}
               />
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-muted-foreground">
@@ -13244,6 +13335,7 @@ export default function SessionView({
             <TeamworkMissionCard
               run={activeTeamworkRun}
               tasks={teamworkTasks}
+              notes={teamworkNotes}
               stats={teamworkStats}
               artifacts={teamworkArtifacts}
               onOpenArtifact={openWorkspaceFile}
@@ -13294,6 +13386,8 @@ export default function SessionView({
               mergingTaskIds={mergingTaskIds}
               mergeErrorsByTaskId={mergeErrorsByTaskId}
               onMergeWorktree={handleMergeWorktree}
+              onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
+              onGateResolved={handleWorkflowGateResolved}
             />
           ) : null;
           const handleLoadEarlierMessages = () => {
@@ -16895,9 +16989,13 @@ export default function SessionView({
               }}
               onBrowseWorkflowLibrary={() => {
                 setOpenMenu(null);
+                if (onBrowseWorkflowLibrary) {
+                  onBrowseWorkflowLibrary(effectiveWorkflowProjectId);
+                  return;
+                }
                 window.dispatchEvent(
                   new CustomEvent("helix:open-workflow-library", {
-                    detail: { projectId: session.project_id ?? null },
+                    detail: { projectId: effectiveWorkflowProjectId },
                   }),
                 );
                 setComposerNotice({
@@ -16906,9 +17004,13 @@ export default function SessionView({
               }}
               onCreateNewWorkflow={() => {
                 setOpenMenu(null);
+                if (onCreateNewWorkflow) {
+                  onCreateNewWorkflow(effectiveWorkflowProjectId);
+                  return;
+                }
                 window.dispatchEvent(
                   new CustomEvent("helix:create-workflow", {
-                    detail: { projectId: session.project_id ?? null },
+                    detail: { projectId: effectiveWorkflowProjectId },
                   }),
                 );
                 setComposerNotice({
@@ -18378,6 +18480,8 @@ export default function SessionView({
             mergingTaskIds={mergingTaskIds}
             mergeErrorsByTaskId={mergeErrorsByTaskId}
             onMergeWorktree={handleMergeWorktree}
+            onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
+            onGateResolved={handleWorkflowGateResolved}
             onAddNote={(runId, content) => {
               void addTeamworkNote(runId, "handoff", content).catch((e) =>
                 setError(String(e)),

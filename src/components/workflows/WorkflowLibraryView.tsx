@@ -82,6 +82,8 @@ export interface WorkflowLibraryViewProps {
   error?: string | null;
   /** Optional refresh callback invoked on retry and after fork/delete mutations. */
   onRefresh?: () => void | Promise<void>;
+  /** Optional refresh trigger incremented by parent when workflows change externally (e.g. saved in editor). */
+  refreshKey?: number;
   /** Open the workflow editor to author a new workflow. */
   onNewWorkflow: () => void;
   /** Open the workflow editor for an existing workflow (or read-only blueprint preview). */
@@ -356,6 +358,7 @@ export function WorkflowLibraryView({
   loading: controlledLoading,
   error: controlledError,
   onRefresh,
+  refreshKey = 0,
   onNewWorkflow,
   onEditWorkflow,
   onRunWorkflow,
@@ -434,7 +437,7 @@ export function WorkflowLibraryView({
     if (!isControlled) {
       void loadWorkflows();
     }
-  }, [isControlled, loadWorkflows]);
+  }, [isControlled, loadWorkflows, refreshKey]);
 
   useEffect(() => {
     return () => {

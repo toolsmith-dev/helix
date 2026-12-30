@@ -249,7 +249,9 @@
       "guidedDag": "DAG guidé",
       "stageCount_one": "{{count}} étape",
       "stageCount_other": "{{count}} étapes",
-      "losslessYaml": "YAML sans perte"
+      "losslessYaml": "YAML sans perte",
+      "slugLabel": "Identifiant du workflow",
+      "teamPresetLabel": "Préréglage d'équipe"
     },
     "destination": {
       "label": "Destination d'enregistrement",
@@ -312,6 +314,7 @@
       "workerLocal": "Local",
       "useWorktree": "Git Worktree isolé",
       "skills": "Skills associés",
+      "addSkill": "Skill",
       "prompt": "Prompt",
       "when": "Condition (when)",
       "command": "Commande Shell",
