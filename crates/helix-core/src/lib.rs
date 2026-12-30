@@ -25,6 +25,7 @@ pub mod models;
 pub mod notifications;
 pub mod pending_messages;
 pub mod provider_quota;
+pub mod recovery;
 pub mod secrets;
 pub mod secrets_mcp;
 pub mod service;

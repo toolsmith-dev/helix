@@ -857,6 +857,63 @@ pub async fn cancel_captain_wakeup(
 }
 
 #[tauri::command]
+pub async fn list_interrupted_sessions(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::recovery::InterruptedSessionInfo>, String> {
+    helix_core::recovery::list_interrupted_sessions_for_runtime(
+        &db,
+        Some(acp_manager.inner().as_ref()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn resume_interrupted_sessions(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_ids: Option<Vec<String>>,
+    all: Option<bool>,
+) -> Result<helix_core::recovery::ResumeInterruptedSessionsResult, String> {
+    let selection = helix_core::recovery::resolve_interrupted_session_selection(
+        session_ids,
+        all.unwrap_or(false),
+    )?;
+    let sink = sink_for(&app);
+    helix_core::recovery::resume_interrupted_sessions(
+        Some(sink),
+        &db,
+        &acp_manager,
+        selection,
+        false,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn dismiss_interrupted_sessions(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_ids: Option<Vec<String>>,
+    all: Option<bool>,
+) -> Result<u64, String> {
+    let selection = helix_core::recovery::resolve_interrupted_session_selection(
+        session_ids,
+        all.unwrap_or(false),
+    )?;
+    let sink = sink_for(&app);
+    helix_core::recovery::dismiss_interrupted_sessions(
+        Some(&sink),
+        &db,
+        Some(acp_manager.inner().as_ref()),
+        selection,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn get_host_resource_snapshot(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

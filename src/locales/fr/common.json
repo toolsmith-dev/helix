@@ -45,5 +45,27 @@
     "offlineHint": "Votre appareil semble hors ligne. La reconnexion démarrera automatiquement dès le retour de la connexion.",
     "retryNow": "Réessayer maintenant",
     "serversLabel": "Serveurs ({{server}})"
+  },
+  "recovery": {
+    "bannerTitleOne": "1 session a été interrompue par un redémarrage",
+    "bannerTitleMany": "{{count}} sessions ont été interrompues par un redémarrage",
+    "bannerSubtitle": "Vérifiez-les et reprenez-les en toute sécurité avant de continuer, ou ignorez-les.",
+    "crashLoopSummary": "{{count}} reprise auto en pause",
+    "chooseSessions": "Choisir les sessions",
+    "hideDetails": "Masquer la liste",
+    "resumeAll": "Reprendre les sessions interrompues",
+    "resumeSelected": "Reprendre la sélection ({{count}})",
+    "resuming": "Reprise…",
+    "dismissAll": "Ignorer",
+    "dismissSelected": "Ignorer ({{count}})",
+    "dismissAria": "Fermer la bannière des sessions interrompues",
+    "selectedCount": "{{selected}} sur {{total}} sélectionnées",
+    "nudgeHint": "La reprise demande à chaque agent de vérifier git status et les modifications récentes avant de poursuivre.",
+    "selectSessionAria": "Sélectionner {{title}}",
+    "crashLoopBadge": "Reprise auto en pause ({{count}} interruptions)",
+    "resumeOne": "Reprendre",
+    "dismissOne": "Ignorer",
+    "resumeFailed": "Impossible de reprendre les sessions interrompues.",
+    "dismissFailed": "Impossible d'ignorer les sessions interrompues."
   }
 }

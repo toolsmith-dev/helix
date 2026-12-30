@@ -632,6 +632,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-auto-open-workstreams",
   }),
   makeSetting({
+    id: "captain:auto-resume-interrupted-sessions",
+    tab: "captain",
+    section: "Captain Mode",
+    label: "Auto-resume interrupted sessions on startup",
+    description: "Automatically resume sessions left mid-turn after a crash or restart, with crash-loop guardrails and concurrency throttling.",
+    keywords: ["captain", "interrupted", "resume", "auto-resume", "recovery", "crash", "restart", "resilience"],
+    anchorId: "setting-captain-auto-resume-interrupted-sessions",
+  }),
+  makeSetting({
     id: "captain:default-scope",
     tab: "captain",
     section: "Captain Mode",

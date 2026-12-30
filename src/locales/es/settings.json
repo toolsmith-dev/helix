@@ -280,7 +280,9 @@
     "unavailableAgent": "Agente no disponible ({{id}})",
     "loadingAgentOptions": "Cargando opciones de modelo y configuración del agente…",
     "noAgentOptionsHint": "Este agente no expone opciones configurables de modelo o modo.",
-    "resetChildDefaults": "Restablecer a Heredar"
+    "resetChildDefaults": "Restablecer a Heredar",
+    "autoResumeInterruptedLabel": "Reanudar automáticamente sesiones interrumpidas al iniciar",
+    "autoResumeInterruptedDescription": "Reanuda automáticamente las sesiones que quedaron a mitad de turno tras un fallo o reinicio (máximo 2 interrupciones consecutivas por sesión y regulado por los límites de concurrencia locales). Desactivado por defecto."
   },
   "shortcuts": {
     "workspaceTitle": "Atajos de navegación del espacio de trabajo",

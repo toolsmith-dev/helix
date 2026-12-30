@@ -46,6 +46,7 @@ function parseRequestedScenario() {
 
 const SCENARIO = parseRequestedScenario();
 const IS_CAPTAIN_WORKFLOW = SCENARIO === "captain-workflow";
+const IS_INTERRUPTED_RECOVERY = SCENARIO === "interrupted-recovery";
 let boundPort = REQUESTED_PORT;
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
@@ -85,7 +86,41 @@ let uiSettings = {
   resourceGuardMaxCpuPercent: 90,
   autoCleanupMergedWorktrees: true,
   lowDiskSpaceWarningGb: 15,
+  autoResumeInterruptedSessions: false,
 };
+
+let interruptedSessionsList = IS_INTERRUPTED_RECOVERY
+  ? [
+      {
+        sessionId: "ws-1",
+        title: "Refactor auth middleware",
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        parentSessionId: "cap-1",
+        sessionKind: "standard",
+        worktreeBranch: "feat/auth-middleware",
+        completionError: "Interrupted by app restart or crash",
+        interruptedTurnCount: 1,
+        lastInterruptedAt: new Date(Date.now() - 120_000).toISOString(),
+        updatedAt: new Date(Date.now() - 120_000).toISOString(),
+        crashLoopBlocked: false,
+      },
+      {
+        sessionId: "ws-3",
+        title: "Investigate flaky SQLite lock test",
+        projectId: "proj-2",
+        projectName: "cloud-workers",
+        parentSessionId: "cap-1",
+        sessionKind: "standard",
+        worktreeBranch: "fix/sqlite-busy-timeout",
+        completionError: "Interrupted by app restart or crash",
+        interruptedTurnCount: 3,
+        lastInterruptedAt: new Date(Date.now() - 60_000).toISOString(),
+        updatedAt: new Date(Date.now() - 60_000).toISOString(),
+        crashLoopBlocked: true,
+      },
+    ]
+  : [];
 
 const GIB = 1024 * 1024 * 1024;
 let mockHostFreeDiskBytes = Math.round(12.4 * GIB);
@@ -3531,6 +3566,31 @@ function broadcastWsEvent(event, payload) {
   }
 }
 
+// Mirrors `helix_core::recovery::resolve_interrupted_session_selection`:
+// requires either a non-empty `sessionIds` array or explicit `all: true`.
+function resolveInterruptedSelection(args) {
+  const rawIds = args?.sessionIds;
+  const hasIds = rawIds !== undefined && rawIds !== null;
+  const all = args?.all === true;
+  if (hasIds) {
+    if (all) {
+      throw new Error("Provide either sessionIds or all: true, not both");
+    }
+    if (!Array.isArray(rawIds)) {
+      throw new Error("sessionIds must be an array of session IDs");
+    }
+    const normalized = rawIds.map((s) => String(s).trim()).filter(Boolean);
+    if (normalized.length === 0) {
+      throw new Error("sessionIds must contain at least one non-empty session ID");
+    }
+    return new Set(normalized);
+  }
+  if (all) {
+    return null;
+  }
+  throw new Error("Provide a non-empty sessionIds array or all: true");
+}
+
 function handleRpc(cmd, args) {
   switch (cmd) {
     case "get_ui_preferences":
@@ -4052,6 +4112,41 @@ function handleRpc(cmd, args) {
         }
       }
       return cancelled;
+    }
+    case "list_interrupted_sessions":
+      return interruptedSessionsList;
+    case "resume_interrupted_sessions": {
+      const targetIds = resolveInterruptedSelection(args);
+      const items = [];
+      let resumedCount = 0;
+      const remaining = [];
+      for (const item of interruptedSessionsList) {
+        if (!targetIds || targetIds.has(item.sessionId)) {
+          resumedCount += 1;
+          items.push({ sessionId: item.sessionId, status: "resumed", detail: null });
+        } else {
+          remaining.push(item);
+        }
+      }
+      interruptedSessionsList = remaining;
+      broadcastWsEvent("interrupted-sessions-updated", {
+        reason: "resumed",
+        timestamp: new Date().toISOString(),
+      });
+      return { resumedCount, queuedCount: 0, skippedCount: 0, items };
+    }
+    case "dismiss_interrupted_sessions": {
+      const targetIds = resolveInterruptedSelection(args);
+      const before = interruptedSessionsList.length;
+      interruptedSessionsList = targetIds
+        ? interruptedSessionsList.filter((item) => !targetIds.has(item.sessionId))
+        : [];
+      const dismissed = before - interruptedSessionsList.length;
+      broadcastWsEvent("interrupted-sessions-updated", {
+        reason: "dismissed",
+        timestamp: new Date().toISOString(),
+      });
+      return dismissed;
     }
     case "list_all_workstreams": {
       const includeDismissed = args?.includeDismissed ?? true;
@@ -5998,9 +6093,14 @@ const server = http.createServer((req, res) => {
       try {
         args = body ? JSON.parse(body) : {};
       } catch {}
-      const result = handleRpc(cmd, args);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(result === undefined ? null : result));
+      try {
+        const result = handleRpc(cmd, args);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result === undefined ? null : result));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: String(e?.message || e) }));
+      }
     });
     return;
   }

@@ -372,6 +372,14 @@ impl LocalWorkstreamGovernor {
         }
     }
 
+    /// Return the currently configured test launcher override, if any.
+    pub fn launch_override(&self) -> Option<WorkstreamLauncherFn> {
+        self.launch_override
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
     pub fn sample_metrics(&self) -> HostResourceMetrics {
         self.sample_metrics_for_path(None)
     }

@@ -689,6 +689,7 @@ impl PeerWorkerManager {
     pub async fn cancel_task(
         &self,
         acp_manager: &AcpSessionManager,
+        db: Option<&crate::db::Db>,
         event_sink: &Arc<dyn EventSink>,
         remote_task_id: &str,
     ) -> Result<(), String> {
@@ -709,7 +710,13 @@ impl PeerWorkerManager {
         );
 
         if let Some(sid) = session_slot.lock().await.clone() {
-            let _ = service::cancel_prompt(Some(Arc::clone(event_sink)), acp_manager, sid).await;
+            let _ = service::cancel_prompt_for_session(
+                Some(Arc::clone(event_sink)),
+                db,
+                acp_manager,
+                sid,
+            )
+            .await;
         }
 
         Ok(())
@@ -1267,8 +1274,9 @@ async fn run_remote_task(
                     }
                 }
             } => {
-                let _ = service::cancel_prompt(
+                let _ = service::cancel_prompt_for_session(
                     Some(Arc::clone(&worker_sink)),
+                    Some(&db),
                     &acp_manager,
                     session.id.clone(),
                 )

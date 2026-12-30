@@ -607,4 +607,24 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
       "agent-1": ["model-b"],
     });
   });
+
+  it("defaults autoResumeInterruptedSessions to false, sanitizes invalid values, and persists round-trips", () => {
+    expect(DEFAULT_SETTINGS.autoResumeInterruptedSessions).toBe(false);
+    expect(loadSettings().autoResumeInterruptedSessions).toBe(false);
+
+    expect(
+      sanitizeSettings({ autoResumeInterruptedSessions: "yes" })
+        .autoResumeInterruptedSessions,
+    ).toBe(false);
+    expect(
+      sanitizeSettings({ autoResumeInterruptedSessions: true })
+        .autoResumeInterruptedSessions,
+    ).toBe(true);
+
+    saveSettings({ ...DEFAULT_SETTINGS, autoResumeInterruptedSessions: true });
+    expect(loadSettings().autoResumeInterruptedSessions).toBe(true);
+
+    saveSettings({ ...DEFAULT_SETTINGS, autoResumeInterruptedSessions: false });
+    expect(loadSettings().autoResumeInterruptedSessions).toBe(false);
+  });
 });
