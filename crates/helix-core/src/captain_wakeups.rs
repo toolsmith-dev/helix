@@ -1858,6 +1858,7 @@ async fn process_heartbeat_wakeup_row(
 
 struct EvaluatedDueWakeups {
     claimed: Vec<ClaimedCaptainWakeup>,
+    wakeup_guards: Vec<Option<crate::service::WakeupDispatchGuard>>,
     silently_rescheduled_sessions: Vec<String>,
 }
 
@@ -1880,6 +1881,7 @@ async fn evaluate_due_captain_wakeups(
         .map_err(|e| e.to_string())?;
 
     let mut claimed = Vec::new();
+    let mut wakeup_guards = Vec::new();
     let mut silently_rescheduled_sessions = Vec::new();
 
     for mut row in due_rows {
@@ -1895,7 +1897,10 @@ async fn evaluate_due_captain_wakeups(
             }
             let session_id = row.session_id.clone();
             match process_heartbeat_wakeup_row(db, acp_manager, row, now).await? {
-                Some(claimed_item) => claimed.push(claimed_item),
+                Some(claimed_item) => {
+                    claimed.push(claimed_item);
+                    wakeup_guards.push(None);
+                }
                 None => silently_rescheduled_sessions.push(session_id),
             }
             continue;
@@ -1969,6 +1974,12 @@ async fn evaluate_due_captain_wakeups(
                 output_hash: exec.output_hash.clone(),
             };
 
+            // Acquire the in-flight dispatch guard BEFORE the DB status flips
+            // from `pending` -> `fired` so reactive observers (e.g., Teamwork
+            // `LocalWorkerExecutor`) never see a gap between claiming and
+            // dispatching the wakeup turn.
+            let dispatch_guard = acp_manager.map(|acp| acp.begin_wakeup_dispatch(&row.session_id));
+
             if should_reschedule {
                 let interval_secs = row.interval_seconds.unwrap_or(MIN_WAKEUP_INTERVAL_SECONDS);
                 let next_fire_at = now + chrono::Duration::seconds(interval_secs);
@@ -2012,6 +2023,7 @@ async fn evaluate_due_captain_wakeups(
                         pre_check: Some(pre_check_result),
                         heartbeat: None,
                     });
+                    wakeup_guards.push(dispatch_guard);
                 }
             } else {
                 let res = sqlx::query(
@@ -2052,6 +2064,7 @@ async fn evaluate_due_captain_wakeups(
                         pre_check: Some(pre_check_result),
                         heartbeat: None,
                     });
+                    wakeup_guards.push(dispatch_guard);
                 }
             }
             continue;
@@ -2060,6 +2073,7 @@ async fn evaluate_due_captain_wakeups(
         let next_fire_count = row.fire_count + 1;
         let should_reschedule = row.interval_seconds.is_some()
             && row.max_fires.map_or(true, |max| next_fire_count < max);
+        let dispatch_guard = acp_manager.map(|acp| acp.begin_wakeup_dispatch(&row.session_id));
 
         if should_reschedule {
             let interval_secs = row.interval_seconds.unwrap_or(MIN_WAKEUP_INTERVAL_SECONDS);
@@ -2094,6 +2108,7 @@ async fn evaluate_due_captain_wakeups(
                     pre_check: None,
                     heartbeat: None,
                 });
+                wakeup_guards.push(dispatch_guard);
             }
         } else {
             let res = sqlx::query(
@@ -2124,12 +2139,14 @@ async fn evaluate_due_captain_wakeups(
                     pre_check: None,
                     heartbeat: None,
                 });
+                wakeup_guards.push(dispatch_guard);
             }
         }
     }
 
     Ok(EvaluatedDueWakeups {
         claimed,
+        wakeup_guards,
         silently_rescheduled_sessions,
     })
 }
@@ -2245,16 +2262,20 @@ pub async fn process_due_captain_wakeups_tick(
     sink: Option<&Arc<dyn EventSink>>,
     now: DateTime<Utc>,
 ) -> Result<Vec<ClaimedCaptainWakeup>, String> {
-    let evaluated = evaluate_due_captain_wakeups(db, Some(acp_manager.as_ref()), now).await?;
-    for session_id in &evaluated.silently_rescheduled_sessions {
+    let EvaluatedDueWakeups {
+        claimed,
+        wakeup_guards,
+        silently_rescheduled_sessions,
+    } = evaluate_due_captain_wakeups(db, Some(acp_manager.as_ref()), now).await?;
+    for session_id in &silently_rescheduled_sessions {
         emit_captain_wakeups_updated(sink, session_id);
     }
-    let claimed = evaluated.claimed;
-    for item in &claimed {
+    for (item, dispatch_guard) in claimed.iter().zip(wakeup_guards.into_iter()) {
         let session_id = &item.wakeup.session_id;
         emit_captain_wakeups_updated(sink, session_id);
 
         if is_captain_session(db, session_id).await {
+            drop(dispatch_guard);
             let title = match item.wakeup.dedupe_key.as_deref() {
                 Some(key) => format!("Scheduled Wakeup ({})", key),
                 None => "Scheduled Wakeup".to_string(),
@@ -2284,11 +2305,13 @@ pub async fn process_due_captain_wakeups_tick(
 
         // Normal (non-Captain) session: verify session still exists, then dispatch
         // a clear `[Scheduled Wakeup]` prompt asynchronously so we never block the
-        // wakeup scheduler loop.
+        // wakeup scheduler loop. Keep `dispatch_guard` alive until `send_prompt`
+        // returns so Teamwork worker continuation loops stay paused cleanly.
         if crate::service::get_session(db, session_id.clone())
             .await
             .is_err()
         {
+            drop(dispatch_guard);
             continue;
         }
         let prompt = format_normal_session_wakeup_prompt(item);
@@ -2297,6 +2320,7 @@ pub async fn process_due_captain_wakeups_tick(
         let sink_clone = sink.cloned();
         let session_id_clone = session_id.clone();
         tokio::spawn(async move {
+            let _wakeup_guard = dispatch_guard;
             let _ = crate::service::send_prompt(
                 sink_clone,
                 &db_clone,
