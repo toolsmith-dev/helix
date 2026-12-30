@@ -1467,7 +1467,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-mode-split-btn"
               onClick={() => handleSwitchViewMode("split")}
               className={cn(
-                "hidden 2xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                "hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "split"
                   ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
