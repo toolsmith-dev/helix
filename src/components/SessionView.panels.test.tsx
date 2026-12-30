@@ -978,6 +978,7 @@ describe("SessionView (panels, browser & git)", () => {
         subtree: true,
       });
 
+      let expectedFrames = 0;
       for (const delta of [
         "Streaming first chunk. ",
         "\n\nSecond **streaming** chunk with a new paragraph.",
@@ -987,8 +988,14 @@ describe("SessionView (panels, browser & git)", () => {
         listeners["prompt-update"]({
           payload: { session_id: "s1", type: "delta", delta },
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        expectedFrames += 1;
+        // Deltas may commit synchronously or be batched into a rAF (the
+        // component throttles streaming flushes to one per ~16ms frame), so
+        // wait for the observer to see each committed mutation instead of
+        // assuming a fixed number of timer ticks.
+        await waitFor(() => {
+          expect(frameScrollTops.length).toBeGreaterThanOrEqual(expectedFrames);
+        });
       }
       observer.disconnect();
 

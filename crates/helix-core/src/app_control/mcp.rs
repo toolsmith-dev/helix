@@ -1269,12 +1269,14 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_validate_workflow",
-            "description": "Statically validate raw Helix Workflow YAML or Markdown content and return structured schema, DAG, check, loop, and input/output diagnostics.",
+            "description": "Validate raw Helix Workflow YAML or Markdown content and return structured schema, DAG, check, loop, and input/output diagnostics plus persisted agent-catalog checks for explicit agent/model bindings (pass projectId/projectName to resolve project default agent context).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "rawContent": { "type": "string" },
-                    "format": { "type": "string", "enum": ["yaml", "yml", "markdown", "md"] }
+                    "format": { "type": "string", "enum": ["yaml", "yml", "markdown", "md"] },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" }
                 },
                 "required": ["rawContent"]
             }
@@ -3730,7 +3732,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             Ok(Value::Object(obj.clone()))
         }
         "app_validate_workflow" => {
-            reject_unknown_keys(obj, &["rawContent", "format"])?;
+            reject_unknown_keys(obj, &["rawContent", "format", "projectId", "projectName"])?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
             match obj.get("rawContent") {
                 Some(Value::String(_)) => {}
                 Some(_) => {

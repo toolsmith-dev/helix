@@ -30,6 +30,7 @@ import type {
   WorkflowFormat,
   WorkflowMode,
   WorkflowRecord,
+  WorkflowRoleBinding,
   WorkflowStep,
   WorkflowTargetScope,
   WorkflowValidationDiagnostic,
@@ -62,10 +63,29 @@ import {
   moveStageInDefinition,
   removeStageFromDefinition,
   removeStepFromDefinition,
+  updateRoleBindingInDefinition,
   updateStageNameInDefinition,
   updateStepInDefinition,
   updateWorkflowMeta,
 } from "./WorkflowEditorHelpers";
+import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
+import {
+  collectActorFieldDiagnostics,
+  collectReferencedRoleKeys,
+  resolveDefaultAgentConnection,
+  resolveLoopEffectiveBinding,
+  resolveRoleEffectiveBinding,
+  resolveStepEffectiveBinding,
+  resolveTeamDefaultsEffectiveBinding,
+} from "./workflowAgentBinding";
+import {
+  useWorkflowAgentCatalogs,
+  type CatalogProbeRequest,
+} from "./useWorkflowAgentCatalogs";
+
+const EMPTY_TEAM_PRESETS: TeamPreset[] = [];
+const EMPTY_WORKER_NODES: WorkerNode[] = [];
+const EMPTY_AGENT_CONNECTIONS: AgentConnection[] = [];
 
 export interface WorkflowEditorModalProps {
   open: boolean;
@@ -127,9 +147,9 @@ export function WorkflowEditorModal({
   initialTitle = null,
   projectId = null,
   hasGitProject = false,
-  teamPresets = [],
-  workerNodes = [],
-  agentConnections = [],
+  teamPresets = EMPTY_TEAM_PRESETS,
+  workerNodes = EMPTY_WORKER_NODES,
+  agentConnections = EMPTY_AGENT_CONNECTIONS,
   defaultAgentConnectionId = null,
   initialAiBuilderOpen = false,
   onSaved,
@@ -189,6 +209,106 @@ export function WorkflowEditorModal({
   useEffect(() => {
     workflowFormatRef.current = workflowFormat;
   }, [workflowFormat]);
+
+  const probeRequests = useMemo<CatalogProbeRequest[]>(() => {
+    if (!definition) return [];
+    const context = {
+      definition,
+      teamPresets,
+      agentConnections,
+      defaultAgentConnectionId,
+    };
+    const requests: CatalogProbeRequest[] = [];
+    const add = (
+      targetNodeId: string | null | undefined,
+      agentConnectionId: string | null | undefined,
+    ) => {
+      const agent = agentConnectionId?.trim();
+      if (!agent) return;
+      requests.push({
+        targetNodeId: targetNodeId ?? null,
+        agentConnectionId: agent,
+      });
+    };
+
+    const defaultAgent = resolveDefaultAgentConnection(
+      agentConnections,
+      defaultAgentConnectionId,
+    );
+    add(null, defaultAgent?.id ?? defaultAgentConnectionId);
+
+    add(null, resolveTeamDefaultsEffectiveBinding(context).agentConnectionId);
+    add(
+      null,
+      resolveTeamDefaultsEffectiveBinding(context, {
+        ignoreAgent: true,
+        ignoreModel: true,
+      }).agentConnectionId,
+    );
+
+    for (const stage of definition.stages ?? []) {
+      for (const step of stage.steps ?? []) {
+        if (step.kind === "agent") {
+          add(
+            step.targetNodeId,
+            resolveStepEffectiveBinding(context, step).agentConnectionId,
+          );
+          add(
+            step.targetNodeId,
+            resolveStepEffectiveBinding(context, step, {
+              ignoreAgent: true,
+              ignoreModel: true,
+            }).agentConnectionId,
+          );
+        } else if (step.kind === "loop") {
+          for (const actor of ["evaluator", "optimizer"] as const) {
+            const spec = actor === "evaluator" ? step.evaluator : step.optimizer;
+            const targetNodeId =
+              spec?.targetNodeId ?? step.targetNodeId ?? null;
+            add(
+              targetNodeId,
+              resolveLoopEffectiveBinding(context, step, actor)
+                .agentConnectionId,
+            );
+            add(
+              targetNodeId,
+              resolveLoopEffectiveBinding(context, step, actor, {
+                ignoreAgent: true,
+                ignoreModel: true,
+              }).agentConnectionId,
+            );
+          }
+        }
+      }
+    }
+
+    const roleKeys = new Set<string>([
+      ...collectReferencedRoleKeys(definition),
+      ...Object.keys(definition.roles ?? {}),
+    ]);
+    for (const roleKey of roleKeys) {
+      add(
+        null,
+        resolveRoleEffectiveBinding(context, roleKey).agentConnectionId,
+      );
+      add(
+        null,
+        resolveRoleEffectiveBinding(context, roleKey, {
+          ignoreAgent: true,
+          ignoreModel: true,
+        }).agentConnectionId,
+      );
+    }
+    return requests;
+  }, [definition, teamPresets, agentConnections, defaultAgentConnectionId]);
+
+  const { getProbe: getCatalogProbe, retry: retryCatalogProbe } =
+    useWorkflowAgentCatalogs({
+      enabled: open,
+      requests: probeRequests,
+      workerNodes,
+      defaultAgentConnectionId,
+    });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -267,7 +387,11 @@ export function WorkflowEditorModal({
 
       setIsValidating(true);
       try {
-        const result = await validateWorkflow(yamlText, effectiveFormat);
+        const result = await validateWorkflow(
+          yamlText,
+          effectiveFormat,
+          projectId ?? null,
+        );
         if (!mountedRef.current || seq !== validationSeqRef.current) {
           return false;
         }
@@ -336,7 +460,7 @@ export function WorkflowEditorModal({
         return false;
       }
     },
-    [definition?.stages?.length, t],
+    [definition?.stages?.length, projectId, t],
   );
 
   const scheduleValidation = useCallback(
@@ -592,6 +716,15 @@ export function WorkflowEditorModal({
         stepIndex,
         updater,
       );
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleUpdateRoleBinding = useCallback(
+    (roleKey: string, binding: WorkflowRoleBinding | null) => {
+      if (!definition) return;
+      const nextDef = updateRoleBindingInDefinition(definition, roleKey, binding);
       applyVisualDefinition(nextDef);
     },
     [applyVisualDefinition, definition],
@@ -921,6 +1054,29 @@ export function WorkflowEditorModal({
   );
 
   if (!open) return null;
+
+  const teamDefaultsContext = definition
+    ? { definition, teamPresets, agentConnections, defaultAgentConnectionId }
+    : null;
+  const teamDefaultsEffective = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext)
+    : null;
+  const teamDefaultsInheritedAgent = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext, {
+        ignoreAgent: true,
+        ignoreModel: true,
+      })
+    : null;
+  const teamDefaultsInheritedModel = teamDefaultsContext
+    ? resolveTeamDefaultsEffectiveBinding(teamDefaultsContext, {
+        ignoreModel: true,
+      })
+    : null;
+  const teamDefaultsDiagnostics = collectActorFieldDiagnostics(
+    diagnostics,
+    "team",
+    { agent: "defaultAgentConnectionId", model: "defaultModel" },
+  );
 
   const displayName =
     definition?.name ||
@@ -1431,6 +1587,54 @@ export function WorkflowEditorModal({
               </div>
             )}
 
+            {definition && teamDefaultsEffective && (
+              <div className="flex flex-col gap-1 min-w-[260px] flex-1 max-w-[420px]">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.toolbar.workflowDefaultsLabel")}
+                </span>
+                <WorkflowAgentModelFields
+                  idPrefix="workflow-meta-default"
+                  actorKey="team-defaults"
+                  resetKey={`${definition.id}:${definition.version}:team`}
+                  agentConnections={agentConnections}
+                  explicitAgentConnectionId={
+                    definition.team?.defaultAgentConnectionId ?? null
+                  }
+                  explicitModel={definition.team?.defaultModel ?? null}
+                  targetNodeId={null}
+                  effectiveBinding={teamDefaultsEffective}
+                  inheritedAgentName={
+                    teamDefaultsInheritedAgent?.agentName ??
+                    teamDefaultsInheritedAgent?.agentConnectionId ??
+                    null
+                  }
+                  inheritedAgentSource={
+                    teamDefaultsInheritedAgent?.agentSource ?? "default"
+                  }
+                  inheritedModelBinding={teamDefaultsInheritedModel}
+                  getCatalogProbe={getCatalogProbe}
+                  retryCatalogProbe={retryCatalogProbe}
+                  onChangeAgent={(value) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, {
+                        defaultAgentConnectionId: value,
+                      }),
+                    )
+                  }
+                  onChangeModel={(value) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, {
+                        defaultModel: value,
+                      }),
+                    )
+                  }
+                  diagnostics={teamDefaultsDiagnostics}
+                  isReadOnly={yamlOutOfSync}
+                  compact
+                />
+              </div>
+            )}
+
             {definition && (
               <div className="flex flex-col gap-1">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -1569,6 +1773,9 @@ export function WorkflowEditorModal({
               onAddParallelStep={handleAddParallelStep}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              agentConnections={agentConnections}
+              defaultAgentConnectionId={defaultAgentConnectionId}
+              getCatalogProbe={getCatalogProbe}
               isReadOnly={yamlOutOfSync}
             />
           </div>
@@ -1608,6 +1815,11 @@ export function WorkflowEditorModal({
               hasValidationErrors={hasValidationErrors}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              agentConnections={agentConnections}
+              defaultAgentConnectionId={defaultAgentConnectionId}
+              diagnostics={diagnostics}
+              getCatalogProbe={getCatalogProbe}
+              retryCatalogProbe={retryCatalogProbe}
               isReadOnly={yamlOutOfSync}
               onUpdateStep={handleUpdateStep}
               onUpdateStageName={handleUpdateStageName}
@@ -1615,6 +1827,7 @@ export function WorkflowEditorModal({
               onRemoveStage={handleRemoveStage}
               onMoveStage={handleMoveStage}
               onSelectStepId={setSelectedStepId}
+              onUpdateRoleBinding={handleUpdateRoleBinding}
             />
           </div>
         </div>

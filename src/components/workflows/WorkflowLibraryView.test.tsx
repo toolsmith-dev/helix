@@ -303,14 +303,33 @@ describe("WorkflowLibraryView", () => {
       within(ciCard).getByTestId("workflow-path-ci-auto-healer"),
     ).toHaveTextContent("Workspace · Shared across local projects");
 
-    // Blueprint card is read-only (View YAML, no Delete button)
+    // Workflow cards expose the whole-card edit affordance with accessible focus + label
+    expect(featureCard.tagName).toBe("ARTICLE");
+    expect(featureCard).toHaveAttribute("role", "button");
+    expect(featureCard).toHaveAttribute("tabindex", "0");
+    expect(featureCard).toHaveAttribute(
+      "aria-label",
+      "Edit workflow Feature Ship Pipeline",
+    );
+    expect(featureCard.className).toContain("focus-visible:ring-2");
+    expect(featureCard.className).toContain("cursor-pointer");
+    expect(featureCard.querySelectorAll("button button")).toHaveLength(0);
+    expect(
+      within(featureCard).getByTestId("workflow-edit-btn-feature-ship"),
+    ).toHaveTextContent("Edit workflow");
+
+    // Blueprint card is read-only (Open in editor, no Delete button)
     const blueprintCard = screen.getByTestId("workflow-card-design-mockup-build");
     expect(
       within(blueprintCard).getByTestId("workflow-source-badge-design-mockup-build"),
     ).toHaveTextContent("Blueprint");
+    expect(blueprintCard).toHaveAttribute(
+      "aria-label",
+      "Open Design Mockup → Approval → Build in editor",
+    );
     expect(
       within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
-    ).toHaveTextContent("View YAML");
+    ).toHaveTextContent("Open in editor");
     expect(
       within(blueprintCard).queryByTestId("workflow-delete-btn-design-mockup-build"),
     ).not.toBeInTheDocument();
@@ -374,7 +393,7 @@ describe("WorkflowLibraryView", () => {
     expect(screen.getByTestId("workflow-card-design-mockup-build")).toBeInTheDocument();
   });
 
-  it("wires + New Workflow, Edit / View YAML, and Run callbacks", () => {
+  it("wires + New Workflow, Edit workflow / Open in editor, and Run callbacks", () => {
     const { props } = renderControlled();
 
     fireEvent.click(screen.getByTestId("workflow-library-new-btn"));
@@ -388,6 +407,188 @@ describe("WorkflowLibraryView", () => {
 
     fireEvent.click(screen.getByTestId("workflow-run-btn-feature-ship"));
     expect(props.onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
+  });
+
+  it("opens the editor from the whole card surface via click and Enter/Space on the focused card", () => {
+    const onEditWorkflow = vi.fn();
+    renderControlled({ onEditWorkflow });
+
+    const featureCard = screen.getByTestId("workflow-card-feature-ship");
+    expect(featureCard).toHaveAttribute("role", "button");
+    expect(featureCard).toHaveAttribute("tabindex", "0");
+    expect(featureCard).toHaveAttribute(
+      "aria-label",
+      "Edit workflow Feature Ship Pipeline",
+    );
+    expect(featureCard.className).toContain("focus-visible:ring-2");
+    expect(featureCard.className).toContain("cursor-pointer");
+    expect(featureCard.className).toContain("hover:shadow-md");
+
+    // Clicking non-interactive card content (title, description, pipeline) opens the editor
+    fireEvent.click(within(featureCard).getByText("Feature Ship Pipeline"));
+    expect(onEditWorkflow).toHaveBeenCalledTimes(1);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
+
+    fireEvent.click(featureCard);
+    expect(onEditWorkflow).toHaveBeenCalledTimes(2);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
+
+    // Keyboard activation only on the focused card itself
+    featureCard.focus();
+    expect(featureCard).toHaveFocus();
+    fireEvent.keyDown(featureCard, { key: "Enter" });
+    expect(onEditWorkflow).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(featureCard, { key: " " });
+    expect(onEditWorkflow).toHaveBeenCalledTimes(4);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
+
+    // Non-activation keys do nothing
+    fireEvent.keyDown(featureCard, { key: "Escape" });
+    fireEvent.keyDown(featureCard, { key: "a" });
+    expect(onEditWorkflow).toHaveBeenCalledTimes(4);
+
+    // Read-only blueprint card keeps renamed label and remains openable from its surface
+    const blueprintCard = screen.getByTestId("workflow-card-design-mockup-build");
+    expect(blueprintCard).toHaveAttribute(
+      "aria-label",
+      "Open Design Mockup → Approval → Build in editor",
+    );
+    expect(
+      within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
+    ).toHaveTextContent("Open in editor");
+    fireEvent.click(
+      within(blueprintCard).getByText("Design Mockup → Approval → Build"),
+    );
+    expect(onEditWorkflow).toHaveBeenCalledTimes(5);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
+    fireEvent.keyDown(blueprintCard, { key: "Enter" });
+    expect(onEditWorkflow).toHaveBeenCalledTimes(6);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
+  });
+
+  it("never lets inner card controls or their keyboard activation trigger the card edit handler", async () => {
+    const onEditWorkflow = vi.fn();
+    const onRunWorkflow = vi.fn();
+    mockApi.getWorkflow.mockResolvedValue({
+      summary: sampleWorkflows[0],
+      rawContent: "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+    mockApi.forkWorkflow.mockResolvedValue({
+      summary: sampleWorkflows[0],
+      rawContent: "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+    mockApi.deleteWorkflow.mockResolvedValue(undefined);
+
+    const { container } = renderControlled({ onEditWorkflow, onRunWorkflow });
+
+    const featureCard = screen.getByTestId("workflow-card-feature-ship");
+
+    // Keyboard Enter/Space on inner buttons must not bubble into card activation
+    const innerButtonTestIds = [
+      "workflow-edit-btn-feature-ship",
+      "workflow-copy-btn-feature-ship",
+      "workflow-fork-primary-btn-feature-ship",
+      "workflow-duplicate-repo-btn-feature-ship",
+      "workflow-delete-btn-feature-ship",
+      "workflow-run-btn-feature-ship",
+    ];
+    for (const testId of innerButtonTestIds) {
+      const innerButton = within(featureCard).getByTestId(testId);
+      fireEvent.keyDown(innerButton, { key: "Enter" });
+      fireEvent.keyDown(innerButton, { key: " " });
+    }
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+
+    // Clicking inner action buttons runs their own handler and never opens the editor
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-copy-btn-feature-ship"),
+    );
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(
+        "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      );
+    });
+
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-fork-primary-btn-feature-ship"),
+    );
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-duplicate-repo-btn-feature-ship"),
+    );
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(2);
+    });
+
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-run-btn-feature-ship"),
+    );
+    expect(onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+
+    // Blueprint secondary fork button also does not open the editor
+    fireEvent.click(
+      screen.getByTestId("workflow-fork-workspace-btn-design-mockup-build"),
+    );
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(3);
+    });
+
+    // Delete flow: delete button, cancel button, confirm button, and confirm keyboard never edit
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-delete-btn-feature-ship"),
+    );
+    const confirmBar = screen.getByTestId(
+      "workflow-delete-confirm-feature-ship",
+    );
+    fireEvent.click(within(confirmBar).getByText("Cancel"));
+    expect(
+      screen.queryByTestId("workflow-delete-confirm-feature-ship"),
+    ).not.toBeInTheDocument();
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(featureCard).getByTestId("workflow-delete-btn-feature-ship"),
+    );
+    const confirmBtn = screen.getByTestId(
+      "workflow-delete-confirm-btn-feature-ship",
+    );
+    fireEvent.keyDown(confirmBtn, { key: "Enter" });
+    fireEvent.keyDown(confirmBtn, { key: " " });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(mockApi.deleteWorkflow).toHaveBeenCalledWith(
+        "repo:feature-ship",
+        "proj-1",
+      );
+    });
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+
+    // Disabled Run button (invalid workflow) must never open the editor
+    const brokenCard = screen.getByTestId("workflow-card-broken-pipeline");
+    const disabledRun = within(brokenCard).getByTestId(
+      "workflow-run-btn-broken-pipeline",
+    );
+    expect(disabledRun).toBeDisabled();
+    fireEvent.click(disabledRun);
+    fireEvent.keyDown(disabledRun, { key: "Enter" });
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+
+    // Inner edit button itself still invokes onEditWorkflow exactly once (no double-fire)
+    const innerEditBtn = within(featureCard).getByTestId(
+      "workflow-edit-btn-feature-ship",
+    );
+    fireEvent.click(innerEditBtn);
+    expect(onEditWorkflow).toHaveBeenCalledTimes(1);
+    expect(onEditWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
+
+    // Zero native <select> and zero nested <button> controls
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+    expect(container.querySelectorAll("button button")).toHaveLength(0);
   });
 
   it("fetches and copies workflow YAML to clipboard via Copy YAML", async () => {

@@ -3,12 +3,14 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
   Check,
+  Cpu,
   Plus,
   RefreshCw,
   Shield,
   Terminal,
 } from "lucide-react";
 import type {
+  AgentConnection,
   TeamPreset,
   WorkflowDefinition,
   WorkflowStage,
@@ -21,6 +23,23 @@ import {
   humanizeRoleLabel,
   resolveWorkerLabel,
 } from "./WorkflowEditorHelpers";
+import {
+  BINDING_SOURCE_KEYS,
+  displayModelName,
+  findModelConfigOption,
+  resolveLoopEffectiveBinding,
+  resolveStepEffectiveBinding,
+  type EffectiveAgentModelBinding,
+} from "./workflowAgentBinding";
+import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+
+const NO_CATALOG_PROBE = (): CatalogProbeView => ({
+  key: "unavailable",
+  status: "unavailable",
+  options: [],
+  error: null,
+  reason: "agent",
+});
 
 export interface WorkflowEditorDagCanvasProps {
   definition: WorkflowDefinition | null;
@@ -30,6 +49,12 @@ export interface WorkflowEditorDagCanvasProps {
   onAddParallelStep: (stageIndex: number) => void;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
+  agentConnections?: AgentConnection[];
+  defaultAgentConnectionId?: string | null;
+  getCatalogProbe?: (
+    targetNodeId?: string | null,
+    agentConnectionId?: string | null,
+  ) => CatalogProbeView;
   isReadOnly?: boolean;
 }
 
@@ -64,9 +89,42 @@ export function WorkflowEditorDagCanvas({
   onAddParallelStep,
   teamPresets,
   workerNodes,
+  agentConnections = [],
+  defaultAgentConnectionId = null,
+  getCatalogProbe = NO_CATALOG_PROBE,
   isReadOnly = false,
 }: WorkflowEditorDagCanvasProps) {
   const { t } = useTranslation("workflows");
+
+  const effectiveContext = definition
+    ? { definition, teamPresets, agentConnections, defaultAgentConnectionId }
+    : null;
+
+  const describeEffectiveModel = (
+    binding: EffectiveAgentModelBinding,
+    targetNodeId: string | null | undefined,
+  ) => {
+    const probe = getCatalogProbe(targetNodeId, binding.agentConnectionId);
+    const modelOption =
+      probe.status === "ready"
+        ? findModelConfigOption(probe.options)
+        : null;
+    const label = binding.model
+      ? (displayModelName(binding.model, modelOption) ?? binding.model)
+      : t("editor.canvas.defaultModelBadge");
+    return {
+      label,
+      modelSource: binding.modelSource,
+      title: t("editor.canvas.effectiveModelTitle", {
+        model: label,
+        agent:
+          binding.agentName ??
+          binding.agentConnectionId ??
+          t("editor.inspector.effectiveDefaultAgent"),
+        source: t(BINDING_SOURCE_KEYS[binding.modelSource] as never),
+      }),
+    };
+  };
 
   const stageRows = useMemo(
     () => chunkStages(definition?.stages ?? [], STAGES_PER_ROW),
@@ -104,6 +162,28 @@ export function WorkflowEditorDagCanvas({
       workerNodes,
       t("editor.canvas.localBadge"),
     );
+
+    const agentModelChip =
+      effectiveContext && step.kind === "agent"
+        ? describeEffectiveModel(
+            resolveStepEffectiveBinding(effectiveContext, step),
+            step.targetNodeId,
+          )
+        : null;
+    const evaluatorModelChip =
+      effectiveContext && step.kind === "loop"
+        ? describeEffectiveModel(
+            resolveLoopEffectiveBinding(effectiveContext, step, "evaluator"),
+            step.evaluator?.targetNodeId ?? step.targetNodeId,
+          )
+        : null;
+    const optimizerModelChip =
+      effectiveContext && step.kind === "loop"
+        ? describeEffectiveModel(
+            resolveLoopEffectiveBinding(effectiveContext, step, "optimizer"),
+            step.optimizer?.targetNodeId ?? step.targetNodeId,
+          )
+        : null;
 
     const outputKeys = Object.keys(step.outputs ?? {});
     const promptSnippet = summarizePromptSnippet(step.prompt);
@@ -299,6 +379,20 @@ export function WorkflowEditorDagCanvas({
               >
                 {worker.label}
               </span>
+              {agentModelChip && (
+                <span
+                  data-testid={`dag-step-model-${step.id}`}
+                  data-model-source={agentModelChip.modelSource}
+                  title={agentModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-success/35 bg-success/10 px-1.5 py-0.5 text-[10px] font-semibold text-success whitespace-nowrap max-w-[150px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{agentModelChip.label}</span>
+                </span>
+              )}
               {step.useWorktree && (
                 <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/80 whitespace-nowrap">
                   {t("editor.canvas.worktreeBadge")}
@@ -349,18 +443,48 @@ export function WorkflowEditorDagCanvas({
           )}
 
           {step.kind === "loop" && (
-            <span
-              className={cn(
-                "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
-                step.onExhausted === "fail"
-                  ? "border-danger/35 bg-danger/12 text-danger"
-                  : "border-warning/35 bg-warning/12 text-warning",
+            <>
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap",
+                  step.onExhausted === "fail"
+                    ? "border-danger/35 bg-danger/12 text-danger"
+                    : "border-warning/35 bg-warning/12 text-warning",
+                )}
+              >
+                {step.onExhausted === "fail"
+                  ? t("editor.canvas.escalateFail")
+                  : t("editor.canvas.escalateGate")}
+              </span>
+              {evaluatorModelChip && (
+                <span
+                  data-testid={`dag-step-evaluator-model-${step.id}`}
+                  data-model-source={evaluatorModelChip.modelSource}
+                  title={evaluatorModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[10px] font-semibold text-loop whitespace-nowrap max-w-[140px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{evaluatorModelChip.label}</span>
+                </span>
               )}
-            >
-              {step.onExhausted === "fail"
-                ? t("editor.canvas.escalateFail")
-                : t("editor.canvas.escalateGate")}
-            </span>
+              {optimizerModelChip && (
+                <span
+                  data-testid={`dag-step-optimizer-model-${step.id}`}
+                  data-model-source={optimizerModelChip.modelSource}
+                  title={optimizerModelChip.title}
+                  className="inline-flex items-center gap-1 rounded-md border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[10px] font-semibold text-loop whitespace-nowrap max-w-[140px]"
+                >
+                  <Cpu
+                    className="h-2.5 w-2.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{optimizerModelChip.label}</span>
+                </span>
+              )}
+            </>
           )}
 
           {step.when && (

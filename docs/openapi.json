@@ -3680,7 +3680,7 @@
     },
     "/api/rpc/validate_workflow": {
       "post": {
-        "description": "Statically validates raw workflow content and returns structured diagnostics.",
+        "description": "Validates raw workflow content against schema, DAG, check, loop, and input/output rules plus persisted agent catalogs for explicit agent/model bindings. Pass projectId to resolve project default agent context.",
         "operationId": "validateWorkflow",
         "requestBody": {
           "content": {
@@ -3693,6 +3693,12 @@
                       "markdown",
                       null
                     ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "projectId": {
                     "type": [
                       "string",
                       "null"

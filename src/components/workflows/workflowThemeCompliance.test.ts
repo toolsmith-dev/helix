@@ -230,6 +230,7 @@ describe("workflow UI theme compliance", () => {
     for (const required of [
       "src/components/workflows/WorkflowLibraryView.tsx",
       "src/components/workflows/WorkflowEditorModal.tsx",
+      "src/components/workflows/WorkflowAgentModelFields.tsx",
       "src/components/workflows/WorkflowEditorDagCanvas.tsx",
       "src/components/workflows/WorkflowStepInspector.tsx",
       "src/components/workflows/WorkflowMiniPipelineStrip.tsx",
