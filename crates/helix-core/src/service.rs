@@ -10984,6 +10984,13 @@ pub struct SwitchSessionContextResult {
     pub config_options: Vec<SessionConfigOption>,
     pub handoff_message: Message,
     pub used_native_compact: bool,
+    /// True when a usable agent-generated summary was unavailable and a deterministic
+    /// transcript-excerpt summary was persisted instead.
+    #[serde(default)]
+    pub summary_degraded: bool,
+    /// Sanitized reason why the summary was degraded (no raw error/banner content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_degraded_reason: Option<String>,
 }
 
 fn extract_latest_active_plan(messages: &[Message]) -> Option<String> {
@@ -11038,32 +11045,341 @@ fn extract_modified_files(messages: &[Message]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// Header marking a deterministic transcript excerpt used when the outgoing agent
+/// could not produce a usable handoff/compaction summary.
+pub const DEGRADED_HANDOFF_SUMMARY_HEADER: &str = "[Degraded Handoff Summary]";
+
+const SUMMARY_ERROR_PREVIEW_MAX_CHARS: usize = 160;
+const DEGRADED_EXCERPT_MAX_MESSAGES: usize = 12;
+const DEGRADED_EXCERPT_MAX_CHARS: usize = 12_000;
+const DEGRADED_MESSAGE_MAX_CHARS: usize = 4_000;
+
+/// Rejection returned when an agent-produced handoff or compaction summary is unusable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryValidationError {
+    /// Short machine-readable code: `empty`, `error_field`, `stop_reason`, or `failure_text`.
+    pub code: &'static str,
+    /// Coarse failure category (`credits`, `quota`, `rate_limit`, `auth`, ...) when known.
+    pub category: Option<&'static str>,
+    /// Sanitized explanation safe to persist (never embeds raw banner text).
+    pub reason: String,
+    /// Full user-facing diagnostic (includes a short preview of the rejected text).
+    pub message: String,
+}
+
+impl std::fmt::Display for SummaryValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SummaryValidationError {}
+
+fn preview_summary_text(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars
+        .by_ref()
+        .take(SUMMARY_ERROR_PREVIEW_MAX_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        format!("{}…", preview)
+    } else {
+        preview
+    }
+}
+
+fn is_degraded_handoff_summary(text: &str) -> bool {
+    text.trim_start().starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER)
+}
+
+/// Recover the sanitized reason embedded in a degraded summary persisted earlier.
+fn degraded_reason_from_summary(text: &str) -> String {
+    const PREFIX: &str = "Automatic handoff summary was unavailable: ";
+    const SUFFIX: &str = ". Deterministic transcript excerpt follows.";
+    text.lines()
+        .nth(1)
+        .map(str::trim)
+        .and_then(|line| line.strip_prefix(PREFIX))
+        .map(|rest| match rest.strip_suffix(SUFFIX) {
+            Some(reason) => reason.to_string(),
+            None => rest.trim_end_matches('.').to_string(),
+        })
+        .unwrap_or_else(|| "Outgoing agent did not return a usable handoff summary".to_string())
+}
+
+/// Detect a short terminal error banner emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
+fn is_terminal_error_banner(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if cleaned.is_empty() {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
+    if classify_terminal_content(cleaned).is_some()
+        || classify_terminal_content(undecorated).is_some()
+    {
+        return true;
+    }
+    const BANNER_PREFIXES: &[&str] = &[
+        "ai credits balance is too low",
+        "credit balance is too low",
+        "credits balance is too low",
+        "you have exceeded your quota",
+        "quota exceeded",
+        "rate limit exceeded",
+        "too many requests",
+        "api error",
+        "request failed",
+        "service unavailable",
+        "provider unavailable",
+        "insufficient credits",
+        "out of credits",
+    ];
+    BANNER_PREFIXES.iter().any(|p| undecorated.starts_with(p))
+}
+
+/// Classify text that looks like an agent failure banner rather than a handoff/compaction
+/// summary. Anchored terminal-content anchors are checked for any text; the broader
+/// `classify_failure_text` heuristic is only applied to short banner-like replies so a
+/// legitimate structured brief mentioning (for example) rate-limit work is not rejected.
+pub fn classify_summary_failure_text(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
+    if let Some(cat) =
+        classify_terminal_content(cleaned).or_else(|| classify_terminal_content(undecorated))
+    {
+        return Some(cat);
+    }
+    let char_count = trimmed.chars().count();
+    let line_count = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if char_count <= 320 && line_count <= 3 {
+        if let Some(cat) = classify_failure_text(trimmed) {
+            return Some(cat);
+        }
+        const BANNER_PATTERNS: &[(&str, &str)] = &[
+            ("api error", "provider_error"),
+            ("request failed", "provider_error"),
+            ("failed to generate", "provider_error"),
+            ("something went wrong", "provider_error"),
+            ("unable to continue", "provider_error"),
+            ("try again later", "provider_error"),
+            ("usage limit reached", "quota"),
+            ("you have reached your", "quota"),
+            ("you've reached your", "quota"),
+        ];
+        for (needle, cat) in BANNER_PATTERNS {
+            if undecorated.contains(needle) {
+                return Some(cat);
+            }
+        }
+    }
+    None
+}
+
+/// Validate an agent-produced handoff/compaction summary against the returned stop reason,
+/// any compaction error field, and known failure-banner patterns. Returns the trimmed
+/// summary on success.
+pub fn validate_handoff_summary(
+    summary_text: &str,
+    stop_reason: Option<&str>,
+    error: Option<&str>,
+) -> Result<String, SummaryValidationError> {
+    let trimmed = summary_text.trim();
+    let text_category = classify_summary_failure_text(trimmed);
+    let stop_reason = stop_reason.map(str::trim).filter(|s| !s.is_empty());
+    let error = error.map(str::trim).filter(|e| !e.is_empty());
+
+    if let Some(err) = error {
+        let category = classify_failure_text(err).or(text_category);
+        let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+        return Err(SummaryValidationError {
+            code: "error_field",
+            category,
+            reason: format!(
+                "Outgoing agent reported an error while producing a handoff summary{}",
+                suffix
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: {}",
+                preview_summary_text(err)
+            ),
+        });
+    }
+
+    if let Some(stop) = stop_reason.filter(|s| !s.eq_ignore_ascii_case("end_turn")) {
+        let category = text_category.or_else(|| classify_failure_text(stop));
+        let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+        let content_hint = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", preview_summary_text(trimmed))
+        };
+        return Err(SummaryValidationError {
+            code: "stop_reason",
+            category,
+            reason: format!(
+                "Outgoing agent stopped with stopReason \"{}\" instead of returning a handoff summary{}",
+                stop, suffix
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: stopReason \"{}\"{}",
+                stop, content_hint
+            ),
+        });
+    }
+
+    if trimmed.is_empty() {
+        return Err(SummaryValidationError {
+            code: "empty",
+            category: None,
+            reason: "Outgoing agent returned an empty handoff summary".to_string(),
+            message: "Outgoing agent returned an empty handoff summary".to_string(),
+        });
+    }
+
+    // Deterministic degraded summaries are produced by us and must remain valid anchors.
+    if is_degraded_handoff_summary(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+
+    if let Some(cat) = text_category {
+        return Err(SummaryValidationError {
+            code: "failure_text",
+            category: Some(cat),
+            reason: format!(
+                "Outgoing agent returned an error instead of a handoff summary ({})",
+                cat
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: {}",
+                preview_summary_text(trimmed)
+            ),
+        });
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn truncate_degraded_message(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected)
+    } else {
+        collected
+    }
+}
+
+fn is_chat_message(msg: &Message) -> bool {
+    (msg.role == "user" || msg.role == "assistant") && !msg.content.trim().is_empty()
+}
+
+/// Find the most recent user message whose turn has no successful assistant reply:
+/// either it is the last chat message, or every trailing assistant message is a terminal
+/// error banner (for example the credits-exhausted reply).
+fn find_pending_user_message(messages: &[Message]) -> Option<&Message> {
+    for msg in messages.iter().rev() {
+        if !is_chat_message(msg) {
+            continue;
+        }
+        if msg.role == "user" {
+            return Some(msg);
+        }
+        if is_terminal_error_banner(&msg.content) {
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+/// Deterministic fallback summary built from the recent transcript when the outgoing
+/// agent does not return a usable summary. Always includes the pending unanswered user
+/// request (when present) and excludes assistant failure banners.
+pub fn build_degraded_handoff_summary(messages: &[Message], reason: &str) -> String {
+    let pending = find_pending_user_message(messages);
+    let mut excerpt: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in messages.iter().rev() {
+        if !is_chat_message(msg) {
+            continue;
+        }
+        if pending.is_some_and(|p| p.id == msg.id) {
+            continue;
+        }
+        if msg.role == "assistant" && is_terminal_error_banner(&msg.content) {
+            continue;
+        }
+        let content = truncate_degraded_message(&msg.content, DEGRADED_MESSAGE_MAX_CHARS);
+        let speaker = if msg.role == "user" { "User" } else { "Assistant" };
+        let entry = format!("{}: {}", speaker, content);
+        let entry_chars = entry.chars().count();
+        if !excerpt.is_empty()
+            && (excerpt.len() >= DEGRADED_EXCERPT_MAX_MESSAGES
+                || total_chars + entry_chars > DEGRADED_EXCERPT_MAX_CHARS)
+        {
+            break;
+        }
+        total_chars += entry_chars;
+        excerpt.push(entry);
+        if excerpt.len() >= DEGRADED_EXCERPT_MAX_MESSAGES {
+            break;
+        }
+    }
+    excerpt.reverse();
+
+    let reason = reason.trim().trim_end_matches('.');
+    let mut out = format!(
+        "{}\nAutomatic handoff summary was unavailable: {}. Deterministic transcript excerpt follows.",
+        DEGRADED_HANDOFF_SUMMARY_HEADER, reason
+    );
+    if excerpt.is_empty() {
+        out.push_str(
+            "\n\n[Recent Transcript Excerpt]\n(No prior conversation messages were available.)",
+        );
+    } else {
+        out.push_str("\n\n[Recent Transcript Excerpt]\n");
+        out.push_str(&excerpt.join("\n\n"));
+    }
+    if let Some(pending_msg) = pending {
+        let pending_text = truncate_degraded_message(&pending_msg.content, DEGRADED_MESSAGE_MAX_CHARS);
+        out.push_str("\n\n[Pending User Request]\n");
+        out.push_str(&pending_text);
+    }
+    out
+}
+
 fn find_latest_summary_anchor(messages: &[Message]) -> Option<(usize, String)> {
     for (idx, msg) in messages.iter().enumerate().rev() {
         if msg.role == "compaction" {
-            if let Ok(comp) = serde_json::from_str::<PersistedCompaction>(&msg.content) {
-                if comp.status.eq_ignore_ascii_case("completed") {
-                    if let Some(summary) = comp
-                        .summary
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        return Some((idx, summary.to_string()));
-                    }
-                }
+            if let Ok(comp) = serde_json::from_str::<PersistedCompaction>(&msg.content)
+                && comp.status.eq_ignore_ascii_case("completed")
+                && let Some(summary) = comp.summary.as_deref()
+                && let Ok(valid) = validate_handoff_summary(summary, None, comp.error.as_deref())
+            {
+                return Some((idx, valid));
             }
-        } else if msg.role == "handoff" {
-            if let Ok(handoff) = serde_json::from_str::<HandoffDividerPayload>(&msg.content) {
-                if let Some(summary) = handoff
-                    .summary
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Some((idx, summary.to_string()));
-                }
-            }
+        } else if msg.role == "handoff"
+            && let Ok(handoff) = serde_json::from_str::<HandoffDividerPayload>(&msg.content)
+            && let Some(summary) = handoff.summary.as_deref()
+            && let Ok(valid) = validate_handoff_summary(summary, None, None)
+        {
+            return Some((idx, valid));
         }
     }
     None
@@ -11097,13 +11413,22 @@ pub fn build_transfer_context(
     let anchor = find_latest_summary_anchor(messages);
 
     if mode == ContextTransferMode::Compacted {
-        let effective_summary = custom_summary
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| anchor.as_ref().map(|(_, s)| s.as_str()));
+        let supplied_summary = custom_summary.map(str::trim).filter(|s| !s.is_empty());
+        let effective_summary: Option<String> = match supplied_summary {
+            Some(supplied) => match validate_handoff_summary(supplied, None, None) {
+                Ok(valid) => Some(valid),
+                // Legacy poisoned pending payload: never forward error text; fall back to a
+                // deterministic transcript excerpt instead.
+                Err(_) => Some(build_degraded_handoff_summary(
+                    messages,
+                    "the stored handoff summary was unusable",
+                )),
+            },
+            None => anchor.as_ref().map(|(_, s)| s.clone()),
+        };
 
         let mut sections: Vec<String> = Vec::new();
-        if let Some(summary) = effective_summary {
+        if let Some(summary) = effective_summary.as_deref() {
             sections.push(format!("[Session Handoff Summary]\n{}", summary));
             if let Some(ref plan) = active_plan {
                 if !summary.contains("[Active Plan]") {
@@ -11192,7 +11517,9 @@ pub fn build_transfer_context(
     };
 
     let mut sections: Vec<String> = Vec::new();
-    if let Some((_, anchor_summary)) = anchor {
+    if let Some((_, anchor_summary)) = anchor.as_ref()
+        && validate_handoff_summary(anchor_summary, None, None).is_ok()
+    {
         sections.push(format!("[Prior Context Summary]\n{}", anchor_summary));
     }
     if !lines.is_empty() {
@@ -11221,7 +11548,14 @@ pub fn build_history_context(messages: &[Message], current_user_prompt: &str) ->
     )
 }
 
-async fn generate_handoff_summary_on_cached(cached: &CachedAcpSession) -> Result<String, String> {
+enum HandoffSummaryFailure {
+    Validation(SummaryValidationError),
+    Transport(String),
+}
+
+async fn generate_handoff_summary_on_cached(
+    cached: &CachedAcpSession,
+) -> Result<String, HandoffSummaryFailure> {
     cached.touch_activity();
     let collected = Arc::new(StdMutex::new(String::new()));
     let collected_cb = collected.clone();
@@ -11232,30 +11566,32 @@ async fn generate_handoff_summary_on_cached(cached: &CachedAcpSession) -> Result
             cached.acp_session_id.clone(),
             HANDOFF_SUMMARY_PROMPT.to_string(),
             move |update| {
-                if let SessionUpdate::TextDelta { delta } = update {
-                    if let Ok(mut buf) = collected_cb.lock() {
-                        buf.push_str(&delta);
-                    }
+                if let SessionUpdate::TextDelta { delta } = update
+                    && let Ok(mut buf) = collected_cb.lock()
+                {
+                    buf.push_str(&delta);
                 }
             },
         )
         .await
-        .map_err(|e| format!("Failed to generate handoff summary from outgoing agent: {}", e))?;
+        .map_err(|e| {
+            HandoffSummaryFailure::Transport(format!(
+                "Failed to generate handoff summary from outgoing agent: {}",
+                e
+            ))
+        })?;
 
     let mut summary = collected
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
-    if summary.trim().is_empty() {
-        if let Some(fallback) = result.content {
-            summary = fallback;
-        }
+    if summary.trim().is_empty()
+        && let Some(fallback) = result.content
+    {
+        summary = fallback;
     }
-    let trimmed = summary.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("Outgoing agent returned an empty handoff summary".to_string());
-    }
-    Ok(trimmed)
+    validate_handoff_summary(&summary, result.stop_reason.as_deref(), None)
+        .map_err(HandoffSummaryFailure::Validation)
 }
 
 pub async fn generate_session_handoff_summary(
@@ -11284,7 +11620,20 @@ pub async fn generate_session_handoff_summary(
             "No active agent session to summarize. The outgoing agent is not connected.".to_string()
         })?;
 
-    generate_handoff_summary_on_cached(&cached).await
+    match generate_handoff_summary_on_cached(&cached).await {
+        Ok(summary) => Ok(summary),
+        // Never hand the review modal error text as a summary: return the same deterministic
+        // transcript-excerpt summary the switch path would persist.
+        Err(HandoffSummaryFailure::Validation(rejection)) => {
+            let prior_msgs = list_messages_for_session(db, session_id.clone())
+                .await
+                .unwrap_or_default();
+            Ok(build_degraded_handoff_summary(&prior_msgs, &rejection.reason))
+        }
+        // Genuine transport/connection failures still throw so the modal can show its
+        // existing error state with Retry / Fallback to Recent / Fallback to Full.
+        Err(HandoffSummaryFailure::Transport(message)) => Err(message),
+    }
 }
 
 fn find_model_value(
@@ -11463,29 +11812,67 @@ pub async fn switch_session_context(
                     entry.needs_context_reinjection = true;
                 }
 
-                let native_summary = compaction_list
-                    .lock()
-                    .ok()
-                    .and_then(|list| {
-                        list.iter()
-                            .rev()
-                            .find_map(|c| c.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
-                    })
-                    .or_else(|| {
-                        streamed_text
-                            .lock()
-                            .ok()
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .or_else(|| {
-                        prompt_res
-                            .content
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    });
+                let (selected_summary, compaction_error) = {
+                    let compactions = compaction_list
+                        .lock()
+                        .map(|list| list.clone())
+                        .unwrap_or_default();
+                    let latest_compaction = compactions.last();
+                    let compaction_error = latest_compaction
+                        .and_then(|c| c.error.as_deref())
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            latest_compaction
+                                .filter(|c| {
+                                    matches!(
+                                        c.status.trim().to_ascii_lowercase().as_str(),
+                                        "failed" | "error"
+                                    )
+                                })
+                                .map(|_| "compaction failed".to_string())
+                        });
+                    let summary = latest_compaction
+                        .and_then(|c| c.summary.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            streamed_text
+                                .lock()
+                                .ok()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .or_else(|| {
+                            prompt_res
+                                .content
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
+                        .unwrap_or_default();
+                    (summary, compaction_error)
+                };
+
+                let (native_summary, native_summary_degraded, native_summary_degraded_reason) =
+                    match validate_handoff_summary(
+                        &selected_summary,
+                        prompt_res.stop_reason.as_deref(),
+                        compaction_error.as_deref(),
+                    ) {
+                        Ok(valid) => (Some(valid), false, None),
+                        Err(rejection) => (
+                            Some(build_degraded_handoff_summary(
+                                &prior_msgs,
+                                &rejection.reason,
+                            )),
+                            true,
+                            Some(rejection.reason),
+                        ),
+                    };
 
                 let config_options = if let (Some(cfg_id), Some(val)) =
                     (target_model_config_id.clone(), target_model_value.clone())
@@ -11531,17 +11918,39 @@ pub async fn switch_session_context(
                     config_options,
                     handoff_message,
                     used_native_compact: true,
+                    summary_degraded: native_summary_degraded,
+                    summary_degraded_reason: native_summary_degraded_reason,
                 });
             }
         }
     }
 
     // Case B: ACP switch or forced-reset model switch
+    let mut summary_degraded = false;
+    let mut summary_degraded_reason: Option<String> = None;
     let compacted_summary = if mode == ContextTransferMode::Compacted {
         if let Some(override_text) = clean_summary_override {
+            if is_degraded_handoff_summary(&override_text) {
+                summary_degraded = true;
+                summary_degraded_reason = Some(degraded_reason_from_summary(&override_text));
+            }
             Some(override_text)
-        } else if let Some(ref cached) = live_cached {
-            Some(generate_handoff_summary_on_cached(cached).await?)
+        } else if let Some(cached) = &live_cached {
+            match generate_handoff_summary_on_cached(cached).await {
+                Ok(summary) => Some(summary),
+                // The outgoing agent produced an error banner / unusable text instead of a
+                // summary: persist a deterministic transcript excerpt (never the garbage).
+                Err(HandoffSummaryFailure::Validation(rejection)) => {
+                    summary_degraded = true;
+                    let degraded =
+                        build_degraded_handoff_summary(&prior_msgs, &rejection.reason);
+                    summary_degraded_reason = Some(rejection.reason);
+                    Some(degraded)
+                }
+                // Genuine transport/connection failures still surface as errors so the UI can
+                // use its existing Recent/Full fallback path.
+                Err(HandoffSummaryFailure::Transport(message)) => return Err(message),
+            }
         } else {
             return Err(
                 "No active agent session to compact. Provide a handoff summary or choose Recent, Full, or Fresh."
@@ -11655,6 +12064,8 @@ pub async fn switch_session_context(
         config_options,
         handoff_message,
         used_native_compact: false,
+        summary_degraded,
+        summary_degraded_reason,
     })
 }
 
