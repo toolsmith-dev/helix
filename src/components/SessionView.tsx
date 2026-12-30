@@ -3249,6 +3249,8 @@ export default function SessionView({
           return t("chat:fallback.reasons.rateLimit");
         case "provider_unavailable":
           return t("chat:fallback.reasons.providerUnavailable");
+        case "model_error":
+          return t("chat:fallback.reasons.modelError");
         case "auth":
           return t("chat:fallback.reasons.auth");
         default:
@@ -3284,6 +3286,8 @@ export default function SessionView({
           return t("chat:fallback.skipReasons.handoffFailed");
         case "candidates_exhausted":
           return t("chat:fallback.skipReasons.candidatesExhausted");
+        case "initial_connect_failed":
+          return t("chat:fallback.skipReasons.initialConnectFailed");
         default:
           return reason;
       }

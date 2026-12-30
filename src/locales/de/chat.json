@@ -130,6 +130,7 @@
       "quota": "Kontingent überschritten",
       "rateLimit": "Ratenlimit (429)",
       "providerUnavailable": "Anbieter nicht verfügbar",
+      "modelError": "Modell nicht verfügbar",
       "auth": "Authentifizierung abgelaufen"
     },
     "skipReasons": {
@@ -140,7 +141,8 @@
       "failureNotClassified": "der Fehler konnte nicht klassifiziert werden",
       "remoteWorkerSession": "Sitzungen auf Remote-Workern unterstützen keinen lokalen Fallback",
       "handoffFailed": "Wechsel zum Fallback-Agenten fehlgeschlagen",
-      "candidatesExhausted": "alle Fallback-Kandidaten wurden versucht"
+      "candidatesExhausted": "alle Fallback-Kandidaten wurden versucht",
+      "initialConnectFailed": "die erste Verbindung zum Agenten ist fehlgeschlagen"
     }
   },
   "wakeup": {

@@ -279,10 +279,11 @@ pub enum FallbackSkipReason {
     RemoteWorkerSession,
     HandoffFailed,
     CandidatesExhausted,
+    InitialConnectFailed,
 }
 
 impl FallbackSkipReason {
-    pub const ALL: [FallbackSkipReason; 8] = [
+    pub const ALL: [FallbackSkipReason; 9] = [
         Self::AutoFallbackDisabled,
         Self::SessionFallbackDisabled,
         Self::NoChainForAgent,
@@ -291,6 +292,7 @@ impl FallbackSkipReason {
         Self::RemoteWorkerSession,
         Self::HandoffFailed,
         Self::CandidatesExhausted,
+        Self::InitialConnectFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -303,6 +305,7 @@ impl FallbackSkipReason {
             Self::RemoteWorkerSession => "remote_worker_session",
             Self::HandoffFailed => "handoff_failed",
             Self::CandidatesExhausted => "candidates_exhausted",
+            Self::InitialConnectFailed => "initial_connect_failed",
         }
     }
 
@@ -373,14 +376,17 @@ pub struct Session {
     #[serde(default)]
     pub original_model: Option<String>,
     #[serde(default)]
+    #[sqlx(default)]
     pub original_agent_connection_id: Option<String>,
     #[serde(default)]
     pub fallback_disabled: bool,
     #[serde(default)]
     pub fallback_models_override: Option<String>,
     #[serde(default)]
+    #[sqlx(default)]
     pub fallback_skipped_reason: Option<String>,
     #[serde(default)]
+    #[sqlx(default)]
     pub fallback_skipped_detail: Option<String>,
     #[serde(default, skip_serializing)]
     pub config_overrides: String,

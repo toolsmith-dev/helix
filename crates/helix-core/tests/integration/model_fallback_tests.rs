@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use futures::{SinkExt, StreamExt};
+use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
 use helix_core::app_control::workspace::{handle_get_session_status, WorkspaceContext};
 use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
@@ -66,6 +67,11 @@ struct MockFallbackAgentState {
     /// If true, rejects every `session/set_config_option` (simulates a target agent
     /// that cannot apply / accept any model change).
     reject_all_set_config: AtomicBool,
+    /// Model values rejected by `session/set_config_option` (per-model rejection).
+    reject_set_config_models: StdMutex<BTreeSet<String>>,
+    /// If true, acknowledges `session/set_config_option` with an empty configOptions
+    /// catalog while still updating the mock's internal current model.
+    empty_set_config_response: AtomicBool,
     /// If true, acknowledges `session/set_config_option` with Ok but leaves the
     /// current model unchanged (simulates an agent that silently ignores models).
     ignore_model_changes: AtomicBool,
@@ -92,6 +98,8 @@ impl MockFallbackAgentState {
             scratch_file,
             reject_in_place_set_config: AtomicBool::new(false),
             reject_all_set_config: AtomicBool::new(false),
+            reject_set_config_models: StdMutex::new(BTreeSet::new()),
+            empty_set_config_response: AtomicBool::new(false),
             ignore_model_changes: AtomicBool::new(false),
             resume_model: StdMutex::new(None),
             fail_models: StdMutex::new(BTreeMap::new()),
@@ -212,6 +220,11 @@ async fn spawn_mock_fallback_ws_agent(state: Arc<MockFallbackAgentState>) -> Str
                                 .push((config_id.clone(), value.clone()));
                             if state.reject_in_place_set_config.load(Ordering::SeqCst)
                                 || state.reject_all_set_config.load(Ordering::SeqCst)
+                                || state
+                                    .reject_set_config_models
+                                    .lock()
+                                    .unwrap()
+                                    .contains(&value)
                             {
                                 let resp = json!({
                                     "jsonrpc": "2.0",
@@ -229,11 +242,19 @@ async fn spawn_mock_fallback_ws_agent(state: Arc<MockFallbackAgentState>) -> Str
                                     *state.current_model.lock().unwrap() = value.clone();
                                 }
                                 let cur = state.current_model.lock().unwrap().clone();
+                                let config_options = if state
+                                    .empty_set_config_response
+                                    .load(Ordering::SeqCst)
+                                {
+                                    json!([])
+                                } else {
+                                    state.config_options_json(&cur)
+                                };
                                 let resp = json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
                                     "result": {
-                                        "configOptions": state.config_options_json(&cur)
+                                        "configOptions": config_options
                                     }
                                 });
                                 let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
@@ -1206,6 +1227,31 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         );
     }
 
+    // Quoted/fenced examples and explanatory prose with "this is ..." must stay
+    // completed even when delivered as a successful end_turn assistant reply.
+    for prose in [
+        "This is out of credits wording used by the provider in its documentation.",
+        "This is an example: out of credits wording from the provider.",
+        "```\n⚠ Your AI credits balance is too low to continue.\n```",
+        "```text\n⚠ Your AI credits balance is too low to continue.\n```",
+        "`⚠ Your AI credits balance is too low to continue.`",
+        "\"Your AI credits balance is too low to continue.\"",
+        "'out of credits' is the phrase used in the provider error.",
+    ] {
+        assert_eq!(
+            classify_terminal_content(prose),
+            None,
+            "quoted/explanatory prose must not classify: {prose:?}"
+        );
+        let (state, error, category) = classify_turn_completion(false, "end_turn", prose, &[]);
+        assert_eq!(
+            state, "completed",
+            "end_turn prose must stay completed: {prose:?}"
+        );
+        assert!(error.is_none(), "end_turn prose error: {error:?}");
+        assert!(category.is_none(), "end_turn prose category: {category:?}");
+    }
+
     // Exact ⚠ message delivered as a normal end_turn assistant reply.
     let (state, error, category) = classify_turn_completion(false, "end_turn", exact, &[]);
     assert_eq!(state, "credits_exceeded");
@@ -1847,6 +1893,169 @@ async fn remote_worker_sessions_report_remote_worker_session_skip_reason() {
         .await
         .expect("session")
         .fallback_used);
+}
+
+#[tokio::test]
+async fn initial_connect_failure_records_initial_connect_failed_skip_reason() {
+    let h = setup_fallback_harness("helix-fallback-initial-connect", "A", &["A"]).await;
+    // Valid agent row (FK-safe) whose stdio binary cannot be spawned, so the
+    // initial ensure_acp_session call fails before the fallback loop.
+    let broken_agent = create_agent_connection(
+        &h.db,
+        "Broken Initial Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"nonexistent-helix-initial-agent-bin","args":[]}"#.to_string(),
+        None,
+    )
+    .await
+    .expect("create broken agent");
+    let missing_agent = broken_agent.id.clone();
+    sqlx::query("UPDATE sessions SET agent_connection_id = ? WHERE id = ?")
+        .bind(&missing_agent)
+        .bind(&h.session_id)
+        .execute(&h.db)
+        .await
+        .expect("point session at broken agent");
+
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        missing_agent.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    let err = failing_turn(&h, "hello").await;
+    assert!(
+        err.contains(&missing_agent) || err.to_lowercase().contains("spawn") || err.to_lowercase().contains("not found"),
+        "connect error should describe the initial connect failure: {err}"
+    );
+    let session = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(
+        session.fallback_skipped_reason.as_deref(),
+        Some("initial_connect_failed")
+    );
+    let detail = session.fallback_skipped_detail.as_deref().unwrap_or("");
+    assert!(
+        detail.contains(&missing_agent),
+        "initial_connect_failed detail should mention agent: {detail:?}"
+    );
+    let events = h.sink.events();
+    let skipped = prompt_update_events_of_type(&events, "modelFallbackSkipped");
+    let last_skipped = skipped.last().expect("modelFallbackSkipped event");
+    assert_eq!(
+        last_skipped.get("reason").and_then(Value::as_str),
+        Some("initial_connect_failed")
+    );
+    assert!(console_texts(&events)
+        .iter()
+        .any(|text| text.contains("initial_connect_failed")));
+}
+
+fn remote_model_options(current: &str) -> Vec<SessionConfigOption> {
+    vec![SessionConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        kind: "select".to_string(),
+        current_value: current.to_string(),
+        options: vec![
+            ConfigOptionChoice {
+                value: "A".to_string(),
+                name: "A".to_string(),
+                description: None,
+                group: None,
+            },
+            ConfigOptionChoice {
+                value: "B".to_string(),
+                name: "B".to_string(),
+                description: None,
+                group: None,
+            },
+        ],
+    }]
+}
+
+#[tokio::test]
+async fn remote_explicit_model_selection_clears_fallback_episode_and_skipped_state() {
+    let h = setup_fallback_harness("helix-fallback-remote-model-clear", "A", &["A", "B"]).await;
+    let worker_id = "remote-model-clear-worker";
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT INTO worker_nodes (id, name, kind, url, enabled, created_at, updated_at) VALUES (?, ?, 'remote_helix', '', 1, ?, ?)",
+    )
+    .bind(worker_id)
+    .bind("Remote Model Clear Worker")
+    .bind(now)
+    .bind(now)
+    .execute(&h.db)
+    .await
+    .expect("insert worker node");
+    sqlx::query(
+        "UPDATE sessions SET worker_node_id = ?, remote_agent_connection_id = ?, resolved_model = ?, active_model = ?, fallback_used = 1, fallback_reason = 'credits', original_model = 'orig-model', original_agent_connection_id = ?, fallback_skipped_reason = 'remote_worker_session', fallback_skipped_detail = 'remote detail' WHERE id = ?",
+    )
+    .bind(worker_id)
+    .bind(&h.agent_id)
+    .bind("B")
+    .bind("B")
+    .bind(&h.agent_id)
+    .bind(&h.session_id)
+    .execute(&h.db)
+    .await
+    .expect("seed remote session fallback state");
+
+    let cache_key = format!("remote-config:{}:{}", worker_id, h.agent_id);
+    h.acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(cache_key, remote_model_options("B"));
+
+    let mark = h.sink.events().len();
+    let options = set_session_config_option(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "model".to_string(),
+        "A".to_string(),
+    )
+    .await
+    .expect("remote explicit model selection");
+    assert_eq!(
+        options
+            .iter()
+            .find(|option| option.id == "model")
+            .map(|option| option.current_value.as_str()),
+        Some("A")
+    );
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.active_model.as_deref(), Some("A"));
+    assert!(!s.fallback_used);
+    assert!(s.fallback_reason.is_none());
+    assert!(s.original_model.is_none());
+    assert!(s.original_agent_connection_id.is_none());
+    assert!(s.fallback_skipped_reason.is_none());
+    assert!(s.fallback_skipped_detail.is_none());
+
+    let events = h.sink.events();
+    let after = &events[mark..];
+    assert!(after.iter().any(|(event, payload)| {
+        event == "session-updated"
+            && payload.get("fallback_used").and_then(Value::as_bool) == Some(false)
+            && payload
+                .get("fallback_skipped_reason")
+                .is_some_and(Value::is_null)
+    }));
 }
 
 #[tokio::test]
@@ -2718,6 +2927,185 @@ async fn cross_agent_apply_failure_returning_to_original_agent_rebuilds_fresh_pr
             "cross-agent handoff from agent '{}'",
             agent_b
         ))));
+}
+
+#[tokio::test]
+async fn cross_agent_apply_failure_then_same_target_candidate_sends_full_handoff_context() {
+    let h = setup_fallback_harness("helix-fallback-same-target-context", "A", &["A"]).await;
+
+    // Warm up A so there is prior conversation history and A's live session has
+    // already delivered its context. A fallback retry on a fresh target agent must
+    // carry a rebuilt handoff prompt, not the source session's bare user blocks.
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect("warm-up turn on agent A");
+    h.state.prompt_history.lock().unwrap().clear();
+
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    // B accepts B-good but rejects B-bad, forcing the first cross-agent attempt to
+    // hand off to B and then fail during model apply. The next candidate targets
+    // the same target agent B and must still use handoff prompt semantics.
+    let state_b = MockFallbackAgentState::new("B-good", &["B-bad", "B-good"], None);
+    state_b
+        .reject_set_config_models
+        .lock()
+        .unwrap()
+        .insert("B-bad".to_string());
+    let agent_b = create_mock_agent(&h.db, "Mock B Two Models", state_b.clone()).await;
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new(agent_b.clone(), "B-bad"),
+            FallbackTarget::new(agent_b.clone(), "B-good"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover on B with full context".to_string(),
+        None,
+    )
+    .await
+    .expect("second candidate on the same fresh target agent B should recover");
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("B-good"));
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+
+    let history_b = state_b.prompt_history.lock().unwrap().clone();
+    assert_eq!(
+        history_b.len(),
+        1,
+        "B should receive exactly one successful prompt: {history_b:?}"
+    );
+    assert_eq!(history_b[0].0, "B-good");
+    let retry_prompt = &history_b[0].1;
+    assert!(
+        retry_prompt.contains("[Conversation History]"),
+        "fresh B session must receive rebuilt conversation history: {retry_prompt}"
+    );
+    assert!(
+        retry_prompt.contains("Assistant: done"),
+        "fresh B session must receive prior assistant history: {retry_prompt}"
+    );
+    assert!(
+        retry_prompt.ends_with("recover on B with full context"),
+        "retry prompt: {retry_prompt}"
+    );
+    let set_config_calls = state_b.set_config_calls.lock().unwrap().clone();
+    assert!(set_config_calls
+        .iter()
+        .any(|(config_id, value)| config_id == "model" && value == "B-bad"));
+    assert!(set_config_calls
+        .iter()
+        .any(|(config_id, value)| config_id == "model" && value == "B-good"));
+    assert!(console_texts(&h.sink.events())
+        .iter()
+        .any(|t| t.contains("fresh target session context")));
+
+    // The fresh B session received full context, so it must be marked as such.
+    let cached = h
+        .acp_manager
+        .sessions
+        .lock()
+        .await
+        .get(&h.session_id)
+        .cloned()
+        .expect("live B session");
+    assert_eq!(cached.agent_id, agent_b);
+    assert!(
+        cached.context_sent,
+        "successful fresh target session must be marked context_sent"
+    );
+}
+
+#[tokio::test]
+async fn cross_agent_unconfirmed_model_apply_logs_warning_and_still_recovers() {
+    let h = setup_fallback_harness("helix-fallback-unconfirmed-apply", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("B-default", &["B-default", "B-target"], None);
+    state_b.empty_set_config_response.store(true, Ordering::SeqCst);
+    let agent_b = create_mock_agent(&h.db, "Mock B Empty Config Response", state_b.clone()).await;
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(agent_b.clone(), "B-target")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover with unconfirmed apply".to_string(),
+        None,
+    )
+    .await
+    .expect("unconfirmed apply should be accepted with a warning");
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("B-target"));
+    assert!(s.fallback_used);
+    let history_b = state_b.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_b.len(), 1, "history B: {history_b:?}");
+    assert_eq!(history_b[0].0, "B-target");
+    assert!(
+        console_texts(&h.sink.events()).iter().any(|t| t.contains(
+            "did not confirm model 'B-target' in its config options; accepting unconfirmed apply"
+        )),
+        "expected unconfirmed-apply warning, console: {:?}",
+        console_texts(&h.sink.events())
+    );
 }
 
 #[tokio::test]

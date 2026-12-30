@@ -2712,6 +2712,24 @@ describe("SessionView (composer)", () => {
       );
     });
 
+    it("localizes model_error fallback reasons in the indicator chip", () => {
+      render(
+        <SessionView
+          session={{
+            ...baseSession,
+            fallback_used: true,
+            active_model: "homelab/auto",
+            fallback_reason: "model_error",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
+        "Fallback: homelab/auto · model unavailable",
+      );
+    });
+
     it("renders the localized fallback-skipped chip with detail from session state and clears it when a new turn starts", async () => {
       const user = userEvent.setup();
       vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
@@ -2858,6 +2876,7 @@ describe("SessionView (composer)", () => {
         "remote worker sessions do not support local fallback",
         "could not switch to the fallback agent",
         "all fallback candidates were tried",
+        "the initial agent connection failed",
       ];
       expect(FALLBACK_SKIP_REASONS).toHaveLength(expectedReasons.length);
 

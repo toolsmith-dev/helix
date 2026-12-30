@@ -752,6 +752,7 @@ export const FALLBACK_SKIP_REASONS = [
   "remote_worker_session",
   "handoff_failed",
   "candidates_exhausted",
+  "initial_connect_failed",
 ] as const;
 
 export type FallbackSkipReason = (typeof FALLBACK_SKIP_REASONS)[number];

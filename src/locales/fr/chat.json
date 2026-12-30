@@ -130,6 +130,7 @@
       "quota": "quota dépassé",
       "rateLimit": "limite de débit (429)",
       "providerUnavailable": "fournisseur indisponible",
+      "modelError": "modèle indisponible",
       "auth": "authentification expirée"
     },
     "skipReasons": {
@@ -140,7 +141,8 @@
       "failureNotClassified": "la panne n'a pas pu être classifiée",
       "remoteWorkerSession": "les sessions de worker distant ne prennent pas en charge le secours local",
       "handoffFailed": "impossible de basculer vers l'agent de secours",
-      "candidatesExhausted": "tous les candidats de secours ont été essayés"
+      "candidatesExhausted": "tous les candidats de secours ont été essayés",
+      "initialConnectFailed": "la connexion initiale à l'agent a échoué"
     }
   },
   "wakeup": {

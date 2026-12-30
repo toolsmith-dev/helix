@@ -130,6 +130,7 @@
       "quota": "quota exceeded",
       "rateLimit": "rate limited (429)",
       "providerUnavailable": "provider unavailable",
+      "modelError": "model unavailable",
       "auth": "auth expired"
     },
     "skipReasons": {
@@ -140,7 +141,8 @@
       "failureNotClassified": "the failure could not be classified",
       "remoteWorkerSession": "remote worker sessions do not support local fallback",
       "handoffFailed": "could not switch to the fallback agent",
-      "candidatesExhausted": "all fallback candidates were tried"
+      "candidatesExhausted": "all fallback candidates were tried",
+      "initialConnectFailed": "the initial agent connection failed"
     }
   },
   "wakeup": {

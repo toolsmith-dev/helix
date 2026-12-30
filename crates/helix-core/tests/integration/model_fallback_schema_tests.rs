@@ -404,6 +404,10 @@ fn fallback_skip_reason_codes_match_wire_contract() {
             "candidates_exhausted",
             FallbackSkipReason::CandidatesExhausted,
         ),
+        (
+            "initial_connect_failed",
+            FallbackSkipReason::InitialConnectFailed,
+        ),
     ];
     assert_eq!(FallbackSkipReason::ALL.len(), expected.len());
     for (code, reason) in expected {
