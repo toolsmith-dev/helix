@@ -291,7 +291,7 @@ In the loop above, `optimizer` declares only `model`; its `agentConnectionId` is
 | `team.preset` cannot be resolved, so preset role bindings cannot be checked | Warning | `UNRESOLVED_TEAM_PRESET` |
 | An explicit model exists, but no agent can be resolved from the workflow, preset, or project default | Warning; runtime defaults apply | `UNRESOLVED_DEFAULT_AGENT` |
 
-Validation checks every effective per-actor binding (loop actor, step, workflow `roles`, selected preset role, and `team` defaults) against persisted agent catalogs — it never spawns an agent — and reports diagnostics at the declaration path (for example `roles.reviewer.model`, `stages[0].steps[1].model`, or `stages[0].steps[1].evaluator.model`).
+Validation checks every effective per-actor binding (loop actor, step, workflow `roles`, preset role from `team.preset`, and `team` defaults) against persisted agent catalogs — it never spawns an agent — and reports diagnostics at the declaration path (for example `roles.reviewer.model`, `stages[0].steps[1].model`, or `stages[0].steps[1].evaluator.model`).
 
 ### Markdown Frontmatter Shorthand (`.md`)
 
