@@ -1250,7 +1250,12 @@ async fn worker_cancel_task(
     require_auth_scope(&headers, &state, SCOPE_WORKER_EXEC).await?;
     state
         .peer_workers
-        .cancel_task(&state.acp_manager, &state.event_sink, &remote_task_id)
+        .cancel_task(
+            &state.acp_manager,
+            Some(&state.db),
+            &state.event_sink,
+            &remote_task_id,
+        )
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
     Ok(Json(json!({
@@ -2846,11 +2851,14 @@ async fn dispatch_command_core(
         }
         "resume_interrupted_sessions" => {
             let session_ids: Option<Vec<String>> = opt_json_arg(args, "sessionIds")?;
+            let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let selection =
+                helix_core::recovery::resolve_interrupted_session_selection(session_ids, all)?;
             let res = helix_core::recovery::resume_interrupted_sessions(
                 Some(state.event_sink.clone()),
                 db,
                 acp,
-                session_ids,
+                selection,
                 false,
             )
             .await?;
@@ -2858,11 +2866,14 @@ async fn dispatch_command_core(
         }
         "dismiss_interrupted_sessions" => {
             let session_ids: Option<Vec<String>> = opt_json_arg(args, "sessionIds")?;
+            let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let selection =
+                helix_core::recovery::resolve_interrupted_session_selection(session_ids, all)?;
             let res = helix_core::recovery::dismiss_interrupted_sessions(
                 Some(&state.event_sink),
                 db,
                 Some(acp.as_ref()),
-                session_ids,
+                selection,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

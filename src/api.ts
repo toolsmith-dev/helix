@@ -702,7 +702,7 @@ export const resumeInterruptedSessions = (
 ): Promise<ResumeInterruptedSessionsResult> =>
   invoke(
     "resume_interrupted_sessions",
-    sessionIds !== undefined ? { sessionIds } : {},
+    sessionIds !== undefined ? { sessionIds } : { all: true },
   );
 
 export const dismissInterruptedSessions = (
@@ -710,7 +710,7 @@ export const dismissInterruptedSessions = (
 ): Promise<number> =>
   invoke(
     "dismiss_interrupted_sessions",
-    sessionIds !== undefined ? { sessionIds } : {},
+    sessionIds !== undefined ? { sessionIds } : { all: true },
   );
 
 export const onInterruptedSessionsUpdated = (

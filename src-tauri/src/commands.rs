@@ -869,13 +869,18 @@ pub async fn resume_interrupted_sessions(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_ids: Option<Vec<String>>,
+    all: Option<bool>,
 ) -> Result<helix_core::recovery::ResumeInterruptedSessionsResult, String> {
+    let selection = helix_core::recovery::resolve_interrupted_session_selection(
+        session_ids,
+        all.unwrap_or(false),
+    )?;
     let sink = sink_for(&app);
     helix_core::recovery::resume_interrupted_sessions(
         Some(sink),
         &db,
         &acp_manager,
-        session_ids,
+        selection,
         false,
     )
     .await
@@ -887,13 +892,18 @@ pub async fn dismiss_interrupted_sessions(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_ids: Option<Vec<String>>,
+    all: Option<bool>,
 ) -> Result<u64, String> {
+    let selection = helix_core::recovery::resolve_interrupted_session_selection(
+        session_ids,
+        all.unwrap_or(false),
+    )?;
     let sink = sink_for(&app);
     helix_core::recovery::dismiss_interrupted_sessions(
         Some(&sink),
         &db,
         Some(acp_manager.inner().as_ref()),
-        session_ids,
+        selection,
     )
     .await
 }

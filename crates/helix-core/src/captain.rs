@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -30,6 +31,10 @@ pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
     "captain_cancel_wakeup",
 ];
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
+/// Bounded in-process retry budget for a wakeup turn that fails to deliver its drained
+/// child events. After the budget is exhausted the events stay buffered/persisted and are
+/// retried by the next enqueue, user turn, or restart replay.
+pub const MAX_WAKEUP_FLUSH_RETRIES: u32 = 3;
 /// Default cap on consecutive autonomous wakeups without user input.
 /// `0` is treated as unlimited by [`CaptainManager`].
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
@@ -1049,11 +1054,14 @@ pub async fn clear_all_pending_captain_events_in_db(
     Ok(res.rows_affected())
 }
 
+/// Mark pending rows for the drained events as `delivering` and return `(id, payload_json)`
+/// pairs. Capturing the payload lets acknowledgement detect a newer event that coalesced
+/// into the same row after the in-memory batch was drained but before this update ran.
 async fn mark_captain_events_delivering(
     db: &Db,
     captain_session_id: &str,
     events: &[CaptainPendingChildEvent],
-) -> Vec<String> {
+) -> Vec<(String, String)> {
     if events.is_empty() {
         return Vec::new();
     }
@@ -1075,37 +1083,55 @@ async fn mark_captain_events_delivering(
         qb.push_bind(ev.event_kind.as_str());
         qb.push(")");
     }
-    qb.push(") RETURNING id");
+    qb.push(") RETURNING id, payload_json");
 
-    qb.build_query_scalar::<String>()
+    qb.build_query_as::<(String, String)>()
         .fetch_all(db)
         .await
         .unwrap_or_default()
 }
 
-async fn mark_captain_events_acknowledged(db: &Db, ids: &[String]) {
-    if ids.is_empty() {
+/// Acknowledge delivered rows only when their persisted payload still matches what was
+/// delivered. Rows whose payload changed in the drain→delivering window are reverted to
+/// `pending` so the newer event is delivered instead of being silently acknowledged.
+async fn acknowledge_delivered_captain_events(db: &Db, rows: &[(String, String)]) {
+    if rows.is_empty() {
         return;
     }
     let now = Utc::now();
-    let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> = sqlx::QueryBuilder::new(
-        "UPDATE captain_pending_events SET status = 'acknowledged', acknowledged_at = ",
-    );
-    qb.push_bind(now);
-    qb.push(" WHERE status = 'delivering' AND id IN (");
-    let mut sep = qb.separated(", ");
-    for id in ids {
-        sep.push_bind(id);
+    let mut stale_ids: Vec<String> = Vec::new();
+    for (id, expected_payload) in rows {
+        let matched = sqlx::query(
+            "UPDATE captain_pending_events
+             SET status = 'acknowledged', acknowledged_at = ?
+             WHERE id = ? AND status = 'delivering' AND payload_json = ?",
+        )
+        .bind(now)
+        .bind(id)
+        .bind(expected_payload)
+        .execute(db)
+        .await
+        .map(|res| res.rows_affected() > 0)
+        .unwrap_or(false);
+        if !matched {
+            stale_ids.push(id.clone());
+        }
     }
-    sep.push_unseparated(")");
-    let _ = qb.build().execute(db).await;
+    if !stale_ids.is_empty() {
+        revert_delivering_captain_events_to_pending(db, &stale_ids).await;
+    }
 }
 
-async fn revert_delivering_captain_events_to_pending(db: &Db, ids: &[String]) {
+/// Revert `delivering` rows back to `pending` (or clear them if a newer pending row for
+/// the same key already exists). Returns the number of rows that still represent pending
+/// work; `0` means every row was already cleared (e.g. an explicit user Stop raced the
+/// failed turn) so callers must not re-buffer the drained events.
+async fn revert_delivering_captain_events_to_pending(db: &Db, ids: &[String]) -> usize {
     if ids.is_empty() {
-        return;
+        return 0;
     }
     let now = Utc::now();
+    let mut restored = 0usize;
     for id in ids {
         let row: Option<(String, String, String)> = sqlx::query_as(
             "SELECT captain_session_id, child_session_id, event_kind
@@ -1139,17 +1165,24 @@ async fn revert_delivering_captain_events_to_pending(db: &Db, ids: &[String]) {
             .bind(id)
             .execute(db)
             .await;
+            restored += 1;
         } else {
-            let _ = sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE captain_pending_events
                  SET status = 'pending', delivered_at = NULL
                  WHERE id = ? AND status = 'delivering'",
             )
             .bind(id)
             .execute(db)
-            .await;
+            .await
+            .map(|res| res.rows_affected())
+            .unwrap_or(0);
+            if changed > 0 {
+                restored += 1;
+            }
         }
     }
+    restored
 }
 
 async fn clear_captain_pending_events_for_keys(
@@ -1176,6 +1209,36 @@ async fn clear_captain_pending_events_for_keys(
     }
 }
 
+/// Delete acknowledged/cleared durable Captain events older than 7 days.
+async fn delete_stale_captain_pending_events(db: &Db) {
+    let cutoff = Utc::now() - chrono::Duration::days(7);
+    let _ = sqlx::query(
+        "DELETE FROM captain_pending_events
+         WHERE status IN ('acknowledged', 'cleared') AND created_at < ?",
+    )
+    .bind(cutoff)
+    .execute(db)
+    .await;
+}
+
+/// Prune old acknowledged/cleared durable Captain events during long-lived processes,
+/// throttled to at most once per 10 minutes.
+pub async fn prune_stale_captain_pending_events(db: &Db) {
+    static LAST_PRUNE_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+    let last = LAST_PRUNE_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last) < 10 * 60 * 1000 {
+        return;
+    }
+    if LAST_PRUNE_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    delete_stale_captain_pending_events(db).await;
+}
+
 /// Replay unacknowledged Captain child events persisted in SQLite on startup
 /// (including any events that were mid-delivery when Helix crashed or restarted).
 /// Returns the number of replayed events enqueued for Captain wakeup delivery.
@@ -1185,14 +1248,7 @@ pub async fn replay_pending_captain_events(
     sink: Option<Arc<dyn EventSink>>,
 ) -> Result<usize, String> {
     // Prune ancient acknowledged/cleared rows (> 7 days old) to keep the table compact.
-    let cutoff = Utc::now() - chrono::Duration::days(7);
-    let _ = sqlx::query(
-        "DELETE FROM captain_pending_events
-         WHERE status IN ('acknowledged', 'cleared') AND created_at < ?",
-    )
-    .bind(cutoff)
-    .execute(db)
-    .await;
+    delete_stale_captain_pending_events(db).await;
 
     // Recover any rows stuck in `delivering` from an interrupted wakeup turn.
     let stuck_delivering: Vec<(String, String, String, String)> = sqlx::query_as(
@@ -1305,6 +1361,7 @@ pub enum WakeupGateDecision {
 struct PendingWakeupBatch {
     events: BTreeMap<(String, CaptainChildEventKind), CaptainPendingChildEvent>,
     timer_scheduled: bool,
+    retry_count: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1785,6 +1842,33 @@ impl CaptainManager {
         map.remove(captain_session_id);
     }
 
+    /// Reset the failed-delivery retry counter after a wakeup turn succeeds.
+    pub fn reset_wakeup_retry_count(&self, captain_session_id: &str) {
+        if let Ok(mut map) = self.pending_wakeups.lock() {
+            if let Some(batch) = map.get_mut(captain_session_id) {
+                batch.retry_count = 0;
+            }
+        }
+    }
+
+    /// Remove buffered pending events for a specific child session and event kind
+    /// (e.g. an `interrupted` event for a session the user dismissed).
+    pub fn clear_pending_events_for_child_kind(
+        &self,
+        child_session_id: &str,
+        event_kind: CaptainChildEventKind,
+    ) {
+        let mut map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for batch in map.values_mut() {
+            batch
+                .events
+                .remove(&(child_session_id.to_string(), event_kind));
+        }
+    }
+
     /// Discard both in-memory buffered wakeups and SQLite-persisted pending/delivering
     /// Captain events (e.g. when the user explicitly clicks Stop).
     pub async fn clear_pending_wakeups_durable(&self, db: &Db, captain_session_id: &str) {
@@ -2115,23 +2199,71 @@ impl CaptainManager {
                 .try_begin_autonomous_wakeup(&captain_session_id, active_children > 0)
             {
                 WakeupGateDecision::Allowed { .. } => {
-                    let delivering_ids =
+                    let delivering =
                         mark_captain_events_delivering(&db, &captain_session_id, &drained).await;
                     let wakeup_prompt = build_captain_wakeup_prompt(&drained);
                     let turn_res = crate::service::send_captain_turn(
-                        sink,
+                        sink.clone(),
                         &db,
                         &acp,
-                        captain_session_id,
+                        captain_session_id.clone(),
                         wakeup_prompt,
                         None,
                         CaptainTurnKind::AutonomousWakeup,
                     )
                     .await;
                     if turn_res.is_ok() {
-                        mark_captain_events_acknowledged(&db, &delivering_ids).await;
+                        acknowledge_delivered_captain_events(&db, &delivering).await;
+                        acp.captain_manager
+                            .reset_wakeup_retry_count(&captain_session_id);
+                        prune_stale_captain_pending_events(&db).await;
                     } else {
-                        revert_delivering_captain_events_to_pending(&db, &delivering_ids).await;
+                        let ids: Vec<String> =
+                            delivering.iter().map(|(id, _)| id.clone()).collect();
+                        let restored =
+                            revert_delivering_captain_events_to_pending(&db, &ids).await;
+                        if restored > 0 {
+                            // Re-buffer the drained events (preserving any newer events that
+                            // coalesced into the batch meanwhile) and schedule a bounded retry
+                            // with linear backoff so a transient failure is retried in-process
+                            // without hammering a failing agent.
+                            let retry_delay_ms = {
+                                let mut map = acp
+                                    .captain_manager
+                                    .pending_wakeups
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                let batch = map.entry(captain_session_id.clone()).or_default();
+                                for ev in drained {
+                                    batch
+                                        .events
+                                        .entry((ev.child_session_id.clone(), ev.event_kind))
+                                        .or_insert(ev);
+                                }
+                                batch.retry_count = batch.retry_count.saturating_add(1);
+                                if batch.retry_count <= MAX_WAKEUP_FLUSH_RETRIES
+                                    && !batch.events.is_empty()
+                                    && !batch.timer_scheduled
+                                {
+                                    batch.timer_scheduled = true;
+                                    Some(
+                                        (1500u64.saturating_mul(batch.retry_count as u64))
+                                            .min(10_000),
+                                    )
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(delay_ms) = retry_delay_ms {
+                                Self::spawn_wakeup_flush(
+                                    db.clone(),
+                                    Arc::downgrade(&acp),
+                                    sink,
+                                    captain_session_id,
+                                    delay_ms,
+                                );
+                            }
+                        }
                     }
                 }
                 WakeupGateDecision::LoopGuardTripped { cap } => {

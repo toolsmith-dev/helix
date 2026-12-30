@@ -27,6 +27,55 @@ pub const EVENT_INTERRUPTED_SESSIONS_UPDATED: &str = "interrupted-sessions-updat
 
 pub const CONTINUATION_NUDGE_PROMPT: &str = "Your previous turn was interrupted by an app restart. Inspect `git status`, recent edits, and partial outputs before continuing from where you left off.";
 
+/// Resolve the `sessionIds` / `all` selection sent by RPC and Tauri callers.
+///
+/// `Some(ids)` selects those sessions (the array must contain at least one non-empty ID),
+/// and `all: true` selects every interrupted session. Missing/ambiguous input is rejected
+/// so a malformed client sending `sessionIds: null` (or omitting it) can never implicitly
+/// resume or dismiss every interrupted session.
+pub fn resolve_interrupted_session_selection(
+    session_ids: Option<Vec<String>>,
+    all: bool,
+) -> Result<Option<Vec<String>>, String> {
+    match (session_ids, all) {
+        (Some(ids), false) => {
+            if ids.iter().all(|s| s.trim().is_empty()) {
+                return Err(
+                    "sessionIds must contain at least one non-empty session ID".to_string(),
+                );
+            }
+            Ok(Some(ids))
+        }
+        (None, true) => Ok(None),
+        (Some(_), true) => Err("Provide either sessionIds or all: true, not both".to_string()),
+        (None, false) => Err("Provide a non-empty sessionIds array or all: true".to_string()),
+    }
+}
+
+async fn clear_pending_interrupted_events_for_session(
+    db: &Db,
+    session_id: &str,
+) -> Result<(), String> {
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE captain_pending_events
+         SET status = 'cleared', acknowledged_at = ?
+         WHERE child_session_id = ? AND event_kind = ? AND status IN ('pending', 'delivering')",
+    )
+    .bind(now)
+    .bind(session_id)
+    .bind(CaptainChildEventKind::Interrupted.as_str())
+    .execute(db)
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to clear pending interrupted Captain events for {}: {}",
+            session_id, e
+        )
+    })?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InterruptedSessionInfo {
@@ -339,6 +388,16 @@ pub async fn dismiss_interrupted_sessions(
         }
     }
 
+    // A dismissed session should not wake its parent Captain with a stale `interrupted`
+    // notification; clear both the durable row and any in-memory buffered event.
+    for sid in &cleared_ids {
+        let _ = clear_pending_interrupted_events_for_session(db, sid).await;
+        if let Some(acp) = acp_manager {
+            acp.captain_manager
+                .clear_pending_events_for_child_kind(sid, CaptainChildEventKind::Interrupted);
+        }
+    }
+
     if dismissed > 0 {
         emit_interrupted_sessions_updated(sink, "dismissed");
     }
@@ -359,6 +418,10 @@ pub async fn resume_interrupted_sessions(
     session_ids: Option<Vec<String>>,
     is_auto_resume: bool,
 ) -> Result<ResumeInterruptedSessionsResult, String> {
+    // Serialize resume scans so concurrent calls (manual + auto-resume, double clicks)
+    // cannot both claim the same interrupted session and enqueue duplicate nudges.
+    let _resume_guard = acp_manager.interrupted_resume_lock.lock().await;
+
     let target_ids: Vec<String> = match session_ids {
         Some(ids) => {
             let mut seen = HashSet::new();
@@ -416,7 +479,8 @@ pub async fn resume_interrupted_sessions(
             .map(|m| m.contains_key(&sid))
             .unwrap_or(false);
         let already_queued = acp_manager.workstream_governor.is_session_queued(&sid);
-        if already_running || already_queued {
+        let already_in_flight = acp_manager.workstream_governor.is_in_flight(&sid);
+        if already_running || already_queued || already_in_flight {
             skipped_count += 1;
             items.push(ResumeInterruptedSessionItem {
                 session_id: sid,
@@ -576,30 +640,11 @@ pub async fn resume_interrupted_sessions(
                 });
             }
             Ok(SubmitWorkstreamOutcome::Queued(summary)) => {
-                // Clear `interrupted` state while keeping `interrupted_turn_count` intact
-                // so the session cannot be double-resumed while queued in the governor.
-                let now = Utc::now();
-                let _ = query(
-                    "UPDATE sessions
-                     SET completion_state = NULL,
-                         completion_error = NULL,
-                         failure_category = NULL,
-                         updated_at = ?
-                     WHERE id = ? AND completion_state = 'interrupted'",
-                )
-                .bind(now)
-                .bind(&sid)
-                .execute(db)
-                .await;
-                if let Ok(mut map) = acp_manager.session_completion_state.lock() {
-                    if map
-                        .get(&sid)
-                        .is_some_and(|r| r.state == SESSION_COMPLETION_STATE_INTERRUPTED)
-                    {
-                        map.remove(&sid);
-                    }
-                }
-
+                // Leave the persisted `interrupted` state (and crash-loop counter) intact
+                // while the nudge sits in the in-memory governor queue: if the app crashes
+                // before the queued turn starts, the session is still recoverable on the
+                // next startup. `mark_session_turn_started` transitions it to `running`
+                // (and clears the in-memory `interrupted` marker) when the nudge runs.
                 queued_count += 1;
                 items.push(ResumeInterruptedSessionItem {
                     session_id: sid,

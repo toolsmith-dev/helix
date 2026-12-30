@@ -312,17 +312,19 @@ impl Drop for ActiveTurnGuard {
             if !self.disarmed.load(Ordering::Acquire) {
                 if let Some(db) = self.db.clone() {
                     let sid = self.session_id.clone();
+                    let active_turns = Arc::clone(&self.active_turns);
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
                         handle.spawn(async move {
-                            let _ = query(
-                                "UPDATE sessions
-                                 SET active_turn_started_at = NULL,
-                                     completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
-                                 WHERE id = ? AND (active_turn_started_at IS NOT NULL OR completion_state = 'running')",
-                            )
-                            .bind(&sid)
-                            .execute(&db)
-                            .await;
+                            // A newer turn may have started after this guard dropped; never
+                            // clear in-flight state that belongs to an active turn.
+                            if active_turns
+                                .lock()
+                                .map(|m| m.contains_key(&sid))
+                                .unwrap_or(false)
+                            {
+                                return;
+                            }
+                            clear_session_in_flight_state(&db, &sid).await;
                         });
                     }
                 }
@@ -330,6 +332,20 @@ impl Drop for ActiveTurnGuard {
             crate::app_control::workspace::emit_app_control_changed(self.sink.as_ref(), "sessions");
         }
     }
+}
+
+/// Clear SQLite in-flight turn metadata for a session that finished or was aborted
+/// without recording a terminal completion state.
+pub(crate) async fn clear_session_in_flight_state(db: &Db, session_id: &str) {
+    let _ = query(
+        "UPDATE sessions
+         SET active_turn_started_at = NULL,
+             completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
+         WHERE id = ? AND (active_turn_started_at IS NOT NULL OR completion_state = 'running')",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await;
 }
 
 /// RAII guard tracking an in-flight wakeup dispatch/turn for a session.
@@ -422,6 +438,9 @@ pub struct AcpSessionManager {
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub session_completion_state: Arc<StdMutex<HashMap<String, CompletionRecord>>>,
+    /// Serializes interrupted-session resume scans so concurrent `resume_interrupted_sessions`
+    /// calls cannot both claim the same session and enqueue duplicate continuation nudges.
+    pub interrupted_resume_lock: TokioMutex<()>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub in_flight_wakeup_dispatches: Arc<StdMutex<HashMap<String, usize>>>,
     pub session_wakeup_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
@@ -519,6 +538,7 @@ impl Default for AcpSessionManager {
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
+            interrupted_resume_lock: TokioMutex::new(()),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
             in_flight_wakeup_dispatches: Arc::new(StdMutex::new(HashMap::new())),
             session_wakeup_notifiers: Arc::new(StdMutex::new(HashMap::new())),
@@ -1474,8 +1494,19 @@ pub async fn mark_session_turn_started(
     db: &Db,
     session_id: &str,
 ) {
+    // In-memory completion state stores terminal outcomes only: active turns report
+    // `running` from `active_turns` and SQLite `completion_state`. Dropping the stale
+    // marker here (e.g. `interrupted` for a queued resume) keeps live state/captain
+    // fingerprints consistent and prevents an aborted turn from leaving `running` cached.
+    if let Ok(mut map) = acp_manager.session_completion_state.lock() {
+        if map
+            .get(session_id)
+            .is_some_and(|rec| rec.state == "running" || rec.state == "interrupted")
+        {
+            map.remove(session_id);
+        }
+    }
     let now = Utc::now();
-    acp_manager.record_completion_state(session_id, "running", None, None);
     let _ = query(
         "UPDATE sessions
          SET completion_state = 'running',
@@ -10117,6 +10148,9 @@ pub async fn respond_permission_with_sink(
     Ok(())
 }
 
+/// Cancel a turn without a database handle. Prefer [`cancel_prompt_for_session`] with
+/// `Some(db)` for any user-facing Stop surface so durable Captain pending events are
+/// cleared in SQLite and cannot be replayed after a restart.
 pub async fn cancel_prompt(
     sink: Option<Arc<dyn EventSink>>,
     acp_manager: &AcpSessionManager,
@@ -10131,6 +10165,18 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    // Clear any buffered Captain autonomous wakeup events (both in-memory and persisted
+    // in SQLite) before the queued-cancel early return so a pending debounce timer,
+    // post-turn flush, or restart replay cannot restart Captain after the user clicks Stop.
+    if let Some(db) = db {
+        acp_manager
+            .captain_manager
+            .clear_pending_wakeups_durable(db, &session_id)
+            .await;
+    } else {
+        acp_manager.captain_manager.clear_pending_wakeups(&session_id);
+    }
+
     if acp_manager
         .workstream_governor
         .cancel_if_queued(sink.clone(), db, acp_manager, &session_id)
@@ -10144,18 +10190,6 @@ pub async fn cancel_prompt_for_session(
         if changed {
             emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
         }
-    }
-
-    // Clear any buffered Captain autonomous wakeup events (both in-memory and persisted
-    // in SQLite) so a pending debounce timer, post-turn flush, or restart replay cannot
-    // immediately restart Captain after the user clicks Stop.
-    if let Some(db) = db {
-        acp_manager
-            .captain_manager
-            .clear_pending_wakeups_durable(db, &session_id)
-            .await;
-    } else {
-        acp_manager.captain_manager.clear_pending_wakeups(&session_id);
     }
 
     let cleared_perms = acp_manager

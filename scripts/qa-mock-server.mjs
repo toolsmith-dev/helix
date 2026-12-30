@@ -4090,7 +4090,14 @@ function handleRpc(cmd, args) {
     case "list_interrupted_sessions":
       return interruptedSessionsList;
     case "resume_interrupted_sessions": {
-      const targetIds = Array.isArray(args?.sessionIds) ? new Set(args.sessionIds) : null;
+      let targetIds;
+      if (Array.isArray(args?.sessionIds)) {
+        targetIds = new Set(args.sessionIds);
+      } else if (args?.all === true) {
+        targetIds = null;
+      } else {
+        throw new Error("Provide a non-empty sessionIds array or all: true");
+      }
       const items = [];
       let resumedCount = 0;
       const remaining = [];
@@ -4110,7 +4117,14 @@ function handleRpc(cmd, args) {
       return { resumedCount, queuedCount: 0, skippedCount: 0, items };
     }
     case "dismiss_interrupted_sessions": {
-      const targetIds = Array.isArray(args?.sessionIds) ? new Set(args.sessionIds) : null;
+      let targetIds;
+      if (Array.isArray(args?.sessionIds)) {
+        targetIds = new Set(args.sessionIds);
+      } else if (args?.all === true) {
+        targetIds = null;
+      } else {
+        throw new Error("Provide a non-empty sessionIds array or all: true");
+      }
       const before = interruptedSessionsList.length;
       interruptedSessionsList = targetIds
         ? interruptedSessionsList.filter((item) => !targetIds.has(item.sessionId))

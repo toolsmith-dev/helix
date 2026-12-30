@@ -1224,7 +1224,9 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("list_interrupted_sessions");
 
     await api.resumeInterruptedSessions();
-    expect(mockedInvoke).toHaveBeenCalledWith("resume_interrupted_sessions", {});
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_interrupted_sessions", {
+      all: true,
+    });
 
     await api.resumeInterruptedSessions(["s-int-1", "s-int-2"]);
     expect(mockedInvoke).toHaveBeenCalledWith("resume_interrupted_sessions", {
@@ -1232,7 +1234,9 @@ describe("api Tauri invoke wrappers", () => {
     });
 
     await api.dismissInterruptedSessions();
-    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_interrupted_sessions", {});
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_interrupted_sessions", {
+      all: true,
+    });
 
     await api.dismissInterruptedSessions(["s-int-1"]);
     expect(mockedInvoke).toHaveBeenCalledWith("dismiss_interrupted_sessions", {

@@ -1424,7 +1424,11 @@ async fn stream_remote_delegation_events(
     }
 
     // Clear the live active turn before signaling completion so `getSessionLiveState`
-    // and `listActiveSessions` immediately reflect `isRunning: false`.
+    // and `listActiveSessions` immediately reflect `isRunning: false`. Perform the DB
+    // cleanup synchronously and disarm the guard so deferred drop work cannot wipe a
+    // newer turn that starts after this delegated stream exits.
+    service::clear_session_in_flight_state(&db, &child_session_id).await;
+    active_turn_guard.disarm_db_cleanup();
     drop(active_turn_guard);
 
     if let Some(ref err) = finished_error {

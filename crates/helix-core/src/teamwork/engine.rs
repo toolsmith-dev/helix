@@ -7957,7 +7957,13 @@ pub async fn retry_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });
@@ -8159,7 +8165,13 @@ pub async fn orchestrator_retry_teamwork_task(
                         )
                         .await;
                         cancel_mgr.notify_session_wakeup(&wsid);
-                        let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                        let _ = service::cancel_prompt_for_session(
+                            cancel_sink,
+                            Some(&cancel_db),
+                            &cancel_mgr,
+                            wsid.clone(),
+                        )
+                        .await;
                         cancel_mgr.browser_pool.close_session(&wsid).await;
                     });
                 }
@@ -8264,7 +8276,13 @@ pub async fn skip_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });
