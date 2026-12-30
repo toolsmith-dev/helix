@@ -5014,6 +5014,7 @@ function App() {
     ],
   );
 
+  // Includes local agent/node metadata so extracted drafts emit portable logical refs.
   const handleSaveAsWorkflowFromRun = useCallback(
     (snapshot: {
       run: TeamworkRun;
@@ -5021,11 +5022,15 @@ function App() {
       notes: TeamworkNote[];
       projectId: string | null;
     }) => {
-      const extracted = extractWorkflowFromRun({
-        run: snapshot.run,
-        tasks: snapshot.tasks,
-        notes: snapshot.notes,
-      });
+      const extracted = extractWorkflowFromRun(
+        {
+          run: snapshot.run,
+          tasks: snapshot.tasks,
+          notes: snapshot.notes,
+        },
+        undefined,
+        { agentConnections, workerNodes },
+      );
       const resolvedProjectId = resolveWorkflowProjectId(snapshot.projectId);
       refreshTeamPresetsForEditor(resolvedProjectId);
       setWorkflowEditorState({
@@ -5038,7 +5043,12 @@ function App() {
         initialAiBuilderOpen: false,
       });
     },
-    [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
+    [
+      agentConnections,
+      workerNodes,
+      resolveWorkflowProjectId,
+      refreshTeamPresetsForEditor,
+    ],
   );
 
   const handleRunWorkflowFromLibrary = useCallback(

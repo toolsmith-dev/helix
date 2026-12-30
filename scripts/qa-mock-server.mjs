@@ -397,6 +397,7 @@ let seededWorkflows = [
     category: "review",
     version: 1,
     mode: "strict",
+    bindingPolicy: "fallback",
     sourceKind: "repo",
     format: "yaml",
     isReadOnly: false,
@@ -496,7 +497,16 @@ let seededWorkflows = [
     gateCount: 0,
     loopCount: 0,
     valid: true,
-    diagnostics: [],
+    diagnostics: [
+      {
+        path: "roles.reviewer.agentConnectionId",
+        line: 12,
+        severity: "warning",
+        code: "NON_PORTABLE_AGENT_ID",
+        message:
+          "'a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d' pins a local agent connection UUID; use agentKind/agentName so the workflow is portable across machines",
+      },
+    ],
     team: {
       preset: "preset-fullstack",
       maxParallelWorkers: 2,
@@ -1009,6 +1019,9 @@ function serializeMockWorkflowYaml(def) {
     `category: ${def.category || "general"}`,
     `mode: ${def.mode || "strict"}`,
   ];
+  if (def.bindingPolicy === "fallback") {
+    lines.push("bindingPolicy: fallback");
+  }
   if (def.team) {
     lines.push("", "team:");
     if (def.team.preset) lines.push(`  preset: ${def.team.preset}`);
@@ -1032,6 +1045,16 @@ function serializeMockWorkflowYaml(def) {
       lines.push(`        kind: ${step.kind}`);
       lines.push(`        title: ${JSON.stringify(step.title)}`);
       if (step.role) lines.push(`        role: ${step.role}`);
+      if (step.agentKind) lines.push(`        agentKind: ${step.agentKind}`);
+      if (step.agentName) lines.push(`        agentName: ${JSON.stringify(step.agentName)}`);
+      if (step.agentConnectionId) {
+        lines.push(`        agentConnectionId: ${step.agentConnectionId}`);
+      }
+      if (step.model) lines.push(`        model: ${step.model}`);
+      if (step.targetNodeName) {
+        lines.push(`        targetNodeName: ${JSON.stringify(step.targetNodeName)}`);
+      }
+      if (step.targetNodeId) lines.push(`        targetNodeId: ${step.targetNodeId}`);
       if (step.when) lines.push(`        when: ${JSON.stringify(step.when)}`);
       if (step.useWorktree !== undefined && step.useWorktree !== null) {
         lines.push(`        useWorktree: ${step.useWorktree}`);
@@ -1101,7 +1124,7 @@ function parseMockYamlScalar(raw) {
   return t;
 }
 
-function validateWorkflowDraftMock(rawContent) {
+function validateWorkflowDraftMock(rawContent, options = {}) {
   const text = String(rawContent ?? "");
   const diagnostics = [];
   if (!text.trim()) {
@@ -1308,6 +1331,9 @@ function validateWorkflowDraftMock(rawContent) {
       String(topFields.mode?.value ?? "strict") === "guided"
         ? "guided"
         : "strict",
+    ...(String(topFields.bindingPolicy?.value ?? "") === "fallback"
+      ? { bindingPolicy: "fallback" }
+      : {}),
     team: existingDef?.team ?? {
       maxParallelWorkers: 2,
       autoMergeWorktrees: true,
@@ -1317,8 +1343,56 @@ function validateWorkflowDraftMock(rawContent) {
     stages: cleanStages,
   };
 
+  const scope = options.targetScope ?? null;
+  if (scope === "repo") {
+    const uuidRe =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rawLines = text.split(/\r?\n/);
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const m = rawLines[i].match(/^\s*([A-Za-z0-9_-]+):\s*["']?([^"'#\s]+)["']?\s*$/);
+      if (!m) continue;
+      const [, key, value] = m;
+      if (key === "agentConnectionId" && uuidRe.test(value)) {
+        diagnostics.push({
+          path: "agentConnectionId",
+          line: i + 1,
+          severity: "warning",
+          code: "NON_PORTABLE_AGENT_ID",
+          message: `'${value}' pins a local agent connection UUID; use agentKind/agentName so the workflow is portable across machines`,
+        });
+      } else if (key === "targetNodeId" && uuidRe.test(value)) {
+        diagnostics.push({
+          path: "targetNodeId",
+          line: i + 1,
+          severity: "warning",
+          code: "NON_PORTABLE_TARGET_NODE",
+          message: `'${value}' pins a local worker-node UUID; use targetNodeName (a node name) so the workflow is portable across machines`,
+        });
+      } else if (key === "preset" && indentLooksLikeTeamPreset(rawLines, i)) {
+        diagnostics.push({
+          path: "team.preset",
+          line: i + 1,
+          severity: "warning",
+          code: "NON_PORTABLE_TEAM_PRESET",
+          message: `Team preset '${value}' is local to this machine; inline the roles map instead of team.preset in shared repo workflows`,
+        });
+      }
+    }
+  }
+
   const valid = !diagnostics.some((d) => d.severity === "error");
   return { valid, diagnostics, definition };
+}
+
+function indentLooksLikeTeamPreset(lines, index) {
+  for (let i = index; i >= 0; i -= 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if ((lines[i].match(/^\s*/) || [""])[0].length === 0) {
+      return trimmed.startsWith("team:");
+    }
+  }
+  return false;
 }
 
 function summarizeDefinition(def, prevMeta = {}) {
@@ -1352,6 +1426,7 @@ function summarizeDefinition(def, prevMeta = {}) {
     category: def.category || "general",
     version: def.version || 1,
     mode: def.mode || "strict",
+    bindingPolicy: def.bindingPolicy === "fallback" ? "fallback" : "strict",
     sourceKind,
     format: prevMeta.format || "yaml",
     isReadOnly: sourceKind === "builtin",
@@ -2043,6 +2118,7 @@ let agents = [
     }),
     is_default: true,
     default_config_options: JSON.stringify({ model: "claude-sonnet-4-5" }),
+    agent_kind: "claude-code",
     created_at: nowIso,
   },
 ];
@@ -3587,6 +3663,20 @@ function handleRpc(cmd, args) {
     }
     case "list_agent_connections":
       return agents;
+    case "create_agent_connection": {
+      const next = {
+        id: `agent-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        name: args?.name || "Agent",
+        transport: args?.transport || "stdio",
+        config: args?.config || "{}",
+        is_default: agents.length === 0,
+        default_config_options: args?.defaultConfigOptions || "{}",
+        agent_kind: args?.agentKind || null,
+        created_at: nowIso,
+      };
+      agents.push(next);
+      return next;
+    }
     case "detect_installed_agents":
       return detectedAgents;
     case "check_agent_runtime_prereqs": {
@@ -3620,6 +3710,7 @@ function handleRpc(cmd, args) {
           config: a.config || "{}",
           is_default: Boolean(a.isDefault),
           default_config_options: "{}",
+          agent_kind: a.presetId || null,
           created_at: nowIso,
         };
         agents.push(next);
@@ -3636,13 +3727,32 @@ function handleRpc(cmd, args) {
         a.id === args?.id
           ? {
               ...a,
+              name: args?.name ?? a.name,
+              transport: args?.transport ?? a.transport,
+              config: args?.config ?? a.config,
               default_config_options:
                 args?.defaultConfigOptions ?? a.default_config_options,
+              agent_kind: args?.agentKind ?? a.agent_kind ?? null,
             }
           : a,
       );
       return agents.find((a) => a.id === args?.id) ?? agents[0];
     }
+    case "list_worker_agent_connections":
+      return [
+        {
+          id: "worker-agent-omp",
+          name: "OMP (Worker)",
+          kind: "omp",
+          isDefault: true,
+        },
+        {
+          id: "worker-agent-claude",
+          name: "Claude Code (Worker)",
+          kind: "claude-code",
+          isDefault: false,
+        },
+      ];
     case "probe_agent_config_options":
     case "probe_worker_agent_config_options":
       return [
@@ -5019,7 +5129,20 @@ function handleRpc(cmd, args) {
       };
     }
     case "validate_workflow": {
-      return validateWorkflowDraftMock(args?.rawContent ?? "");
+      return validateWorkflowDraftMock(args?.rawContent ?? "", {
+        targetScope: args?.targetScope ?? null,
+      });
+    }
+    case "preview_workflow_run": {
+      const input = args?.input ?? {};
+      return {
+        policy:
+          input?.bindingPolicyOverride === "fallback" ? "fallback" : "strict",
+        bindingReport: [],
+        bindingWarnings: [],
+        errors: [],
+        requiresFallbackConfirmation: false,
+      };
     }
     case "generate_workflow_with_ai": {
       const inp =

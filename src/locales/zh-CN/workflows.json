@@ -169,6 +169,7 @@
       "ariaLabel": "筛选工作流与触发器",
       "clearAria": "清除筛选"
     },
+    "needsReviewHint": "在编辑器中打开并运行“设为可移植”。",
     "badges": {
       "repoGitTracked": "仓库 · Git 跟踪",
       "workspace": "工作区",
@@ -178,7 +179,10 @@
       "invalid": "无效",
       "readOnly": "只读",
       "strictMode": "严格 DAG",
-      "guidedMode": "引导 DAG"
+      "guidedMode": "引导 DAG",
+      "bindingPolicyStrict": "严格绑定",
+      "bindingPolicyFallback": "回退绑定",
+      "needsReview": "需要检查"
     },
     "triggers": {
       "manual": "手动 · /wf",
@@ -248,6 +252,15 @@
       "boundedLoop": "有界循环",
       "parallelWorktrees": "并行 Worktree"
     },
+    "bindingPolicy": {
+      "label": "绑定策略",
+      "strict": "严格",
+      "fallback": "回退",
+      "strictHint": "未解析的绑定会阻止验证、启动和 webhook。",
+      "fallbackHint": "未解析的绑定会被跳过并记录警告，随后使用较低层或默认值。",
+      "badgeLabel": "绑定：{{policy}}",
+      "badgeAria": "绑定策略：{{policy}}"
+    },
     "toolbar": {
       "addStage": "+ 添加阶段",
       "addStep": "+ 添加步骤",
@@ -261,7 +274,14 @@
       "losslessYaml": "无损 YAML",
       "slugLabel": "工作流标识",
       "teamPresetLabel": "团队预设",
-      "workflowDefaultsLabel": "工作流默认值"
+      "workflowDefaultsLabel": "工作流默认值",
+      "portableLabel": "可移植引用",
+      "makePortable": "设为可移植",
+      "makePortableAria": "将可解析的本地 UUID 固定绑定转换为可移植的 kind/name 和节点名称引用",
+      "makePortableResult": "已将 {{agents}} 个代理固定绑定和 {{nodes}} 个节点固定绑定转换为可移植引用。",
+      "makePortableSkipped": "{{agents}} 个代理固定绑定和 {{nodes}} 个节点固定绑定无法转换。",
+      "makePortablePresetWarning": "团队预设引用仍仅限此机器。",
+      "makePortableNothing": "没有可解析的本地 UUID 固定绑定可转换。"
     },
     "destination": {
       "label": "保存位置",
@@ -368,6 +388,14 @@
       "moveStageRight": "阶段后移",
       "noneOption": "无",
       "agentConnection": "智能体连接",
+      "agentKindUnknown": "未知类型",
+      "agentPinLabel": "固定到此机器",
+      "agentPinHint": "本地固定（不可移植）",
+      "agentLogicalHint": "逻辑引用（可移植）",
+      "makePortableAgent": "设为可移植",
+      "makePortableAgentAria": "将 {{name}} 的固定绑定转换为 agentKind/agentName",
+      "makePortableNode": "使用节点名称",
+      "makePortableNodeAria": "将节点固定绑定转换为 targetNodeName {{name}}",
       "model": "模型",
       "inheritAgentOption": "继承角色/默认智能体",
       "inheritAgentOptionWithName": "继承 · {{name}}",

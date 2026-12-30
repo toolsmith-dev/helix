@@ -59,7 +59,9 @@ import {
   resolveLoopEffectiveBinding,
   resolveRoleEffectiveBinding,
   resolveStepEffectiveBinding,
+  withAgentBindingPatch,
   withModelAssignment,
+  type AgentBindingPatch,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
 import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
@@ -83,6 +85,7 @@ export interface WorkflowStepInspectorProps {
   workerNodes?: WorkerNode[];
   agentConnections?: AgentConnection[];
   defaultAgentConnectionId?: string | null;
+  bindingScope?: "repo" | "workspace";
   diagnostics?: WorkflowValidationDiagnostic[];
   getCatalogProbe?: (
     targetNodeId?: string | null,
@@ -124,6 +127,7 @@ export function WorkflowStepInspector({
   workerNodes,
   agentConnections = [],
   defaultAgentConnectionId = null,
+  bindingScope = "workspace",
   diagnostics = [],
   getCatalogProbe = UNAVAILABLE_CATALOG_PROBE,
   retryCatalogProbe = ignoreCatalogProbeRetry,
@@ -212,14 +216,14 @@ export function WorkflowStepInspector({
     ];
     for (const node of workerNodes ?? []) {
       list.push({
-        value: node.id,
+        value: bindingScope === "repo" ? node.name : node.id,
         name: `Remote · ${node.name}`,
         description: [node.os, node.arch].filter(Boolean).join(" / ") || node.url,
         group: "Remote Worker Nodes",
       });
     }
     return list;
-  }, [t, workerNodes]);
+  }, [bindingScope, t, workerNodes]);
 
   const routeTargetChoices: SelectChoice[] = useMemo(() => {
     return allStepIds
@@ -336,6 +340,14 @@ export function WorkflowStepInspector({
     step.kind === "loop"
       ? activeLoopSpec?.agentConnectionId ?? null
       : step.agentConnectionId ?? null;
+  const explicitAgentKind =
+    step.kind === "loop"
+      ? activeLoopSpec?.agentKind ?? step.agentKind ?? null
+      : step.agentKind ?? null;
+  const explicitAgentName =
+    step.kind === "loop"
+      ? activeLoopSpec?.agentName ?? step.agentName ?? null
+      : step.agentName ?? null;
   const explicitModel =
     step.kind === "loop"
       ? explicitModelFromBinding(activeLoopSpec)
@@ -344,6 +356,11 @@ export function WorkflowStepInspector({
     step.kind === "loop"
       ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
       : step.targetNodeId ?? null;
+  const activeTargetNodeName =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeName ?? step.targetNodeName ?? null
+      : step.targetNodeName ?? null;
+  const activeTargetRef = activeTargetNodeId ?? activeTargetNodeName ?? "";
   const fieldDiagnostics = collectActorFieldDiagnostics(
     diagnostics,
     actorPath,
@@ -403,7 +420,7 @@ export function WorkflowStepInspector({
     }
   }
 
-  const handleAgentChange = (value: string | null) => {
+  const handleAgentChange = (patch: AgentBindingPatch | null) => {
     if (step.kind === "loop") {
       commit((prev) => {
         const key = loopAgentTab;
@@ -414,14 +431,11 @@ export function WorkflowStepInspector({
         };
         return {
           ...prev,
-          [key]: { ...target, agentConnectionId: value || undefined },
+          [key]: withAgentBindingPatch(target, patch),
         };
       });
     } else {
-      commit((prev) => ({
-        ...prev,
-        agentConnectionId: value || undefined,
-      }));
+      commit((prev) => withAgentBindingPatch(prev, patch));
     }
   };
 
@@ -459,11 +473,13 @@ export function WorkflowStepInspector({
     onUpdateRoleBinding(roleKey, updater(currentRoleBinding(roleKey)));
   };
 
-  const handleRoleAgentChange = (roleKey: string, value: string | null) => {
-    updateRoleBinding(roleKey, (current) => ({
-      ...current,
-      agentConnectionId: value || undefined,
-    }));
+  const handleRoleAgentChange = (
+    roleKey: string,
+    patch: AgentBindingPatch | null,
+  ) => {
+    updateRoleBinding(roleKey, (current) =>
+      withAgentBindingPatch(current, patch),
+    );
   };
 
   const handleRoleModelChange = (roleKey: string, value: string | null) => {
@@ -509,17 +525,50 @@ export function WorkflowStepInspector({
     if (expandedRoleKey === roleKey) setExpandedRoleKey(null);
   };
 
-  const activeWorkerId =
-    step.kind === "loop"
-      ? (loopAgentTab === "evaluator"
-          ? step.evaluator?.targetNodeId
-          : step.optimizer?.targetNodeId) ?? ""
-      : step.targetNodeId ?? "";
   const workerResolved = resolveWorkerLabel(
-    activeWorkerId || null,
+    activeTargetRef || null,
     workerNodes,
     t("editor.inspector.workerLocal"),
   );
+  const workerSelectValue = (() => {
+    if (!activeTargetRef) return "";
+    if (bindingScope !== "repo") return activeTargetRef;
+    const node = ((workerNodes ?? []).find(
+      (candidate) =>
+        candidate.id === activeTargetRef ||
+        candidate.name === activeTargetRef ||
+        candidate.name.toLowerCase() === activeTargetRef.toLowerCase(),
+    ) ?? null);
+    if (node) return node.name;
+    if (activeTargetNodeId) return activeTargetNodeId;
+    return activeTargetRef;
+  })();
+  const portableWorkerNode = activeTargetNodeId
+    ? ((workerNodes ?? []).find(
+        (candidate) => candidate.id === activeTargetNodeId.trim(),
+      ) ?? null)
+    : null;
+  const makeTargetPortable = (val: string) => {
+    const node = (workerNodes ?? []).find(
+      (candidate) => candidate.id === val || candidate.name === val,
+    );
+    const nextPatch = node
+      ? { targetNodeId: undefined, targetNodeName: node.name }
+      : val
+        ? { targetNodeId: undefined, targetNodeName: val }
+        : { targetNodeId: undefined, targetNodeName: undefined };
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const target = prev[loopAgentTab] ?? { kind: "agent", prompt: "" };
+        return {
+          ...prev,
+          [loopAgentTab]: { ...target, ...nextPatch },
+        };
+      });
+    } else {
+      commit((prev) => ({ ...prev, ...nextPatch }));
+    }
+  };
 
   const activeSkills =
     step.kind === "loop"
@@ -939,16 +988,32 @@ export function WorkflowStepInspector({
             </div>
 
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground inline-flex items-center gap-1">
-                <Server className="h-2.5 w-2.5" aria-hidden="true" />
-                {t("editor.inspector.workerTarget")}
-              </span>
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground inline-flex items-center gap-1">
+                  <Server className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("editor.inspector.workerTarget")}
+                </span>
+                {bindingScope === "repo" && portableWorkerNode && (
+                  <button
+                    type="button"
+                    data-testid="inspector-make-portable-node"
+                    disabled={isReadOnly}
+                    onClick={() => makeTargetPortable(portableWorkerNode.name)}
+                    title={t("editor.inspector.makePortableNodeAria", {
+                      name: portableWorkerNode.name,
+                    })}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                  >
+                    {t("editor.inspector.makePortableNode")}
+                  </button>
+                )}
+              </div>
               <SearchableConfigSelect
                 dataTestId="inspector-worker-select"
                 ariaLabel={t("editor.inspector.workerTarget")}
                 optionName={t("editor.inspector.workerTarget")}
                 choices={workerChoices}
-                value={activeWorkerId}
+                value={workerSelectValue}
                 disabled={isReadOnly}
                 variant="form"
                 triggerClassName={cn(
@@ -957,24 +1022,24 @@ export function WorkflowStepInspector({
                     ? "border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-200"
                     : "dark:bg-[#111c33]",
                 )}
-                onChange={(val) => {
-                  const nextNode = val || undefined;
-                  if (step.kind === "loop") {
-                    commit((prev) => {
-                      const target = prev[loopAgentTab] ?? {
-                        kind: "agent",
-                        prompt: "",
-                      };
-                      return {
-                        ...prev,
-                        [loopAgentTab]: { ...target, targetNodeId: nextNode },
-                      };
-                    });
-                  } else {
-                    commit((prev) => ({ ...prev, targetNodeId: nextNode }));
-                  }
-                }}
+                onChange={(val) => makeTargetPortable(val)}
               />
+              {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
+                <div
+                  key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+                  data-testid={`inspector-target-node-diagnostic-${idx}`}
+                  data-severity={diagnostic.severity}
+                  className={cn(
+                    "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                    diagnostic.severity === "error"
+                      ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+                  )}
+                >
+                  <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{diagnostic.message}</span>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -986,6 +1051,9 @@ export function WorkflowStepInspector({
               resetKey={`${definition.id}:${definition.version}`}
               agentConnections={agentConnections}
               explicitAgentConnectionId={explicitAgentConnectionId}
+              explicitAgentKind={explicitAgentKind}
+              explicitAgentName={explicitAgentName}
+              bindingScope={bindingScope}
               explicitModel={explicitModel}
               targetNodeId={activeTargetNodeId}
               effectiveBinding={activeEffectiveBinding}
@@ -1238,22 +1306,52 @@ export function WorkflowStepInspector({
           )}
 
           <div className="flex flex-col gap-1">
-            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
-              {t("editor.inspector.workerTarget")}
-            </span>
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.workerTarget")}
+              </span>
+              {bindingScope === "repo" && portableWorkerNode && (
+                <button
+                  type="button"
+                  data-testid="inspector-check-make-portable-node"
+                  disabled={isReadOnly}
+                  onClick={() => makeTargetPortable(portableWorkerNode.name)}
+                  title={t("editor.inspector.makePortableNodeAria", {
+                    name: portableWorkerNode.name,
+                  })}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  {t("editor.inspector.makePortableNode")}
+                </button>
+              )}
+            </div>
             <SearchableConfigSelect
               dataTestId="inspector-check-worker-select"
               ariaLabel={t("editor.inspector.workerTarget")}
               optionName={t("editor.inspector.workerTarget")}
               choices={workerChoices}
-              value={step.targetNodeId ?? ""}
+              value={workerSelectValue}
               disabled={isReadOnly}
               variant="form"
               triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
-              onChange={(val) =>
-                commit((prev) => ({ ...prev, targetNodeId: val || undefined }))
-              }
+              onChange={(val) => makeTargetPortable(val)}
             />
+            {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
+              <div
+                key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+                data-testid={`inspector-check-target-node-diagnostic-${idx}`}
+                data-severity={diagnostic.severity}
+                className={cn(
+                  "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                  diagnostic.severity === "error"
+                    ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+                    : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+                )}
+              >
+                <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{diagnostic.message}</span>
+              </div>
+            ))}
           </div>
 
           {/* Check Failure Routing Rule Card */}
@@ -1726,6 +1824,8 @@ export function WorkflowStepInspector({
                   const otherRoleDiagnostics = roleDiagnostics.filter(
                     (diagnostic) =>
                       diagnostic.path !== `${rolePath}.agentConnectionId` &&
+                      diagnostic.path !== `${rolePath}.agentKind` &&
+                      diagnostic.path !== `${rolePath}.agentName` &&
                       diagnostic.path !== `${rolePath}.model` &&
                       !diagnostic.path.startsWith(`${rolePath}.configOptions.`),
                   );
@@ -1888,6 +1988,9 @@ export function WorkflowStepInspector({
                             explicitAgentConnectionId={
                               binding?.agentConnectionId ?? null
                             }
+                            explicitAgentKind={binding?.agentKind ?? null}
+                            explicitAgentName={binding?.agentName ?? null}
+                            bindingScope={bindingScope}
                             explicitModel={explicitModelFromBinding(binding)}
                             targetNodeId={null}
                             effectiveBinding={roleEffective}

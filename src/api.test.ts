@@ -2028,6 +2028,20 @@ describe("api Tauri invoke wrappers", () => {
       projectId: "proj-1",
     });
 
+    mockedInvoke.mockResolvedValueOnce({ valid: true, diagnostics: [] });
+    await api.validateWorkflow(
+      "apiVersion: helix.workflow/v1",
+      "yaml",
+      "proj-1",
+      "repo",
+    );
+    expect(mockedInvoke).toHaveBeenLastCalledWith("validate_workflow", {
+      rawContent: "apiVersion: helix.workflow/v1",
+      format: "yaml",
+      projectId: "proj-1",
+      targetScope: "repo",
+    });
+
     const saveInput = {
       targetScope: "repo" as const,
       projectId: "proj-1",
@@ -2075,6 +2089,51 @@ describe("api Tauri invoke wrappers", () => {
     await api.startWorkflowRun(startInput);
     expect(mockedInvoke).toHaveBeenCalledWith("start_workflow_run", {
       input: startInput,
+    });
+
+    mockedInvoke.mockResolvedValueOnce({
+      policy: "strict",
+      requiresFallbackConfirmation: false,
+    });
+    await api.previewWorkflowRun(startInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("preview_workflow_run", {
+      input: startInput,
+    });
+
+    mockedInvoke.mockResolvedValueOnce([]);
+    await api.listWorkerAgentConnections("node-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_worker_agent_connections", {
+      nodeId: "node-1",
+    });
+  });
+
+  it("passes agentKind to create/update agent connection commands when provided", async () => {
+    mockedInvoke.mockResolvedValueOnce({ id: "agent-1" });
+    await api.createAgentConnection("OMP", "stdio", "{}", undefined, "omp");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_agent_connection", {
+      name: "OMP",
+      transport: "stdio",
+      config: "{}",
+      agentKind: "omp",
+    });
+
+    mockedInvoke.mockResolvedValueOnce({ id: "agent-1" });
+    await api.createAgentConnection("OMP", "stdio", "{}");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("create_agent_connection", {
+      name: "OMP",
+      transport: "stdio",
+      config: "{}",
+    });
+
+    mockedInvoke.mockResolvedValueOnce({ id: "agent-1" });
+    await api.updateAgentConnection("agent-1", "OMP", "stdio", "{}", "{}", "omp");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_agent_connection", {
+      id: "agent-1",
+      name: "OMP",
+      transport: "stdio",
+      config: "{}",
+      defaultConfigOptions: "{}",
+      agentKind: "omp",
     });
   });
 });
