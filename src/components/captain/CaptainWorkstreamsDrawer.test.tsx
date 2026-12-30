@@ -4,6 +4,7 @@ import CaptainWorkstreamsDrawer, {
   isActiveNonMergedWorkstream,
   resolveWorkstreamFilterKey,
   resolveWorkstreamState,
+  WORKSTREAM_FILTERS_STORAGE_KEY,
 } from "./CaptainWorkstreamsDrawer";
 import type { CaptainWorkstreamSummary } from "../../types";
 
@@ -43,6 +44,7 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    window.localStorage.removeItem(WORKSTREAM_FILTERS_STORAGE_KEY);
   });
 
   it("renders Watching + live tabular-nums countdown alongside Merged badge, ticks every 1s, and shows watching header pill", () => {

@@ -119,12 +119,30 @@
     "indicatorTooltip": "Ejecutando en modelo de respaldo {{model}} ({{reason}})",
     "indicatorTooltipWithOriginal": "Cambiado de {{original}} a {{model}} ({{reason}})",
     "switchedToast": "Cambiado a {{model}} porque {{reason}}",
+    "skippedChip": "Respaldo omitido: {{reason}}",
+    "skippedChipWithDetail": "Respaldo omitido: {{reason}} ({{detail}})",
+    "skippedTooltip": "No se ejecutó el respaldo automático: {{reason}}",
+    "skippedTooltipWithDetail": "No se ejecutó el respaldo automático: {{reason}} ({{detail}})",
+    "disabledChip": "Respaldo automático desactivado para esta sesión",
+    "disabledTooltip": "El respaldo automático de modelos está desactivado para esta sesión.",
     "reasons": {
       "credits": "créditos agotados",
       "quota": "cuota excedida",
       "rateLimit": "límite de velocidad (429)",
       "providerUnavailable": "proveedor no disponible",
+      "modelError": "modelo no disponible",
       "auth": "autenticación expirada"
+    },
+    "skipReasons": {
+      "autoFallbackDisabled": "el respaldo automático está desactivado",
+      "sessionFallbackDisabled": "el respaldo está desactivado para esta sesión",
+      "noChainForAgent": "no hay una cadena de respaldo configurada para este agente",
+      "triggerDisabled": "este tipo de fallo no es un disparador activado",
+      "failureNotClassified": "no se pudo clasificar el fallo",
+      "remoteWorkerSession": "las sesiones de trabajador remoto no admiten respaldo local",
+      "handoffFailed": "no se pudo cambiar al agente de respaldo",
+      "candidatesExhausted": "se probaron todos los candidatos de respaldo",
+      "initialConnectFailed": "falló la conexión inicial con el agente"
     }
   },
   "wakeup": {

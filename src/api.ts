@@ -282,7 +282,7 @@ import type {
 } from "./utils/pendingMessages";
 import type { AppearanceSettings, CustomTheme } from "./themes";
 import { sanitizeCustomThemes } from "./themes";
-import type { AppSettings } from "./settings";
+import type { AppSettings, FallbackTarget } from "./settings";
 
 // Projects
 export const createProject = (
@@ -897,7 +897,8 @@ export const setSessionConfigOption = (
 export const updateSessionFallbackConfig = (params: {
   sessionId: string;
   fallbackDisabled: boolean;
-  fallbackModelsOverride?: string[] | null;
+  /** Canonical fallback targets and/or legacy model-id strings (normalized backend-side). */
+  fallbackModelsOverride?: Array<FallbackTarget | string> | null;
 }): Promise<Session> =>
   invoke("update_session_fallback_config", {
     sessionId: params.sessionId,

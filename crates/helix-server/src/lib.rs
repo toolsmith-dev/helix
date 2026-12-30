@@ -3146,9 +3146,9 @@ async fn dispatch_command_core(
                 .get("fallbackDisabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let fallback_models_override: Option<Vec<String>> = args
+            let fallback_models_override: Option<Vec<serde_json::Value>> = args
                 .get("fallbackModelsOverride")
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
+                .and_then(|v| v.as_array().cloned());
             let updated = service::update_session_fallback_config(
                 db,
                 session_id,

@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import CaptainMessageCard from "./CaptainMessageCard";
 import CaptainStatusBar from "./CaptainStatusBar";
 import CaptainWorkstreamsDrawer, {
   resolveWorkstreamState,
+  WORKSTREAM_FILTERS_STORAGE_KEY,
 } from "./CaptainWorkstreamsDrawer";
 import CaptainInternalLogPanel from "./CaptainInternalLogPanel";
 import type {
@@ -12,6 +13,10 @@ import type {
   CaptainWorkstreamSummary,
   Message,
 } from "../../types";
+
+afterEach(() => {
+  window.localStorage.removeItem(WORKSTREAM_FILTERS_STORAGE_KEY);
+});
 
 const sampleWorkstreams: CaptainWorkstreamSummary[] = [
   {
@@ -2107,6 +2112,258 @@ describe("CaptainWorkstreamsDrawer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("persists filter pill selection across close/reopen (unmount/remount) via localStorage", () => {
+    const filterWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running",
+        title: "Running task",
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[1],
+        sessionId: "ws-ready",
+        title: "Ready task",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged",
+        title: "Merged task",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        dismissedAt: null,
+      },
+    ];
+
+    const { unmount } = render(
+      <CaptainWorkstreamsDrawer
+        workstreams={filterWorkstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const readyPill = screen.getByTestId("captain-workstreams-filter-ready");
+    expect(readyPill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.getByTestId("captain-workstream-ws-ready")).toBeTruthy();
+    expect(screen.queryByTestId("captain-workstream-ws-merged")).toBeNull();
+
+    // Simulate filtering by "running" (turn "ready" off)
+    fireEvent.click(readyPill);
+    expect(readyPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.queryByTestId("captain-workstream-ws-ready")).toBeNull();
+
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("helix_captain_workstreams_filters") ??
+          "null",
+      ),
+    ).toEqual({
+      needs_you: true,
+      failed: true,
+      running: true,
+      watching: true,
+      queued: true,
+      ready: false,
+      idle: true,
+      merged: false,
+    });
+
+    // Close drawer (unmount) then reopen (remount)
+    unmount();
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={filterWorkstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("captain-workstreams-filter-ready"),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-running"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.queryByTestId("captain-workstream-ws-ready")).toBeNull();
+  });
+
+  it("falls back to default filters for corrupt or malformed stored state without throwing", () => {
+    const filterWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running",
+        title: "Running task",
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[1],
+        sessionId: "ws-ready",
+        title: "Ready task",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged",
+        title: "Merged task",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        dismissedAt: null,
+      },
+    ];
+
+    window.localStorage.setItem(
+      "helix_captain_workstreams_filters",
+      "not-json",
+    );
+    const first = render(
+      <CaptainWorkstreamsDrawer
+        workstreams={filterWorkstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId("captain-workstreams-filter-ready"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-running"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-merged"),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.getByTestId("captain-workstream-ws-ready")).toBeTruthy();
+    expect(screen.queryByTestId("captain-workstream-ws-merged")).toBeNull();
+    first.unmount();
+
+    // Non-boolean values for known keys and unknown keys are ignored
+    window.localStorage.setItem(
+      "helix_captain_workstreams_filters",
+      JSON.stringify({ ready: "nope", running: 0, bogus: false }),
+    );
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={filterWorkstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId("captain-workstreams-filter-ready"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-running"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-merged"),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.getByTestId("captain-workstream-ws-ready")).toBeTruthy();
+    expect(screen.queryByTestId("captain-workstream-ws-merged")).toBeNull();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("helix_captain_workstreams_filters") ??
+          "null",
+      ),
+    ).toEqual({
+      needs_you: true,
+      failed: true,
+      running: true,
+      watching: true,
+      queued: true,
+      ready: true,
+      idle: true,
+      merged: false,
+    });
+  });
+
+  it("restores only stored boolean values for known filter keys and ignores unknown keys", () => {
+    const filterWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running",
+        title: "Running task",
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[1],
+        sessionId: "ws-ready",
+        title: "Ready task",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged",
+        title: "Merged task",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        dismissedAt: null,
+      },
+    ];
+
+    window.localStorage.setItem(
+      "helix_captain_workstreams_filters",
+      JSON.stringify({ ready: false, merged: true, bogus: true }),
+    );
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={filterWorkstreams}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("captain-workstreams-filter-ready"),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-running"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-merged"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("captain-workstream-ws-ready")).toBeNull();
+    expect(screen.getByTestId("captain-workstream-ws-running")).toBeTruthy();
+    expect(screen.getByTestId("captain-workstream-ws-merged")).toBeTruthy();
+
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("helix_captain_workstreams_filters") ??
+          "null",
+      ),
+    ).toEqual({
+      needs_you: true,
+      failed: true,
+      running: true,
+      watching: true,
+      queued: true,
+      ready: false,
+      idle: true,
+      merged: true,
+    });
   });
 });
 
