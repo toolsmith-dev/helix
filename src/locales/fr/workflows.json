@@ -411,7 +411,10 @@
       "roleBindingOptionValuePlaceholder": "ex. high",
       "roleBindingOptionValueAria": "Valeur pour {{key}}",
       "roleBindingAddOption": "Ajouter une option",
-      "roleBindingRemoveOptionAria": "Supprimer l'option {{key}}"
+      "roleBindingRemoveOptionAria": "Supprimer l'option {{key}}",
+      "loopParentBindingTitle": "Liaison de l'étape de boucle",
+      "loopParentBindingBadge": "Évaluateur + Optimiseur",
+      "loopParentBindingSubtitle": "Agent et modèle partagés hérités par les deux acteurs, sauf si un onglet d'acteur les remplace."
     },
     "stepKinds": {
       "agent": "Agent",

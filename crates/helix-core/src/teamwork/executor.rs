@@ -543,7 +543,7 @@ impl WorkerExecutor for LocalWorkerExecutor {
             .is_ok()
         {
             for (k, v) in &effective_config_options {
-                let _ = service::set_session_config_option(
+                if let Err(err) = service::set_session_config_option(
                     sink.clone(),
                     &db,
                     &acp_manager,
@@ -551,7 +551,13 @@ impl WorkerExecutor for LocalWorkerExecutor {
                     k.clone(),
                     v.clone(),
                 )
-                .await;
+                .await
+                {
+                    eprintln!(
+                        "[teamwork] failed to apply config option '{}' for task '{}' session {}: {}",
+                        k, task.id, child_session.id, err
+                    );
+                }
             }
         }
 

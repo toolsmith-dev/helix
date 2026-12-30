@@ -54,15 +54,16 @@ import {
   explicitModelFromBinding,
   findModelConfigOption,
   findWorkflowRoleBindingKey,
-  normalizeConfigOptionKey,
   normalizeRoleKey,
   resolveLoopEffectiveBinding,
+  resolveLoopParentEffectiveBinding,
   resolveRoleEffectiveBinding,
   resolveStepEffectiveBinding,
   withModelAssignment,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
 import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+import { isModelConfigOptionKey } from "../../utils/workflowConfigOptions";
 
 const UNAVAILABLE_CATALOG_PROBE = (): CatalogProbeView => ({
   key: "unavailable",
@@ -336,18 +337,10 @@ export function WorkflowStepInspector({
     step.kind === "loop"
       ? activeLoopSpec?.agentConnectionId ?? null
       : step.agentConnectionId ?? null;
-  const explicitModel =
-    step.kind === "loop"
-      ? explicitModelFromBinding(activeLoopSpec)
-      : explicitModelFromBinding(step);
   const activeTargetNodeId =
     step.kind === "loop"
       ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
       : step.targetNodeId ?? null;
-  const fieldDiagnostics = collectActorFieldDiagnostics(
-    diagnostics,
-    actorPath,
-  );
   const activeProbe = activeEffectiveBinding
     ? getCatalogProbe(activeTargetNodeId, activeEffectiveBinding.agentConnectionId)
     : null;
@@ -355,6 +348,53 @@ export function WorkflowStepInspector({
     activeProbe?.status === "ready"
       ? findModelConfigOption(activeProbe.options)
       : null;
+  const explicitModel =
+    step.kind === "loop"
+      ? explicitModelFromBinding(activeLoopSpec, activeModelOption?.id)
+      : explicitModelFromBinding(step, activeModelOption?.id);
+  const fieldDiagnostics = collectActorFieldDiagnostics(
+    diagnostics,
+    actorPath,
+    undefined,
+    activeModelOption?.id,
+  );
+  const loopParentEffectiveBinding =
+    step.kind === "loop"
+      ? resolveLoopParentEffectiveBinding(effectiveContext, step)
+      : null;
+  const loopParentInheritedAgent =
+    step.kind === "loop"
+      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+          ignoreAgent: true,
+          ignoreModel: true,
+        })
+      : null;
+  const loopParentInheritedModel =
+    step.kind === "loop"
+      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+          ignoreModel: true,
+        })
+      : null;
+  const loopParentProbe = loopParentEffectiveBinding
+    ? getCatalogProbe(
+        step.targetNodeId ?? null,
+        loopParentEffectiveBinding.agentConnectionId,
+      )
+    : null;
+  const loopParentModelOption =
+    loopParentProbe?.status === "ready"
+      ? findModelConfigOption(loopParentProbe.options)
+      : null;
+  const loopParentExplicitModel = explicitModelFromBinding(
+    step,
+    loopParentModelOption?.id,
+  );
+  const loopParentDiagnostics = collectActorFieldDiagnostics(
+    diagnostics,
+    stepPath,
+    undefined,
+    loopParentModelOption?.id,
+  );
   const activeAgentLabel = activeEffectiveBinding
     ? (activeEffectiveBinding.agentName ??
       activeEffectiveBinding.agentConnectionId ??
@@ -425,7 +465,10 @@ export function WorkflowStepInspector({
     }
   };
 
-  const handleModelChange = (value: string | null) => {
+  const handleModelChange = (
+    value: string | null,
+    modelOptionId?: string | null,
+  ) => {
     if (step.kind === "loop") {
       commit((prev) => {
         const key = loopAgentTab;
@@ -436,11 +479,11 @@ export function WorkflowStepInspector({
         };
         return {
           ...prev,
-          [key]: withModelAssignment(target, value),
+          [key]: withModelAssignment(target, value, modelOptionId),
         };
       });
     } else {
-      commit((prev) => withModelAssignment(prev, value));
+      commit((prev) => withModelAssignment(prev, value, modelOptionId));
     }
   };
 
@@ -466,9 +509,13 @@ export function WorkflowStepInspector({
     }));
   };
 
-  const handleRoleModelChange = (roleKey: string, value: string | null) => {
+  const handleRoleModelChange = (
+    roleKey: string,
+    value: string | null,
+    modelOptionId?: string | null,
+  ) => {
     updateRoleBinding(roleKey, (current) =>
-      withModelAssignment(current, value),
+      withModelAssignment(current, value, modelOptionId),
     );
   };
 
@@ -494,7 +541,7 @@ export function WorkflowStepInspector({
   const handleRoleOptionAdd = (roleKey: string) => {
     const key = optionDraftKey.trim();
     const value = optionDraftValue.trim();
-    if (!key || !value || normalizeConfigOptionKey(key) === "model") return;
+    if (!key || !value || isModelConfigOptionKey(key)) return;
     updateRoleBinding(roleKey, (current) => ({
       ...current,
       configOptions: { ...(current.configOptions ?? {}), [key]: value },
@@ -868,6 +915,64 @@ export function WorkflowStepInspector({
       {/* AGENT & LOOP ROLE / WORKER / SKILLS / PROMPT */}
       {(step.kind === "agent" || step.kind === "loop") && (
         <>
+          {step.kind === "loop" && loopParentEffectiveBinding && (
+            <div
+              data-testid="inspector-loop-parent-binding"
+              className="rounded-xl border border-loop/30 bg-loop/[0.05] px-2.5 py-2 flex flex-col gap-2 min-w-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-[0.055em] text-loop">
+                  {t("editor.inspector.loopParentBindingTitle")}
+                </span>
+                <span className="inline-flex items-center rounded-full border border-loop/35 bg-loop/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-loop">
+                  {t("editor.inspector.loopParentBindingBadge")}
+                </span>
+              </div>
+              <p className="text-[10px] leading-snug text-muted-foreground">
+                {t("editor.inspector.loopParentBindingSubtitle")}
+              </p>
+              <WorkflowAgentModelFields
+                idPrefix="inspector-loop-parent"
+                actorKey={`${stepPath}:loop-parent`}
+                resetKey={`${definition.id}:${definition.version}`}
+                agentConnections={agentConnections}
+                explicitAgentConnectionId={step.agentConnectionId ?? null}
+                explicitModel={loopParentExplicitModel}
+                targetNodeId={step.targetNodeId ?? null}
+                effectiveBinding={loopParentEffectiveBinding}
+                inheritedAgentName={
+                  loopParentInheritedAgent?.agentName ??
+                  loopParentInheritedAgent?.agentConnectionId ??
+                  null
+                }
+                inheritedAgentSource={
+                  loopParentInheritedAgent?.agentSource ?? "default"
+                }
+                inheritedModelBinding={loopParentInheritedModel}
+                getCatalogProbe={getCatalogProbe}
+                retryCatalogProbe={retryCatalogProbe}
+                onChangeAgent={(value) =>
+                  commit((prev) => ({
+                    ...prev,
+                    agentConnectionId: value || undefined,
+                  }))
+                }
+                onChangeModel={(value) =>
+                  commit((prev) =>
+                    withModelAssignment(
+                      prev,
+                      value,
+                      loopParentModelOption?.id,
+                    ),
+                  )
+                }
+                diagnostics={loopParentDiagnostics}
+                isReadOnly={isReadOnly}
+                compact
+                stacked
+              />
+            </div>
+          )}
           {step.kind === "loop" && (
             <div className="inline-flex items-center p-0.5 rounded-lg border border-border bg-muted/50 self-start">
               <button
@@ -1001,7 +1106,9 @@ export function WorkflowStepInspector({
               getCatalogProbe={getCatalogProbe}
               retryCatalogProbe={retryCatalogProbe}
               onChangeAgent={handleAgentChange}
-              onChangeModel={handleModelChange}
+              onChangeModel={(value) =>
+                handleModelChange(value, activeModelOption?.id)
+              }
               diagnostics={fieldDiagnostics}
               isReadOnly={isReadOnly}
             />
@@ -1679,10 +1786,6 @@ export function WorkflowStepInspector({
                     diagnostics,
                     rolePathKey,
                   );
-                  const roleFieldDiagnostics = collectActorFieldDiagnostics(
-                    diagnostics,
-                    rolePath,
-                  );
                   const roleEffective = resolveRoleEffectiveBinding(
                     effectiveContext,
                     entry.key,
@@ -1705,6 +1808,12 @@ export function WorkflowStepInspector({
                     roleProbe.status === "ready"
                       ? findModelConfigOption(roleProbe.options)
                       : null;
+                  const roleFieldDiagnostics = collectActorFieldDiagnostics(
+                    diagnostics,
+                    rolePath,
+                    undefined,
+                    roleModelOption?.id,
+                  );
                   const roleAgentLabel =
                     roleEffective.agentName ??
                     roleEffective.agentConnectionId ??
@@ -1721,7 +1830,8 @@ export function WorkflowStepInspector({
                   const extraOptions = Object.entries(
                     binding?.configOptions ?? {},
                   ).filter(
-                    ([key]) => normalizeConfigOptionKey(key) !== "model",
+                    ([key]) =>
+                      !isModelConfigOptionKey(key, roleModelOption?.id),
                   );
                   const otherRoleDiagnostics = roleDiagnostics.filter(
                     (diagnostic) =>
@@ -1888,7 +1998,10 @@ export function WorkflowStepInspector({
                             explicitAgentConnectionId={
                               binding?.agentConnectionId ?? null
                             }
-                            explicitModel={explicitModelFromBinding(binding)}
+                            explicitModel={explicitModelFromBinding(
+                              binding,
+                              roleModelOption?.id,
+                            )}
                             targetNodeId={null}
                             effectiveBinding={roleEffective}
                             inheritedAgentName={
@@ -1906,7 +2019,11 @@ export function WorkflowStepInspector({
                               handleRoleAgentChange(entry.key, value)
                             }
                             onChangeModel={(value) =>
-                              handleRoleModelChange(entry.key, value)
+                              handleRoleModelChange(
+                                entry.key,
+                                value,
+                                roleModelOption?.id,
+                              )
                             }
                             diagnostics={roleFieldDiagnostics}
                             isReadOnly={
@@ -2022,9 +2139,10 @@ export function WorkflowStepInspector({
                                   disabled={
                                     !optionDraftKey.trim() ||
                                     !optionDraftValue.trim() ||
-                                    normalizeConfigOptionKey(
+                                    isModelConfigOptionKey(
                                       optionDraftKey.trim(),
-                                    ) === "model"
+                                      roleModelOption?.id,
+                                    )
                                   }
                                   onClick={() => handleRoleOptionAdd(entry.key)}
                                   className="h-6 px-2 rounded bg-primary text-primary-foreground text-[10px] font-semibold disabled:opacity-40 shrink-0"
