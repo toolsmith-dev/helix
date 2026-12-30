@@ -6,10 +6,16 @@ use helix_core::automations::{
     claim_due_automations, create_automation, delete_automation, get_automation, list_automations,
     preview_cron_schedule, reconcile_interrupted_automation_runs, render_prompt_template,
     spawn_automation_execution, toggle_automation_enabled, update_automation,
-    CreateAutomationInput, CronSchedule, UpdateAutomationInput, EXECUTION_MODE_PROMPT,
-    RUN_STATUS_FAILED, RUN_STATUS_RUNNING, RUN_TRIGGER_MANUAL,
+    CreateAutomationInput, CronSchedule, UpdateAutomationInput, EXECUTION_MODE_ENQUEUE_TASK,
+    EXECUTION_MODE_PROMPT, RUN_STATUS_COMPLETED, RUN_STATUS_FAILED, RUN_STATUS_RUNNING,
+    RUN_TRIGGER_MANUAL,
 };
 use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
+use helix_core::notifications::{
+    list_notifications, ListNotificationsFilter, NOTIFICATION_KIND_COMPLETION,
+    NOTIFICATION_URGENCY_INFO,
+};
 use helix_core::service;
 use helix_core::task_queue::{
     approve_queued_task, build_task_branch_name, cancel_queued_task, claim_next_queued_task,
@@ -34,6 +40,29 @@ fn git(dir: &std::path::Path, args: &[&str]) {
         args,
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[derive(Default)]
+struct RecordingEventSink {
+    events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl RecordingEventSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn events(&self) -> Vec<(String, serde_json::Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl EventSink for RecordingEventSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if let Ok(mut list) = self.events.lock() {
+            list.push((event.to_string(), payload));
+        }
+    }
 }
 
 #[test]
@@ -683,6 +712,144 @@ async fn automation_execution_persists_render_markdown_only_for_flagged_automati
     .await
     .unwrap();
     assert!(!human_updated.render_markdown);
+}
+
+#[tokio::test]
+async fn automation_completion_notification_persists_and_emits_only_when_enabled() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(service::AcpSessionManager::default());
+    let project = service::create_project(
+        &db,
+        "Automation Notifications".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let make_automation = |name: &str, notify_on_completion: bool| CreateAutomationInput {
+        name: name.to_string(),
+        project_id: Some(project.id.clone()),
+        execution_mode: EXECUTION_MODE_ENQUEUE_TASK.to_string(),
+        prompt_template: "Run the checks".to_string(),
+        cron_expression: "0 9 * * *".to_string(),
+        timezone: "UTC".to_string(),
+        enabled: true,
+        notify_on_completion,
+        notify_on_failure: false,
+        ..Default::default()
+    };
+    let enabled_auto = create_automation(&db, make_automation("Notify Enabled", true))
+        .await
+        .unwrap();
+    let disabled_auto = create_automation(&db, make_automation("Notify Disabled", false))
+        .await
+        .unwrap();
+
+    let sink = RecordingEventSink::new();
+    let enabled_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        Some(sink.clone()),
+        enabled_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+    assert_eq!(enabled_run.status, RUN_STATUS_COMPLETED);
+    let summary = enabled_run
+        .output_summary
+        .clone()
+        .expect("completed run must carry an output summary");
+
+    let notifs = list_notifications(
+        &db,
+        ListNotificationsFilter {
+            project_id: Some(project.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(notifs.len(), 1);
+    let notif = &notifs[0];
+    assert_eq!(notif.kind, NOTIFICATION_KIND_COMPLETION);
+    assert_eq!(notif.urgency, NOTIFICATION_URGENCY_INFO);
+    assert_eq!(notif.title, "Automation completed: Notify Enabled");
+    assert_eq!(notif.body, summary);
+    assert_eq!(notif.project_id.as_deref(), Some(project.id.as_str()));
+    assert!(notif.session_id.is_none());
+    let action: serde_json::Value = serde_json::from_str(
+        notif
+            .action_payload_json
+            .as_deref()
+            .expect("completion notification action payload"),
+    )
+    .unwrap();
+    assert_eq!(
+        action,
+        serde_json::json!({
+            "automationId": enabled_auto.id,
+            "runId": enabled_run.id,
+            "trigger": RUN_TRIGGER_MANUAL,
+            "webhookDeliveryId": serde_json::Value::Null,
+        })
+    );
+
+    let events = sink.events();
+    let created: Vec<_> = events
+        .iter()
+        .filter(|(name, _)| name == "notification:created")
+        .collect();
+    assert_eq!(created.len(), 1, "expected one notification:created event");
+    assert_eq!(created[0].1["id"], notif.id);
+    assert_eq!(created[0].1["kind"], NOTIFICATION_KIND_COMPLETION);
+    assert_eq!(
+        created[0].1["title"],
+        "Automation completed: Notify Enabled"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|(name, _)| name != "automation-notification"),
+        "completion must not emit the duplicate automation-notification SSE"
+    );
+
+    let disabled_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        Some(sink.clone()),
+        disabled_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled_run.status, RUN_STATUS_COMPLETED);
+    let notifs = list_notifications(
+        &db,
+        ListNotificationsFilter {
+            project_id: Some(project.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        notifs.len(),
+        1,
+        "notify_on_completion=false must not persist a completion notification"
+    );
+    assert_eq!(
+        sink.events()
+            .iter()
+            .filter(|(name, _)| name == "notification:created")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
