@@ -18,6 +18,26 @@ pub const DEFAULT_IMPLEMENTER_ROLE: &str = "implementer";
 pub const DEFAULT_REVIEWER_ROLE: &str = "reviewer";
 pub const DEFAULT_MODEL_OPTION_ID: &str = "model";
 pub const WORKFLOW_AGENT_BINDING_OVERRIDES_KEY: &str = "workflow_agent_binding_overrides";
+/// Maximum number of catalog model values sampled in `Valid models:` diagnostics.
+pub const VALID_MODELS_DIAGNOSTIC_SAMPLE_LIMIT: usize = 5;
+
+/// Formats catalog model values for unknown-model diagnostics in deterministic catalog
+/// order. Lists larger than [`VALID_MODELS_DIAGNOSTIC_SAMPLE_LIMIT`] show the first
+/// samples followed by `… and N more`; empty catalogs render as `<none>`.
+pub fn format_valid_models_diagnostic(valid_values: &[String]) -> String {
+    if valid_values.is_empty() {
+        return "<none>".to_string();
+    }
+    if valid_values.len() <= VALID_MODELS_DIAGNOSTIC_SAMPLE_LIMIT {
+        return valid_values.join(", ");
+    }
+    let omitted = valid_values.len() - VALID_MODELS_DIAGNOSTIC_SAMPLE_LIMIT;
+    format!(
+        "{}, … and {} more",
+        valid_values[..VALID_MODELS_DIAGNOSTIC_SAMPLE_LIMIT].join(", "),
+        omitted
+    )
+}
 
 /// Normalizes an agent kind to canonical lowercase discovery preset id form.
 pub fn normalize_agent_kind(raw: &str) -> String {
