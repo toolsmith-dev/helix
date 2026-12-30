@@ -595,6 +595,10 @@ async fn inbound_workflow_webhook_handler(
                 "Rate limit exceeded (max {} deliveries/minute)",
                 rate_limit
             )),
+            code: None,
+            details: None,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
             duplicate: false,
         };
         return (StatusCode::TOO_MANY_REQUESTS, Json(outcome)).into_response();
@@ -2953,12 +2957,13 @@ async fn dispatch_command_core(
             Ok(Value::Null)
         }
         "create_agent_connection" => {
-            let res = service::create_agent_connection(
+            let res = service::create_agent_connection_with_kind(
                 db,
                 str_arg(args, "name")?,
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
                 opt_str_arg(args, "defaultConfigOptions"),
+                opt_str_arg(args, "agentKind"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -2972,7 +2977,7 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_agent_connection" => {
-            let res = service::update_agent_connection(
+            let res = service::update_agent_connection_with_kind(
                 db,
                 acp,
                 str_arg(args, "id")?,
@@ -2980,6 +2985,7 @@ async fn dispatch_command_core(
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
                 opt_str_arg(args, "defaultConfigOptions"),
+                opt_str_arg(args, "agentKind"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -5467,11 +5473,20 @@ async fn dispatch_command_extended(
                 Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
             };
             let project_id = opt_str_arg(args, "projectId");
-            let res = helix_core::workflows::validate_workflow_with_db(
+            let target_scope: Option<helix_core::workflows::WorkflowTargetScope> =
+                match args.get("targetScope") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?)
+                    }
+                };
+            let res = helix_core::workflows::validate_workflow_with_db_scoped(
                 db,
                 &raw_content,
                 format,
                 project_id.as_deref(),
+                target_scope,
+                None,
             )
             .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -5522,6 +5537,13 @@ async fn dispatch_command_extended(
                 input,
             ))
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_workflow_run" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::StartWorkflowRunInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::preview_workflow_run(db, &input).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "resolve_workflow_gate" => {
@@ -6683,6 +6705,15 @@ async fn dispatch_command_tail(
                 str_arg(args, "nodeId")?,
                 str_arg(args, "agentConnectionId")?,
                 opt_str_arg(args, "workingDir"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_worker_agent_connections" => {
+            let res = service::list_worker_agent_connections(
+                db,
+                acp,
+                str_arg(args, "nodeId")?,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

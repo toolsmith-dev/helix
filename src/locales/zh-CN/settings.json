@@ -460,7 +460,12 @@
     "specifyCustomBinaryPath": "指定自定义可执行文件路径",
     "customBinaryHint": "安装在 PATH 之外或未被自动检测到？可直接配置可执行文件路径。",
     "notDetectedPresetsLabel": "未自动检测到：",
-    "presetNotAutoDetected": "未能在 PATH 或常见安装目录中自动找到 {{label}}。你可以指定自定义可执行文件路径，或保留默认命令。"
+    "presetNotAutoDetected": "未能在 PATH 或常见安装目录中自动找到 {{label}}。你可以指定自定义可执行文件路径，或保留默认命令。",
+    "agentNameLabel": "智能体名称",
+    "agentNamePlaceholder": "智能体名称",
+    "agentKindLabel": "智能体类型",
+    "agentKindEmptyOption": "从配置自动检测",
+    "agentKindHint": "为可移植工作流绑定保存的规范产品类型。"
   },
   "automations": {
     "title": "自动化与 Webhook",

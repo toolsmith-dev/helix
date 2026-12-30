@@ -1,4 +1,5 @@
 import type {
+  AgentConnection,
   CheckExpectation,
   TeamworkNote,
   TeamworkRun,
@@ -9,6 +10,7 @@ import type {
   WorkflowStage,
   WorkflowStep,
   WorkflowTeamDefaults,
+  WorkerNode,
 } from "../types";
 import {
   parseTaskConfigOptions,
@@ -38,6 +40,12 @@ export interface ExtractWorkflowOptions {
   category?: string;
 }
 
+/** Local metadata used to emit portable logical refs instead of per-install UUID pins. */
+export interface ExtractWorkflowContext {
+  agentConnections?: AgentConnection[];
+  workerNodes?: WorkerNode[];
+}
+
 export interface ExtractedWorkflowDraft {
   slug: string;
   name: string;
@@ -45,6 +53,175 @@ export interface ExtractedWorkflowDraft {
   definition: WorkflowDefinition;
   /** Step IDs that were converted from reworked agent tasks into bounded loops. */
   convertedReworkStepIds: string[];
+  /** Marks the extracted draft as a template derived from a run. */
+  isTemplate: true;
+  /** Non-portable pins kept because no portable metadata was available. */
+  nonPortableNotes: string[];
+}
+
+function normalizeRefName(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function isUuidRef(raw: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    raw.trim(),
+  );
+}
+
+function findContextAgent(
+  agentConnections: AgentConnection[] | undefined,
+  rawRef: string,
+): AgentConnection | null {
+  const ref = rawRef.trim();
+  if (!ref) return null;
+  const list = agentConnections ?? [];
+  const byId = list.find((agent) => agent.id === ref);
+  if (byId) return byId;
+  const normalized = normalizeRefName(ref);
+  const matches = list.filter(
+    (agent) => normalizeRefName(agent.name) === normalized,
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function findContextWorkerNode(
+  workerNodes: WorkerNode[] | undefined,
+  rawRef: string,
+): WorkerNode | null {
+  const ref = rawRef.trim();
+  if (!ref) return null;
+  const list = workerNodes ?? [];
+  const byId = list.find((node) => node.id === ref);
+  if (byId) return byId;
+  const normalized = normalizeRefName(ref);
+  const matches = list.filter(
+    (node) => normalizeRefName(node.name) === normalized,
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function portableAgentBindingFields(
+  rawAgentConnectionId: string | null | undefined,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Pick<WorkflowStep, "agentConnectionId" | "agentKind" | "agentName"> {
+  const ref = rawAgentConnectionId?.trim();
+  if (!ref) return {};
+  const agent = findContextAgent(context.agentConnections, ref);
+  const kind = agent?.agent_kind?.trim().toLowerCase() ?? "";
+  const agentName = agent?.name?.trim() ?? "";
+  if (agent && kind && agentName) {
+    return { agentKind: kind, agentName };
+  }
+  if (agent) {
+    notes.add(
+      `Agent '${agent.name}' (${ref}) has no detected kind; kept local agentConnectionId pin.`,
+    );
+  } else if (isUuidRef(ref)) {
+    notes.add(
+      `Agent connection '${ref}' was not found in context; kept local agentConnectionId pin.`,
+    );
+  }
+  return { agentConnectionId: ref };
+}
+
+function resolvedBindingFields(cfg: WorkflowNodeConfig | null): {
+  agentKind?: string;
+  agentName?: string;
+  model?: string;
+} {
+  const binding = cfg?.resolvedBinding;
+  if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
+    return {};
+  }
+  const out: { agentKind?: string; agentName?: string; model?: string } = {};
+  const agent =
+    binding.agent && typeof binding.agent === "object" && !Array.isArray(binding.agent)
+      ? (binding.agent as Record<string, unknown>)
+      : null;
+  if (agent) {
+    const kind = typeof agent.kind === "string" ? agent.kind.trim().toLowerCase() : "";
+    const name = typeof agent.name === "string" ? agent.name.trim() : "";
+    if (kind) out.agentKind = kind;
+    if (name) out.agentName = name;
+  }
+  const model =
+    binding.model && typeof binding.model === "object" && !Array.isArray(binding.model)
+      ? (binding.model as Record<string, unknown>)
+      : null;
+  if (model && typeof model.value === "string" && model.value.trim()) {
+    out.model = model.value.trim();
+  }
+  return out;
+}
+
+/** Portable agent fields for an agent/loop step, including remote node_config bindings. */
+function portableBindingFieldsForTask(
+  task: TeamworkTask,
+  cfg: WorkflowNodeConfig | null,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Pick<WorkflowStep, "agentConnectionId" | "agentKind" | "agentName"> {
+  const resolved = resolvedBindingFields(cfg);
+  const declaredKind = cfg?.agentKind?.trim().toLowerCase() ?? "";
+  const declaredName = cfg?.agentName?.trim() ?? "";
+  const kind = resolved.agentKind ?? declaredKind;
+  const name = resolved.agentName ?? declaredName;
+  if (kind || name) {
+    return {
+      ...(kind ? { agentKind: kind } : {}),
+      ...(name ? { agentName: name } : {}),
+    };
+  }
+  return portableAgentBindingFields(task.agent_connection_id, context, notes);
+}
+
+function portableLoopAgentFields(
+  spec: { agentConnectionId?: string | null; agentKind?: string | null; agentName?: string | null } | null | undefined,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Pick<WorkflowStep, "agentConnectionId" | "agentKind" | "agentName"> {
+  const kind = spec?.agentKind?.trim().toLowerCase() ?? "";
+  const name = spec?.agentName?.trim() ?? "";
+  if (kind || name) {
+    return {
+      ...(kind ? { agentKind: kind } : {}),
+      ...(name ? { agentName: name } : {}),
+    };
+  }
+  return portableAgentBindingFields(spec?.agentConnectionId, context, notes);
+}
+
+function taskModelAndConfig(
+  task: TeamworkTask,
+  cfg: WorkflowNodeConfig | null,
+): { model: string | null; configOptions: Record<string, string> | undefined } {
+  const split = splitTaskModelConfigOptions(task);
+  if (split.model) return split;
+  const resolved = resolvedBindingFields(cfg);
+  const model = resolved.model ?? (cfg?.model?.trim() || null);
+  return { ...split, model };
+}
+
+function portableTargetNodeFields(
+  rawTargetNodeId: string | null | undefined,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): { targetNodeId?: string; targetNodeName?: string } {
+  const ref = rawTargetNodeId?.trim();
+  if (!ref) return {};
+  const node = findContextWorkerNode(context.workerNodes, ref);
+  if (node && node.name.trim()) {
+    return { targetNodeName: node.name.trim() };
+  }
+  if (isUuidRef(ref)) {
+    notes.add(
+      `Worker node '${ref}' was not found in context; kept local targetNodeId pin.`,
+    );
+    return { targetNodeId: ref };
+  }
+  return { targetNodeName: ref };
 }
 
 const MAX_SLUG_LEN = 64;
@@ -410,6 +587,8 @@ function convertTaskToWorkflowStep(
   notes: TeamworkNote[],
   keyToStepId: Map<string, string>,
   convertedReworkStepIds: string[],
+  context: ExtractWorkflowContext,
+  nonPortableNotes: Set<string>,
 ): WorkflowStep {
   const kind = getTaskNodeKind(task);
   const title = task.title.trim() || `Step ${stepId}`;
@@ -550,15 +729,19 @@ function convertTaskToWorkflowStep(
           ? { skills: cfg.evaluator.skills }
           : {}),
         useWorktree: cfg?.evaluator?.useWorktree ?? false,
-        ...(cfg?.evaluator?.agentConnectionId
-          ? { agentConnectionId: cfg.evaluator.agentConnectionId }
-          : {}),
+        ...portableLoopAgentFields(
+          cfg?.evaluator,
+          context,
+          nonPortableNotes,
+        ),
         ...(cfg?.evaluator?.model
           ? { model: cfg.evaluator.model }
           : {}),
-        ...(cfg?.evaluator?.targetNodeId
-          ? { targetNodeId: cfg.evaluator.targetNodeId }
-          : {}),
+        ...portableTargetNodeFields(
+          cfg?.evaluator?.targetNodeId,
+          context,
+          nonPortableNotes,
+        ),
         ...(cfg?.evaluator?.configOptions &&
         Object.keys(cfg.evaluator.configOptions).length > 0
           ? { configOptions: cfg.evaluator.configOptions }
@@ -589,15 +772,19 @@ function convertTaskToWorkflowStep(
           ? { skills: cfg.optimizer.skills }
           : {}),
         useWorktree: cfg?.optimizer?.useWorktree ?? task.use_worktree,
-        ...(cfg?.optimizer?.agentConnectionId
-          ? { agentConnectionId: cfg.optimizer.agentConnectionId }
-          : {}),
+        ...portableLoopAgentFields(
+          cfg?.optimizer,
+          context,
+          nonPortableNotes,
+        ),
         ...(cfg?.optimizer?.model
           ? { model: cfg.optimizer.model }
           : {}),
-        ...(cfg?.optimizer?.targetNodeId
-          ? { targetNodeId: cfg.optimizer.targetNodeId }
-          : {}),
+        ...portableTargetNodeFields(
+          cfg?.optimizer?.targetNodeId,
+          context,
+          nonPortableNotes,
+        ),
         ...(cfg?.optimizer?.configOptions &&
         Object.keys(cfg.optimizer.configOptions).length > 0
           ? { configOptions: cfg.optimizer.configOptions }
@@ -622,7 +809,11 @@ function convertTaskToWorkflowStep(
                 ? { timeoutSeconds: cfg.postFixCheck.timeoutSeconds }
                 : {}),
               ...(cfg.postFixCheck.targetNodeId
-                ? { targetNodeId: cfg.postFixCheck.targetNodeId }
+                ? portableTargetNodeFields(
+                    cfg.postFixCheck.targetNodeId,
+                    context,
+                    nonPortableNotes,
+                  )
                 : {}),
             },
           }
@@ -642,7 +833,7 @@ function convertTaskToWorkflowStep(
   if (taskExperiencedRework(task, notes)) {
     convertedReworkStepIds.push(stepId);
     const implRole = task.assigned_role?.trim() || "implementer";
-    const taskModelConfig = splitTaskModelConfigOptions(task);
+    const taskModelConfig = taskModelAndConfig(task, cfg);
     return {
       id: stepId,
       kind: "loop",
@@ -678,9 +869,12 @@ function convertTaskToWorkflowStep(
         kind: "agent",
         role: implRole,
         useWorktree: task.use_worktree,
-        ...(task.agent_connection_id
-          ? { agentConnectionId: task.agent_connection_id }
-          : {}),
+        ...portableBindingFieldsForTask(
+          task,
+          cfg,
+          context,
+          nonPortableNotes,
+        ),
         ...(taskModelConfig.model ? { model: taskModelConfig.model } : {}),
         ...(taskModelConfig.configOptions
           ? { configOptions: taskModelConfig.configOptions }
@@ -695,7 +889,7 @@ function convertTaskToWorkflowStep(
     };
   }
 
-  const taskModelConfig = splitTaskModelConfigOptions(task);
+  const taskModelConfig = taskModelAndConfig(task, cfg);
   return {
     id: stepId,
     kind: "agent",
@@ -704,14 +898,21 @@ function convertTaskToWorkflowStep(
     role: task.assigned_role?.trim() || "implementer",
     ...(cfg?.skills && cfg.skills.length > 0 ? { skills: cfg.skills } : {}),
     useWorktree: task.use_worktree,
-    ...(task.agent_connection_id
-      ? { agentConnectionId: task.agent_connection_id }
-      : {}),
+    ...portableBindingFieldsForTask(
+      task,
+      cfg,
+      context,
+      nonPortableNotes,
+    ),
     ...(taskModelConfig.model ? { model: taskModelConfig.model } : {}),
     ...(taskModelConfig.configOptions
       ? { configOptions: taskModelConfig.configOptions }
       : {}),
-    ...(task.target_node_id ? { targetNodeId: task.target_node_id } : {}),
+    ...portableTargetNodeFields(
+      task.target_node_id,
+      context,
+      nonPortableNotes,
+    ),
     prompt: fullPrompt,
     ...(parameterizedCriteria ? { acceptanceCriteria: parameterizedCriteria } : {}),
     ...(outputs ? { outputs } : {}),
@@ -725,9 +926,12 @@ function convertTaskToWorkflowStep(
 export function extractWorkflowFromRun(
   snapshot: ExtractWorkflowRunSnapshot,
   options?: ExtractWorkflowOptions,
+  context?: ExtractWorkflowContext,
 ): ExtractedWorkflowDraft {
   const { run, tasks } = snapshot;
   const notes = snapshot.notes ?? [];
+  const portableContext = context ?? {};
+  const nonPortableNotes = new Set<string>();
 
   const name = deriveWorkflowName(run, options?.name);
   const slug = slugifyWorkflowId(
@@ -737,6 +941,12 @@ export function extractWorkflowFromRun(
   const category = options?.category?.trim() || inferCategory(run, tasks);
 
   const runConfig = parseTeamworkRunConfig(run.config_json);
+  const hasFallbackPolicy =
+    runConfig?.bindingPolicy === "fallback" ||
+    tasks.some(
+      (task) =>
+        parseWorkflowNodeConfig(task.node_config_json)?.bindingPolicy === "fallback",
+    );
   const clampedParallel = Math.min(
     8,
     Math.max(1, runConfig?.maxParallelWorkers ?? 3),
@@ -795,6 +1005,8 @@ export function extractWorkflowFromRun(
         notes,
         keyToStepId,
         convertedReworkStepIds,
+        portableContext,
+        nonPortableNotes,
       );
 
       // Keep explicit dependsOn when dependencies differ from the implicit full previous stage.
@@ -849,6 +1061,7 @@ export function extractWorkflowFromRun(
     version: 1,
     category,
     mode: "strict",
+    ...(hasFallbackPolicy ? { bindingPolicy: "fallback" as const } : {}),
     team,
     inputs,
     stages,
@@ -862,6 +1075,8 @@ export function extractWorkflowFromRun(
     rawYaml,
     definition,
     convertedReworkStepIds,
+    isTemplate: true,
+    nonPortableNotes: Array.from(nonPortableNotes),
   };
 }
 
@@ -1064,11 +1279,20 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
     if (step.agentConnectionId) {
       pushYamlField(lines, inner, "agentConnectionId", step.agentConnectionId);
     }
+    if (step.agentKind?.trim()) {
+      pushYamlField(lines, inner, "agentKind", step.agentKind);
+    }
+    if (step.agentName?.trim()) {
+      pushYamlField(lines, inner, "agentName", step.agentName);
+    }
     if (step.model?.trim()) {
       pushYamlField(lines, inner, "model", step.model);
     }
     if (step.targetNodeId) {
       pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
+    }
+    if (step.targetNodeName?.trim()) {
+      pushYamlField(lines, inner, "targetNodeName", step.targetNodeName);
     }
     if (step.configOptions && Object.keys(step.configOptions).length > 0) {
       pushYamlField(lines, inner, "configOptions", step.configOptions);
@@ -1090,6 +1314,9 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
     }
     if (step.targetNodeId) {
       pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
+    }
+    if (step.targetNodeName?.trim()) {
+      pushYamlField(lines, inner, "targetNodeName", step.targetNodeName);
     }
     if (step.onFail) {
       pushYamlField(lines, inner, "onFail", step.onFail);
@@ -1124,11 +1351,20 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
     if (step.agentConnectionId) {
       pushYamlField(lines, inner, "agentConnectionId", step.agentConnectionId);
     }
+    if (step.agentKind?.trim()) {
+      pushYamlField(lines, inner, "agentKind", step.agentKind);
+    }
+    if (step.agentName?.trim()) {
+      pushYamlField(lines, inner, "agentName", step.agentName);
+    }
     if (step.model?.trim()) {
       pushYamlField(lines, inner, "model", step.model);
     }
     if (step.targetNodeId) {
       pushYamlField(lines, inner, "targetNodeId", step.targetNodeId);
+    }
+    if (step.targetNodeName?.trim()) {
+      pushYamlField(lines, inner, "targetNodeName", step.targetNodeName);
     }
     if (step.configOptions && Object.keys(step.configOptions).length > 0) {
       pushYamlField(lines, inner, "configOptions", step.configOptions);
@@ -1173,6 +1409,12 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.evaluator.agentConnectionId,
         );
       }
+      if (step.evaluator.agentKind?.trim()) {
+        pushYamlField(lines, inner + 2, "agentKind", step.evaluator.agentKind);
+      }
+      if (step.evaluator.agentName?.trim()) {
+        pushYamlField(lines, inner + 2, "agentName", step.evaluator.agentName);
+      }
       if (step.evaluator.model?.trim()) {
         pushYamlField(lines, inner + 2, "model", step.evaluator.model);
       }
@@ -1182,6 +1424,14 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           inner + 2,
           "targetNodeId",
           step.evaluator.targetNodeId,
+        );
+      }
+      if (step.evaluator.targetNodeName?.trim()) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeName",
+          step.evaluator.targetNodeName,
         );
       }
       if (
@@ -1229,6 +1479,12 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.optimizer.agentConnectionId,
         );
       }
+      if (step.optimizer.agentKind?.trim()) {
+        pushYamlField(lines, inner + 2, "agentKind", step.optimizer.agentKind);
+      }
+      if (step.optimizer.agentName?.trim()) {
+        pushYamlField(lines, inner + 2, "agentName", step.optimizer.agentName);
+      }
       if (step.optimizer.model?.trim()) {
         pushYamlField(lines, inner + 2, "model", step.optimizer.model);
       }
@@ -1238,6 +1494,14 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           inner + 2,
           "targetNodeId",
           step.optimizer.targetNodeId,
+        );
+      }
+      if (step.optimizer.targetNodeName?.trim()) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeName",
+          step.optimizer.targetNodeName,
         );
       }
       if (
@@ -1288,6 +1552,14 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.postFixCheck.targetNodeId,
         );
       }
+      if (step.postFixCheck.targetNodeName?.trim()) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeName",
+          step.postFixCheck.targetNodeName,
+        );
+      }
     }
   }
 }
@@ -1307,6 +1579,9 @@ export function serializeWorkflowDefinitionToYaml(
   pushYamlField(lines, 0, "version", definition.version || 1);
   pushYamlField(lines, 0, "category", definition.category || "general");
   pushYamlField(lines, 0, "mode", definition.mode || "strict");
+  if (definition.bindingPolicy === "fallback") {
+    pushYamlField(lines, 0, "bindingPolicy", "fallback");
+  }
 
   if (definition.team) {
     lines.push("");
@@ -1322,6 +1597,14 @@ export function serializeWorkflowDefinitionToYaml(
         binding.agentConnectionId.trim()
           ? binding.agentConnectionId
           : "";
+      const agentKind =
+        typeof binding.agentKind === "string" && binding.agentKind.trim()
+          ? binding.agentKind.trim()
+          : "";
+      const agentName =
+        typeof binding.agentName === "string" && binding.agentName.trim()
+          ? binding.agentName.trim()
+          : "";
       const model =
         typeof binding.model === "string" && binding.model.trim()
           ? binding.model
@@ -1332,12 +1615,24 @@ export function serializeWorkflowDefinitionToYaml(
           configOptions[key] = value;
         }
       }
-      if (!agentRef && !model && Object.keys(configOptions).length === 0) {
+      if (
+        !agentRef &&
+        !agentKind &&
+        !agentName &&
+        !model &&
+        Object.keys(configOptions).length === 0
+      ) {
         continue;
       }
       roleLines.push(`  ${formatYamlKey(roleKey)}:`);
       if (agentRef) {
         pushYamlField(roleLines, 4, "agentConnectionId", agentRef);
+      }
+      if (agentKind) {
+        pushYamlField(roleLines, 4, "agentKind", agentKind);
+      }
+      if (agentName) {
+        pushYamlField(roleLines, 4, "agentName", agentName);
       }
       if (model) {
         pushYamlField(roleLines, 4, "model", model);

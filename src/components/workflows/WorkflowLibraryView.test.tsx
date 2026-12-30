@@ -388,6 +388,55 @@ describe("WorkflowLibraryView", () => {
     expect(container.querySelectorAll("select")).toHaveLength(0);
   });
 
+  it("shows binding policy badges and marks non-portable repo workflows for review", () => {
+    const workflows: WorkflowSummary[] = sampleWorkflows.map((wf) =>
+      wf.slug === "feature-ship"
+        ? {
+            ...wf,
+            bindingPolicy: "fallback",
+            diagnostics: [
+              {
+                path: "roles.reviewer.agentConnectionId",
+                line: 9,
+                severity: "warning",
+                code: "NON_PORTABLE_AGENT_ID",
+                message:
+                  "UUID pin '11111111-2222-4333-8444-555555555555' pins a local agent connection; use agentKind/agentName.",
+              },
+            ],
+          }
+        : wf,
+    );
+    const { container } = renderControlled({ workflows });
+
+    const featureCard = screen.getByTestId("workflow-card-feature-ship");
+    const policyBadge = within(featureCard).getByTestId(
+      "workflow-policy-badge-feature-ship",
+    );
+    expect(policyBadge).toHaveTextContent("Fallback bindings");
+    expect(policyBadge).toHaveAttribute("data-policy", "fallback");
+    expect(
+      within(featureCard).getByTestId("workflow-needs-review-badge-feature-ship"),
+    ).toHaveTextContent("Needs review");
+    const warning = within(featureCard).getByTestId(
+      "workflow-needs-review-warning-feature-ship",
+    );
+    expect(warning).toHaveTextContent(/UUID pin/);
+    expect(warning).toHaveTextContent(/Make portable/);
+    expect(featureCard.querySelectorAll("button button")).toHaveLength(0);
+
+    const workspaceCard = screen.getByTestId("workflow-card-ci-auto-healer");
+    expect(
+      within(workspaceCard).getByTestId("workflow-policy-badge-ci-auto-healer"),
+    ).toHaveTextContent("Strict bindings");
+    expect(
+      within(workspaceCard).queryByTestId(
+        "workflow-needs-review-badge-ci-auto-healer",
+      ),
+    ).not.toBeInTheDocument();
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+  });
+
   it("filters workflows accurately by source tab, category pill, and search query, with clear-filters recovery", () => {
     renderControlled();
 

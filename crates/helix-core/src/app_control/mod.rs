@@ -38,10 +38,13 @@ pub struct AppControlResponse {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppControlError {
     pub code: String,
     pub message: String,
+    /// Optional structured details (e.g. per-actor binding failures for
+    /// `BINDING_UNRESOLVED`), surfaced in `to_json_value()`.
+    pub details: Option<Value>,
 }
 
 impl AppControlError {
@@ -49,7 +52,13 @@ impl AppControlError {
         Self {
             code: code.into(),
             message: message.into(),
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     pub fn disabled() -> Self {
@@ -112,12 +121,16 @@ impl AppControlError {
     }
 
     pub fn to_json_value(&self) -> Value {
+        let mut error = json!({
+            "code": self.code,
+            "message": self.message
+        });
+        if let Some(details) = &self.details {
+            error["details"] = details.clone();
+        }
         json!({
             "ok": false,
-            "error": {
-                "code": self.code,
-                "message": self.message
-            }
+            "error": error
         })
     }
 }

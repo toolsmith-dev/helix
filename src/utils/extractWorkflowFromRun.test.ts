@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { TeamworkNote, TeamworkRun, TeamworkTask } from "../types";
+import type {
+  AgentConnection,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkTask,
+  WorkerNode,
+} from "../types";
 import {
   extractWorkflowFromRun,
   sanitizeWorkflowIdentifier,
@@ -432,7 +438,7 @@ describe("extractWorkflowFromRun", () => {
     expect(loop.optimizer?.agentConnectionId).toBe("agent-codex");
     expect(loop.optimizer?.configOptions).toEqual({ model: "gpt-5" });
     expect(loop.postFixCheck?.pattern).toBe("0 failed");
-    expect(loop.postFixCheck?.targetNodeId).toBe("node-linux-1");
+    expect(loop.postFixCheck?.targetNodeName).toBe("node-linux-1");
 
     expect(draft.rawYaml).toContain(
       'passWhen: "${{ steps.review_loop.outputs.verdict == \'pass\' }}"',
@@ -440,7 +446,172 @@ describe("extractWorkflowFromRun", () => {
     expect(draft.rawYaml).toContain("agentConnectionId: agent-claude");
     expect(draft.rawYaml).toContain("agentConnectionId: agent-codex");
     expect(draft.rawYaml).toContain("pattern: 0 failed");
-    expect(draft.rawYaml).toContain("targetNodeId: node-linux-1");
+    expect(draft.rawYaml).toContain("targetNodeName: node-linux-1");
+  });
+
+  it("emits portable agentKind/agentName, targetNodeName, and template marker with local context", () => {
+    const agentUuid = "11111111-2222-4333-8444-555555555555";
+    const nodeUuid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    const run = makeRun({ workflow_slug: "portable-extract" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-agent",
+        task_key: "implement",
+        title: "Implement feature",
+        assigned_role: "implementer",
+        agent_connection_id: agentUuid,
+        target_node_id: nodeUuid,
+        config_options_json: JSON.stringify({
+          model: "homelab/auto",
+          effort: "high",
+        }),
+      }),
+    ];
+    const agentConnections: AgentConnection[] = [
+      {
+        id: agentUuid,
+        name: "Oh My Pi (OMP)",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        agent_kind: "omp",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const workerNodes: WorkerNode[] = [
+      {
+        id: nodeUuid,
+        name: "Linux Build Box",
+        kind: "remote",
+        url: "https://linux.local:7700",
+        hasToken: true,
+        os: "linux",
+        arch: "x86_64",
+        labels: [],
+        configJson: "{}",
+        enabled: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const draft = extractWorkflowFromRun(
+      { run, tasks },
+      undefined,
+      { agentConnections, workerNodes },
+    );
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.agentConnectionId).toBeUndefined();
+    expect(step.agentKind).toBe("omp");
+    expect(step.agentName).toBe("Oh My Pi (OMP)");
+    expect(step.targetNodeId).toBeUndefined();
+    expect(step.targetNodeName).toBe("Linux Build Box");
+    expect(step.model).toBe("homelab/auto");
+    expect(draft.isTemplate).toBe(true);
+    expect(draft.nonPortableNotes).toEqual([]);
+    expect(draft.rawYaml).toContain("agentKind: omp");
+    expect(draft.rawYaml).toContain('agentName: "Oh My Pi (OMP)"');
+    expect(draft.rawYaml).toContain("targetNodeName: Linux Build Box");
+    expect(draft.rawYaml).not.toContain(agentUuid);
+    expect(draft.rawYaml).not.toContain(nodeUuid);
+    expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
+      draft.rawYaml,
+    );
+  });
+
+  it("extracts portable bindings from remote-target node config and worker resolved snapshots", () => {
+    const run = makeRun({ workflow_slug: "remote-portable-extract" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-remote",
+        task_key: "implement",
+        title: "Implement remote feature",
+        assigned_role: "implementer",
+        agent_connection_id: null,
+        config_options_json: "{}",
+        node_config_json: JSON.stringify({
+          stageId: "work",
+          stageName: "Work",
+          stageIndex: 0,
+          agentKind: "omp",
+          agentName: "Declared OMP",
+          model: "Auto (Homelab)",
+          bindingPolicy: "fallback",
+          resolvedBinding: {
+            agent: {
+              id: "worker-local-omp-id",
+              name: "Oh My Pi",
+              kind: "omp",
+              isDefault: true,
+              source: "workflowRole:implementer",
+            },
+            model: {
+              value: "homelab/auto",
+              displayName: "Auto (Homelab)",
+              status: "canonical",
+              source: "workflowRole:implementer",
+            },
+            warnings: [],
+          },
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.agentConnectionId).toBeUndefined();
+    expect(step.agentKind).toBe("omp");
+    expect(step.agentName).toBe("Oh My Pi");
+    expect(step.model).toBe("homelab/auto");
+    expect(draft.definition.bindingPolicy).toBe("fallback");
+    expect(draft.rawYaml).toContain("agentKind: omp");
+    expect(draft.rawYaml).toContain("agentName: Oh My Pi");
+    expect(draft.rawYaml).toContain("model: homelab/auto");
+    expect(draft.rawYaml).toContain("bindingPolicy: fallback");
+    expect(draft.rawYaml).not.toContain("worker-local-omp-id");
+  });
+
+  it("keeps local pins and reports non-portable notes when kind/node metadata is unavailable", () => {
+    const agentUuid = "11111111-2222-4333-8444-555555555555";
+    const nodeUuid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    const run = makeRun({ workflow_slug: "unportable-extract" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-agent",
+        task_key: "implement",
+        title: "Implement feature",
+        assigned_role: "implementer",
+        agent_connection_id: agentUuid,
+        target_node_id: nodeUuid,
+        config_options_json: JSON.stringify({ model: "homelab/auto" }),
+      }),
+    ];
+    const agentConnections: AgentConnection[] = [
+      {
+        id: agentUuid,
+        name: "Mystery Agent",
+        transport: "stdio",
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        agent_kind: null,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const draft = extractWorkflowFromRun(
+      { run, tasks },
+      undefined,
+      { agentConnections, workerNodes: [] },
+    );
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.agentConnectionId).toBe(agentUuid);
+    expect(step.agentKind).toBeUndefined();
+    expect(step.targetNodeId).toBe(nodeUuid);
+    expect(step.targetNodeName).toBeUndefined();
+    expect(draft.nonPortableNotes).toHaveLength(2);
+    expect(draft.nonPortableNotes.join(" ")).toContain("no detected kind");
+    expect(draft.nonPortableNotes.join(" ")).toContain("was not found in context");
+    expect(draft.rawYaml).toContain(`agentConnectionId: ${agentUuid}`);
+    expect(draft.rawYaml).toContain(`targetNodeId: ${nodeUuid}`);
   });
 
   it("preserves task agentConnectionId, first-class model, and non-model configOptions during run extraction", () => {
@@ -470,6 +641,36 @@ describe("extractWorkflowFromRun", () => {
     expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
       draft.rawYaml,
     );
+  });
+
+  it("preserves loop parent binding fields in serialized YAML", () => {
+    const run = makeRun({ workflow_slug: "loop-parent-binding" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-loop",
+        task_key: "review_loop",
+        title: "Review Loop",
+        node_kind: "loop",
+        node_config_json: JSON.stringify({
+          stageId: "quality",
+          stageName: "Quality",
+          stageIndex: 0,
+          evaluator: { role: "reviewer", prompt: "Evaluate." },
+          optimizer: { role: "implementer", prompt: "Fix." },
+        }),
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks, notes: [] });
+    const loop = draft.definition.stages[0].steps[0];
+    loop.agentKind = "omp";
+    loop.agentName = "OMP";
+    loop.model = "homelab/auto";
+    loop.targetNodeName = "Linux";
+    const yaml = serializeWorkflowDefinitionToYaml(draft.definition);
+    expect(yaml).toContain("agentKind: omp");
+    expect(yaml).toContain("agentName: OMP");
+    expect(yaml).toContain("model: homelab/auto");
+    expect(yaml).toContain("targetNodeName: Linux");
   });
 
   it("preserves loop evaluator/optimizer first-class model fields during run extraction", () => {

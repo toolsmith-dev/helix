@@ -10,13 +10,17 @@ import type {
   WorkflowValidationDiagnostic,
 } from "../../types";
 import {
+  buildPortableAgentRef,
   collectActorFieldDiagnostics,
   collectReferencedRoleKeys,
   displayModelName,
   explicitModelFromBinding,
+  findAgentConnectionByRef,
   findModelConfigOption,
   findSelectedPreset,
   findWorkflowRoleBindingKey,
+  isNonPortableDiagnostic,
+  isUuidShaped,
   modelFromConfigOptions,
   normalizeConfigOptionKey,
   normalizeRoleKey,
@@ -28,6 +32,7 @@ import {
   resolveTeamDefaultsEffectiveBinding,
   sanitizeRoleBinding,
   stripModelConfigOptions,
+  withAgentBindingPatch,
   withModelAssignment,
 } from "./workflowAgentBinding";
 
@@ -861,6 +866,46 @@ describe("workflowAgentBinding diagnostics", () => {
     },
   ];
 
+  it("classifies kind/name and target-node diagnostics by path", () => {
+    const kindDiagnostics: WorkflowValidationDiagnostic[] = [
+      {
+        path: "stages[0].steps[0].agentKind",
+        severity: "error",
+        code: "UNKNOWN_AGENT_KIND",
+        message: "Unknown kind",
+      },
+      {
+        path: "stages[0].steps[0].agentName",
+        severity: "warning",
+        code: "NON_PORTABLE_AGENT_ID",
+        message: "Non portable",
+      },
+      {
+        path: "stages[0].steps[0].targetNodeName",
+        severity: "error",
+        code: "TARGET_NODE_NOT_FOUND",
+        message: "Unknown node",
+      },
+    ];
+    const fields = collectActorFieldDiagnostics(
+      kindDiagnostics,
+      "stages[0].steps[0]",
+    );
+    expect(fields.agent.map((d) => d.code)).toEqual([
+      "UNKNOWN_AGENT_KIND",
+      "NON_PORTABLE_AGENT_ID",
+    ]);
+    expect(fields.targetNode.map((d) => d.code)).toEqual([
+      "TARGET_NODE_NOT_FOUND",
+    ]);
+    expect(
+      collectActorFieldDiagnostics(kindDiagnostics, "stages[0].steps[0]")
+        .model,
+    ).toEqual([]);
+    expect(isNonPortableDiagnostic(kindDiagnostics[0])).toBe(false);
+    expect(isNonPortableDiagnostic(kindDiagnostics[1])).toBe(true);
+  });
+
   it("classifies actor field diagnostics by path", () => {
     const stepFields = collectActorFieldDiagnostics(
       diagnostics,
@@ -881,5 +926,192 @@ describe("workflowAgentBinding diagnostics", () => {
     expect(roleFields.model.map((d) => d.code)).toEqual([
       "AGENT_CATALOG_UNAVAILABLE",
     ]);
+  });
+});
+
+describe("workflowAgentBinding logical kind/name + policy mirror", () => {
+  const ompA = makeAgent({
+    id: "uuid-omp-a",
+    name: "OMP Alpha",
+    agent_kind: "omp",
+  });
+  const ompB = makeAgent({
+    id: "uuid-omp-b",
+    name: "OMP Beta",
+    agent_kind: "omp",
+  });
+  const uuidMissing = "11111111-2222-4333-8444-555555555555";
+
+  it("resolves kind + normalized name across differing UUIDs", () => {
+    const def = makeDefinition({
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            makeAgentStep({
+              agentKind: " OMP ",
+              agentName: " omp alpha ",
+            }),
+          ],
+        },
+      ],
+    });
+    const resolved = resolveStepEffectiveBinding(
+      {
+        definition: def,
+        agentConnections: [ompA, ompB],
+        defaultAgentConnectionId: "uuid-omp-b",
+      },
+      def.stages[0].steps[0],
+    );
+    expect(resolved.agentConnectionId).toBe("uuid-omp-a");
+    expect(resolved.agentKind).toBe("omp");
+    expect(resolved.agentName).toBe("OMP Alpha");
+    expect(resolved.agentRefKind).toBe("kind");
+    expect(resolved.pinned).toBe(false);
+    expect(resolved.failures).toEqual([]);
+  });
+
+  it("disambiguates same-kind candidates deterministically (default agent, then is_default, else ambiguous)", () => {
+    const step = makeAgentStep({ agentKind: "omp" });
+    const def = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [step] }],
+    });
+    const viaDefault = resolveStepEffectiveBinding(
+      {
+        definition: def,
+        agentConnections: [ompA, ompB],
+        defaultAgentConnectionId: "uuid-omp-b",
+      },
+      step,
+    );
+    expect(viaDefault.agentConnectionId).toBe("uuid-omp-b");
+
+    const viaIsDefault = resolveStepEffectiveBinding(
+      {
+        definition: def,
+        agentConnections: [ompA, { ...ompB, is_default: true }],
+      },
+      step,
+    );
+    expect(viaIsDefault.agentConnectionId).toBe("uuid-omp-b");
+
+    const ambiguous = resolveStepEffectiveBinding(
+      {
+        definition: def,
+        agentConnections: [ompA, ompB],
+      },
+      step,
+    );
+    expect(ambiguous.agentConnectionId).toBeNull();
+    expect(ambiguous.failures[0]?.code).toBe("AMBIGUOUS_AGENT_KIND");
+    expect(ambiguous.failures[0]?.layer).toBe("step");
+  });
+
+  it("reports UUID pin mismatch under strict and skips the layer under fallback", () => {
+    const strictStep = makeAgentStep({ agentConnectionId: uuidMissing });
+    const strictDef = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [strictStep] }],
+    });
+    const strictResolved = resolveStepEffectiveBinding(
+      {
+        definition: strictDef,
+        agentConnections: [claudeAgent, codexAgent],
+        defaultAgentConnectionId: "agent-claude",
+      },
+      strictStep,
+    );
+    expect(strictResolved.agentConnectionId).toBeNull();
+    expect(strictResolved.failures[0]).toMatchObject({
+      code: "UNKNOWN_AGENT_CONNECTION",
+      layer: "step",
+      reference: uuidMissing,
+    });
+
+    const fallbackDef = makeDefinition({
+      bindingPolicy: "fallback",
+      roles: { reviewer: { agentKind: "codex" } },
+      stages: [{ id: "main", name: "Main", steps: [strictStep] }],
+    });
+    const fallbackResolved = resolveStepEffectiveBinding(
+      {
+        definition: fallbackDef,
+        agentConnections: [
+          claudeAgent,
+          { ...codexAgent, agent_kind: "codex" },
+        ],
+        defaultAgentConnectionId: "agent-claude",
+      },
+      strictStep,
+    );
+    expect(fallbackResolved.agentConnectionId).toBe("agent-codex");
+    expect(fallbackResolved.agentSource).toBe("role");
+    expect(fallbackResolved.warnings[0]).toMatchObject({
+      code: "PINNED_AGENT_ID_NOT_FOUND",
+      layer: "step",
+      reference: uuidMissing,
+    });
+  });
+
+  it("resolves case-insensitive non-UUID connection names and helper utilities", () => {
+    const step = makeAgentStep({ agentConnectionId: "  claude code " });
+    const def = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [step] }],
+    });
+    const resolved = resolveStepEffectiveBinding(
+      {
+        definition: def,
+        agentConnections: [claudeAgent, codexAgent],
+      },
+      step,
+    );
+    expect(resolved.agentConnectionId).toBe("agent-claude");
+    expect(resolved.pinned).toBe(true);
+    expect(findAgentConnectionByRef([claudeAgent], "claude code")?.id).toBe(
+      "agent-claude",
+    );
+    expect(buildPortableAgentRef(claudeAgent)).toBeNull();
+    expect(
+      buildPortableAgentRef(makeAgent({ id: "x", name: "OMP", agent_kind: "omp" })),
+    ).toEqual({ agentKind: "omp", agentName: "OMP" });
+    expect(isUuidShaped(uuidMissing)).toBe(true);
+    expect(isUuidShaped("claude-code")).toBe(false);
+    const patched = withAgentBindingPatch(
+      { agentConnectionId: "agent-claude", model: "m" },
+      { agentKind: " claude-code ", agentName: "Claude Code" },
+    );
+    expect(patched).toEqual({
+      model: "m",
+      agentKind: "claude-code",
+      agentName: "Claude Code",
+    });
+  });
+
+  it("rejects duplicate display names/prefixes instead of first-match", () => {
+    const modelOption: SessionConfigOption = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "v1",
+      options: [
+        { value: "provider-a/deepseek", name: "DeepSeek V4 Flash" },
+        { value: "provider-b/deepseek", name: "DeepSeek V4 Flash" },
+        { value: "provider-a/unique", name: "Unique Model" },
+      ],
+    };
+    expect(resolveCatalogModelChoice(modelOption, "DeepSeek V4 Flash")).toBeNull();
+    expect(resolveCatalogModelChoice(modelOption, "provider-a/")).toBeNull();
+    expect(resolveCatalogModelChoice(modelOption, "provider-a/deep")).toBe(
+      "provider-a/deepseek",
+    );
+    expect(resolveCatalogModelChoice(modelOption, "p")).toBeNull();
+    expect(resolveCatalogModelChoice(modelOption, "provider-a/unique")).toBe(
+      "provider-a/unique",
+    );
+    expect(resolveCatalogModelChoice(modelOption, "Unique")).toBe(
+      "provider-a/unique",
+    );
   });
 });

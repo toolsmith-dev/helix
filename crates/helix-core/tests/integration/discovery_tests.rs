@@ -64,6 +64,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
             is_default: true,
             default_config_options: "{}".to_string(),
             created_at: Utc::now(),
+            agent_kind: None,
         },
         AgentConnection {
             id: "2".to_string(),
@@ -74,6 +75,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
             is_default: false,
             default_config_options: "{}".to_string(),
             created_at: Utc::now(),
+            agent_kind: None,
         },
     ];
 
@@ -132,6 +134,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     }];
     assert!(is_preset_already_configured(
         "codex",
@@ -153,6 +156,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     }];
     assert!(is_preset_already_configured(
         "jcode",
@@ -182,6 +186,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     }];
     assert!(is_preset_already_configured(
         "copilot",
@@ -216,6 +221,7 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     }];
     assert!(is_preset_already_configured(
         "copilot",
@@ -245,18 +251,21 @@ async fn bulk_create_agent_connections_persists_full_paths_and_sets_default() {
                 transport: "stdio".to_string(),
                 command: "/usr/local/bin/agy".to_string(),
                 args: vec!["acp".to_string()],
+                preset_id: None,
             },
             BulkAgentSpec {
                 name: "Oh My Pi (OMP)".to_string(),
                 transport: "stdio".to_string(),
                 command: "C:\\Users\\alice\\AppData\\Roaming\\npm\\omp.cmd".to_string(),
                 args: vec!["acp".to_string()],
+                preset_id: None,
             },
             BulkAgentSpec {
                 name: "   ".to_string(),
                 transport: "stdio".to_string(),
                 command: "".to_string(),
                 args: vec![],
+                preset_id: None,
             },
         ],
     )

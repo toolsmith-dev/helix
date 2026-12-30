@@ -295,6 +295,7 @@ async fn human_gate_durable_pause_interpolates_payload_collects_pills_and_safe_p
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -489,6 +490,7 @@ async fn human_gate_survives_reconcile_interrupted_teamwork_runs_across_restarts
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -623,6 +625,7 @@ async fn resolve_workflow_gate_approve_resumes_dag_and_is_idempotent() {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -814,6 +817,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -965,6 +969,7 @@ async fn resolve_workflow_gate_abort_and_atomic_concurrent_double_resolve() {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1033,6 +1038,7 @@ async fn resolve_workflow_gate_abort_and_atomic_concurrent_double_resolve() {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1148,6 +1154,7 @@ async fn app_resolve_workflow_gate_mcp_tool_registry_validation_and_dispatch() {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1205,6 +1212,15 @@ async fn human_gate_collects_review_verdict_pill_and_activity_fallback_without_g
     )
     .await
     .expect("create session");
+    let gate_agent = service::create_agent_connection(
+        &db,
+        "Gate Test Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create gate test agent");
 
     let yaml = r#"apiVersion: helix.workflow/v1
 id: review-pill-flow
@@ -1270,8 +1286,9 @@ stages:
             preset_id: None,
             worker_node_id: None,
             goal_override: None,
-            agent_connection_id: None,
+            agent_connection_id: Some(gate_agent.id.clone()),
             config_options: None,
+            binding_policy_override: None,
         },
         &BTreeMap::new(),
     )
@@ -1444,6 +1461,7 @@ async fn fast_resolve_workflow_gate_during_pause_window_never_stalls_or_overwrit
                 goal_override: None,
                 agent_connection_id: None,
                 config_options: None,
+                binding_policy_override: None,
             },
         )
         .await
@@ -1520,6 +1538,7 @@ async fn resolve_workflow_gate_rejects_unreached_pending_gate_with_explicit_erro
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

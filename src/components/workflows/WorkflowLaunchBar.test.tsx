@@ -4,7 +4,11 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import WorkflowLaunchBar, {
   type WorkflowLaunchBarHandle,
 } from "./WorkflowLaunchBar";
-import type { TeamPreset, WorkflowSummary } from "../../types";
+import type {
+  TeamPreset,
+  WorkflowBindingPreview,
+  WorkflowSummary,
+} from "../../types";
 
 const featureShipWorkflow: WorkflowSummary = {
   workflowId: "repo:feature-ship",
@@ -562,5 +566,223 @@ describe("WorkflowLaunchBar", () => {
     expect(
       screen.getByTestId("workflow-launch-bar-mobile-sheet"),
     ).toBeInTheDocument();
+  });
+
+  it("renders binding preflight actor summary, skipped layers, and blocks on hard errors", () => {
+    const preview: WorkflowBindingPreview = {
+      policy: "strict",
+      requiresFallbackConfirmation: false,
+      bindingReport: [
+        {
+          actor: "stages[0].steps[0] (role: implementer)",
+          role: "implementer",
+          agent: {
+            refKind: "kind",
+            ref: "omp",
+            resolvedId: "agent-omp",
+            resolvedName: "Oh My Pi (OMP)",
+            resolvedKind: "omp",
+            source: "workflowRole:implementer",
+            pinned: false,
+            status: "resolved",
+          },
+          model: {
+            ref: "homelab/auto",
+            resolvedValue: "homelab/auto",
+            displayName: "Auto (Homelab)",
+            source: "workflowRole:implementer",
+            status: "canonical",
+          },
+          warnings: [
+            {
+              code: "AGENT_LAYER_SKIPPED",
+              layer: "presetRole:reviewer",
+              reference: "claude-code",
+              reason: "unknown agent kind 'claude-code'",
+            },
+          ],
+        },
+      ],
+      bindingWarnings: [
+        {
+          code: "UNKNOWN_AGENT_KIND",
+          layer: "workflowRole:reviewer",
+          reference: "claude-code",
+          reason: "no local agent connection has kind 'claude-code'",
+        },
+      ],
+      errors: [
+        {
+          code: "BINDING_UNRESOLVED",
+          path: "roles.reviewer.agentKind",
+          actor: "reviewer",
+          message: "could not resolve reviewer binding",
+        },
+      ],
+    };
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview,
+          confirmedFallback: false,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm,
+          onCancel,
+        }}
+      />,
+    );
+
+    const panel = screen.getByTestId("workflow-launch-preflight");
+    expect(panel).toHaveAttribute("data-blocked", "true");
+    expect(panel).toHaveTextContent("Oh My Pi (OMP)");
+    expect(panel).toHaveTextContent("omp");
+    expect(panel).toHaveTextContent("Auto (Homelab)");
+    expect(panel).toHaveTextContent("workflowRole:implementer");
+    expect(panel).toHaveTextContent("AGENT_LAYER_SKIPPED");
+    expect(panel).toHaveTextContent("unknown agent kind 'claude-code'");
+    expect(panel).toHaveTextContent("could not resolve reviewer binding");
+    expect(panel).toHaveTextContent("BINDING_UNRESOLVED");
+    expect(
+      screen.queryByTestId("workflow-preflight-confirm-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-preflight-fallback-confirm"),
+    ).not.toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("workflow-preflight-cancel-btn"));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the explicit fallback checkbox for strict preflight confirmation and skips it for fallback policy", () => {
+    const strictPreview: WorkflowBindingPreview = {
+      policy: "strict",
+      requiresFallbackConfirmation: true,
+      bindingReport: [
+        {
+          actor: "stages[0].steps[0]",
+          agent: {
+            refKind: "id",
+            ref: "missing-uuid",
+            resolvedId: "agent-omp",
+            resolvedName: "Oh My Pi (OMP)",
+            resolvedKind: "omp",
+            source: "projectDefault",
+            pinned: false,
+            status: "resolved",
+          },
+          model: {
+            ref: null,
+            resolvedValue: null,
+            displayName: null,
+            source: "runtimeProjectDefault",
+            status: "default",
+          },
+        },
+      ],
+      bindingWarnings: [],
+      errors: [
+        {
+          code: "UNKNOWN_AGENT_CONNECTION",
+          message: "pinned agent UUID is not local",
+        },
+      ],
+    };
+    const onConfirmedFallbackChange = vi.fn();
+    const onConfirm = vi.fn();
+    const { rerender } = render(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview: strictPreview,
+          confirmedFallback: false,
+          onConfirmedFallbackChange,
+          onConfirm,
+          onCancel: vi.fn(),
+        }}
+      />,
+    );
+
+    const panel = screen.getByTestId("workflow-launch-preflight");
+    expect(panel).toHaveAttribute("data-requires-confirmation", "true");
+    const checkbox = screen.getByTestId("workflow-preflight-fallback-confirm");
+    expect(checkbox).not.toBeChecked();
+    const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
+    expect(confirmBtn).toBeDisabled();
+    expect(confirmBtn).toHaveTextContent("Launch with fallback");
+
+    fireEvent.click(checkbox);
+    expect(onConfirmedFallbackChange).toHaveBeenCalledWith(true);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    rerender(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview: strictPreview,
+          confirmedFallback: true,
+          onConfirmedFallbackChange,
+          onConfirm,
+          onCancel: vi.fn(),
+        }}
+      />,
+    );
+    expect(
+      screen.getByTestId("workflow-preflight-fallback-confirm"),
+    ).toBeChecked();
+    expect(screen.getByTestId("workflow-preflight-confirm-btn")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("workflow-preflight-confirm-btn"));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // Workflow-level `bindingPolicy: fallback`: summary/warnings without checkbox.
+    const fallbackPreview: WorkflowBindingPreview = {
+      policy: "fallback",
+      requiresFallbackConfirmation: false,
+      bindingReport: strictPreview.bindingReport,
+      bindingWarnings: [
+        {
+          code: "UNRESOLVED_TEAM_PRESET",
+          layer: "team.preset",
+          reference: "missing-preset",
+          reason: "team preset was not found locally",
+        },
+      ],
+      errors: [],
+    };
+    const fallbackConfirm = vi.fn();
+    rerender(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview: fallbackPreview,
+          confirmedFallback: false,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm: fallbackConfirm,
+          onCancel: vi.fn(),
+        }}
+      />,
+    );
+    expect(
+      screen.queryByTestId("workflow-preflight-fallback-confirm"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-launch-preflight"),
+    ).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
+    const fallbackBtn = screen.getByTestId("workflow-preflight-confirm-btn");
+    expect(fallbackBtn).toBeEnabled();
+    fireEvent.click(fallbackBtn);
+    expect(fallbackConfirm).toHaveBeenCalledTimes(1);
   });
 });

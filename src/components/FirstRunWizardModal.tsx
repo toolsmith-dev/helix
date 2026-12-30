@@ -1080,6 +1080,8 @@ export default function FirstRunWizardModal({
           null,
           2,
         ),
+        undefined,
+        card.presetId,
       );
       setConfiguredAgents((prev) => [...prev, created]);
       setSelectedKeys((prev) => ({
@@ -1119,6 +1121,7 @@ export default function FirstRunWizardModal({
             transport: "stdio",
             command: c.command,
             args: c.args,
+            presetId: c.presetId,
           })),
         );
         if (Array.isArray(created)) {
@@ -1174,13 +1177,25 @@ export default function FirstRunWizardModal({
             ...existingOpts,
             [modelOption.id]: selectedModel,
           };
-          await updateAgentConnection(
-            target.id,
-            target.name,
-            target.transport,
-            target.config,
-            JSON.stringify(nextOpts),
-          );
+          const targetKind = target.agent_kind?.trim() || undefined;
+          if (targetKind) {
+            await updateAgentConnection(
+              target.id,
+              target.name,
+              target.transport,
+              target.config,
+              JSON.stringify(nextOpts),
+              targetKind,
+            );
+          } else {
+            await updateAgentConnection(
+              target.id,
+              target.name,
+              target.transport,
+              target.config,
+              JSON.stringify(nextOpts),
+            );
+          }
         }
       }
 
@@ -1458,6 +1473,21 @@ export default function FirstRunWizardModal({
                                   ? formatConnectorVersion(card.version)
                                   : card.authHint ?? card.command}
                               </div>
+                              {(() => {
+                                const kind =
+                                  card.connectedAgent?.agent_kind?.trim() ||
+                                  (!card.connectedAgent || card.detected
+                                    ? card.presetId
+                                    : "");
+                                return kind ? (
+                                  <div
+                                    data-testid={`wizard-kind-${card.presetId}`}
+                                    className="text-[10px] font-mono text-sky-700 dark:text-sky-300 truncate"
+                                  >
+                                    {kind}
+                                  </div>
+                                ) : null;
+                              })()}
                             </div>
                           </div>
                           <span

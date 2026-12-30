@@ -197,6 +197,43 @@ async fn create_dummy_agent(db: &helix_core::db::Db, name: &str) -> String {
     agent.id
 }
 
+async fn seed_model_catalog(db: &helix_core::db::Db, agent_id: &str, choices: &[(&str, &str)]) {
+    let options = vec![helix_core::acp::protocol::SessionConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        kind: "select".to_string(),
+        current_value: choices
+            .first()
+            .map(|(value, _)| value.to_string())
+            .unwrap_or_default(),
+        options: choices
+            .iter()
+            .map(|(value, name)| helix_core::acp::protocol::ConfigOptionChoice {
+                value: value.to_string(),
+                name: name.to_string(),
+                description: None,
+                group: None,
+            })
+            .collect(),
+    }];
+    let options_json = serde_json::to_string(&options).expect("serialize catalog");
+    sqlx::query(
+        "INSERT INTO agent_config_catalogs \
+         (agent_connection_id, options_json, available_commands_json, supports_images, supports_mcp_http, probe_cwd, fingerprint, fetched_at_ms) \
+         VALUES (?, ?, '[]', 0, 0, '', 'test-fingerprint', 1) \
+         ON CONFLICT(agent_connection_id) DO UPDATE SET \
+         options_json = excluded.options_json, available_commands_json = excluded.available_commands_json, \
+         supports_images = excluded.supports_images, supports_mcp_http = excluded.supports_mcp_http, \
+         probe_cwd = excluded.probe_cwd, fingerprint = excluded.fingerprint, fetched_at_ms = excluded.fetched_at_ms",
+    )
+    .bind(agent_id)
+    .bind(&options_json)
+    .execute(db)
+    .await
+    .expect("seed model catalog");
+}
+
 // ---------------------------------------------------------------------------
 // 1. Stage-DAG Compilation (YAML, Markdown, Starter Blueprints)
 // ---------------------------------------------------------------------------
@@ -316,6 +353,7 @@ stages:
             goal_override: Some("Ship OAuth2 login".into()),
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -437,6 +475,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -469,6 +508,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -506,6 +546,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -530,6 +571,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -556,6 +598,12 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
     let agent_default = create_dummy_agent(&db, "Default Agent").await;
     let agent_reviewer = create_dummy_agent(&db, "Reviewer Agent").await;
     let agent_step_override = create_dummy_agent(&db, "Step Override Agent").await;
+    seed_model_catalog(
+        &db,
+        &agent_step_override,
+        &[("step-specific-model", "Step Specific Model")],
+    )
+    .await;
 
     let remote_node = create_worker_node(
         &db,
@@ -615,6 +663,8 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
                 role: "reviewer".into(),
                 label: "Reviewer".into(),
                 agent_connection_id: Some(agent_reviewer.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: reviewer_opts,
                 instructions: "Review carefully.".into(),
                 enabled: true,
@@ -641,6 +691,8 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
                 role: "reviewer".into(),
                 label: "Override Reviewer".into(),
                 agent_connection_id: Some(agent_reviewer.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::from([(
                     "model".to_string(),
                     "override-preset-model".to_string(),
@@ -724,6 +776,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -734,24 +787,29 @@ stages:
     assert_eq!(cfg_a.max_parallel_workers, 5);
 
     let a_by_key: HashMap<&str, _> = tasks_a.iter().map(|t| (t.task_key.as_str(), t)).collect();
-    assert_eq!(
-        a_by_key["review_step"].agent_connection_id.as_deref(),
-        Some(agent_reviewer.as_str())
-    );
+    // Remote-target task: coordinator-local preset pin is converted to logical refs
+    // and never forwarded to the worker as a coordinator UUID.
+    assert_eq!(a_by_key["review_step"].agent_connection_id, None);
     assert_eq!(
         a_by_key["review_step"].target_node_id.as_deref(),
         Some(remote_node.id.as_str())
     );
     let rev_opts: HashMap<String, String> =
         serde_json::from_str(&a_by_key["review_step"].config_options_json).unwrap();
-    assert_eq!(
-        rev_opts.get("model").map(String::as_str),
-        Some("preset-review-model")
-    );
+    // review_step targets a remote worker via the preset role: logical refs/model are
+    // preserved in node_config and NOT resolved/canonicalized against the coordinator catalog.
+    assert_eq!(rev_opts.get("model"), None);
     assert_eq!(
         rev_opts.get("thought_level").map(String::as_str),
         Some("high")
     );
+    let rev_node_cfg =
+        parse_workflow_node_config(a_by_key["review_step"].node_config_json.as_deref())
+            .expect("review node config");
+    assert_eq!(rev_node_cfg.agent_connection_id, None);
+    assert_eq!(rev_node_cfg.agent_name.as_deref(), Some("Reviewer Agent"));
+    assert_eq!(rev_node_cfg.model.as_deref(), Some("preset-review-model"));
+    assert_eq!(rev_node_cfg.binding_policy.as_deref(), Some("strict"));
 
     // Step override wins for agent, model, and local targetNodeId
     assert_eq!(
@@ -788,6 +846,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: Some(run_opts),
+            binding_policy_override: None,
         },
     )
     .await
@@ -809,11 +868,12 @@ stages:
     assert_eq!(b_by_key["custom_step"].target_node_id, None);
     let rev_b_opts: HashMap<String, String> =
         serde_json::from_str(&b_by_key["review_step"].config_options_json).unwrap();
-    assert_eq!(
-        rev_b_opts.get("model").map(String::as_str),
-        Some("override-preset-model")
-    );
+    assert_eq!(rev_b_opts.get("model"), None);
     assert_eq!(rev_b_opts.get("mode").map(String::as_str), Some("architect"));
+    let rev_b_node_cfg =
+        parse_workflow_node_config(b_by_key["review_step"].node_config_json.as_deref())
+            .expect("review node config");
+    assert_eq!(rev_b_node_cfg.model.as_deref(), Some("override-preset-model"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,6 +1122,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1216,6 +1277,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1253,6 +1315,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1441,6 +1504,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1606,6 +1670,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1718,6 +1783,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1875,6 +1941,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2318,6 +2385,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2638,6 +2706,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2750,6 +2819,8 @@ async fn loop_compiler_resolves_fixer_pass_when_clamping_bindings_and_blueprints
                     role: "reviewer".into(),
                     label: "Reviewer".into(),
                     agent_connection_id: Some(agent_reviewer.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([(
                         "model".to_string(),
                         "reviewer-model".to_string(),
@@ -2762,6 +2833,8 @@ async fn loop_compiler_resolves_fixer_pass_when_clamping_bindings_and_blueprints
                     role: "implementer".into(),
                     label: "Implementer".into(),
                     agent_connection_id: Some(agent_fixer.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([(
                         "model".to_string(),
                         "fixer-model".to_string(),
@@ -2787,6 +2860,7 @@ id: bounded-loop-compile
 name: Bounded Loop Compile
 version: 1
 mode: strict
+bindingPolicy: fallback
 team:
   preset: loop-squad
 stages:
@@ -2851,6 +2925,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: Some(run_opts),
+            binding_policy_override: None,
         },
     )
     .await
@@ -2878,9 +2953,13 @@ stages:
     let ev = cfg.evaluator.expect("resolved evaluator");
     assert_eq!(ev.role.as_deref(), Some("reviewer"));
     assert_eq!(ev.use_worktree, Some(false));
-    assert_eq!(ev.agent_connection_id.as_deref(), Some(agent_reviewer.as_str()));
+    // Preset role target is remote: coordinator-local pin converts to logical name, model
+    // is preserved raw with no local canonicalization; non-model options still merge.
+    assert_eq!(ev.agent_connection_id, None);
+    assert_eq!(ev.agent_name.as_deref(), Some("Loop Reviewer Agent"));
     assert_eq!(ev.target_node_id.as_deref(), Some(remote_node.id.as_str()));
-    assert_eq!(ev.config_options.get("model").map(String::as_str), Some("reviewer-model"));
+    assert_eq!(ev.model.as_deref(), Some("reviewer-model"));
+    assert_eq!(ev.config_options.get("model"), None);
     assert_eq!(ev.config_options.get("thought_level").map(String::as_str), Some("high"));
     assert_eq!(ev.config_options.get("effort").map(String::as_str), Some("medium"));
 
@@ -2938,6 +3017,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

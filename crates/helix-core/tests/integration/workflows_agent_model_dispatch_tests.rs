@@ -23,8 +23,8 @@ use helix_core::teamwork::engine::{
     WorkerExecutor, WorkerExecutorLoopSubstepRunner,
 };
 use helix_core::teamwork::{
-    create_team_preset, find_role_config, get_teamwork_run, get_teamwork_task, TeamPreset,
-    TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
+    create_team_preset, find_role_config, get_teamwork_run, get_teamwork_task,
+    list_teamwork_notes, TeamPreset, TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
 };
 use helix_core::worker::RemoteTaskSpec;
 use helix_core::worker_nodes::UpsertProjectNodeMappingInput;
@@ -181,6 +181,7 @@ fn workflow_record_from_yaml(yaml: &str) -> (WorkflowRecord, helix_core::workflo
             category: def.category.clone(),
             version: def.version,
             mode: def.mode,
+            binding_policy: def.binding_policy,
             source_kind: WorkflowSourceKind::Workspace,
             format: WorkflowFormat::Yaml,
             is_read_only: false,
@@ -228,6 +229,7 @@ async fn compile_yaml(
         goal_override: None,
         agent_connection_id: agent_connection_id.map(str::to_string),
         config_options,
+        binding_policy_override: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None)?;
     compile_workflow_plan(db, &record, &input, &resolved).await
@@ -289,8 +291,23 @@ const GEMINI_MODELS: &[(&str, &str)] = &[
     ("gemini-2.5-flash", "Gemini 2.5 Flash"),
 ];
 
+async fn seed_remote_worker_node(db: &Db) {
+    let now = chrono::Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO worker_nodes (id, name, kind, url, config_json, enabled, created_at, updated_at) VALUES (?, ?, 'remote_helix', '', '{}', 1, ?, ?)",
+    )
+    .bind("node-remote-1")
+    .bind("Remote One")
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .expect("seed remote worker node");
+}
+
 async fn setup_binding_fixture() -> BindingFixture {
     let db = init_memory_db().await.expect("init memory db");
+    seed_remote_worker_node(&db).await;
     let tmp = TempDir::new("helix-workflow-dispatch");
 
     let claude = seed_agent(&db, "Claude Code").await;
@@ -363,6 +380,8 @@ async fn setup_binding_fixture() -> BindingFixture {
                     role: "reviewer".to_string(),
                     label: "Reviewer".to_string(),
                     agent_connection_id: Some(claude.id.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([
                         ("model".to_string(), "Claude Opus 4.5".to_string()),
                         ("thought_level".to_string(), "high".to_string()),
@@ -376,6 +395,8 @@ async fn setup_binding_fixture() -> BindingFixture {
                     role: "implementer".to_string(),
                     label: "Implementer".to_string(),
                     agent_connection_id: Some(gemini.id.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([
                         ("model".to_string(), "Gemini 2.5 Pro".to_string()),
                         ("effort".to_string(), "low".to_string()),
@@ -933,7 +954,7 @@ stages:
         Some(fx.devin.id.as_str())
     );
 
-    // Unprobed catalog: raw explicit model is preserved for runtime validation.
+    // Unprobed catalog under strict policy is a hard AGENT_CATALOG_UNAVAILABLE error.
     let unprobed_yaml = format!(
         r#"apiVersion: helix.workflow/v1
 id: unprobed-model
@@ -954,7 +975,7 @@ stages:
 "#,
         fx.unprobed.id
     );
-    let plan = compile_yaml(
+    let err = compile_yaml(
         &fx.db,
         &fx.session.id,
         Some(&fx.project.id),
@@ -964,12 +985,38 @@ stages:
         None,
     )
     .await
-    .expect("compile unprobed model");
+    .expect_err("strict unprobed model must fail compile");
+    assert!(
+        err.contains("no cached model catalog") && err.contains("bindingPolicy: fallback"),
+        "err={}",
+        err
+    );
+
+    // Fallback policy: raw explicit model is preserved and recorded as MODEL_UNVERIFIED.
+    let unprobed_fallback_yaml = unprobed_yaml.replace(
+        "mode: strict\n",
+        "mode: strict\nbindingPolicy: fallback\n",
+    );
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        &unprobed_fallback_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile unprobed model with fallback");
     let opts = parse_opts(&plan.tasks[0].config_options_json);
     assert_eq!(
         opts.get("model").map(String::as_str),
         Some("raw-unprobed-model")
     );
+    assert!(plan
+        .binding_warnings
+        .iter()
+        .any(|w| w.code == "MODEL_UNVERIFIED"));
 
     // Known invalid model fails compilation with valid catalog values listed.
     let invalid_yaml = format!(
@@ -1314,14 +1361,14 @@ stages:
         Some("low")
     );
 
-    // Unavailable catalog on a loop actor preserves the raw explicit model in the
-    // resolved node config and spec model field.
+    // Fallback preserves the raw explicit model in the resolved node config and spec model field.
     let unprobed_loop_yaml = format!(
         r#"apiVersion: helix.workflow/v1
 id: loop-unprobed
 name: Loop Unprobed
 version: 1
 mode: strict
+bindingPolicy: fallback
 stages:
   - id: loop_stage
     name: Loop Stage
@@ -1340,6 +1387,21 @@ stages:
 "#,
         fx.unprobed.id
     );
+    let strict_unprobed_loop = unprobed_loop_yaml.replace("bindingPolicy: fallback\n", "");
+    let err = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        &strict_unprobed_loop,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("strict unprobed loop must fail compile");
+    assert!(err.contains("Workflow task 'review_loop'"), "err={}", err);
+    assert!(err.contains("no cached model catalog"), "err={}", err);
+
     let plan = compile_yaml(
         &fx.db,
         &fx.session.id,
@@ -1350,7 +1412,7 @@ stages:
         None,
     )
     .await
-    .expect("compile unprobed loop");
+    .expect("compile unprobed loop with fallback");
     let node_cfg = parse_workflow_node_config(Some(plan.tasks[0].node_config_json.as_str()))
         .expect("parse node config");
     let evaluator = node_cfg.evaluator.expect("evaluator");
@@ -1373,6 +1435,10 @@ stages:
         Some("raw-loop-model")
     );
     assert_eq!(optimizer.model.as_deref(), Some("raw-loop-model"));
+    assert!(plan
+        .binding_warnings
+        .iter()
+        .any(|w| w.code == "MODEL_UNVERIFIED"));
 
     // Invalid explicit model on a loop evaluator fails compile with actor context.
     let invalid_loop_yaml = r#"apiVersion: helix.workflow/v1
@@ -1455,11 +1521,14 @@ stages:
     assert_eq!(task.agent_connection_id.as_deref(), Some("remote-reviewer"));
     assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
     let opts = parse_opts(&task.config_options_json);
+    assert_eq!(opts.get("model"), None);
+    assert_eq!(opts.get("effort").map(String::as_str), Some("high"));
+    let task_node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("remote task node config");
     assert_eq!(
-        opts.get("model").map(String::as_str),
+        task_node_cfg.model.as_deref(),
         Some("Remote Reviewer Opus")
     );
-    assert_eq!(opts.get("effort").map(String::as_str), Some("high"));
 
     // Remote-targeted preset role: remote-only agent id and target node in the preset.
     let _remote_preset = create_team_preset(
@@ -1472,6 +1541,8 @@ stages:
                 role: "reviewer".to_string(),
                 label: "Remote Reviewer".to_string(),
                 agent_connection_id: Some("remote-agent-1".to_string()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::from([(
                     "model".to_string(),
                     "Remote Opus".to_string(),
@@ -1522,7 +1593,10 @@ stages:
     assert_eq!(task.agent_connection_id.as_deref(), Some("remote-agent-1"));
     assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
     let opts = parse_opts(&task.config_options_json);
-    assert_eq!(opts.get("model").map(String::as_str), Some("Remote Opus"));
+    assert_eq!(opts.get("model"), None);
+    let task_node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("remote preset task node config");
+    assert_eq!(task_node_cfg.model.as_deref(), Some("Remote Opus"));
 }
 
 #[tokio::test]
@@ -1667,19 +1741,21 @@ stages:
         remote_task.agent_connection_id, None,
         "remote task must not inherit the local runtime default agent"
     );
-    let (resolved_agent, resolved_opts) = resolve_remote_task_spec_binding(
+    let spec = resolve_remote_task_spec_binding(
         remote_task,
         Some(reviewer),
         Some("remote-mapped-agent"),
         Some("remote-node-default-agent"),
+        &[],
+        helix_core::workflows::WorkflowBindingPolicy::Strict,
     );
     assert_eq!(
-        resolved_agent.as_deref(),
+        spec.agent_connection_id.as_deref(),
         Some("remote-mapped-agent"),
         "remote mapping must win once the shared role no longer carries a local default"
     );
     assert_eq!(
-        resolved_opts.get("effort").map(String::as_str),
+        spec.config_options.get("effort").map(String::as_str),
         Some("high")
     );
 
@@ -1743,6 +1819,7 @@ stages:
 
     let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
         .expect("parse loop node config");
+    assert_eq!(node_cfg.model.as_deref(), Some("Remote Opus"));
     let evaluator = node_cfg.evaluator.expect("evaluator spec");
     assert_eq!(evaluator.role.as_deref(), Some("evaluator"));
     assert_eq!(evaluator.target_node_id.as_deref(), Some("node-remote-1"));
@@ -1758,10 +1835,7 @@ stages:
         reviewer.agent_connection_id.as_deref(),
         Some("remote-claude")
     );
-    assert_eq!(
-        reviewer.config_options.get("model").map(String::as_str),
-        Some("Remote Opus")
-    );
+    assert_eq!(reviewer.config_options.get("model"), None);
 }
 
 #[tokio::test]
@@ -1817,6 +1891,7 @@ stages:
 
     let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
         .expect("parse mixed loop node config");
+    assert_eq!(node_cfg.model.as_deref(), Some("Remote Opus"));
     let evaluator = node_cfg.evaluator.expect("evaluator spec");
     assert_eq!(evaluator.role.as_deref(), Some("evaluator"));
     assert_eq!(evaluator.target_node_id, None);
@@ -1835,10 +1910,7 @@ stages:
         reviewer.agent_connection_id.as_deref(),
         Some("remote-claude")
     );
-    assert_eq!(
-        reviewer.config_options.get("model").map(String::as_str),
-        Some("Remote Opus")
-    );
+    assert_eq!(reviewer.config_options.get("model"), None);
 
     // Both actors explicitly override to local under a remote-targeted loop container.
     // The container role still resolves opaquely; local actors resolve local defaults.
@@ -1956,10 +2028,7 @@ stages:
     assert_eq!(evaluator.agent_connection_id.as_deref(), Some("remote-claude"));
     assert_eq!(evaluator.model.as_deref(), Some("Remote Opus"));
     assert_eq!(evaluator.target_node_id.as_deref(), Some("node-remote-1"));
-    assert_eq!(
-        evaluator.config_options.get("model").map(String::as_str),
-        Some("Remote Opus")
-    );
+    assert_eq!(evaluator.config_options.get("model"), None);
     assert_eq!(
         evaluator.config_options.get("effort").map(String::as_str),
         Some("high")
@@ -1977,9 +2046,10 @@ stages:
         reviewer.agent_connection_id.as_deref(),
         Some("remote-claude")
     );
+    assert_eq!(reviewer.config_options.get("model"), None);
     assert_eq!(
-        reviewer.config_options.get("model").map(String::as_str),
-        Some("Remote Opus")
+        reviewer.config_options.get("effort").map(String::as_str),
+        Some("high")
     );
     let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
     assert_eq!(
@@ -2047,10 +2117,7 @@ stages:
     );
     assert_eq!(optimizer.model.as_deref(), Some("Remote Gemini"));
     assert_eq!(optimizer.target_node_id.as_deref(), Some("node-remote-1"));
-    assert_eq!(
-        optimizer.config_options.get("model").map(String::as_str),
-        Some("Remote Gemini")
-    );
+    assert_eq!(optimizer.config_options.get("model"), None);
     assert_eq!(
         optimizer.config_options.get("effort").map(String::as_str),
         Some("low")
@@ -2062,10 +2129,7 @@ stages:
         implementer.agent_connection_id.as_deref(),
         Some("remote-gemini")
     );
-    assert_eq!(
-        implementer.config_options.get("model").map(String::as_str),
-        Some("Remote Gemini")
-    );
+    assert_eq!(implementer.config_options.get("model"), None);
     let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
     assert_eq!(
         reviewer.agent_connection_id.as_deref(),
@@ -2119,10 +2183,7 @@ stages:
     assert_eq!(task.agent_connection_id.as_deref(), Some("remote-loop-agent"));
     assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
     let parent_opts = parse_opts(&task.config_options_json);
-    assert_eq!(
-        parent_opts.get("model").map(String::as_str),
-        Some("Remote Loop Model")
-    );
+    assert_eq!(parent_opts.get("model"), None);
     assert_eq!(parent_opts.get("effort").map(String::as_str), Some("high"));
     assert_eq!(
         parent_opts.get("parent_only").map(String::as_str),
@@ -2131,6 +2192,7 @@ stages:
 
     let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
         .expect("parse loop node config");
+    assert_eq!(node_cfg.model.as_deref(), Some("Remote Loop Model"));
     for (label, actor) in [
         ("evaluator", node_cfg.evaluator.expect("evaluator")),
         ("optimizer", node_cfg.optimizer.expect("optimizer")),
@@ -2151,9 +2213,9 @@ stages:
             "{label} must inherit parent target"
         );
         assert_eq!(
-            actor.config_options.get("model").map(String::as_str),
-            Some("Remote Loop Model"),
-            "{label} configOptions"
+            actor.config_options.get("model"),
+            None,
+            "{label} configOptions keep model out of configOptions"
         );
         assert_eq!(
             actor.config_options.get("effort").map(String::as_str),
@@ -2173,6 +2235,7 @@ stages:
 struct MockAgentState {
     options: Vec<SessionConfigOption>,
     set_config_calls: StdMutex<Vec<(String, String, String)>>,
+    reject_config_ids: StdMutex<Vec<String>>,
     prompt_count: AtomicUsize,
 }
 
@@ -2181,12 +2244,20 @@ impl MockAgentState {
         Arc::new(Self {
             options,
             set_config_calls: StdMutex::new(Vec::new()),
+            reject_config_ids: StdMutex::new(Vec::new()),
             prompt_count: AtomicUsize::new(0),
         })
     }
 
     fn calls(&self) -> Vec<(String, String, String)> {
         self.set_config_calls.lock().unwrap().clone()
+    }
+
+    fn reject_config(&self, config_id: &str) {
+        self.reject_config_ids
+            .lock()
+            .unwrap()
+            .push(config_id.to_string());
     }
 }
 
@@ -2311,6 +2382,29 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                                 .lock()
                                 .unwrap()
                                 .push((sid, cfg.clone(), val.clone()));
+                            let rejected = state
+                                .reject_config_ids
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|id| id == &cfg);
+                            if rejected {
+                                if let Some(id_val) = id {
+                                    send_ws(
+                                        &mut ws,
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id_val,
+                                            "error": {
+                                                "code": -32603,
+                                                "message": format!("config option '{}' rejected by mock agent", cfg)
+                                            }
+                                        }),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
                             for opt in &mut current_options {
                                 if opt.id == cfg {
                                     opt.current_value = val.clone();
@@ -2626,6 +2720,269 @@ stages:
     );
     assert_eq!(state_a.prompt_count.load(Ordering::SeqCst), 0);
     assert!(state_b.prompt_count.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn local_worker_executor_records_config_apply_failure_under_strict_and_fallback() {
+    let (db, _tmp, _agent_a, agent_b, project, session, _state_a, state_b, acp) =
+        setup_dispatch_pair("helix-local-apply-failure").await;
+    state_b.reject_config("model");
+
+    let strict_yaml = r#"apiVersion: helix.workflow/v1
+id: local-apply-failure-strict
+name: Local Apply Failure Strict
+version: 1
+mode: strict
+team:
+  maxRetries: 0
+roles:
+  implementer:
+    agentConnectionId: Mock Agent B
+    model: Model B Opus
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement
+        role: implementer
+        prompt: "Implement the change"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        strict_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile strict apply-failure workflow");
+    let task = tasks[0].clone();
+    assert_eq!(task.agent_connection_id.as_deref(), Some(agent_b.id.as_str()));
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .expect("mark strict task in_progress");
+    let task = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
+    let cfg = run_team_cfg(&run);
+    assert_eq!(cfg.binding_policy.as_deref(), Some("strict"));
+
+    let outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: run.clone(),
+            cfg,
+            task: task.clone(),
+        })
+        .await;
+    assert_eq!(outcome.status, "failed");
+    let strict_err = outcome.error.clone().expect("strict apply failure error");
+    assert!(
+        strict_err.contains("MODEL_APPLY_FAILED"),
+        "err={}",
+        strict_err
+    );
+    assert!(strict_err.contains("model=b-opus"), "err={}", strict_err);
+
+    let task_after = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    assert_eq!(task_after.status, "failed");
+    let task_error = task_after.rework_feedback.as_deref().unwrap_or("");
+    assert!(
+        task_error.contains("MODEL_APPLY_FAILED"),
+        "task error={}",
+        task_error
+    );
+    let node_cfg: Value =
+        serde_json::from_str(task_after.node_config_json.as_deref().unwrap_or("{}"))
+            .expect("parse node config json");
+    assert_eq!(
+        node_cfg["bindingApplyWarnings"][0]["code"],
+        json!("MODEL_APPLY_FAILED")
+    );
+    let notes = list_teamwork_notes(&db, &run.id).await.expect("list notes");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.content.contains("MODEL_APPLY_FAILED") && n.task_id.as_deref() == Some(task.id.as_str())),
+        "notes={:?}",
+        notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        state_b.prompt_count.load(Ordering::SeqCst),
+        0,
+        "strict apply failure must stop before prompting"
+    );
+
+    // Fallback workflow: apply failure becomes a warning/run note and execution continues.
+    let fallback_yaml = strict_yaml
+        .replace("id: local-apply-failure-strict", "id: local-apply-failure-fallback")
+        .replace("mode: strict\n", "mode: strict\nbindingPolicy: fallback\n");
+    let (fb_run, fb_tasks, _fb_plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        &fallback_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile fallback apply-failure workflow");
+    let fb_task = fb_tasks[0].clone();
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&fb_task.id)
+        .execute(&db)
+        .await
+        .expect("mark fallback task in_progress");
+    let fb_task = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let fb_run = get_teamwork_run(&db, &fb_run.id).await.expect("reload run");
+    let fb_cfg = run_team_cfg(&fb_run);
+    assert_eq!(fb_cfg.binding_policy.as_deref(), Some("fallback"));
+
+    let fb_outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: fb_run.clone(),
+            cfg: fb_cfg,
+            task: fb_task.clone(),
+        })
+        .await;
+    let fb_error = fb_outcome.error.clone().unwrap_or_default();
+    assert!(
+        !fb_error.contains("MODEL_APPLY_FAILED"),
+        "fallback must continue past apply failure, err={}",
+        fb_error
+    );
+    assert!(
+        state_b.prompt_count.load(Ordering::SeqCst) >= 1,
+        "fallback task must still run after apply warning"
+    );
+    let fb_task_after = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let fb_rework = fb_task_after.rework_feedback.as_deref().unwrap_or("");
+    assert!(
+        !fb_rework.contains("MODEL_APPLY_FAILED"),
+        "fallback task error must not be apply failure: {}",
+        fb_rework
+    );
+    let fb_notes = list_teamwork_notes(&db, &fb_run.id).await.expect("list notes");
+    assert!(
+        fb_notes.iter().any(|n| {
+            n.content.contains("MODEL_APPLY_FAILED")
+                && n.content.contains("b-opus")
+                && n.task_id.as_deref() == Some(fb_task.id.as_str())
+        }),
+        "notes={:?}",
+        fb_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn local_worker_executor_records_connect_failure_as_model_apply_failed() {
+    let db = init_memory_db().await.expect("init memory db");
+    let tmp = TempDir::new("helix-local-connect-failure");
+    let broken = service::create_agent_connection_with_kind(
+        &db,
+        "Broken Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "helix-missing-acp-binary-xyz", "args": [] }).to_string(),
+        None,
+        Some("omp".to_string()),
+    )
+    .await
+    .expect("create broken agent");
+    let project = service::create_project(
+        &db,
+        "Connect Failure Project".to_string(),
+        String::new(),
+        String::new(),
+        tmp.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Connect Failure Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: local-connect-failure
+name: Local Connect Failure
+version: 1
+mode: strict
+team:
+  maxRetries: 0
+roles:
+  implementer:
+    agentConnectionId: Broken Agent
+    configOptions:
+      thought_level: high
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement
+        role: implementer
+        prompt: "Implement the change"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile connect-failure workflow");
+    let task = tasks[0].clone();
+    assert_eq!(task.agent_connection_id.as_deref(), Some(broken.id.as_str()));
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .expect("mark task in_progress");
+    let task = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
+    let cfg = run_team_cfg(&run);
+    let acp = ephemeral_acp_manager();
+    let outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: acp,
+            run,
+            cfg,
+            task,
+        })
+        .await;
+    assert_eq!(outcome.status, "failed");
+    let err = outcome.error.expect("strict connect failure error");
+    assert!(err.contains("MODEL_APPLY_FAILED"), "err={}", err);
+    assert!(err.contains("ACP session connect"), "err={}", err);
+    assert!(
+        !err.contains("config option 'sessionConnect'"),
+        "connect failure must not be reported as a config option: err={}",
+        err
+    );
 }
 
 fn loop_context(iteration: u32, max_iterations: u32) -> TemplateLoopContext {
@@ -3139,15 +3496,24 @@ stages:
         .expect("reload run");
     let cfg = run_team_cfg(&run);
 
-    // Direct helper proof: compiled task agent/model beat the role fallback values.
+    // Direct helper proof: a locally compiled task dispatched remotely never carries a
+    // coordinator-local UUID; it translates to logical refs + model for worker-side resolution.
+    let coordinator_agents = service::list_agent_connections(&fx.db).await.unwrap();
     let role_cfg = find_role_config(&cfg.roles, "implementer");
-    let (helper_agent, helper_opts) =
-        resolve_remote_task_spec_binding(&task, role_cfg, None, None);
-    assert_eq!(helper_agent.as_deref(), Some(fx.gemini.id.as_str()));
-    assert_eq!(
-        helper_opts.get("model").map(String::as_str),
-        Some("gemini-2.5-pro")
+    let helper_binding = resolve_remote_task_spec_binding(
+        &task,
+        role_cfg,
+        None,
+        None,
+        &coordinator_agents,
+        helix_core::workflows::WorkflowBindingPolicy::Strict,
     );
+    assert_eq!(helper_binding.agent_connection_id, None);
+    assert_eq!(helper_binding.agent_kind.as_deref(), None);
+    assert_eq!(helper_binding.agent_name.as_deref(), Some("Gemini CLI"));
+    assert_eq!(helper_binding.model.as_deref(), Some("gemini-2.5-pro"));
+    assert!(helper_binding.config_options.is_empty());
+    assert_eq!(helper_binding.binding_policy, "strict");
 
     let exec = RemoteHelixWorkerExecutor::with_peer_override(
         node.id.clone(),
@@ -3186,23 +3552,18 @@ stages:
         serde_json::from_value(captured_spec.clone()).expect("deserialize RemoteTaskSpec");
     assert_eq!(spec.task_key, "implement");
     assert_eq!(
-        spec.agent_connection_id.as_deref(),
-        Some(fx.gemini.id.as_str()),
-        "RemoteTaskSpec must carry the canonical resolved agent connection id"
+        spec.agent_connection_id, None,
+        "RemoteTaskSpec must not carry a coordinator-local agent id"
     );
-    assert_eq!(
-        spec.config_options.get("model").map(String::as_str),
-        Some("gemini-2.5-pro"),
-        "RemoteTaskSpec must carry the canonical resolved model config"
-    );
-    assert_eq!(
-        captured_spec["agentConnectionId"],
-        json!(fx.gemini.id.clone())
-    );
-    assert_eq!(
-        captured_spec["configOptions"]["model"],
-        json!("gemini-2.5-pro")
-    );
+    assert_eq!(spec.agent_name.as_deref(), Some("Gemini CLI"));
+    assert_eq!(spec.model.as_deref(), Some("gemini-2.5-pro"));
+    assert_eq!(spec.binding_policy, "strict");
+    assert!(spec.config_options.is_empty());
+    assert_eq!(captured_spec["agentConnectionId"], json!(null));
+    assert_eq!(captured_spec["agentName"], json!("Gemini CLI"));
+    assert_eq!(captured_spec["model"], json!("gemini-2.5-pro"));
+    assert_eq!(captured_spec["bindingPolicy"], json!("strict"));
+    assert!(!captured_spec["configOptions"].as_object().unwrap().contains_key("model"));
 
     handle.abort();
     let _ = handle.await;

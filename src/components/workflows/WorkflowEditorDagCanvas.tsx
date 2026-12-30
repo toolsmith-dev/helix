@@ -28,18 +28,36 @@ import {
   displayModelName,
   findModelConfigOption,
   findSelectedPreset,
+  isRemoteTargetRef,
   resolveLoopEffectiveBinding,
   resolveStepEffectiveBinding,
+  workerAgentToConnection,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
-import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+import type {
+  CatalogProbeRequest,
+  CatalogProbeView,
+  WorkerAgentListView,
+} from "./useWorkflowAgentCatalogs";
 
-const NO_CATALOG_PROBE = (): CatalogProbeView => ({
+const NO_CATALOG_PROBE = (_request: CatalogProbeRequest): CatalogProbeView => ({
   key: "unavailable",
   status: "unavailable",
   options: [],
   error: null,
   reason: "agent",
+});
+const NO_WORKER_AGENTS = (
+  _targetNodeId?: string | null,
+  _targetNodeName?: string | null,
+): WorkerAgentListView => ({
+  status: "unavailable",
+  nodeId: null,
+  nodeName: null,
+  agents: [],
+  defaultAgentId: null,
+  error: null,
+  reason: "node",
 });
 
 export interface WorkflowEditorDagCanvasProps {
@@ -52,10 +70,11 @@ export interface WorkflowEditorDagCanvasProps {
   workerNodes?: WorkerNode[];
   agentConnections?: AgentConnection[];
   defaultAgentConnectionId?: string | null;
-  getCatalogProbe?: (
+  getCatalogProbe?: (request: CatalogProbeRequest) => CatalogProbeView;
+  getWorkerAgents?: (
     targetNodeId?: string | null,
-    agentConnectionId?: string | null,
-  ) => CatalogProbeView;
+    targetNodeName?: string | null,
+  ) => WorkerAgentListView;
   isReadOnly?: boolean;
 }
 
@@ -93,19 +112,42 @@ export function WorkflowEditorDagCanvas({
   agentConnections = [],
   defaultAgentConnectionId = null,
   getCatalogProbe = NO_CATALOG_PROBE,
+  getWorkerAgents = NO_WORKER_AGENTS,
   isReadOnly = false,
 }: WorkflowEditorDagCanvasProps) {
   const { t } = useTranslation("workflows");
 
-  const effectiveContext = definition
-    ? { definition, teamPresets, agentConnections, defaultAgentConnectionId }
-    : null;
+  const buildEffectiveContext = (
+    targetNodeId: string | null | undefined,
+    targetNodeName: string | null | undefined,
+  ) => {
+    if (!definition) return null;
+    if (!isRemoteTargetRef(targetNodeId, targetNodeName)) {
+      return { definition, teamPresets, agentConnections, defaultAgentConnectionId };
+    }
+    const view = getWorkerAgents(targetNodeId, targetNodeName);
+    return {
+      definition,
+      teamPresets,
+      agentConnections:
+        view.status === "ready"
+          ? view.agents.map(workerAgentToConnection)
+          : [],
+      defaultAgentConnectionId:
+        view.status === "ready" ? view.defaultAgentId : null,
+    };
+  };
 
   const describeEffectiveModel = (
     binding: EffectiveAgentModelBinding,
     targetNodeId: string | null | undefined,
+    targetNodeName: string | null | undefined,
   ) => {
-    const probe = getCatalogProbe(targetNodeId, binding.agentConnectionId);
+    const probe = getCatalogProbe({
+      targetNodeId: targetNodeId ?? null,
+      targetNodeName: targetNodeName ?? null,
+      agentConnectionId: binding.agentConnectionId,
+    });
     const modelOption =
       probe.status === "ready"
         ? findModelConfigOption(probe.options)
@@ -154,33 +196,59 @@ export function WorkflowEditorDagCanvas({
       stageIndex === definition.stages.length - 1 &&
       /\b(pr|ship|release|publish|merge)\b/i.test(`${step.id} ${step.title}`);
 
+    const loopTargetNodeId = step.optimizer?.targetNodeId ?? step.evaluator?.targetNodeId ?? step.targetNodeId ?? null;
+    const loopTargetNodeName = step.optimizer?.targetNodeName ?? step.evaluator?.targetNodeName ?? step.targetNodeName ?? null;
     const worker = resolveWorkerLabel(
       step.kind === "loop"
-        ? step.optimizer?.targetNodeId ?? step.evaluator?.targetNodeId
-        : step.targetNodeId,
+        ? loopTargetNodeId ?? loopTargetNodeName
+        : step.targetNodeId ?? step.targetNodeName,
       workerNodes,
       t("editor.canvas.localBadge"),
     );
 
+    const agentContext =
+      step.kind === "agent"
+        ? buildEffectiveContext(step.targetNodeId, step.targetNodeName)
+        : null;
+    const evaluatorTargetId =
+      step.evaluator?.targetNodeId ?? step.targetNodeId ?? null;
+    const evaluatorTargetName =
+      step.evaluator?.targetNodeName ?? step.targetNodeName ?? null;
+    const optimizerTargetId =
+      step.optimizer?.targetNodeId ?? step.targetNodeId ?? null;
+    const optimizerTargetName =
+      step.optimizer?.targetNodeName ?? step.targetNodeName ?? null;
+    const evaluatorContext =
+      step.kind === "loop"
+        ? buildEffectiveContext(evaluatorTargetId, evaluatorTargetName)
+        : null;
+    const optimizerContext =
+      step.kind === "loop"
+        ? buildEffectiveContext(optimizerTargetId, optimizerTargetName)
+        : null;
+
     const agentModelChip =
-      effectiveContext && step.kind === "agent"
+      agentContext && step.kind === "agent"
         ? describeEffectiveModel(
-            resolveStepEffectiveBinding(effectiveContext, step),
+            resolveStepEffectiveBinding(agentContext, step),
             step.targetNodeId,
+            step.targetNodeName,
           )
         : null;
     const evaluatorModelChip =
-      effectiveContext && step.kind === "loop"
+      evaluatorContext && step.kind === "loop"
         ? describeEffectiveModel(
-            resolveLoopEffectiveBinding(effectiveContext, step, "evaluator"),
-            step.evaluator?.targetNodeId ?? step.targetNodeId,
+            resolveLoopEffectiveBinding(evaluatorContext, step, "evaluator"),
+            evaluatorTargetId,
+            evaluatorTargetName,
           )
         : null;
     const optimizerModelChip =
-      effectiveContext && step.kind === "loop"
+      optimizerContext && step.kind === "loop"
         ? describeEffectiveModel(
-            resolveLoopEffectiveBinding(effectiveContext, step, "optimizer"),
-            step.optimizer?.targetNodeId ?? step.targetNodeId,
+            resolveLoopEffectiveBinding(optimizerContext, step, "optimizer"),
+            optimizerTargetId,
+            optimizerTargetName,
           )
         : null;
 

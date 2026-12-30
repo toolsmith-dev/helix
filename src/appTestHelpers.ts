@@ -46,6 +46,14 @@ export function createAppApiMock() {
     deleteTeamPreset: vi.fn(),
     startTeamworkRun: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
+    listWorkerAgentConnections: vi.fn().mockResolvedValue([]),
+    previewWorkflowRun: vi.fn().mockResolvedValue({
+      policy: "strict",
+      bindingReport: [],
+      bindingWarnings: [],
+      errors: [],
+      requiresFallbackConfirmation: false,
+    }),
     getWorkflow: vi.fn().mockResolvedValue(null),
     validateWorkflow: vi.fn().mockResolvedValue({
       valid: true,

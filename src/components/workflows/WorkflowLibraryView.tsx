@@ -54,6 +54,7 @@ import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
 import { WorkflowMiniPipelineStrip } from "./WorkflowMiniPipelineStrip";
+import { isNonPortableDiagnostic } from "./workflowAgentBinding";
 
 export type WorkflowLibrarySourceFilter = "all" | WorkflowSourceKind;
 
@@ -589,7 +590,10 @@ export function WorkflowLibraryView({
   const featuredWorkflowId = useMemo(() => {
     if (sourceFilter !== "all" && sourceFilter !== "repo") return null;
     const firstValidRepo = filteredWorkflows.find(
-      (wf) => wf.sourceKind === "repo" && wf.valid,
+      (wf) =>
+        wf.sourceKind === "repo" &&
+        wf.valid &&
+        !(wf.diagnostics ?? []).some(isNonPortableDiagnostic),
     );
     return firstValidRepo?.workflowId ?? null;
   }, [filteredWorkflows, sourceFilter]);
@@ -1267,6 +1271,15 @@ export function WorkflowLibraryView({
                 canWriteRepo && workflow.sourceKind === "repo";
 
               const firstDiagnostic = workflow.diagnostics?.[0];
+              const nonPortableDiagnostics = (workflow.diagnostics ?? []).filter(
+                isNonPortableDiagnostic,
+              );
+              const needsReview =
+                workflow.sourceKind === "repo" &&
+                nonPortableDiagnostics.length > 0;
+              const firstNonPortableDiagnostic = nonPortableDiagnostics[0];
+              const bindingPolicy =
+                workflow.bindingPolicy === "fallback" ? "fallback" : "strict";
 
               return (
                 <article
@@ -1289,7 +1302,9 @@ export function WorkflowLibraryView({
                     "group/card relative rounded-xl border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md",
                     !workflow.valid
                       ? "border-danger/45 bg-card hover:border-danger/70"
-                      : isFeatured
+                      : needsReview
+                        ? "border-warning/45 bg-card hover:border-warning/70"
+                        : isFeatured
                         ? "border-success/40 bg-card hover:border-success/65"
                         : "border-border/80 bg-card hover:border-border hover:shadow-md",
                   )}
@@ -1348,6 +1363,33 @@ export function WorkflowLibraryView({
                       >
                         {sourceBadgeLabel}
                       </span>
+                      <span
+                        data-testid={`workflow-policy-badge-${workflow.slug}`}
+                        data-policy={bindingPolicy}
+                        className={cn(
+                          "inline-flex items-center h-[22px] px-2 rounded-full border text-[10.5px] font-semibold whitespace-nowrap",
+                          bindingPolicy === "fallback"
+                            ? "border-warning/45 bg-warning/12 text-warning"
+                            : "border-success/40 bg-success/10 text-success",
+                        )}
+                      >
+                        {bindingPolicy === "fallback"
+                          ? tWf("library.badges.bindingPolicyFallback")
+                          : tWf("library.badges.bindingPolicyStrict")}
+                      </span>
+                      {needsReview && (
+                        <span
+                          data-testid={`workflow-needs-review-badge-${workflow.slug}`}
+                          title={firstNonPortableDiagnostic?.message}
+                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-warning/50 bg-warning/15 text-warning text-[10.5px] font-semibold whitespace-nowrap"
+                        >
+                          <AlertTriangle
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{tWf("library.badges.needsReview")}</span>
+                        </span>
+                      )}
                       {workflow.hasUncommittedChanges && (
                         <span className="inline-flex items-center h-[22px] px-2 rounded-full border border-warning/40 bg-warning/12 text-warning text-[10.5px] font-semibold whitespace-nowrap">
                           {tWf("library.badges.uncommitted")}
@@ -1394,6 +1436,28 @@ export function WorkflowLibraryView({
                           ? `L${firstDiagnostic.line}: `
                           : ""}
                         {firstDiagnostic.message}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Repo workflow portable-binding review notice */}
+                  {needsReview && firstNonPortableDiagnostic && (
+                    <div
+                      data-testid={`workflow-needs-review-warning-${workflow.slug}`}
+                      className="rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning flex items-start gap-1.5 min-w-0"
+                    >
+                      <AlertTriangle
+                        className="h-3.5 w-3.5 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span className="break-words min-w-0">
+                        {firstNonPortableDiagnostic.line
+                          ? `L${firstNonPortableDiagnostic.line}: `
+                          : ""}
+                        {firstNonPortableDiagnostic.message}{" — "}
+                        <span className="font-semibold">
+                          {tWf("library.needsReviewHint")}
+                        </span>
                       </span>
                     </div>
                   )}

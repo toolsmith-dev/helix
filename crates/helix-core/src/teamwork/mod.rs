@@ -23,6 +23,10 @@ pub struct TeamRoleConfig {
     #[serde(default)]
     pub agent_connection_id: Option<String>,
     #[serde(default)]
+    pub agent_kind: Option<String>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
     pub config_options: HashMap<String, String>,
     #[serde(default)]
     pub instructions: String,
@@ -86,6 +90,15 @@ pub struct TeamworkRunConfig {
     pub auto_roles: bool,
     #[serde(default)]
     pub inherited_config_options: HashMap<String, String>,
+    /// Effective workflow binding policy for this run (`strict` | `fallback`).
+    /// Absent for classic Teamwork runs (legacy lenient runtime behavior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_policy: Option<String>,
+    /// Per-run binding audit surface persisted in `teamwork_runs.config_json`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_report: Vec<crate::workflows::BindingReportEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_warnings: Vec<crate::workflows::BindingWarning>,
 }
 
 impl Default for TeamworkRunConfig {
@@ -99,6 +112,9 @@ impl Default for TeamworkRunConfig {
             auto_merge_worktrees: default_auto_merge_worktrees(),
             auto_roles: false,
             inherited_config_options: HashMap::new(),
+            binding_policy: None,
+            binding_report: Vec::new(),
+            binding_warnings: Vec::new(),
         }
     }
 }
@@ -569,6 +585,8 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: default_agent_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: HashMap::new(),
             instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Default file-editing implementation tasks to isolated worktrees (use_worktree=true), even when sequential (auto-merge lands them before dependent tasks); leave use_worktree=false for read-only, QA/testing, or review tasks.".to_string(),
             enabled: true,
@@ -578,6 +596,8 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             role: "implementer".to_string(),
             label: "Implementer".to_string(),
             agent_connection_id: default_agent_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: HashMap::new(),
             instructions: "Implement the assigned task cleanly, following existing codebase patterns and adding tests for new behavior.".to_string(),
             enabled: true,
@@ -587,6 +607,8 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             role: "tester".to_string(),
             label: "Tester".to_string(),
             agent_connection_id: default_agent_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: HashMap::new(),
             instructions: "Run tests, typechecks, and verification commands against the implementation. Report needs_rework with concrete failure details if anything fails.".to_string(),
             enabled: true,
@@ -596,6 +618,8 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             role: "reviewer".to_string(),
             label: "Reviewer".to_string(),
             agent_connection_id: default_agent_id,
+            agent_kind: None,
+            agent_name: None,
             config_options: HashMap::new(),
             instructions: "Review the code changes for correctness, edge cases, and adherence to acceptance criteria. Report needs_rework if fixes are needed.".to_string(),
             enabled: true,
@@ -809,6 +833,8 @@ pub fn merge_auto_generated_roles(
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: default_agent_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: inherited_opts.clone(),
             instructions: "Decompose the goal into tailored worker roles and a clear DAG of tasks."
                 .to_string(),
@@ -873,6 +899,8 @@ pub fn merge_auto_generated_roles(
                 agent_connection_id: existing
                     .and_then(|r| r.agent_connection_id.clone())
                     .or_else(|| default_agent_id.clone()),
+                agent_kind: existing.and_then(|r| r.agent_kind.clone()),
+                agent_name: existing.and_then(|r| r.agent_name.clone()),
                 config_options: existing
                     .filter(|r| !r.config_options.is_empty())
                     .map(|r| r.config_options.clone())
@@ -913,6 +941,8 @@ pub fn merge_auto_generated_roles(
             role: trimmed.to_string(),
             label: humanize_role_key(&effective_key),
             agent_connection_id: default_agent_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: inherited_opts.clone(),
             instructions: format!(
                 "Execute tasks assigned to the {} role cleanly and verify acceptance criteria.",
@@ -1397,6 +1427,8 @@ pub fn parse_generated_team_preset(
             role: unique_key,
             label,
             agent_connection_id: explicit_agent.or_else(|| default_agent_id.clone()),
+            agent_kind: None,
+            agent_name: None,
             config_options: HashMap::new(),
             instructions,
             enabled: true,
@@ -1422,6 +1454,8 @@ pub fn parse_generated_team_preset(
                 role: "planner".to_string(),
                 label: "Planner".to_string(),
                 agent_connection_id: default_agent_id.clone(),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::new(),
                 instructions: format!(
                     "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments across: {}.",

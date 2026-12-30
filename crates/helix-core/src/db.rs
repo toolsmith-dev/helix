@@ -67,6 +67,7 @@ pub async fn init_db_at(db_path: &Path) -> Result<Db, sqlx::Error> {
     let migrator = sqlx::migrate!("./migrations");
     normalize_crlf_migration_checksums(&pool, &migrator).await?;
     migrator.run(&pool).await?;
+    backfill_agent_connection_kinds(&pool).await?;
 
     Ok(pool)
 }
@@ -74,7 +75,48 @@ pub async fn init_db_at(db_path: &Path) -> Result<Db, sqlx::Error> {
 pub async fn init_memory_db() -> Result<Db, sqlx::Error> {
     let pool = SqlitePool::connect("sqlite::memory:").await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    backfill_agent_connection_kinds(&pool).await?;
     Ok(pool)
+}
+
+/// Backfills `agent_connections.agent_kind` for rows that have no stored kind by
+/// matching each connection's transport + config against the discovery preset
+/// command/args matcher. Explicitly stored kinds are never overwritten.
+pub async fn backfill_agent_connection_kinds(pool: &Db) -> Result<(), sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, agent_kind FROM agent_connections")
+            .fetch_all(pool)
+            .await?;
+    for (id, existing_kind) in rows {
+        if existing_kind
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|kind| !kind.is_empty())
+        {
+            continue;
+        }
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT transport, config FROM agent_connections WHERE id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((transport, config)) = row else {
+            continue;
+        };
+        let Some(kind) = crate::acp::discovery::infer_preset_id_from_transport_config(
+            &transport,
+            &config,
+        ) else {
+            continue;
+        };
+        sqlx::query("UPDATE agent_connections SET agent_kind = ? WHERE id = ?")
+            .bind(&kind)
+            .bind(&id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn get_session_pending_context(

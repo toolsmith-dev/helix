@@ -161,6 +161,7 @@ async fn list_auth_methods_returns_provider_specific_options() {
         is_default: true,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let agy_methods = list_auth_methods_for_agent(&agy).await;
     assert!(agy_methods.iter().any(|m| m.id == "agy-google-code"));
@@ -175,6 +176,7 @@ async fn list_auth_methods_returns_provider_specific_options() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let omp_methods = list_auth_methods_for_agent(&omp).await;
     assert!(omp_methods.iter().any(|m| m.id == "omp-terminal"));
@@ -188,6 +190,7 @@ async fn list_auth_methods_returns_provider_specific_options() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let ds_methods = list_auth_methods_for_agent(&deepseek).await;
     assert_eq!(ds_methods[0].id, "acp-verify");
@@ -202,6 +205,7 @@ async fn list_auth_methods_returns_provider_specific_options() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let oc_methods = list_auth_methods_for_agent(&opencode).await;
     assert_eq!(oc_methods[0].id, "acp-verify");
@@ -216,6 +220,7 @@ async fn list_auth_methods_returns_provider_specific_options() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let hermes_methods = list_auth_methods_for_agent(&hermes).await;
     assert_eq!(hermes_methods[0].id, "acp-verify");
@@ -392,6 +397,7 @@ async fn list_auth_methods_for_copilot_includes_verify_login_device_and_token() 
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
 
     let methods = list_auth_methods_for_agent(&copilot).await;
@@ -428,6 +434,7 @@ async fn list_auth_methods_for_copilot_includes_verify_login_device_and_token() 
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let npx_ids: Vec<String> = list_auth_methods_for_agent(&npx_conn)
         .await
@@ -452,6 +459,7 @@ async fn list_auth_methods_for_copilot_includes_verify_login_device_and_token() 
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let cmd_ids: Vec<String> = list_auth_methods_for_agent(&cmd_conn)
         .await
@@ -478,6 +486,7 @@ async fn list_auth_methods_for_copilot_includes_verify_login_device_and_token() 
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
     let claude_ids: Vec<String> = list_auth_methods_for_agent(&claude)
         .await
@@ -500,6 +509,7 @@ async fn list_auth_methods_for_jcode_includes_verify_terminal_and_api_key() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: Utc::now(),
+        agent_kind: None,
     };
 
     let methods = list_auth_methods_for_agent(&conn).await;

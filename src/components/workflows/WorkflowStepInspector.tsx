@@ -54,26 +54,52 @@ import {
   explicitModelFromBinding,
   findModelConfigOption,
   findWorkflowRoleBindingKey,
+  isRemoteTargetRef,
   normalizeRoleKey,
   resolveLoopEffectiveBinding,
   resolveLoopParentEffectiveBinding,
   resolveRoleEffectiveBinding,
   resolveStepEffectiveBinding,
+  withAgentBindingPatch,
   withModelAssignment,
+  workerAgentToConnection,
+  type AgentBindingPatch,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
-import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+import type {
+  CatalogProbeRequest,
+  CatalogProbeView,
+  WorkerAgentListView,
+} from "./useWorkflowAgentCatalogs";
 import { isModelConfigOptionKey } from "../../utils/workflowConfigOptions";
 
-const UNAVAILABLE_CATALOG_PROBE = (): CatalogProbeView => ({
+const UNAVAILABLE_CATALOG_PROBE = (_request: CatalogProbeRequest): CatalogProbeView => ({
   key: "unavailable",
   status: "unavailable",
   options: [],
   error: null,
   reason: "agent",
 });
-function ignoreCatalogProbeRetry(): void {
+function ignoreCatalogProbeRetry(_request: CatalogProbeRequest): void {
   // no-op fallback when the inspector is rendered without live catalog probing
+}
+const UNAVAILABLE_WORKER_AGENTS = (
+  _targetNodeId?: string | null,
+  _targetNodeName?: string | null,
+): WorkerAgentListView => ({
+  status: "unavailable",
+  nodeId: null,
+  nodeName: null,
+  agents: [],
+  defaultAgentId: null,
+  error: null,
+  reason: "node",
+});
+function ignoreWorkerAgentsRetry(
+  _targetNodeId?: string | null,
+  _targetNodeName?: string | null,
+): void {
+  // no-op fallback when the inspector is rendered without live worker agent listing
 }
 
 export interface WorkflowStepInspectorProps {
@@ -84,14 +110,17 @@ export interface WorkflowStepInspectorProps {
   workerNodes?: WorkerNode[];
   agentConnections?: AgentConnection[];
   defaultAgentConnectionId?: string | null;
+  bindingScope?: "repo" | "workspace";
   diagnostics?: WorkflowValidationDiagnostic[];
-  getCatalogProbe?: (
+  getCatalogProbe?: (request: CatalogProbeRequest) => CatalogProbeView;
+  retryCatalogProbe?: (request: CatalogProbeRequest) => void;
+  getWorkerAgents?: (
     targetNodeId?: string | null,
-    agentConnectionId?: string | null,
-  ) => CatalogProbeView;
-  retryCatalogProbe?: (
+    targetNodeName?: string | null,
+  ) => WorkerAgentListView;
+  retryWorkerAgents?: (
     targetNodeId?: string | null,
-    agentConnectionId?: string | null,
+    targetNodeName?: string | null,
   ) => void;
   isReadOnly?: boolean;
   onUpdateStep: (
@@ -125,9 +154,12 @@ export function WorkflowStepInspector({
   workerNodes,
   agentConnections = [],
   defaultAgentConnectionId = null,
+  bindingScope = "workspace",
   diagnostics = [],
   getCatalogProbe = UNAVAILABLE_CATALOG_PROBE,
   retryCatalogProbe = ignoreCatalogProbeRetry,
+  getWorkerAgents = UNAVAILABLE_WORKER_AGENTS,
+  retryWorkerAgents = ignoreWorkerAgentsRetry,
   isReadOnly = false,
   onUpdateStep,
   onUpdateStageName,
@@ -213,14 +245,14 @@ export function WorkflowStepInspector({
     ];
     for (const node of workerNodes ?? []) {
       list.push({
-        value: node.id,
+        value: bindingScope === "repo" ? node.name : node.id,
         name: `Remote · ${node.name}`,
         description: [node.os, node.arch].filter(Boolean).join(" / ") || node.url,
         group: "Remote Worker Nodes",
       });
     }
     return list;
-  }, [t, workerNodes]);
+  }, [bindingScope, t, workerNodes]);
 
   const routeTargetChoices: SelectChoice[] = useMemo(() => {
     return allStepIds
@@ -299,50 +331,106 @@ export function WorkflowStepInspector({
       : null;
   const actorPath =
     step.kind === "loop" ? `${stepPath}.${loopAgentTab}` : stepPath;
+  // Workflow roles/team defaults resolve against coordinator-local connections;
+  // remote-target step actors resolve against the worker's agent list instead.
   const effectiveContext = {
     definition,
     teamPresets,
     agentConnections,
     defaultAgentConnectionId,
   };
+  const activeTargetNodeId =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
+      : step.targetNodeId ?? null;
+  const activeTargetNodeName =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeName ?? step.targetNodeName ?? null
+      : step.targetNodeName ?? null;
+  const activeTargetRef = activeTargetNodeId ?? activeTargetNodeName ?? "";
+  const activeIsRemote = isRemoteTargetRef(
+    activeTargetNodeId,
+    activeTargetNodeName,
+  );
+  const activeWorkerAgents = activeIsRemote
+    ? getWorkerAgents(activeTargetNodeId, activeTargetNodeName)
+    : null;
+  const activeRemoteConnections =
+    activeIsRemote && activeWorkerAgents?.status === "ready"
+      ? activeWorkerAgents.agents.map(workerAgentToConnection)
+      : [];
+  const activeRemoteDefaultAgentId =
+    activeIsRemote && activeWorkerAgents?.status === "ready"
+      ? activeWorkerAgents.defaultAgentId
+      : null;
+  const activeBindingContext = activeIsRemote
+    ? {
+        definition,
+        teamPresets,
+        agentConnections: activeRemoteConnections,
+        defaultAgentConnectionId: activeRemoteDefaultAgentId,
+      }
+    : effectiveContext;
   const activeEffectiveBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step)
+      ? resolveStepEffectiveBinding(activeBindingContext, step)
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab)
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+          )
         : null;
   const inheritedAgentBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step, {
+      ? resolveStepEffectiveBinding(activeBindingContext, step, {
           ignoreAgent: true,
           ignoreModel: true,
         })
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
-            ignoreAgent: true,
-            ignoreModel: true,
-          })
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+            {
+              ignoreAgent: true,
+              ignoreModel: true,
+            },
+          )
         : null;
   const inheritedModelBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step, {
+      ? resolveStepEffectiveBinding(activeBindingContext, step, {
           ignoreModel: true,
         })
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
-            ignoreModel: true,
-          })
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+            {
+              ignoreModel: true,
+            },
+          )
         : null;
   const explicitAgentConnectionId =
     step.kind === "loop"
       ? activeLoopSpec?.agentConnectionId ?? null
       : step.agentConnectionId ?? null;
-  const activeTargetNodeId =
+  const explicitAgentKind =
     step.kind === "loop"
-      ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
-      : step.targetNodeId ?? null;
+      ? activeLoopSpec?.agentKind ?? step.agentKind ?? null
+      : step.agentKind ?? null;
+  const explicitAgentName =
+    step.kind === "loop"
+      ? activeLoopSpec?.agentName ?? step.agentName ?? null
+      : step.agentName ?? null;
   const activeProbe = activeEffectiveBinding
-    ? getCatalogProbe(activeTargetNodeId, activeEffectiveBinding.agentConnectionId)
+    ? getCatalogProbe({
+        targetNodeId: activeTargetNodeId,
+        targetNodeName: activeTargetNodeName,
+        agentConnectionId: activeEffectiveBinding.agentConnectionId,
+      })
     : null;
   const activeModelOption =
     activeProbe?.status === "ready"
@@ -358,28 +446,56 @@ export function WorkflowStepInspector({
     undefined,
     activeModelOption?.id,
   );
+  const loopParentTargetNodeId =
+    step.kind === "loop" ? step.targetNodeId ?? null : null;
+  const loopParentTargetNodeName =
+    step.kind === "loop" ? step.targetNodeName ?? null : null;
+  const loopParentIsRemote = isRemoteTargetRef(
+    loopParentTargetNodeId,
+    loopParentTargetNodeName,
+  );
+  const loopParentWorkerAgents = loopParentIsRemote
+    ? getWorkerAgents(loopParentTargetNodeId, loopParentTargetNodeName)
+    : null;
+  const loopParentRemoteConnections =
+    loopParentIsRemote && loopParentWorkerAgents?.status === "ready"
+      ? loopParentWorkerAgents.agents.map(workerAgentToConnection)
+      : [];
+  const loopParentRemoteDefaultAgentId =
+    loopParentIsRemote && loopParentWorkerAgents?.status === "ready"
+      ? loopParentWorkerAgents.defaultAgentId
+      : null;
+  const loopParentBindingContext = loopParentIsRemote
+    ? {
+        definition,
+        teamPresets,
+        agentConnections: loopParentRemoteConnections,
+        defaultAgentConnectionId: loopParentRemoteDefaultAgentId,
+      }
+    : effectiveContext;
   const loopParentEffectiveBinding =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step)
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step)
       : null;
   const loopParentInheritedAgent =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step, {
           ignoreAgent: true,
           ignoreModel: true,
         })
       : null;
   const loopParentInheritedModel =
     step.kind === "loop"
-      ? resolveLoopParentEffectiveBinding(effectiveContext, step, {
+      ? resolveLoopParentEffectiveBinding(loopParentBindingContext, step, {
           ignoreModel: true,
         })
       : null;
   const loopParentProbe = loopParentEffectiveBinding
-    ? getCatalogProbe(
-        step.targetNodeId ?? null,
-        loopParentEffectiveBinding.agentConnectionId,
-      )
+    ? getCatalogProbe({
+        targetNodeId: step.targetNodeId ?? null,
+        targetNodeName: step.targetNodeName ?? null,
+        agentConnectionId: loopParentEffectiveBinding.agentConnectionId,
+      })
     : null;
   const loopParentModelOption =
     loopParentProbe?.status === "ready"
@@ -443,7 +559,7 @@ export function WorkflowStepInspector({
     }
   }
 
-  const handleAgentChange = (value: string | null) => {
+  const handleAgentChange = (patch: AgentBindingPatch | null) => {
     if (step.kind === "loop") {
       commit((prev) => {
         const key = loopAgentTab;
@@ -454,14 +570,11 @@ export function WorkflowStepInspector({
         };
         return {
           ...prev,
-          [key]: { ...target, agentConnectionId: value || undefined },
+          [key]: withAgentBindingPatch(target, patch),
         };
       });
     } else {
-      commit((prev) => ({
-        ...prev,
-        agentConnectionId: value || undefined,
-      }));
+      commit((prev) => withAgentBindingPatch(prev, patch));
     }
   };
 
@@ -502,11 +615,13 @@ export function WorkflowStepInspector({
     onUpdateRoleBinding(roleKey, updater(currentRoleBinding(roleKey)));
   };
 
-  const handleRoleAgentChange = (roleKey: string, value: string | null) => {
-    updateRoleBinding(roleKey, (current) => ({
-      ...current,
-      agentConnectionId: value || undefined,
-    }));
+  const handleRoleAgentChange = (
+    roleKey: string,
+    patch: AgentBindingPatch | null,
+  ) => {
+    updateRoleBinding(roleKey, (current) =>
+      withAgentBindingPatch(current, patch),
+    );
   };
 
   const handleRoleModelChange = (
@@ -556,17 +671,79 @@ export function WorkflowStepInspector({
     if (expandedRoleKey === roleKey) setExpandedRoleKey(null);
   };
 
-  const activeWorkerId =
-    step.kind === "loop"
-      ? (loopAgentTab === "evaluator"
-          ? step.evaluator?.targetNodeId
-          : step.optimizer?.targetNodeId) ?? ""
-      : step.targetNodeId ?? "";
   const workerResolved = resolveWorkerLabel(
-    activeWorkerId || null,
+    activeTargetRef || null,
     workerNodes,
     t("editor.inspector.workerLocal"),
   );
+  const workerSelectValue = (() => {
+    if (!activeTargetRef) return "";
+    if (bindingScope !== "repo") return activeTargetRef;
+    const node = ((workerNodes ?? []).find(
+      (candidate) =>
+        candidate.id === activeTargetRef ||
+        candidate.name === activeTargetRef ||
+        candidate.name.toLowerCase() === activeTargetRef.toLowerCase(),
+    ) ?? null);
+    if (node) return node.name;
+    if (activeTargetNodeId) return activeTargetNodeId;
+    return activeTargetRef;
+  })();
+  const portableWorkerNode = activeTargetNodeId
+    ? ((workerNodes ?? []).find(
+        (candidate) => candidate.id === activeTargetNodeId.trim(),
+      ) ?? null)
+    : null;
+  const commitTargetPatch = (nextPatch: {
+    targetNodeId?: string;
+    targetNodeName?: string;
+  }) => {
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const target = prev[loopAgentTab] ?? { kind: "agent", prompt: "" };
+        return {
+          ...prev,
+          [loopAgentTab]: { ...target, ...nextPatch },
+        };
+      });
+    } else {
+      commit((prev) => ({ ...prev, ...nextPatch }));
+    }
+  };
+  const makeTargetPortable = (val: string) => {
+    const node = (workerNodes ?? []).find(
+      (candidate) => candidate.id === val || candidate.name === val,
+    );
+    commitTargetPatch(
+      node
+        ? { targetNodeId: undefined, targetNodeName: node.name }
+        : val
+          ? { targetNodeId: undefined, targetNodeName: val }
+          : { targetNodeId: undefined, targetNodeName: undefined },
+    );
+  };
+  // Workspace scope keeps local targetNodeId pins; repo scope writes portable
+  // targetNodeName values so the select value always matches the written field.
+  const handleWorkerTargetChange = (val: string) => {
+    if (!val) {
+      commitTargetPatch({ targetNodeId: undefined, targetNodeName: undefined });
+      return;
+    }
+    const node = (workerNodes ?? []).find(
+      (candidate) => candidate.id === val || candidate.name === val,
+    );
+    if (bindingScope === "repo") {
+      commitTargetPatch({
+        targetNodeId: undefined,
+        targetNodeName: node ? node.name : val,
+      });
+    } else {
+      commitTargetPatch({
+        targetNodeId: node ? node.id : val,
+        targetNodeName: undefined,
+      });
+    }
+  };
 
   const activeSkills =
     step.kind === "loop"
@@ -937,8 +1114,22 @@ export function WorkflowStepInspector({
                 resetKey={`${definition.id}:${definition.version}`}
                 agentConnections={agentConnections}
                 explicitAgentConnectionId={step.agentConnectionId ?? null}
+                explicitAgentKind={step.agentKind ?? null}
+                explicitAgentName={step.agentName ?? null}
+                bindingScope={bindingScope}
                 explicitModel={loopParentExplicitModel}
                 targetNodeId={step.targetNodeId ?? null}
+                targetNodeName={step.targetNodeName ?? null}
+                workerAgents={loopParentWorkerAgents}
+                onRetryWorkerAgents={
+                  loopParentIsRemote
+                    ? () =>
+                        retryWorkerAgents(
+                          loopParentTargetNodeId,
+                          loopParentTargetNodeName,
+                        )
+                    : undefined
+                }
                 effectiveBinding={loopParentEffectiveBinding}
                 inheritedAgentName={
                   loopParentInheritedAgent?.agentName ??
@@ -951,11 +1142,8 @@ export function WorkflowStepInspector({
                 inheritedModelBinding={loopParentInheritedModel}
                 getCatalogProbe={getCatalogProbe}
                 retryCatalogProbe={retryCatalogProbe}
-                onChangeAgent={(value) =>
-                  commit((prev) => ({
-                    ...prev,
-                    agentConnectionId: value || undefined,
-                  }))
+                onChangeAgent={(patch) =>
+                  commit((prev) => withAgentBindingPatch(prev, patch))
                 }
                 onChangeModel={(value) =>
                   commit((prev) =>
@@ -1044,16 +1232,32 @@ export function WorkflowStepInspector({
             </div>
 
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground inline-flex items-center gap-1">
-                <Server className="h-2.5 w-2.5" aria-hidden="true" />
-                {t("editor.inspector.workerTarget")}
-              </span>
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground inline-flex items-center gap-1">
+                  <Server className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("editor.inspector.workerTarget")}
+                </span>
+                {bindingScope === "repo" && portableWorkerNode && (
+                  <button
+                    type="button"
+                    data-testid="inspector-make-portable-node"
+                    disabled={isReadOnly}
+                    onClick={() => makeTargetPortable(portableWorkerNode.name)}
+                    title={t("editor.inspector.makePortableNodeAria", {
+                      name: portableWorkerNode.name,
+                    })}
+                    className="inline-flex items-center gap-1 rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success hover:bg-success/20 disabled:opacity-50"
+                  >
+                    {t("editor.inspector.makePortableNode")}
+                  </button>
+                )}
+              </div>
               <SearchableConfigSelect
                 dataTestId="inspector-worker-select"
                 ariaLabel={t("editor.inspector.workerTarget")}
                 optionName={t("editor.inspector.workerTarget")}
                 choices={workerChoices}
-                value={activeWorkerId}
+                value={workerSelectValue}
                 disabled={isReadOnly}
                 variant="form"
                 triggerClassName={cn(
@@ -1062,24 +1266,24 @@ export function WorkflowStepInspector({
                     ? "border-info/45 bg-info/12 text-info"
                     : "",
                 )}
-                onChange={(val) => {
-                  const nextNode = val || undefined;
-                  if (step.kind === "loop") {
-                    commit((prev) => {
-                      const target = prev[loopAgentTab] ?? {
-                        kind: "agent",
-                        prompt: "",
-                      };
-                      return {
-                        ...prev,
-                        [loopAgentTab]: { ...target, targetNodeId: nextNode },
-                      };
-                    });
-                  } else {
-                    commit((prev) => ({ ...prev, targetNodeId: nextNode }));
-                  }
-                }}
+                onChange={(val) => handleWorkerTargetChange(val)}
               />
+              {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
+                <div
+                  key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+                  data-testid={`inspector-target-node-diagnostic-${idx}`}
+                  data-severity={diagnostic.severity}
+                  className={cn(
+                    "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                    diagnostic.severity === "error"
+                      ? "border-danger/35 bg-danger/10 text-danger"
+                      : "border-warning/35 bg-warning/10 text-warning",
+                  )}
+                >
+                  <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{diagnostic.message}</span>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -1091,8 +1295,22 @@ export function WorkflowStepInspector({
               resetKey={`${definition.id}:${definition.version}`}
               agentConnections={agentConnections}
               explicitAgentConnectionId={explicitAgentConnectionId}
+              explicitAgentKind={explicitAgentKind}
+              explicitAgentName={explicitAgentName}
+              bindingScope={bindingScope}
               explicitModel={explicitModel}
               targetNodeId={activeTargetNodeId}
+              targetNodeName={activeTargetNodeName}
+              workerAgents={activeWorkerAgents}
+              onRetryWorkerAgents={
+                activeIsRemote
+                  ? () =>
+                      retryWorkerAgents(
+                        activeTargetNodeId,
+                        activeTargetNodeName,
+                      )
+                  : undefined
+              }
               effectiveBinding={activeEffectiveBinding}
               inheritedAgentName={
                 inheritedAgentBinding?.agentName ??
@@ -1345,22 +1563,52 @@ export function WorkflowStepInspector({
           )}
 
           <div className="flex flex-col gap-1">
-            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
-              {t("editor.inspector.workerTarget")}
-            </span>
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.workerTarget")}
+              </span>
+              {bindingScope === "repo" && portableWorkerNode && (
+                <button
+                  type="button"
+                  data-testid="inspector-check-make-portable-node"
+                  disabled={isReadOnly}
+                  onClick={() => makeTargetPortable(portableWorkerNode.name)}
+                  title={t("editor.inspector.makePortableNodeAria", {
+                    name: portableWorkerNode.name,
+                  })}
+                  className="inline-flex items-center gap-1 rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success hover:bg-success/20 disabled:opacity-50"
+                >
+                  {t("editor.inspector.makePortableNode")}
+                </button>
+              )}
+            </div>
             <SearchableConfigSelect
               dataTestId="inspector-check-worker-select"
               ariaLabel={t("editor.inspector.workerTarget")}
               optionName={t("editor.inspector.workerTarget")}
               choices={workerChoices}
-              value={step.targetNodeId ?? ""}
+              value={workerSelectValue}
               disabled={isReadOnly}
               variant="form"
               triggerClassName="h-8 rounded-lg"
-              onChange={(val) =>
-                commit((prev) => ({ ...prev, targetNodeId: val || undefined }))
-              }
+              onChange={(val) => handleWorkerTargetChange(val)}
             />
+            {fieldDiagnostics.targetNode.map((diagnostic, idx) => (
+              <div
+                key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+                data-testid={`inspector-check-target-node-diagnostic-${idx}`}
+                data-severity={diagnostic.severity}
+                className={cn(
+                  "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10px] leading-snug",
+                  diagnostic.severity === "error"
+                    ? "border-danger/35 bg-danger/10 text-danger"
+                    : "border-warning/35 bg-warning/10 text-warning",
+                )}
+              >
+                <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{diagnostic.message}</span>
+              </div>
+            ))}
           </div>
 
           {/* Check Failure Routing Rule Card */}
@@ -1800,10 +2048,9 @@ export function WorkflowStepInspector({
                     entry.key,
                     { ignoreModel: true },
                   );
-                  const roleProbe = getCatalogProbe(
-                    null,
-                    roleEffective.agentConnectionId,
-                  );
+                  const roleProbe = getCatalogProbe({
+                    agentConnectionId: roleEffective.agentConnectionId,
+                  });
                   const roleModelOption =
                     roleProbe.status === "ready"
                       ? findModelConfigOption(roleProbe.options)
@@ -1836,6 +2083,8 @@ export function WorkflowStepInspector({
                   const otherRoleDiagnostics = roleDiagnostics.filter(
                     (diagnostic) =>
                       diagnostic.path !== `${rolePath}.agentConnectionId` &&
+                      diagnostic.path !== `${rolePath}.agentKind` &&
+                      diagnostic.path !== `${rolePath}.agentName` &&
                       diagnostic.path !== `${rolePath}.model` &&
                       !diagnostic.path.startsWith(`${rolePath}.configOptions.`),
                   );
@@ -1998,6 +2247,9 @@ export function WorkflowStepInspector({
                             explicitAgentConnectionId={
                               binding?.agentConnectionId ?? null
                             }
+                            explicitAgentKind={binding?.agentKind ?? null}
+                            explicitAgentName={binding?.agentName ?? null}
+                            bindingScope={bindingScope}
                             explicitModel={explicitModelFromBinding(
                               binding,
                               roleModelOption?.id,

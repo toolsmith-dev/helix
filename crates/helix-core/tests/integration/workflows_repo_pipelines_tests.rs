@@ -247,6 +247,15 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
     let sess = create_session(&db, Some(proj.id.clone()), "Workflow Compile Test".into(), None)
         .await
         .unwrap();
+    let compile_agent = helix_core::service::create_agent_connection(
+        &db,
+        "Repo Workflow Test Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create compile agent");
 
     for (slug, sample_inputs) in [
         (
@@ -321,8 +330,9 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
             preset_id: None,
             worker_node_id: None,
             goal_override: None,
-            agent_connection_id: None,
+            agent_connection_id: Some(compile_agent.id.clone()),
             config_options: None,
+            binding_policy_override: None,
         };
         let compiled = compile_workflow_plan(&db, repo_rec, &launch_input, &resolved_inputs)
             .await

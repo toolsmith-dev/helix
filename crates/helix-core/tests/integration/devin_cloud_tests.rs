@@ -702,6 +702,7 @@ fn remote_and_cloud_agents_skip_local_host_environment_context() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: chrono::Utc::now(),
+        agent_kind: None,
     };
     assert!(service::is_remote_or_cloud_agent(&mk("devin-cloud", "{}")));
     assert!(service::is_remote_or_cloud_agent(&mk("hermes-gateway", "{}")));

@@ -97,6 +97,29 @@
       "done": "Fertig",
       "clearWorkflow": "Workflow entfernen",
       "resetDefaults": "Standardwerte zurücksetzen"
+    },
+    "preflight": {
+      "title": "Bindungs-Vorprüfung",
+      "closeAria": "Bindungs-Vorprüfung schließen",
+      "policyStrict": "Strikt",
+      "policyFallback": "Fallback",
+      "errorsBlockingTitle": "Start durch Bindungsfehler blockiert",
+      "errorsFallbackTitle": "Strikte Bindungen benötigen einen Fallback",
+      "fallbackSummaryTitle": "Verwendete Fallback-Bindungen",
+      "resolvedTitle": "Aufgelöste Bindungen",
+      "agentLabel": "Agent",
+      "modelLabel": "Modell",
+      "sourceLabel": "Quelle",
+      "pinnedLabel": "Gepinnt",
+      "agentUnresolved": "Nicht aufgelöst",
+      "modelDefault": "Agent-Standard",
+      "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
+      "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
+      "fallbackConfirmLabel": "Meine Standardwerte für fehlende Bindungen verwenden",
+      "fallbackConfirmHint": "Dieser Workflow ist strikt. Bestätige, um einen Fallback für diesen Start ausdrücklich zu erlauben.",
+      "confirmFallbackButton": "Mit Fallback starten",
+      "confirmButton": "Starten",
+      "cancelButton": "Abbrechen"
     }
   },
   "slash": {
@@ -115,6 +138,7 @@
     "validationMissingFields": "Bitte erforderliche Workflow-Felder vor dem Start ausfüllen: {{fields}}",
     "validationMissingPrimary": "Bitte {{field}} vor dem Start dieses Workflows ausfüllen.",
     "launchFailed": "Workflow konnte nicht gestartet werden: {{error}}",
+    "preflightFailed": "Workflow-Bindungen konnten nicht geprüft werden: {{error}}",
     "launchStarted": "Workflow {{name}} gestartet"
   },
   "library": {
@@ -169,6 +193,7 @@
       "ariaLabel": "Workflows und Trigger filtern",
       "clearAria": "Filter leeren"
     },
+    "needsReviewHint": "Im Editor öffnen und „Portabel machen“ ausführen.",
     "badges": {
       "repoGitTracked": "Repo · Git-versioniert",
       "workspace": "Workspace",
@@ -178,7 +203,10 @@
       "invalid": "Ungültig",
       "readOnly": "Schreibgeschützt",
       "strictMode": "Strikter DAG",
-      "guidedMode": "Geführter DAG"
+      "guidedMode": "Geführter DAG",
+      "bindingPolicyStrict": "Strikte Bindungen",
+      "bindingPolicyFallback": "Fallback-Bindungen",
+      "needsReview": "Prüfung nötig"
     },
     "triggers": {
       "manual": "Manuell · /wf",
@@ -248,6 +276,15 @@
       "boundedLoop": "Begrenzte Schleife",
       "parallelWorktrees": "Parallele Worktrees"
     },
+    "bindingPolicy": {
+      "label": "Bindungsrichtlinie",
+      "strict": "Strikt",
+      "fallback": "Fallback",
+      "strictHint": "Nicht auflösbare Bindungen blockieren Validierung, Starts und Webhooks.",
+      "fallbackHint": "Nicht auflösbare Bindungen werden mit Warnungen übersprungen und niedrigere Ebenen/Standardwerte verwendet.",
+      "badgeLabel": "Bindungen: {{policy}}",
+      "badgeAria": "Bindungsrichtlinie: {{policy}}"
+    },
     "toolbar": {
       "addStage": "+ Phase hinzufügen",
       "addStep": "+ Schritt hinzufügen",
@@ -261,7 +298,14 @@
       "losslessYaml": "Verlustfreies YAML",
       "slugLabel": "Workflow-Slug",
       "teamPresetLabel": "Team-Vorlage",
-      "workflowDefaultsLabel": "Workflow-Standards"
+      "workflowDefaultsLabel": "Workflow-Standards",
+      "portableLabel": "Portable Referenzen",
+      "makePortable": "Portabel machen",
+      "makePortableAria": "Auflösbare lokale UUID-Pins in portable Art/Name- und Knotenname-Referenzen umwandeln",
+      "makePortableResult": "{{agents}} Agent-Pin(s) und {{nodes}} Knoten-Pin(s) in portable Referenzen umgewandelt.",
+      "makePortableSkipped": "{{agents}} Agent-Pin(s) und {{nodes}} Knoten-Pin(s) konnten nicht umgewandelt werden.",
+      "makePortablePresetWarning": "Team-Preset-Referenzen bleiben lokal auf diesem Rechner.",
+      "makePortableNothing": "Keine auflösbaren lokalen UUID-Pins zum Umwandeln."
     },
     "destination": {
       "label": "Speicherziel",
@@ -368,6 +412,22 @@
       "moveStageRight": "Phase nach hinten",
       "noneOption": "Keine",
       "agentConnection": "Agent-Verbindung",
+      "agentKindUnknown": "Unbekannte Art",
+      "agentPinLabel": "An diesen Rechner binden",
+      "agentPinHint": "Lokaler Pin (nicht portabel)",
+      "agentLogicalHint": "Logische Referenz (portabel)",
+      "workerAgentBadge": "Worker-Agent",
+      "workerAgentPinLabel": "An Agent dieses Workers binden",
+      "workerAgentPinHint": "Worker-Pin (nicht portabel)",
+      "workerAgentLogicalHint": "Logische Referenz (portabel)",
+      "workerAgentsLoading": "Worker-Agenten werden geladen…",
+      "workerAgentsError": "Worker-Agenten konnten nicht geladen werden: {{error}}",
+      "workerAgentsRetry": "Erneut versuchen",
+      "workerAgentsEmpty": "Dieser Worker hat keine Agent-Verbindungen.",
+      "makePortableAgent": "Portabel machen",
+      "makePortableAgentAria": "{{name}}-Pin in agentKind/agentName umwandeln",
+      "makePortableNode": "Knotennamen verwenden",
+      "makePortableNodeAria": "Knoten-Pin in targetNodeName {{name}} umwandeln",
       "model": "Modell",
       "inheritAgentOption": "Rollen-/Standard-Agent übernehmen",
       "inheritAgentOptionWithName": "Übernehmen · {{name}}",

@@ -109,6 +109,7 @@ Pass `?projectId=proj_123` if multiple projects share the same workflow slug.
 | `401` | `rejected_auth` / `rejected_replay` | Missing/invalid HMAC or Bearer credential, or `X-Helix-Timestamp` outside `replayWindowSeconds`. |
 | `404` | `not_found` | No enabled inbound endpoint exists for `{slug}`. |
 | `422` | `rejected_inputs` | Mapped payload fields did not satisfy required workflow input definitions or types. |
+| `422` | `rejected_bindings` | Strict workflow binding resolution failed (`bindingPolicy` defaults to `strict`; no run row is created). The response body includes `code: "BINDING_UNRESOLVED"`, `error`, and per-actor `details`; the delivery row is stored with status `rejected_bindings`. Replay re-resolves on the current host; add `bindingPolicy: fallback` to the workflow or fix the referenced agents/models and replay. |
 
 ### 3. Inspect Deliveries & One-Click Replay
 

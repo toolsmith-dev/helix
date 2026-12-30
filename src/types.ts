@@ -1111,6 +1111,16 @@ export interface AgentConnection {
   is_default: boolean;
   default_config_options: string;
   created_at: string;
+  /** Canonical agent product kind (discovery preset id, e.g. `claude-code`, `omp`). */
+  agent_kind?: string | null;
+}
+
+/** Worker-host agent connection entry returned by `list_worker_agent_connections`. */
+export interface WorkerAgentConnection {
+  id: string;
+  name: string;
+  kind: string | null;
+  isDefault: boolean;
 }
 
 export interface AgentTestResult {
@@ -1221,6 +1231,8 @@ export interface BulkAgentSpec {
   transport: string;
   command: string;
   args: string[];
+  /** Canonical agent product kind (discovery preset id) to persist on the connection. */
+  presetId?: string | null;
 }
 
 export interface AgentAuthMethodInfo {
@@ -1658,6 +1670,8 @@ export interface TeamRoleConfig {
   role: string;
   label: string;
   agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
   configOptions: Record<string, string>;
   instructions: string;
   enabled?: boolean;
@@ -1773,6 +1787,9 @@ export interface TeamworkRunConfig {
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
   autoMergeWorktrees?: boolean;
+  bindingPolicy?: WorkflowBindingPolicy | null;
+  bindingReport?: WorkflowBindingReportEntry[];
+  bindingWarnings?: WorkflowBindingWarning[];
 }
 
 export type TeamworkRunStatus =
@@ -4000,9 +4017,12 @@ export type WorkflowStepKind = "agent" | "check" | "human_gate" | "loop";
 export type CheckExpectation = "exit_0" | "exit_nonzero" | "output_matches";
 export type LoopExhaustedPolicy = "human_gate" | "fail";
 export type WorkflowDiagnosticSeverity = "error" | "warning";
+export type WorkflowBindingPolicy = "strict" | "fallback";
 
 export interface WorkflowRoleBinding {
   agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
   model?: string | null;
   configOptions?: Record<string, string>;
 }
@@ -4014,6 +4034,8 @@ export interface WorkflowTeamDefaults {
   autoApproveWorkers?: boolean | null;
   maxRetries?: number | null;
   defaultAgentConnectionId?: string | null;
+  defaultAgentKind?: string | null;
+  defaultAgentName?: string | null;
   defaultModel?: string | null;
 }
 
@@ -4081,8 +4103,11 @@ export interface LoopAgentSpec {
   skills?: string[];
   useWorktree?: boolean | null;
   agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
   model?: string | null;
   targetNodeId?: string | null;
+  targetNodeName?: string | null;
   configOptions?: Record<string, string>;
   prompt: string;
   outputs?: Record<string, WorkflowOutputField>;
@@ -4096,6 +4121,7 @@ export interface LoopCheckSpec {
   pattern?: string | null;
   timeoutSeconds?: number | null;
   targetNodeId?: string | null;
+  targetNodeName?: string | null;
 }
 
 export interface WorkflowStep {
@@ -4108,8 +4134,11 @@ export interface WorkflowStep {
   skills?: string[];
   useWorktree?: boolean | null;
   agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
   model?: string | null;
   targetNodeId?: string | null;
+  targetNodeName?: string | null;
   configOptions?: Record<string, string>;
   prompt?: string | null;
   acceptanceCriteria?: string | null;
@@ -4145,6 +4174,8 @@ export interface WorkflowDefinition {
   version: number;
   category: string;
   mode: WorkflowMode;
+  /** Unresolved binding policy; defaults to `strict` when omitted. */
+  bindingPolicy?: WorkflowBindingPolicy | null;
   team?: WorkflowTeamDefaults | null;
   roles?: Record<string, WorkflowRoleBinding>;
   inputs?: Record<string, WorkflowInputSpec>;
@@ -4182,6 +4213,58 @@ export interface WorkflowValidationResult {
   definition?: WorkflowDefinition | null;
 }
 
+/** Structured binding failure detail returned by preview/launch responses. */
+export interface WorkflowLaunchErrorDetail {
+  code: string;
+  path?: string | null;
+  actor?: string | null;
+  message: string;
+  details?: unknown;
+}
+
+export interface WorkflowBindingWarning {
+  code: string;
+  layer: string;
+  reference: string;
+  reason: string;
+}
+
+export interface WorkflowAgentBindingReport {
+  refKind: string;
+  ref: string;
+  resolvedId?: string | null;
+  resolvedName?: string | null;
+  resolvedKind?: string | null;
+  source: string;
+  pinned: boolean;
+  status: string;
+}
+
+export interface WorkflowModelBindingReport {
+  ref?: string | null;
+  resolvedValue?: string | null;
+  displayName?: string | null;
+  source?: string | null;
+  status: string;
+}
+
+export interface WorkflowBindingReportEntry {
+  actor: string;
+  role?: string | null;
+  agent: WorkflowAgentBindingReport;
+  model: WorkflowModelBindingReport;
+  warnings?: WorkflowBindingWarning[];
+}
+
+/** Dry-run launch preview returned by `preview_workflow_run`. */
+export interface WorkflowBindingPreview {
+  policy: WorkflowBindingPolicy;
+  bindingReport?: WorkflowBindingReportEntry[];
+  bindingWarnings?: WorkflowBindingWarning[];
+  errors?: WorkflowLaunchErrorDetail[];
+  requiresFallbackConfirmation: boolean;
+}
+
 export interface WorkflowSummary {
   workflowId: string;
   slug: string;
@@ -4190,6 +4273,7 @@ export interface WorkflowSummary {
   category: string;
   version: number;
   mode: WorkflowMode;
+  bindingPolicy?: WorkflowBindingPolicy | null;
   sourceKind: WorkflowSourceKind;
   format: WorkflowFormat;
   isReadOnly: boolean;
@@ -4265,6 +4349,8 @@ export interface StartWorkflowRunInput {
   goalOverride?: string | null;
   agentConnectionId?: string | null;
   configOptions?: Record<string, string> | null;
+  /** Per-launch interactive override; headless triggers never set this. */
+  bindingPolicyOverride?: WorkflowBindingPolicy | null;
 }
 
 export type StartWorkflowRunResponse = TeamworkRun;
@@ -4281,6 +4367,7 @@ export type WorkflowWebhookDeliveryStatus =
   | "rejected_replay"
   | "rejected_payload"
   | "rejected_inputs"
+  | "rejected_bindings"
   | "failed";
 
 export type WorkflowWebhookSignatureStatus =

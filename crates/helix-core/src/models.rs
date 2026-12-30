@@ -512,7 +512,7 @@ pub struct CaptainInternalMessagesPage {
     pub next_before_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
 pub struct AgentConnection {
     pub id: String,
     pub name: String,
@@ -521,6 +521,9 @@ pub struct AgentConnection {
     pub is_default: bool,
     pub default_config_options: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub agent_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

@@ -26,6 +26,7 @@ import type {
   AgentConnection,
   GeneratedWorkflowResult,
   TeamPreset,
+  WorkflowBindingPolicy,
   WorkflowDefinition,
   WorkflowFormat,
   WorkflowMode,
@@ -60,6 +61,7 @@ import {
   createStarterWorkflowDefinition,
   findStepById,
   getFirstStepId,
+  makeWorkflowDefinitionPortable,
   moveStageInDefinition,
   removeStageFromDefinition,
   removeStepFromDefinition,
@@ -70,13 +72,19 @@ import {
 } from "./WorkflowEditorHelpers";
 import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
 import {
+  agentKindOf,
   collectActorFieldDiagnostics,
   collectReferencedRoleKeys,
+  findAgentConnectionByRef,
+  isRemoteTargetRef,
   resolveDefaultAgentConnection,
   resolveLoopEffectiveBinding,
   resolveRoleEffectiveBinding,
   resolveStepEffectiveBinding,
   resolveTeamDefaultsEffectiveBinding,
+  withAgentBindingPatch,
+  type AgentBindingPatch,
+  type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
 import {
   useWorkflowAgentCatalogs,
@@ -198,6 +206,7 @@ export function WorkflowEditorModal({
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [portableNotice, setPortableNotice] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -205,10 +214,17 @@ export function WorkflowEditorModal({
   const validationSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const workflowFormatRef = useRef<WorkflowFormat>("yaml");
+  const targetScopeRef = useRef<WorkflowTargetScope>(
+    hasGitProject ? "repo" : "workspace",
+  );
 
   useEffect(() => {
     workflowFormatRef.current = workflowFormat;
   }, [workflowFormat]);
+
+  useEffect(() => {
+    targetScopeRef.current = targetScope;
+  }, [targetScope]);
 
   const probeRequests = useMemo<CatalogProbeRequest[]>(() => {
     if (!definition) return [];
@@ -219,63 +235,161 @@ export function WorkflowEditorModal({
       defaultAgentConnectionId,
     };
     const requests: CatalogProbeRequest[] = [];
-    const add = (
-      targetNodeId: string | null | undefined,
-      agentConnectionId: string | null | undefined,
-    ) => {
+    const seen = new Set<string>();
+    const pushRequest = (request: CatalogProbeRequest) => {
+      const signature = JSON.stringify([
+        request.targetNodeId ?? null,
+        request.targetNodeName ?? null,
+        request.agentConnectionId ?? null,
+        request.agentKind ?? null,
+        request.agentName ?? null,
+      ]);
+      if (seen.has(signature)) return;
+      seen.add(signature);
+      requests.push(request);
+    };
+    const addLocalAgent = (agentConnectionId: string | null | undefined) => {
       const agent = agentConnectionId?.trim();
       if (!agent) return;
-      requests.push({
-        targetNodeId: targetNodeId ?? null,
-        agentConnectionId: agent,
+      pushRequest({ agentConnectionId: agent });
+    };
+    const addRemoteRefs = (
+      targetNodeId: string | null | undefined,
+      targetNodeName: string | null | undefined,
+      refs: {
+        agentConnectionId?: string | null;
+        agentKind?: string | null;
+        agentName?: string | null;
+      } | null,
+    ) => {
+      const nodeId = targetNodeId?.trim() || null;
+      const nodeName = targetNodeName?.trim() || null;
+      pushRequest({
+        targetNodeId: nodeId,
+        targetNodeName: nodeName,
+        agentConnectionId: refs?.agentConnectionId ?? null,
+        agentKind: refs?.agentKind ?? null,
+        agentName: refs?.agentName ?? null,
       });
+      // A coordinator-local pin on a remote-target actor is resolved on the worker
+      // by logical kind/name, never by sending the coordinator-local id to the probe.
+      const pin = refs?.agentConnectionId?.trim();
+      if (pin) {
+        const local = findAgentConnectionByRef(agentConnections, pin);
+        if (local) {
+          const kind = refs?.agentKind ?? agentKindOf(local);
+          const name = refs?.agentName ?? (local.name.trim() || null);
+          if (kind || name) {
+            pushRequest({
+              targetNodeId: nodeId,
+              targetNodeName: nodeName,
+              agentConnectionId: null,
+              agentKind: kind,
+              agentName: name,
+            });
+          }
+        }
+      }
+    };
+    const addActorRequest = (
+      targetNodeId: string | null | undefined,
+      targetNodeName: string | null | undefined,
+      binding: EffectiveAgentModelBinding | null,
+      ownRefs?: {
+        agentConnectionId?: string | null;
+        agentKind?: string | null;
+        agentName?: string | null;
+      } | null,
+    ) => {
+      const nodeId = targetNodeId?.trim() || null;
+      const nodeName = targetNodeName?.trim() || null;
+      if (isRemoteTargetRef(nodeId, nodeName)) {
+        // Worker-side resolution: probe the worker's own agent list. Include
+        // the actor's declared refs as well as the winning layer's refs so an
+        // actor skipped under fallback policy still gets its catalog probed.
+        addRemoteRefs(nodeId, nodeName, {
+          agentConnectionId: binding?.declaredAgentConnectionId ?? null,
+          agentKind: binding?.declaredAgentKind ?? null,
+          agentName: binding?.declaredAgentName ?? null,
+        });
+        if (ownRefs) addRemoteRefs(nodeId, nodeName, ownRefs);
+        // Baseline worker-default probe for inherited/empty bindings.
+        addRemoteRefs(nodeId, nodeName, null);
+        return;
+      }
+      addLocalAgent(binding?.agentConnectionId);
     };
 
     const defaultAgent = resolveDefaultAgentConnection(
       agentConnections,
       defaultAgentConnectionId,
     );
-    add(null, defaultAgent?.id ?? defaultAgentConnectionId);
+    addLocalAgent(defaultAgent?.id ?? defaultAgentConnectionId);
 
-    add(null, resolveTeamDefaultsEffectiveBinding(context).agentConnectionId);
-    add(
+    addActorRequest(
+      null,
+      null,
+      resolveTeamDefaultsEffectiveBinding(context),
+    );
+    addActorRequest(
+      null,
       null,
       resolveTeamDefaultsEffectiveBinding(context, {
         ignoreAgent: true,
         ignoreModel: true,
-      }).agentConnectionId,
+      }),
     );
 
     for (const stage of definition.stages ?? []) {
       for (const step of stage.steps ?? []) {
         if (step.kind === "agent") {
-          add(
+          addActorRequest(
             step.targetNodeId,
-            resolveStepEffectiveBinding(context, step).agentConnectionId,
+            step.targetNodeName,
+            resolveStepEffectiveBinding(context, step),
+            {
+              agentConnectionId: step.agentConnectionId ?? null,
+              agentKind: step.agentKind ?? null,
+              agentName: step.agentName ?? null,
+            },
           );
-          add(
+          addActorRequest(
             step.targetNodeId,
+            step.targetNodeName,
             resolveStepEffectiveBinding(context, step, {
               ignoreAgent: true,
               ignoreModel: true,
-            }).agentConnectionId,
+            }),
           );
         } else if (step.kind === "loop") {
           for (const actor of ["evaluator", "optimizer"] as const) {
             const spec = actor === "evaluator" ? step.evaluator : step.optimizer;
             const targetNodeId =
               spec?.targetNodeId ?? step.targetNodeId ?? null;
-            add(
+            const targetNodeName =
+              spec?.targetNodeName ?? step.targetNodeName ?? null;
+            addActorRequest(
               targetNodeId,
-              resolveLoopEffectiveBinding(context, step, actor)
-                .agentConnectionId,
+              targetNodeName,
+              resolveLoopEffectiveBinding(context, step, actor),
+              {
+                agentConnectionId: spec?.agentConnectionId ?? null,
+                agentKind: spec?.agentKind ?? null,
+                agentName: spec?.agentName ?? null,
+              },
             );
-            add(
+            addActorRequest(
               targetNodeId,
+              targetNodeName,
               resolveLoopEffectiveBinding(context, step, actor, {
                 ignoreAgent: true,
                 ignoreModel: true,
-              }).agentConnectionId,
+              }),
+              {
+                agentConnectionId: step.agentConnectionId ?? null,
+                agentKind: step.agentKind ?? null,
+                agentName: step.agentName ?? null,
+              },
             );
           }
         }
@@ -287,28 +401,34 @@ export function WorkflowEditorModal({
       ...Object.keys(definition.roles ?? {}),
     ]);
     for (const roleKey of roleKeys) {
-      add(
+      addActorRequest(
         null,
-        resolveRoleEffectiveBinding(context, roleKey).agentConnectionId,
+        null,
+        resolveRoleEffectiveBinding(context, roleKey),
       );
-      add(
+      addActorRequest(
+        null,
         null,
         resolveRoleEffectiveBinding(context, roleKey, {
           ignoreAgent: true,
           ignoreModel: true,
-        }).agentConnectionId,
+        }),
       );
     }
     return requests;
   }, [definition, teamPresets, agentConnections, defaultAgentConnectionId]);
 
-  const { getProbe: getCatalogProbe, retry: retryCatalogProbe } =
-    useWorkflowAgentCatalogs({
-      enabled: open,
-      requests: probeRequests,
-      workerNodes,
-      defaultAgentConnectionId,
-    });
+  const {
+    getProbe: getCatalogProbe,
+    retry: retryCatalogProbe,
+    getWorkerAgents,
+    retryWorkerAgents,
+  } = useWorkflowAgentCatalogs({
+    enabled: open,
+    requests: probeRequests,
+    workerNodes,
+    defaultAgentConnectionId,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -391,6 +511,7 @@ export function WorkflowEditorModal({
           yamlText,
           effectiveFormat,
           projectId ?? null,
+          targetScopeRef.current,
         );
         if (!mountedRef.current || seq !== validationSeqRef.current) {
           return false;
@@ -490,6 +611,7 @@ export function WorkflowEditorModal({
     }
 
     setSaveError(null);
+    setPortableNotice(null);
     setValidationStatusNote(null);
     setConfirmingDelete(false);
     setConfirmingDiscard(false);
@@ -516,6 +638,7 @@ export function WorkflowEditorModal({
       }
       return hasGitProject ? "repo" : "workspace";
     })();
+    targetScopeRef.current = nextScope;
     setTargetScope(nextScope);
 
     if (initialRecord) {
@@ -702,6 +825,67 @@ export function WorkflowEditorModal({
     },
     [applyVisualDefinition, definition],
   );
+
+  const handleTeamAgentChange = useCallback(
+    (patch: AgentBindingPatch | null) => {
+      if (!definition) return;
+      const team = withAgentBindingPatch(
+        {
+          agentConnectionId: definition.team?.defaultAgentConnectionId ?? null,
+          agentKind: definition.team?.defaultAgentKind ?? null,
+          agentName: definition.team?.defaultAgentName ?? null,
+        },
+        patch,
+      );
+      applyVisualDefinition(
+        updateWorkflowMeta(definition, {
+          defaultAgentConnectionId: team.agentConnectionId ?? null,
+          defaultAgentKind: team.agentKind ?? null,
+          defaultAgentName: team.agentName ?? null,
+        }),
+      );
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleMakePortableWorkflow = useCallback(() => {
+    if (!definition) return;
+    if (yamlOutOfSync) {
+      setSaveError(t("editor.validation.yamlOutOfSync"));
+      return;
+    }
+    const result = makeWorkflowDefinitionPortable(
+      definition,
+      agentConnections,
+      workerNodes,
+    );
+    if (!result.changed) {
+      setPortableNotice(t("editor.toolbar.makePortableNothing"));
+      return;
+    }
+    applyVisualDefinition(result.definition);
+    let message = t("editor.toolbar.makePortableResult", {
+      agents: result.convertedAgents,
+      nodes: result.convertedNodes,
+    });
+    if (result.skippedAgents > 0 || result.skippedNodes > 0) {
+      message += ` ${t("editor.toolbar.makePortableSkipped", {
+        agents: result.skippedAgents,
+        nodes: result.skippedNodes,
+      })}`;
+    }
+    if (result.presetWarning) {
+      message += ` ${t("editor.toolbar.makePortablePresetWarning")}`;
+    }
+    setPortableNotice(message);
+  }, [
+    agentConnections,
+    applyVisualDefinition,
+    definition,
+    t,
+    workerNodes,
+    yamlOutOfSync,
+  ]);
 
   const handleUpdateStep = useCallback(
     (
@@ -1053,6 +1237,24 @@ export function WorkflowEditorModal({
     [teamPresets],
   );
 
+  const bindingPolicy: WorkflowBindingPolicy =
+    definition?.bindingPolicy === "fallback" ? "fallback" : "strict";
+  const policyChoices: SelectChoice[] = useMemo(
+    () => [
+      {
+        value: "strict",
+        name: t("editor.bindingPolicy.strict"),
+        description: t("editor.bindingPolicy.strictHint"),
+      },
+      {
+        value: "fallback",
+        name: t("editor.bindingPolicy.fallback"),
+        description: t("editor.bindingPolicy.fallbackHint"),
+      },
+    ],
+    [t],
+  );
+
   if (!open) return null;
 
   const teamDefaultsContext = definition
@@ -1192,6 +1394,31 @@ export function WorkflowEditorModal({
               >
                 {modeLabel}
               </button>
+              {definition && (
+                <span
+                  data-testid="workflow-editor-policy-badge"
+                  data-policy={bindingPolicy}
+                  title={t("editor.bindingPolicy.badgeAria", {
+                    policy:
+                      bindingPolicy === "fallback"
+                        ? t("editor.bindingPolicy.fallback")
+                        : t("editor.bindingPolicy.strict"),
+                  })}
+                  className={cn(
+                    "inline-flex items-center h-6 px-2 rounded-full border text-[10.5px] font-semibold transition-colors shrink-0",
+                    bindingPolicy === "fallback"
+                      ? "border-warning/45 bg-warning/12 text-warning"
+                      : "border-success/40 bg-success/10 text-success",
+                  )}
+                >
+                  {t("editor.bindingPolicy.badgeLabel", {
+                    policy:
+                      bindingPolicy === "fallback"
+                        ? t("editor.bindingPolicy.fallback")
+                        : t("editor.bindingPolicy.strict"),
+                  })}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1340,8 +1567,12 @@ export function WorkflowEditorModal({
                     if (nextScope !== targetScope) {
                       setIsDirty(true);
                       setConfirmingDiscard(false);
+                      targetScopeRef.current = nextScope;
+                      setTargetScope(nextScope);
+                      if (definition && !yamlOutOfSync && rawYaml.trim()) {
+                        scheduleValidation(rawYaml, false);
+                      }
                     }
-                    setTargetScope(nextScope);
                   }}
                 />
               </div>
@@ -1600,6 +1831,13 @@ export function WorkflowEditorModal({
                   explicitAgentConnectionId={
                     definition.team?.defaultAgentConnectionId ?? null
                   }
+                  explicitAgentKind={
+                    definition.team?.defaultAgentKind ?? null
+                  }
+                  explicitAgentName={
+                    definition.team?.defaultAgentName ?? null
+                  }
+                  bindingScope={targetScope}
                   explicitModel={definition.team?.defaultModel ?? null}
                   targetNodeId={null}
                   effectiveBinding={teamDefaultsEffective}
@@ -1614,13 +1852,7 @@ export function WorkflowEditorModal({
                   inheritedModelBinding={teamDefaultsInheritedModel}
                   getCatalogProbe={getCatalogProbe}
                   retryCatalogProbe={retryCatalogProbe}
-                  onChangeAgent={(value) =>
-                    applyVisualDefinition(
-                      updateWorkflowMeta(definition, {
-                        defaultAgentConnectionId: value,
-                      }),
-                    )
-                  }
+                  onChangeAgent={handleTeamAgentChange}
                   onChangeModel={(value) =>
                     applyVisualDefinition(
                       updateWorkflowMeta(definition, {
@@ -1632,6 +1864,63 @@ export function WorkflowEditorModal({
                   isReadOnly={yamlOutOfSync}
                   compact
                 />
+              </div>
+            )}
+
+            {definition && (
+              <div className="flex flex-col gap-1 min-w-[160px] max-w-[220px]">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.bindingPolicy.label")}
+                </span>
+                <SearchableConfigSelect
+                  dataTestId="workflow-binding-policy-select"
+                  ariaLabel={t("editor.bindingPolicy.label")}
+                  optionName={t("editor.bindingPolicy.label")}
+                  choices={policyChoices}
+                  value={bindingPolicy}
+                  variant="compact"
+                  triggerClassName={cn(
+                    "h-8 rounded-lg",
+                    bindingPolicy === "fallback" &&
+                      "border-warning/45 bg-warning/10 text-warning",
+                  )}
+                  onChange={(val) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, {
+                        bindingPolicy: val === "fallback" ? "fallback" : "strict",
+                      }),
+                    )
+                  }
+                />
+              </div>
+            )}
+
+            {definition && (
+              <div className="flex flex-col gap-1 min-w-[120px]">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.toolbar.portableLabel")}
+                </span>
+                <button
+                  type="button"
+                  data-testid="workflow-make-portable-btn"
+                  disabled={yamlOutOfSync}
+                  onClick={handleMakePortableWorkflow}
+                  title={t("editor.toolbar.makePortableAria")}
+                  className="inline-flex items-center gap-1 h-8 px-2 rounded-lg border border-success/40 bg-success/10 hover:bg-success/20 text-xs font-semibold text-success disabled:opacity-50 shrink-0"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {t("editor.toolbar.makePortable")}
+                </button>
+              </div>
+            )}
+
+            {portableNotice && (
+              <div
+                data-testid="workflow-make-portable-result"
+                role="status"
+                className="w-full basis-full rounded-md border border-success/35 bg-success/10 px-2 py-1 text-[10.5px] text-success"
+              >
+                {portableNotice}
               </div>
             )}
 
@@ -1776,6 +2065,7 @@ export function WorkflowEditorModal({
               agentConnections={agentConnections}
               defaultAgentConnectionId={defaultAgentConnectionId}
               getCatalogProbe={getCatalogProbe}
+              getWorkerAgents={getWorkerAgents}
               isReadOnly={yamlOutOfSync}
             />
           </div>
@@ -1817,9 +2107,12 @@ export function WorkflowEditorModal({
               workerNodes={workerNodes}
               agentConnections={agentConnections}
               defaultAgentConnectionId={defaultAgentConnectionId}
+              bindingScope={targetScope}
               diagnostics={diagnostics}
               getCatalogProbe={getCatalogProbe}
               retryCatalogProbe={retryCatalogProbe}
+              getWorkerAgents={getWorkerAgents}
+              retryWorkerAgents={retryWorkerAgents}
               isReadOnly={yamlOutOfSync}
               onUpdateStep={handleUpdateStep}
               onUpdateStageName={handleUpdateStageName}

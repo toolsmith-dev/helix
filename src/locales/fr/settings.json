@@ -460,7 +460,12 @@
     "specifyCustomBinaryPath": "Indiquer un chemin d'exécutable personnalisé",
     "customBinaryHint": "Installé hors du PATH ou non détecté automatiquement ? Configurez directement le chemin de l'exécutable.",
     "notDetectedPresetsLabel": "Non détectés automatiquement :",
-    "presetNotAutoDetected": "Impossible de trouver {{label}} automatiquement dans le PATH ou les dossiers d'installation standard. Vous pouvez indiquer un chemin d'exécutable personnalisé ou conserver la commande par défaut."
+    "presetNotAutoDetected": "Impossible de trouver {{label}} automatiquement dans le PATH ou les dossiers d'installation standard. Vous pouvez indiquer un chemin d'exécutable personnalisé ou conserver la commande par défaut.",
+    "agentNameLabel": "Nom de l'agent",
+    "agentNamePlaceholder": "Nom de l'agent",
+    "agentKindLabel": "Type d'agent",
+    "agentKindEmptyOption": "Détecter automatiquement depuis la configuration",
+    "agentKindHint": "Type de produit canonique enregistré pour les liaisons portables de workflows."
   },
   "automations": {
     "title": "Automatisations et Webhooks",

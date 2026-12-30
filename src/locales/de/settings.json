@@ -460,7 +460,12 @@
     "specifyCustomBinaryPath": "Benutzerdefinierten Programmpfad angeben",
     "customBinaryHint": "Außerhalb von PATH installiert oder nicht automatisch erkannt? Gib den Programmpfad direkt an.",
     "notDetectedPresetsLabel": "Nicht automatisch erkannt:",
-    "presetNotAutoDetected": "{{label}} konnte weder in PATH noch in Standard-Installationsordnern automatisch gefunden werden. Du kannst einen benutzerdefinierten Programmpfad angeben oder den Standardbefehl beibehalten."
+    "presetNotAutoDetected": "{{label}} konnte weder in PATH noch in Standard-Installationsordnern automatisch gefunden werden. Du kannst einen benutzerdefinierten Programmpfad angeben oder den Standardbefehl beibehalten.",
+    "agentNameLabel": "Agent-Name",
+    "agentNamePlaceholder": "Agent-Name",
+    "agentKindLabel": "Agent-Typ",
+    "agentKindEmptyOption": "Automatisch aus der Konfiguration erkennen",
+    "agentKindHint": "Kanonischer Produkttyp, der für portable Workflow-Bindings gespeichert wird."
   },
   "automations": {
     "title": "Automatisierungen & Webhooks",

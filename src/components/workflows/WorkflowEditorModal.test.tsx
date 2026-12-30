@@ -15,6 +15,7 @@ import type {
   WorkflowDefinition,
   WorkflowRecord,
   WorkflowValidationResult,
+  WorkerAgentConnection,
   WorkerNode,
 } from "../../types";
 import { serializeWorkflowDefinitionToYaml } from "../../utils/extractWorkflowFromRun";
@@ -30,6 +31,7 @@ const deleteWorkflowMock = vi.fn();
 const generateWorkflowWithAiMock = vi.fn();
 const probeAgentConfigOptionsMock = vi.fn();
 const probeWorkerAgentConfigOptionsMock = vi.fn();
+const listWorkerAgentConnectionsMock = vi.fn();
 
 vi.mock("../../api", () => ({
   validateWorkflow: (...args: unknown[]) => validateWorkflowMock(...args),
@@ -41,6 +43,8 @@ vi.mock("../../api", () => ({
     probeAgentConfigOptionsMock(...args),
   probeWorkerAgentConfigOptions: (...args: unknown[]) =>
     probeWorkerAgentConfigOptionsMock(...args),
+  listWorkerAgentConnections: (...args: unknown[]) =>
+    listWorkerAgentConnectionsMock(...args),
 }));
 
 const sampleDefinition: WorkflowDefinition = {
@@ -285,6 +289,7 @@ const sampleAgents: AgentConnection[] = [
     config: "{}",
     is_default: true,
     default_config_options: "{}",
+    agent_kind: "claude-code",
     created_at: "2026-01-01T00:00:00Z",
   },
   {
@@ -294,6 +299,7 @@ const sampleAgents: AgentConnection[] = [
     config: "{}",
     is_default: false,
     default_config_options: "{}",
+    agent_kind: "codex",
     created_at: "2026-01-01T00:00:00Z",
   },
 ];
@@ -328,6 +334,27 @@ const remoteModelCatalog = makeModelCatalog([
   { value: "remote-model-a", name: "Remote Model A" },
   { value: "remote-model-b", name: "Remote Model B" },
 ]);
+
+const sampleWorkerAgents: WorkerAgentConnection[] = [
+  {
+    id: "worker-omp",
+    name: "OMP (Worker)",
+    kind: "omp",
+    isDefault: true,
+  },
+  {
+    id: "worker-claude",
+    name: "Claude Code",
+    kind: "claude-code",
+    isDefault: false,
+  },
+  {
+    id: "worker-codex",
+    name: "Codex (Worker)",
+    kind: "codex",
+    isDefault: false,
+  },
+];
 
 const bindingPreset: TeamPreset = {
   ...samplePresets[0],
@@ -420,6 +447,8 @@ describe("WorkflowEditorModal", () => {
       },
     );
     probeWorkerAgentConfigOptionsMock.mockResolvedValue(remoteModelCatalog);
+    listWorkerAgentConnectionsMock.mockReset();
+    listWorkerAgentConnectionsMock.mockResolvedValue(sampleWorkerAgents);
   });
 
   afterEach(() => {
@@ -556,7 +585,7 @@ describe("WorkflowEditorModal", () => {
     );
 
     // Switch to optimizer tab and assign Remote worker via SearchableConfigSelect
-    fireEvent.click(screen.getByTestId("inspector-loop-tab-evaluator"));
+    fireEvent.click(screen.getByTestId("inspector-loop-tab-optimizer"));
     fireEvent.click(screen.getByTestId("inspector-worker-select"));
     const listbox = screen.getByRole("listbox", {
       name: /Worker Target options/i,
@@ -576,7 +605,13 @@ describe("WorkflowEditorModal", () => {
       "workflow-yaml-textarea",
     ) as HTMLTextAreaElement;
     expect(yamlArea.value).toContain("maxIterations: 4");
-    expect(yamlArea.value).toContain("targetNodeId: node-linux-1");
+    // Repo-scope target edits write a portable targetNodeName (not the local UUID).
+    expect(yamlArea.value).toContain("targetNodeName: Linux Build Box");
+    const optimizerIdx = yamlArea.value.indexOf("optimizer:");
+    expect(optimizerIdx).toBeGreaterThan(-1);
+    const optimizerBlock = yamlArea.value.slice(optimizerIdx);
+    expect(optimizerBlock).toContain("targetNodeName: Linux Build Box");
+    expect(optimizerBlock).not.toContain("targetNodeId: node-linux-1");
     expect(yamlArea.value).toContain("pnpm test && cargo test --workspace");
   });
 
@@ -882,6 +917,7 @@ describe("WorkflowEditorModal", () => {
         sampleYaml,
         "yaml",
         "proj-1",
+        "repo",
       );
     });
 
@@ -975,6 +1011,7 @@ describe("WorkflowEditorModal", () => {
       markdownRecord.rawContent,
       "markdown",
       "proj-1",
+      "repo",
     );
     expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
       ".helix/workflows/feature-ship.md",
@@ -1011,6 +1048,7 @@ describe("WorkflowEditorModal", () => {
       brokenText,
       "markdown",
       "proj-1",
+      "repo",
     );
 
     // Out-of-sync banner shown, Format YAML disabled, rawYaml preserved intact
@@ -1043,6 +1081,7 @@ describe("WorkflowEditorModal", () => {
       fixedMd,
       "markdown",
       "proj-1",
+      "repo",
     );
 
     // Saving preserves markdown format
@@ -1652,7 +1691,9 @@ describe("WorkflowEditorModal", () => {
     });
 
     const yaml = getEditorYaml();
-    expect(yaml).toContain("agentConnectionId: agent-claude");
+    expect(yaml).toContain("agentKind: claude-code");
+    expect(yaml).toContain("agentName: Claude Code");
+    expect(yaml).not.toContain("agentConnectionId: agent-claude");
     expect(yaml).toContain("model: claude-opus-4-5");
     expect(document.body.querySelectorAll("select").length).toBe(0);
   });
@@ -1752,10 +1793,12 @@ describe("WorkflowEditorModal", () => {
     expect(evaluatorIdx).toBeGreaterThan(-1);
     expect(optimizerIdx).toBeGreaterThan(evaluatorIdx);
     const evaluatorBlock = yaml.slice(evaluatorIdx, optimizerIdx);
-    expect(evaluatorBlock).toContain("agentConnectionId: agent-claude");
+    expect(evaluatorBlock).toContain("agentKind: claude-code");
+    expect(evaluatorBlock).toContain("agentName: Claude Code");
     expect(evaluatorBlock).toContain("model: claude-opus-4-5");
     const optimizerBlock = yaml.slice(optimizerIdx);
-    expect(optimizerBlock).toContain("agentConnectionId: agent-codex");
+    expect(optimizerBlock).toContain("agentKind: codex");
+    expect(optimizerBlock).toContain("agentName: Codex CLI");
     expect(optimizerBlock).toContain("model: gpt-5-codex");
   });
 
@@ -1997,10 +2040,10 @@ describe("WorkflowEditorModal", () => {
 
     let yaml = getEditorYaml();
     expect(yaml).toMatch(
-      /^roles:\n(?:.*\n)*  reviewer:\n    agentConnectionId: agent-claude\n    model: claude-opus-4-5\n    configOptions:\n      effort: high$/m,
+      /^roles:\n(?:.*\n)*  reviewer:\n    agentKind: claude-code\n    agentName: Claude Code\n    model: claude-opus-4-5\n    configOptions:\n      effort: high$/m,
     );
     expect(yaml).toContain("  security_auditor:");
-    expect(yaml).toContain("agentConnectionId: agent-codex");
+    expect(yaml).toContain("agentKind: codex");
     expect(yaml).toContain("model: gpt-5-codex");
 
     fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
@@ -2138,7 +2181,8 @@ describe("WorkflowEditorModal", () => {
     });
 
     const yaml = getEditorYaml();
-    expect(yaml).toContain("defaultAgentConnectionId: agent-codex");
+    expect(yaml).toContain("defaultAgentKind: codex");
+    expect(yaml).toContain("defaultAgentName: Codex CLI");
     expect(yaml).toContain("defaultModel: gpt-5-codex");
   });
 
@@ -2225,6 +2269,7 @@ describe("WorkflowEditorModal", () => {
         expect.any(String),
         "yaml",
         "proj-1",
+        "repo",
       );
       expect(
         screen.getByTestId("inspector-step-diagnostics"),
@@ -2446,7 +2491,7 @@ describe("WorkflowEditorModal", () => {
     });
   });
 
-  it("probes remote worker catalogs and switches between remote and local catalogs without losing unrelated fields", async () => {
+  it("probes remote worker catalogs with the worker's own agent id and switches between remote and local catalogs without losing unrelated fields", async () => {
     const def: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",
       id: "remote-local-probe",
@@ -2465,7 +2510,8 @@ describe("WorkflowEditorModal", () => {
               kind: "agent",
               title: "Remote Step",
               role: "implementer",
-              agentConnectionId: "agent-claude",
+              agentKind: "claude-code",
+              agentName: "Claude Code",
               targetNodeId: "node-linux-1",
               prompt: "Keep this prompt.",
             },
@@ -2477,6 +2523,11 @@ describe("WorkflowEditorModal", () => {
       { ...sampleAgents[0], is_default: false },
       sampleAgents[1],
     ];
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
 
     render(
       <WorkflowEditorModal
@@ -2493,16 +2544,32 @@ describe("WorkflowEditorModal", () => {
     );
 
     await waitFor(() => {
-      expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
+      expect(listWorkerAgentConnectionsMock).toHaveBeenCalledWith(
         "node-linux-1",
-        "agent-claude",
       );
     });
+    await waitFor(() => {
+      expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+        "worker-claude",
+      );
+    });
+    // The coordinator-local agent id is never sent to the worker probe.
+    expect(probeWorkerAgentConfigOptionsMock).not.toHaveBeenCalledWith(
+      "node-linux-1",
+      "agent-claude",
+    );
+    expect(probeAgentConfigOptionsMock).not.toHaveBeenCalledWith(
+      "agent-claude",
+    );
     await waitFor(() => {
       expect(
         screen.queryByTestId("inspector-model-loading"),
       ).not.toBeInTheDocument();
     });
+    expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
+      "Claude Code",
+    );
     chooseSelectOption("inspector-model-select", "Remote Model A");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
@@ -2541,6 +2608,9 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
       "Runtime default",
     );
+    expect(
+      screen.getByTestId("inspector-agent-ref-mode"),
+    ).toHaveTextContent(/Logical ref/i);
     fireEvent.click(screen.getByTestId("inspector-model-select"));
     const listbox = document.querySelector(
       '[data-searchable-select-popover="true"] [role="listbox"]',
@@ -2550,6 +2620,192 @@ describe("WorkflowEditorModal", () => {
       within(listbox).queryByText("Remote Model A"),
     ).not.toBeInTheDocument();
     fireEvent.mouseDown(document.body);
+  });
+
+  it("lists worker agents for remote targets and writes logical kind/name by default with an explicit worker pin toggle", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "remote-picker",
+      name: "Remote Picker",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Remote Step",
+              role: "implementer",
+              targetNodeId: "node-linux-1",
+              prompt: "Do it remotely.",
+            },
+          ],
+        },
+      ],
+    };
+
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        workerNodes={sampleWorkers}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listWorkerAgentConnectionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-worker-agents-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("inspector-agent-select"));
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement | null;
+    expect(listbox).not.toBeNull();
+    // Worker agents are listed, not coordinator-local connections.
+    expect(within(listbox!).getByText("OMP (Worker)")).toBeInTheDocument();
+    expect(within(listbox!).getByText("Codex (Worker)")).toBeInTheDocument();
+    expect(within(listbox!).queryByText("Codex CLI")).not.toBeInTheDocument();
+    fireEvent.click(within(listbox!).getByText("Codex (Worker)"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
+        "Codex (Worker)",
+      );
+    });
+    await waitFor(() => {
+      expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+        "worker-codex",
+      );
+    });
+    expect(probeWorkerAgentConfigOptionsMock).not.toHaveBeenCalledWith(
+      "node-linux-1",
+      "agent-codex",
+    );
+
+    let yaml = getEditorYaml();
+    expect(yaml).toContain("agentKind: codex");
+    expect(yaml).toContain('agentName: "Codex (Worker)"');
+    expect(yaml).not.toContain("agentConnectionId: worker-codex");
+    expect(yaml).not.toContain("agentConnectionId: agent-codex");
+
+    // Pin toggle stores the worker's connection id explicitly.
+    const pinToggle = screen.getByTestId("inspector-pin-toggle");
+    fireEvent.click(pinToggle);
+    await waitFor(() => {
+      yaml = getEditorYaml();
+      expect(yaml).toContain("agentConnectionId: worker-codex");
+      expect(yaml).not.toContain("agentKind: codex");
+      expect(yaml).not.toContain("agentName: Codex (Worker)");
+    });
+    expect(
+      screen.getByTestId("inspector-agent-ref-mode"),
+    ).toHaveTextContent(/Worker pin/i);
+
+    // Unchecking returns to a portable kind/name ref for the worker agent.
+    fireEvent.click(screen.getByTestId("inspector-pin-toggle"));
+    await waitFor(() => {
+      yaml = getEditorYaml();
+      expect(yaml).toContain("agentKind: codex");
+      expect(yaml).not.toContain("agentConnectionId: worker-codex");
+    });
+  });
+
+  it("writes logical worker refs by default for remote targets even in workspace scope", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "workspace-remote-picker",
+      name: "Workspace Remote Picker",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "step",
+              kind: "agent",
+              title: "Remote Step",
+              role: "implementer",
+              targetNodeName: "Linux Build Box",
+              prompt: "Do it remotely.",
+            },
+          ],
+        },
+      ],
+    };
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={false}
+        projectId={null}
+        teamPresets={[]}
+        workerNodes={sampleWorkers}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listWorkerAgentConnectionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-worker-agents-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    chooseSelectOption("inspector-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
+        "node-linux-1",
+        "worker-claude",
+      );
+    });
+    expect(
+      screen.getByTestId("inspector-agent-ref-mode"),
+    ).toHaveTextContent(/Logical ref/i);
+    const yaml = getEditorYaml();
+    expect(yaml).toContain("agentKind: claude-code");
+    expect(yaml).toContain("agentName: Claude Code");
+    expect(yaml).not.toContain("agentConnectionId: worker-claude");
+    expect(yaml).not.toContain("agentConnectionId: agent-claude");
   });
 
   it("ignores stale probe responses after switching agents back and forth", async () => {
@@ -2722,5 +2978,419 @@ describe("WorkflowEditorModal", () => {
     });
     yaml = getEditorYaml();
     expect(yaml).toContain("model: gpt-5-codex");
+  });
+
+  it("writes logical kind/name refs in repo scope and requires the explicit pin toggle for local UUIDs", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "portable-picker",
+      name: "Portable Picker",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "impl",
+              kind: "agent",
+              title: "Implement",
+              role: "implementer",
+              prompt: "Do the work.",
+            },
+          ],
+        },
+      ],
+    };
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("inspector-agent-ref-mode")).toHaveAttribute(
+      "data-mode",
+      "logical",
+    );
+    expect(screen.getByTestId("inspector-pin-toggle")).not.toBeChecked();
+
+    chooseSelectOption("inspector-agent-select", "Claude Code");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Claude Code",
+      );
+    });
+    let yaml = getEditorYaml();
+    expect(yaml).toContain("agentKind: claude-code");
+    expect(yaml).toContain("agentName: Claude Code");
+    expect(yaml).not.toContain("agentConnectionId: agent-claude");
+
+    // Explicit pin toggle stores the local connection UUID.
+    fireEvent.click(screen.getByTestId("inspector-pin-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-agent-ref-mode")).toHaveAttribute(
+        "data-mode",
+        "pin",
+      );
+    });
+    yaml = getEditorYaml();
+    expect(yaml).toContain("agentConnectionId: agent-claude");
+    expect(yaml).not.toContain("agentKind: claude-code");
+
+    // Per-binding Make portable converts the pin back to portable kind/name.
+    const makePortable = await screen.findByTestId(
+      "inspector-make-portable-agent",
+    );
+    fireEvent.click(makePortable);
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-agent-ref-mode")).toHaveAttribute(
+        "data-mode",
+        "logical",
+      );
+    });
+    yaml = getEditorYaml();
+    expect(yaml).toContain("agentKind: claude-code");
+    expect(yaml).toContain("agentName: Claude Code");
+    expect(yaml).not.toContain("agentConnectionId: agent-claude");
+  });
+
+  it("keeps local connection pins in workspace-scoped workflows", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "workspace-picker",
+      name: "Workspace Picker",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "impl",
+              kind: "agent",
+              title: "Implement",
+              role: "implementer",
+              prompt: "Do the work.",
+            },
+          ],
+        },
+      ],
+    };
+    const workspaceRecord: WorkflowRecord = {
+      ...makeBindingRecord(def),
+      summary: {
+        ...makeBindingRecord(def).summary,
+        workflowId: "workspace:workspace-picker",
+        sourceKind: "workspace",
+        projectId: null,
+        relativePath: null,
+      },
+    };
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={workspaceRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("inspector-pin-toggle")).not.toBeInTheDocument();
+
+    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Codex CLI",
+      );
+    });
+    const yaml = getEditorYaml();
+    expect(yaml).toContain("agentConnectionId: agent-codex");
+    expect(yaml).not.toContain("agentKind: codex");
+  });
+
+  it("edits bindingPolicy with badge + YAML sync and never rewrites YAML without the explicit Make portable action", async () => {
+    const uuidClaude = "aaaaaaaa-1111-4111-8111-111111111111";
+    const uuidCodex = "bbbbbbbb-2222-4222-8222-222222222222";
+    const nodeUuid = "cccccccc-3333-4333-8333-333333333333";
+    const uuidAgents: AgentConnection[] = [
+      { ...sampleAgents[0], id: uuidClaude, agent_kind: "claude-code" },
+      { ...sampleAgents[1], id: uuidCodex, agent_kind: "codex" },
+    ];
+    const uuidWorkers: WorkerNode[] = [
+      { ...sampleWorkers[0], id: nodeUuid, name: "Linux Build Box" },
+    ];
+    listWorkerAgentConnectionsMock.mockResolvedValue([
+      {
+        id: uuidClaude,
+        name: "Claude Code",
+        kind: "claude-code",
+        isDefault: true,
+      },
+      {
+        id: uuidCodex,
+        name: "Codex CLI",
+        kind: "codex",
+        isDefault: false,
+      },
+    ] satisfies WorkerAgentConnection[]);
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "portable-workflow",
+      name: "Portable Workflow",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: {
+        preset: "preset-fullstack",
+        defaultAgentConnectionId: uuidClaude,
+      },
+      roles: {
+        reviewer: { agentConnectionId: uuidCodex },
+      },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "impl",
+              kind: "agent",
+              title: "Implement",
+              role: "implementer",
+              agentConnectionId: uuidClaude,
+              targetNodeId: nodeUuid,
+              prompt: "Do it.",
+            },
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review & Fix",
+              maxIterations: 2,
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                agentConnectionId: uuidCodex,
+                targetNodeId: nodeUuid,
+                prompt: "Review.",
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                prompt: "Fix.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={samplePresets}
+        workerNodes={uuidWorkers}
+        agentConnections={uuidAgents}
+        defaultAgentConnectionId={uuidClaude}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
+        "Claude Code",
+      );
+    });
+
+    const badge = screen.getByTestId("workflow-editor-policy-badge");
+    expect(badge).toHaveAttribute("data-policy", "strict");
+    expect(badge).toHaveTextContent("Bindings: Strict");
+
+    // Before any explicit Make portable click, UUID pins stay untouched in YAML.
+    let yaml = getEditorYaml();
+    expect(yaml).toContain(`agentConnectionId: ${uuidClaude}`);
+    expect(yaml).toContain(`agentConnectionId: ${uuidCodex}`);
+    expect(yaml).toContain(`targetNodeId: ${nodeUuid}`);
+
+    // Policy editor + badge sync.
+    fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
+    chooseSelectOption("workflow-binding-policy-select", "Fallback");
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-editor-policy-badge")).toHaveAttribute(
+        "data-policy",
+        "fallback",
+      );
+      expect(screen.getByTestId("workflow-editor-policy-badge")).toHaveTextContent(
+        "Bindings: Fallback",
+      );
+    });
+    yaml = getEditorYaml();
+    expect(yaml).toContain("bindingPolicy: fallback");
+
+    // Whole-workflow Make portable converts resolvable UUID pins only on click.
+    fireEvent.click(screen.getByTestId("workflow-make-portable-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-make-portable-result")).toHaveTextContent(
+        /Converted 4 agent pin\(s\) and 2 node pin\(s\)/,
+      );
+    });
+    expect(screen.getByTestId("workflow-make-portable-result")).toHaveTextContent(
+      /Team preset references stay local/,
+    );
+    yaml = getEditorYaml();
+    expect(yaml).not.toContain(uuidClaude);
+    expect(yaml).not.toContain(uuidCodex);
+    expect(yaml).not.toContain(nodeUuid);
+    expect(yaml).toContain("defaultAgentKind: claude-code");
+    expect(yaml).toContain("defaultAgentName: Claude Code");
+    expect(yaml).toContain("agentKind: codex");
+    expect(yaml).toContain("agentKind: claude-code");
+    expect(yaml).toContain("targetNodeName: Linux Build Box");
+    expect(yaml).not.toContain("targetNodeId:");
+    expect(yaml).toContain("bindingPolicy: fallback");
+
+    // Switching back to strict removes the default policy from YAML.
+    chooseSelectOption("workflow-binding-policy-select", "Strict");
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-editor-policy-badge")).toHaveAttribute(
+        "data-policy",
+        "strict",
+      );
+    });
+    expect(getEditorYaml()).not.toContain("bindingPolicy:");
+  });
+
+  it("renders inline agent-kind and target-node binding diagnostics", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "binding-diagnostics",
+      name: "Binding Diagnostics",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      roles: {
+        reviewer: { agentKind: "claude-code" },
+      },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "reviewer",
+              agentKind: "claude-code",
+              targetNodeName: "Missing Node",
+              prompt: "Review.",
+            },
+          ],
+        },
+      ],
+    };
+
+    validateWorkflowMock.mockResolvedValue({
+      valid: false,
+      diagnostics: [
+        {
+          path: "stages[0].steps[0].agentKind",
+          line: 5,
+          severity: "error",
+          code: "UNKNOWN_AGENT_KIND",
+          message: "No local agent connection has kind 'claude-code'",
+        },
+        {
+          path: "stages[0].steps[0].targetNodeName",
+          line: 9,
+          severity: "error",
+          code: "TARGET_NODE_NOT_FOUND",
+          message: "Worker node 'Missing Node' was not found",
+        },
+        {
+          path: "roles.reviewer.agentKind",
+          line: 12,
+          severity: "warning",
+          code: "BINDING_WOULD_FALLBACK",
+          message: "agentKind layer would be skipped under bindingPolicy: fallback",
+        },
+      ],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-agent-diagnostic-0")).toHaveTextContent(
+        "No local agent connection has kind 'claude-code'",
+      );
+    });
+    expect(
+      screen.getByTestId("inspector-target-node-diagnostic-0"),
+    ).toHaveTextContent("Worker node 'Missing Node' was not found");
+    expect(
+      screen.getByTestId("role-binding-diagnostic-count-reviewer"),
+    ).toHaveTextContent("1");
+    expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
   });
 });

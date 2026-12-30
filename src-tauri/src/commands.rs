@@ -1019,8 +1019,17 @@ pub async fn create_agent_connection(
     transport: String,
     config: String,
     default_config_options: Option<String>,
+    agent_kind: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::create_agent_connection(&db, name, transport, config, default_config_options).await
+    service::create_agent_connection_with_kind(
+        &db,
+        name,
+        transport,
+        config,
+        default_config_options,
+        agent_kind,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1045,8 +1054,9 @@ pub async fn update_agent_connection(
     transport: String,
     config: String,
     default_config_options: Option<String>,
+    agent_kind: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::update_agent_connection(
+    service::update_agent_connection_with_kind(
         &db,
         &acp_manager,
         id,
@@ -1054,6 +1064,7 @@ pub async fn update_agent_connection(
         transport,
         config,
         default_config_options,
+        agent_kind,
     )
     .await
 }
@@ -3525,13 +3536,16 @@ pub async fn validate_workflow(
     raw_content: String,
     format: Option<helix_core::workflows::WorkflowFormat>,
     project_id: Option<String>,
+    target_scope: Option<helix_core::workflows::WorkflowTargetScope>,
 ) -> Result<helix_core::workflows::WorkflowValidationResult, String> {
     Ok(
-        helix_core::workflows::validate_workflow_with_db(
+        helix_core::workflows::validate_workflow_with_db_scoped(
             &db,
             &raw_content,
             format,
             project_id.as_deref(),
+            target_scope,
+            None,
         )
         .await,
     )
@@ -3585,6 +3599,14 @@ pub async fn start_workflow_run(
         input,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn preview_workflow_run(
+    db: State<'_, Db>,
+    input: helix_core::workflows::StartWorkflowRunInput,
+) -> Result<helix_core::workflows::WorkflowBindingPreview, String> {
+    Ok(helix_core::workflows::preview_workflow_run(db.inner(), &input).await)
 }
 
 #[tauri::command]
@@ -5482,6 +5504,15 @@ pub async fn probe_worker_agent_config_options(
         working_dir,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn list_worker_agent_connections(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    node_id: String,
+) -> Result<Vec<helix_core::worker_nodes::WorkerAgentConnectionSummary>, String> {
+    service::list_worker_agent_connections(&db, &acp_manager, node_id).await
 }
 
 #[tauri::command]

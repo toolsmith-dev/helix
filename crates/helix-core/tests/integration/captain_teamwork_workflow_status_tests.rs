@@ -191,6 +191,7 @@ async fn app_get_teamwork_status_exposes_workflow_metadata_gate_payload_and_outp
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

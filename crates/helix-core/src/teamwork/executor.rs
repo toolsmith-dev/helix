@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,12 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::models::AgentConnection;
 use crate::service::{self, AcpSessionManager};
+use crate::workflows::{
+    parse_workflow_node_config, sanitize_remote_agent_fields, BindingWarning,
+    DeclaredBindingLayer, WorkflowBindingPolicy, CODE_MODEL_APPLY_FAILED,
+};
 use crate::worker::{
     self, sanitize_container_name, ActiveWorkerContainer, CliContainerRuntime,
     ContainerLaunchRequest, ContainerProfileConfig, ContainerRuntime, RemoteSyncSpec,
@@ -154,25 +159,266 @@ fn resolve_effective_config_options(
     effective_config_options
 }
 
-/// Resolves the effective remote agent connection + config options carried by
-/// `RemoteTaskSpec` for a task dispatched to a remote worker node. The compiled
-/// task/role values are authoritative: task overrides beat role config, and the
-/// resolved model canonical value is passed through unchanged.
+fn is_model_config_key_name(key: &str) -> bool {
+    matches!(
+        service::normalized_config_key(key).as_str(),
+        "model" | "devinversion"
+    )
+}
+
+fn model_config_key_rank(key: &str) -> u8 {
+    match service::normalized_config_key(key).as_str() {
+        "model" => 0,
+        "devinversion" => 1,
+        _ => 2,
+    }
+}
+
+fn clean_opt_string(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Effective binding policy for a Teamwork run. Workflow-compiled runs persist the
+/// effective `strict`/`fallback` policy; classic runs (no workflow policy) keep the
+/// legacy lenient behavior (warnings instead of hard task failures).
+pub fn effective_run_binding_policy(cfg: &TeamworkRunConfig) -> WorkflowBindingPolicy {
+    match cfg
+        .binding_policy
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("strict") => WorkflowBindingPolicy::Strict,
+        _ => WorkflowBindingPolicy::Fallback,
+    }
+}
+
+/// Logical + optional explicit worker-pin binding carried by `RemoteTaskSpec`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemoteTaskBindingSpec {
+    pub agent_connection_id: Option<String>,
+    pub agent_kind: Option<String>,
+    pub agent_name: Option<String>,
+    pub model: Option<String>,
+    pub config_options: HashMap<String, String>,
+    pub binding_policy: String,
+    /// Full declared binding chain (high -> low) worker-side layer walk input.
+    pub binding_layers: Vec<DeclaredBindingLayer>,
+}
+
+/// Resolves the binding fields carried by `RemoteTaskSpec` for a task dispatched to a
+/// remote worker node.
+///
+/// - Workflow remote-target tasks (`node_config_json.binding_policy` set) are opaque:
+///   declared logical refs / explicit pins / model are forwarded without coordinator
+///   resolution or catalog validation.
+/// - Classic / locally compiled tasks dispatched remotely translate coordinator-local
+///   concrete agent ids into logical `agentKind`/`agentName` refs so the worker resolves
+///   against its own connections/catalog; coordinator runtime/default agent UUIDs are
+///   never written into `agent_connection_id`.
+/// - Explicit worker pins (declared workflow pin or node mapping/node default) are kept;
+///   node mapping beats node default when no higher agent ref is declared.
+/// - Model-like config options are lifted into `model`; only non-model options remain in
+///   `config_options`.
 pub fn resolve_remote_task_spec_binding(
     task: &TeamworkTask,
     role_cfg: Option<&TeamRoleConfig>,
     mapping_remote_agent_connection_id: Option<&str>,
     node_default_agent_connection_id: Option<&str>,
-) -> (Option<String>, HashMap<String, String>) {
-    (
-        resolve_remote_agent_connection_id(
-            task,
-            role_cfg,
-            mapping_remote_agent_connection_id,
-            node_default_agent_connection_id,
-        ),
-        resolve_effective_config_options(task, role_cfg),
-    )
+    coordinator_agents: &[AgentConnection],
+    policy: WorkflowBindingPolicy,
+) -> RemoteTaskBindingSpec {
+    let clean = clean_opt_string;
+    let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
+    let raw_node_pin = node_cfg
+        .as_ref()
+        .and_then(|cfg| clean(cfg.agent_connection_id.as_deref()));
+    let raw_node_kind = node_cfg
+        .as_ref()
+        .and_then(|cfg| clean(cfg.agent_kind.as_deref()));
+    let raw_node_name = node_cfg
+        .as_ref()
+        .and_then(|cfg| clean(cfg.agent_name.as_deref()));
+    // Never forward a coordinator-local UUID to a worker: convert local pins to
+    // logical kind/name refs (worker-side pins stay opaque).
+    let (node_pin, node_kind, node_name) = sanitize_remote_agent_fields(
+        raw_node_pin.clone(),
+        raw_node_kind.clone(),
+        raw_node_name.clone(),
+        coordinator_agents,
+    );
+    let node_model = node_cfg
+        .as_ref()
+        .and_then(|cfg| clean(cfg.model.as_deref()));
+    let node_declares_agent =
+        node_pin.is_some() || node_kind.is_some() || node_name.is_some();
+    let node_remote_declared = node_cfg.as_ref().is_some_and(|cfg| {
+        clean(cfg.binding_policy.as_deref()).is_some()
+            || raw_node_pin.is_some()
+            || raw_node_kind.is_some()
+            || raw_node_name.is_some()
+            || node_model.is_some()
+    });
+
+    let raw_role_pin = role_cfg.and_then(|r| clean(r.agent_connection_id.as_deref()));
+    let raw_role_kind = role_cfg.and_then(|r| clean(r.agent_kind.as_deref()));
+    let raw_role_name = role_cfg.and_then(|r| clean(r.agent_name.as_deref()));
+    let (role_pin, role_kind, role_name) = sanitize_remote_agent_fields(
+        raw_role_pin.clone(),
+        raw_role_kind.clone(),
+        raw_role_name.clone(),
+        coordinator_agents,
+    );
+    let role_declares_agent = role_pin.is_some() || role_kind.is_some() || role_name.is_some();
+
+    let binding_layers: Vec<DeclaredBindingLayer> = node_cfg
+        .as_ref()
+        .map(|cfg| {
+            cfg.binding_layers
+                .iter()
+                .map(|layer| {
+                    let (pin, kind, name) = sanitize_remote_agent_fields(
+                        layer.agent_connection_id.clone(),
+                        layer.agent_kind.clone(),
+                        layer.agent_name.clone(),
+                        coordinator_agents,
+                    );
+                    DeclaredBindingLayer {
+                        source: layer.source.clone(),
+                        agent_connection_id: pin,
+                        agent_kind: kind,
+                        agent_name: name,
+                        model: layer.model.clone(),
+                        config_options: layer.config_options.clone(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let normalize_kind = |raw: Option<String>| {
+        raw.map(|k| crate::workflows::normalize_agent_kind(&k))
+            .filter(|k| !k.is_empty())
+    };
+
+    let mut agent_connection_id: Option<String> = None;
+    let mut agent_kind: Option<String> = None;
+    let mut agent_name: Option<String> = None;
+
+    if node_remote_declared {
+        // Remote-target workflow output stays opaque locally for logical refs/worker
+        // pins, while coordinator-local pins were normalized to kind/name above.
+        if node_declares_agent {
+            agent_connection_id = node_pin;
+            agent_kind = normalize_kind(node_kind);
+            agent_name = node_name;
+        } else if role_declares_agent {
+            agent_connection_id = role_pin;
+            agent_kind = normalize_kind(role_kind);
+            agent_name = role_name;
+        }
+        if agent_connection_id.is_none() && agent_kind.is_none() && agent_name.is_none() {
+            // No workflow declaration: coordinator node mapping pin > node default pin.
+            agent_connection_id = clean(mapping_remote_agent_connection_id)
+                .or_else(|| clean(node_default_agent_connection_id));
+        }
+    } else {
+        // Classic / locally compiled task going to a worker: never forward coordinator
+        // runtime/session/project default UUIDs; translate local connections to logical refs.
+        let declared_pin = clean(task.agent_connection_id.as_deref())
+            .or_else(|| role_pin.clone())
+            .or_else(|| node_pin.clone());
+        let declared_kind = role_kind.clone().or_else(|| node_kind.clone());
+        let declared_name = role_name.clone().or_else(|| node_name.clone());
+        if declared_pin.is_some() || declared_kind.is_some() || declared_name.is_some() {
+            let local_match = declared_pin
+                .as_deref()
+                .and_then(|pid| coordinator_agents.iter().find(|a| a.id == pid));
+            match local_match {
+                Some(local) => {
+                    if declared_kind.is_none() && declared_name.is_none() {
+                        if let Some(kind) = local
+                            .agent_kind
+                            .as_deref()
+                            .map(crate::workflows::normalize_agent_kind)
+                            .filter(|k| !k.is_empty())
+                        {
+                            agent_kind = Some(kind);
+                            agent_name = Some(local.name.trim().to_string());
+                        } else if let Some(pin) =
+                            clean(mapping_remote_agent_connection_id)
+                                .or_else(|| clean(node_default_agent_connection_id))
+                        {
+                            agent_connection_id = Some(pin);
+                        } else {
+                            agent_name = Some(local.name.trim().to_string());
+                        }
+                    } else {
+                        agent_kind = normalize_kind(declared_kind);
+                        agent_name = declared_name;
+                    }
+                }
+                None => {
+                    if let Some(pid) = declared_pin {
+                        // Explicit non-local (worker-side) pin.
+                        agent_connection_id = Some(pid);
+                        agent_kind = normalize_kind(declared_kind);
+                        agent_name = declared_name;
+                    } else {
+                        agent_kind = normalize_kind(declared_kind);
+                        agent_name = declared_name;
+                    }
+                }
+            }
+        } else {
+            agent_connection_id = clean(mapping_remote_agent_connection_id)
+                .or_else(|| clean(node_default_agent_connection_id));
+        }
+    }
+
+    let mut config_options = resolve_effective_config_options(task, role_cfg);
+    // Include declared layer options in the apply set so worker-side layer resolution
+    // applies non-model options carried only in RemoteTaskSpec.bindingLayers.
+    for layer in binding_layers.iter().rev() {
+        for (k, v) in &layer.config_options {
+            if k.trim().is_empty()
+                || v.trim().is_empty()
+                || is_model_config_key_name(k)
+                || config_options.contains_key(k)
+            {
+                continue;
+            }
+            config_options.insert(k.clone(), v.clone());
+        }
+    }
+    let model = node_model.or_else(|| {
+        let mut model_keys: Vec<&String> = config_options
+            .keys()
+            .filter(|k| is_model_config_key_name(k))
+            .collect();
+        model_keys.sort_by_key(|k| (model_config_key_rank(k), k.to_ascii_lowercase()));
+        model_keys
+            .first()
+            .and_then(|k| config_options.get(*k))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    });
+    config_options.retain(|k, v| {
+        !k.trim().is_empty() && !v.trim().is_empty() && !is_model_config_key_name(k)
+    });
+
+    RemoteTaskBindingSpec {
+        agent_connection_id,
+        agent_kind,
+        agent_name,
+        model,
+        config_options,
+        binding_policy: policy.as_str().to_string(),
+        binding_layers,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -531,33 +777,113 @@ impl WorkerExecutor for LocalWorkerExecutor {
         );
 
         let effective_config_options = resolve_effective_config_options(&task, role_cfg);
+        let binding_policy = effective_run_binding_policy(&cfg);
+        let mut apply_warnings: Vec<BindingWarning> = Vec::new();
 
-        if !effective_config_options.is_empty()
-            && service::connect_acp_session(
+        if !effective_config_options.is_empty() {
+            match service::ensure_acp_session_connected(
                 sink.clone(),
                 &db,
                 &acp_manager,
                 child_session.id.clone(),
             )
             .await
-            .is_ok()
-        {
-            for (k, v) in &effective_config_options {
-                if let Err(err) = service::set_session_config_option(
-                    sink.clone(),
-                    &db,
-                    &acp_manager,
-                    child_session.id.clone(),
-                    k.clone(),
-                    v.clone(),
-                )
-                .await
-                {
-                    eprintln!(
-                        "[teamwork] failed to apply config option '{}' for task '{}' session {}: {}",
-                        k, task.id, child_session.id, err
-                    );
+            {
+                Ok(_) => {
+                    for (k, v) in &effective_config_options {
+                        if let Err(err) = service::set_session_config_option(
+                            sink.clone(),
+                            &db,
+                            &acp_manager,
+                            child_session.id.clone(),
+                            k.clone(),
+                            v.clone(),
+                        )
+                        .await
+                        {
+                            apply_warnings.push(BindingWarning {
+                                code: CODE_MODEL_APPLY_FAILED.to_string(),
+                                layer: "runtimeApply".to_string(),
+                                reference: format!("{}={}", k, v),
+                                reason: err,
+                            });
+                        }
+                    }
                 }
+                Err(err) => {
+                    // A failed connect previously skipped model/config application while
+                    // send_prompt later reconnected with defaults, silently bypassing strict
+                    // bindings. Record it as a model apply failure instead.
+                    apply_warnings.push(BindingWarning {
+                        code: CODE_MODEL_APPLY_FAILED.to_string(),
+                        layer: "runtimeApply".to_string(),
+                        reference: "sessionConnect".to_string(),
+                        reason: err,
+                    });
+                }
+            }
+        }
+
+        if !apply_warnings.is_empty() {
+            for warning in &apply_warnings {
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Binding [{}] {} ({} '{}'): {}",
+                        warning.code,
+                        task.task_key,
+                        warning.layer,
+                        warning.reference,
+                        warning.reason
+                    ),
+                )
+                .await;
+            }
+            record_task_apply_warnings(&db, &task.id, &apply_warnings).await;
+            if binding_policy == WorkflowBindingPolicy::Strict {
+                let err = apply_warnings
+                    .iter()
+                    .map(|warning| {
+                        format!(
+                            "{}: failed to apply {}: {}",
+                            warning.code,
+                            if warning.reference == "sessionConnect" {
+                                "ACP session connect".to_string()
+                            } else {
+                                format!("config option '{}'", warning.reference)
+                            },
+                            warning.reason
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                acp_manager
+                    .teamwork_session_bindings
+                    .lock()
+                    .await
+                    .remove(&child_session.id);
+                acp_manager
+                    .session_working_dir_overrides
+                    .lock()
+                    .await
+                    .remove(&child_session.id);
+                acp_manager
+                    .browser_pool
+                    .close_session(&child_session.id)
+                    .await;
+                let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err.clone()).await;
+                acp_manager.close_session_acp(&child_session.id).await;
+                return WorkerExecOutcome {
+                    task_id: task.id,
+                    status: "failed".to_string(),
+                    error: Some(err),
+                };
             }
         }
 
@@ -935,6 +1261,200 @@ async fn request_peer_ws_ticket(
     Ok(Some(ticket))
 }
 
+async fn merge_task_node_config_value(
+    db: &Db,
+    task_id: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let task = get_teamwork_task(db, task_id).await?;
+    let mut map = match task
+        .node_config_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(existing)) => existing,
+            _ => serde_json::Map::new(),
+        },
+        None => serde_json::Map::new(),
+    };
+    map.insert(key.to_string(), value);
+    let serialized =
+        serde_json::to_string(&Value::Object(map)).map_err(|e| e.to_string())?;
+    let now = Utc::now();
+    query("UPDATE teamwork_tasks SET node_config_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&serialized)
+        .bind(&now)
+        .bind(task_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Persists local executor config-option apply failures on the task snapshot without
+/// clobbering compiled workflow node config fields.
+async fn record_task_apply_warnings(db: &Db, task_id: &str, warnings: &[BindingWarning]) {
+    if warnings.is_empty() {
+        return;
+    }
+    if let Ok(value) = serde_json::to_value(warnings) {
+        let _ = merge_task_node_config_value(db, task_id, "bindingApplyWarnings", value).await;
+    }
+}
+
+fn warning_identity(warning: &Value) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        warning.get("code").and_then(|v| v.as_str()).unwrap_or(""),
+        warning.get("layer").and_then(|v| v.as_str()).unwrap_or(""),
+        warning
+            .get("reference")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        warning
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    )
+}
+
+/// Records a worker-reported `worker:binding_resolved` payload on the coordinator task
+/// (`node_config_json.resolvedBinding`, preserving compiled data), emits a task update,
+/// and adds one run note for the initial resolution plus one note per new warning.
+pub async fn record_worker_binding_resolved(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    task_id: &str,
+    task_key: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let task = get_teamwork_task(db, task_id).await?;
+    let previous_binding = task
+        .node_config_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value.get("resolvedBinding").cloned());
+    let mut seen_warnings: HashSet<String> = previous_binding
+        .as_ref()
+        .and_then(|binding| binding.get("warnings"))
+        .and_then(|warnings| warnings.as_array())
+        .map(|warnings| warnings.iter().map(warning_identity).collect())
+        .unwrap_or_default();
+
+    merge_task_node_config_value(db, task_id, "resolvedBinding", payload.clone()).await?;
+    if let Ok(updated) = get_teamwork_task(db, task_id).await {
+        emit_task_updated(sink, &updated);
+    }
+
+    if previous_binding.is_none() {
+        let agent = payload.get("agent");
+        let agent_name = agent
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let agent_kind = agent
+            .and_then(|a| a.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let agent_id = agent
+            .and_then(|a| a.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let agent_source = agent
+            .and_then(|a| a.get("source"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let model = payload.get("model");
+        let model_status = model
+            .and_then(|m| m.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
+        let model_label = if model_status == "default" {
+            "agent/session default".to_string()
+        } else {
+            let value = model
+                .and_then(|m| m.get("value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            let display = model
+                .and_then(|m| m.get("displayName"))
+                .and_then(|v| v.as_str());
+            let source = model
+                .and_then(|m| m.get("source"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match display {
+                Some(name) if name != value => {
+                    format!("{} ({}) [{}] via {}", name, value, model_status, source)
+                }
+                _ => format!("{} [{}] via {}", value, model_status, source),
+            }
+        };
+        let kind_label = if agent_kind.trim().is_empty() {
+            "unknown kind".to_string()
+        } else {
+            agent_kind.trim().to_string()
+        };
+        let _ = add_teamwork_note(
+            db,
+            sink,
+            run_id.to_string(),
+            Some(task_id.to_string()),
+            "system".to_string(),
+            "Worker".to_string(),
+            "status".to_string(),
+            format!(
+                "Worker resolved binding for task '{}': agent {} ({}; {}) via {}; model {}",
+                task_key, agent_name, kind_label, agent_id, agent_source, model_label
+            ),
+        )
+        .await;
+    }
+
+    if let Some(warnings) = payload.get("warnings").and_then(|w| w.as_array()) {
+        for warning in warnings {
+            if !seen_warnings.insert(warning_identity(warning)) {
+                continue;
+            }
+            let code = warning
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("BINDING_WARNING");
+            let layer = warning
+                .get("layer")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let reference = warning
+                .get("reference")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let reason = warning
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                run_id.to_string(),
+                Some(task_id.to_string()),
+                "system".to_string(),
+                "Worker".to_string(),
+                "status".to_string(),
+                format!(
+                    "Binding [{}] {} ({} '{}'): {}",
+                    code, task_key, layer, reference, reason
+                ),
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 pub struct PeerStreamBridgeState {
     pub accumulated_text: String,
@@ -1153,6 +1673,26 @@ pub async fn bridge_peer_worker_event(
             }
             false
         }
+        "worker:binding_resolved" => {
+            let _ = record_worker_binding_resolved(db, sink, run_id, task_id, task_key, &payload)
+                .await;
+            emit_worker_stream(
+                sink,
+                json!({
+                    "runId": run_id,
+                    "taskId": task_id,
+                    "taskKey": task_key,
+                    "nodeId": node_id,
+                    "remoteTaskId": remote_task_id,
+                    "sessionId": child_session_id,
+                    "kind": "binding_resolved",
+                    "agent": payload.get("agent"),
+                    "model": payload.get("model"),
+                    "warnings": payload.get("warnings"),
+                }),
+            );
+            false
+        }
         "worker:finished" => {
             state.finished = true;
             state.finished_status = payload
@@ -1174,6 +1714,25 @@ pub async fn bridge_peer_worker_event(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
+
+            if let Some(err) = state.finished_error.as_deref() {
+                if err.starts_with("BINDING_UNRESOLVED") {
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run_id.to_string(),
+                        Some(task_id.to_string()),
+                        "system".to_string(),
+                        "Worker".to_string(),
+                        "status".to_string(),
+                        format!(
+                            "Binding [BINDING_UNRESOLVED] Worker rejected task '{}': {}",
+                            task_key, err
+                        ),
+                    )
+                    .await;
+                }
+            }
 
             emit_worker_stream(
                 sink,
@@ -1720,11 +2279,16 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
                 };
             }
         };
-        let (remote_agent_id, effective_config_options) = resolve_remote_task_spec_binding(
+        let coordinator_agents = service::list_agent_connections(&db)
+            .await
+            .unwrap_or_default();
+        let remote_binding = resolve_remote_task_spec_binding(
             &task,
             role_cfg,
             mapping.remote_agent_connection_id.as_deref(),
             node.default_agent_connection_id.as_deref(),
+            &coordinator_agents,
+            effective_run_binding_policy(&cfg),
         );
         let max_continuations = if task.max_retries < 0 {
             10
@@ -1774,8 +2338,13 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             working_dir: mapping.remote_working_dir.clone(),
             sync: sync_spec,
             use_worktree: task.use_worktree || mapping.sync_strategy != SYNC_STRATEGY_NONE,
-            agent_connection_id: remote_agent_id,
-            config_options: effective_config_options,
+            agent_connection_id: remote_binding.agent_connection_id,
+            agent_kind: remote_binding.agent_kind,
+            agent_name: remote_binding.agent_name,
+            model: remote_binding.model,
+            config_options: remote_binding.config_options,
+            binding_policy: remote_binding.binding_policy,
+            binding_layers: remote_binding.binding_layers,
             coordinator_mcp_url,
             coordinator_mcp_token: task_token.clone(),
             mcp_via_ws: use_ws_mcp,

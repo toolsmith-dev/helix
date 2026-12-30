@@ -1,3 +1,4 @@
+pub mod binding_policy;
 pub mod bindings;
 pub mod blueprints;
 pub mod compiler;
@@ -12,16 +13,35 @@ pub mod webhooks;
 
 pub use bindings::{
     build_binding_layers, config_options_from_json, find_preset_role,
-    find_workflow_role_binding, normalize_role_key, resolve_binding_layers,
-    resolve_loop_actor_role, resolve_opaque_binding_layers, resolve_step_role, target_ref_is_remote,
-    AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus, ResolvedAgentBinding,
-    DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
+    find_workflow_role_binding, is_uuid_shaped, load_agent_binding_overrides,
+    normalize_agent_kind, normalize_agent_name, normalize_role_key,
+    parse_agent_binding_overrides,
+    resolve_agent_ref_fields, resolve_agent_ref_for_layer, resolve_binding_layers,
+    resolve_global_default_agent, resolve_loop_actor_role, resolve_step_role,
+    target_ref_is_remote, AgentBindingLayer, AgentBindingReport, AgentCandidateSummary,
+    AgentRefKind, AgentResolutionContext, AgentResolutionError, BindingLayerRequest,
+    BindingReportEntry, BindingSource, BindingWarning, ModelBindingReport, ModelStatus,
+    ResolvedAgentBinding, ResolvedAgentReference, DEFAULT_IMPLEMENTER_ROLE,
+    DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE, WORKFLOW_AGENT_BINDING_OVERRIDES_KEY,
+};
+pub use binding_policy::{
+    collect_portability_issues, extract_remote_declared_binding, format_binding_failures,
+    sanitize_remote_agent_fields, ActorBindingIssue, ActorBindingInput, ActorBindingOutcome,
+    ActorResolution, BindingFailure, BindingPolicyResolver, DeclaredAgentBinding,
+    DeclaredBindingLayer, LocalResolvedActorBinding, PortabilityIssue, RemoteTaskBindingInput,
+    ResolutionMode, WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
+    CODE_BINDING_UNRESOLVED, CODE_BINDING_WOULD_FALLBACK, CODE_MODEL_APPLY_FAILED,
+    CODE_MODEL_FALLBACK, CODE_MODEL_UNVERIFIED, CODE_NO_LOCAL_AGENT,
+    CODE_NON_PORTABLE_AGENT_ID, CODE_NON_PORTABLE_TARGET_NODE, CODE_NON_PORTABLE_TEAM_PRESET,
+    CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND, CODE_UNRESOLVED_TEAM_PRESET,
 };
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
-    clamp_loop_max_iterations, compile_and_persist_workflow_run, compile_workflow_plan,
-    parse_workflow_node_config, persist_compiled_workflow_plan, start_workflow_run,
-    CompiledWorkflowPlan, CompiledWorkflowTask, WorkflowNodeConfig,
+    clamp_loop_max_iterations, compile_and_persist_workflow_run,
+    compile_and_persist_workflow_run_detailed, compile_workflow_plan,
+    compile_workflow_plan_detailed, parse_workflow_node_config, persist_compiled_workflow_plan,
+    preview_workflow_run, start_workflow_run, start_workflow_run_detailed, CompiledWorkflowPlan,
+    CompiledWorkflowTask, StartedWorkflowRun, WorkflowNodeConfig,
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 pub use discovery::{
@@ -44,8 +64,9 @@ pub use schema::{
     HumanGateAction, HumanGateActions, LoopAgentSpec, LoopCheckSpec, LoopExhaustedPolicy,
     SaveWorkflowInput, StartWorkflowRunInput, WorkflowCounts, WorkflowDefinition,
     WorkflowRoleBinding,
-    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec, WorkflowInputType,
-    WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord, WorkflowSourceKind,
+    WorkflowBindingPolicy, WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec,
+    WorkflowInputType, WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord,
+    WorkflowSourceKind,
     WorkflowStage, WorkflowStagePreview, WorkflowStep, WorkflowStepKind, WorkflowSummary,
     WorkflowTargetScope, WorkflowTeamDefaults, WorkflowTrigger, WorkflowTriggers,
     WorkflowValidationDiagnostic, WorkflowValidationResult, WorkflowWebhookTriggerConfig,
@@ -55,7 +76,8 @@ pub use schema::{
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
     get_workflow, get_workflow_with_dirs, list_workflows, list_workflows_with_dirs,
-    save_workflow, save_workflow_with_dirs, validate_workflow, validate_workflow_with_context,
+    save_workflow, save_workflow_with_dirs, validate_workflow,
+    validate_workflow_with_context,
 };
 pub use template::{
     evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
@@ -63,8 +85,8 @@ pub use template::{
     TemplateRunContext,
 };
 pub use validator::{
-    validate_definition, validate_definition_with_db, validate_definition_with_lines,
-    validate_workflow_with_db,
+    validate_definition, validate_definition_with_db, validate_definition_with_db_scoped,
+    validate_definition_with_lines, validate_workflow_with_db, validate_workflow_with_db_scoped,
 };
 pub use webhooks::{
     create_workflow_outbound_webhook, create_workflow_webhook_endpoint,
@@ -98,9 +120,10 @@ pub use webhooks::{
     SIGNATURE_STATUS_VALID_BEARER, SIGNATURE_STATUS_VALID_HMAC, WORKFLOW_DELIVERY_STATUS_ACCEPTED,
     WORKFLOW_DELIVERY_STATUS_DUPLICATE, WORKFLOW_DELIVERY_STATUS_FAILED,
     WORKFLOW_DELIVERY_STATUS_FILTERED, WORKFLOW_DELIVERY_STATUS_PROCESSING,
-    WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH, WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS,
-    WORKFLOW_DELIVERY_STATUS_REJECTED_PAYLOAD, WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED,
-    WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY, WORKFLOW_EVENT_GATE_AWAITING,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS, WORKFLOW_DELIVERY_STATUS_REJECTED_PAYLOAD,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED, WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY,
+    WORKFLOW_EVENT_GATE_AWAITING,
     WORKFLOW_EVENT_GATE_RESOLVED, WORKFLOW_EVENT_RUN_COMPLETED, WORKFLOW_EVENT_RUN_FAILED,
     WORKFLOW_EVENT_RUN_STARTED, WORKFLOW_WEBHOOK_AUTH_BEARER, WORKFLOW_WEBHOOK_AUTH_EITHER,
     WORKFLOW_WEBHOOK_AUTH_HMAC_SHA256,

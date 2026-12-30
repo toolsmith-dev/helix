@@ -1,7 +1,9 @@
 import type {
+  AgentConnection,
   CheckExpectation,
   TeamPreset,
   TeamRoleConfig,
+  WorkflowBindingPolicy,
   WorkflowDefinition,
   WorkflowMode,
   WorkflowOutputField,
@@ -16,7 +18,11 @@ import {
   slugifyWorkflowId,
 } from "../../utils/extractWorkflowFromRun";
 import {
+  buildPortableAgentRef,
+  findAgentConnectionByRef,
   findWorkflowRoleBindingKey,
+  findWorkerNodeByRef,
+  isUuidShaped,
   sanitizeRoleBinding,
 } from "./workflowAgentBinding";
 
@@ -430,9 +436,12 @@ export function updateWorkflowMeta(
     id?: string;
     name?: string;
     mode?: WorkflowMode;
+    bindingPolicy?: WorkflowBindingPolicy | null;
     preset?: string | null;
     maxParallelWorkers?: number;
     defaultAgentConnectionId?: string | null;
+    defaultAgentKind?: string | null;
+    defaultAgentName?: string | null;
     defaultModel?: string | null;
   },
 ): WorkflowDefinition {
@@ -440,10 +449,19 @@ export function updateWorkflowMeta(
   if (patch.id !== undefined) next.id = patch.id;
   if (patch.name !== undefined) next.name = patch.name;
   if (patch.mode !== undefined) next.mode = patch.mode;
+  if (patch.bindingPolicy !== undefined) {
+    if (patch.bindingPolicy === "fallback") {
+      next.bindingPolicy = "fallback";
+    } else {
+      delete next.bindingPolicy;
+    }
+  }
   const hasTeamPatch =
     patch.preset !== undefined ||
     patch.maxParallelWorkers !== undefined ||
     patch.defaultAgentConnectionId !== undefined ||
+    patch.defaultAgentKind !== undefined ||
+    patch.defaultAgentName !== undefined ||
     patch.defaultModel !== undefined;
   if (hasTeamPatch) {
     next.team = { ...(next.team ?? {}) };
@@ -465,6 +483,16 @@ export function updateWorkflowMeta(
       if (value) next.team.defaultAgentConnectionId = value;
       else delete next.team.defaultAgentConnectionId;
     }
+    if (patch.defaultAgentKind !== undefined) {
+      const value = patch.defaultAgentKind?.trim();
+      if (value) next.team.defaultAgentKind = value;
+      else delete next.team.defaultAgentKind;
+    }
+    if (patch.defaultAgentName !== undefined) {
+      const value = patch.defaultAgentName?.trim();
+      if (value) next.team.defaultAgentName = value;
+      else delete next.team.defaultAgentName;
+    }
     if (patch.defaultModel !== undefined) {
       const value = patch.defaultModel?.trim();
       if (value) next.team.defaultModel = value;
@@ -472,6 +500,127 @@ export function updateWorkflowMeta(
     }
   }
   return next;
+}
+
+export interface MakeWorkflowPortableResult {
+  definition: WorkflowDefinition;
+  convertedAgents: number;
+  convertedNodes: number;
+  skippedAgents: number;
+  skippedNodes: number;
+  presetWarning: boolean;
+  changed: boolean;
+}
+
+interface AgentBindingLike {
+  agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
+}
+
+function convertAgentPin(
+  target: AgentBindingLike,
+  agentConnections: AgentConnection[] | undefined,
+): "converted" | "skipped" | "unchanged" {
+  const raw = typeof target.agentConnectionId === "string"
+    ? target.agentConnectionId.trim()
+    : "";
+  if (!raw || !isUuidShaped(raw)) return "unchanged";
+  const agent = findAgentConnectionByRef(agentConnections, raw);
+  const portable = buildPortableAgentRef(agent);
+  if (!portable) return "skipped";
+  delete target.agentConnectionId;
+  target.agentKind = portable.agentKind;
+  target.agentName = portable.agentName;
+  return "converted";
+}
+
+function convertNodePin(
+  target: { targetNodeId?: string | null; targetNodeName?: string | null },
+  workerNodes: WorkerNode[] | undefined,
+): "converted" | "skipped" | "unchanged" {
+  const raw = typeof target.targetNodeId === "string"
+    ? target.targetNodeId.trim()
+    : "";
+  if (!raw || !isUuidShaped(raw)) return "unchanged";
+  const node = findWorkerNodeByRef(workerNodes, raw);
+  if (!node || !node.name.trim()) return "skipped";
+  delete target.targetNodeId;
+  target.targetNodeName = node.name.trim();
+  return "converted";
+}
+
+/**
+ * Explicitly converts resolvable local UUID pins into portable logical refs:
+ * `agentConnectionId` -> `agentKind`/`agentName`, `targetNodeId` -> `targetNodeName`.
+ * Never called implicitly; UI "Make portable" actions invoke this only on user click.
+ */
+export function makeWorkflowDefinitionPortable(
+  def: WorkflowDefinition,
+  agentConnections: AgentConnection[] | undefined,
+  workerNodes: WorkerNode[] | undefined,
+): MakeWorkflowPortableResult {
+  const next = cloneWorkflowDefinition(def);
+  let convertedAgents = 0;
+  let convertedNodes = 0;
+  let skippedAgents = 0;
+  let skippedNodes = 0;
+  const presetWarning = Boolean(next.team?.preset?.trim());
+
+  const countAgent = (outcome: "converted" | "skipped" | "unchanged") => {
+    if (outcome === "converted") convertedAgents += 1;
+    else if (outcome === "skipped") skippedAgents += 1;
+  };
+  const countNode = (outcome: "converted" | "skipped" | "unchanged") => {
+    if (outcome === "converted") convertedNodes += 1;
+    else if (outcome === "skipped") skippedNodes += 1;
+  };
+
+  if (next.team) {
+    const teamRef = {
+      agentConnectionId: next.team.defaultAgentConnectionId,
+      agentKind: next.team.defaultAgentKind,
+      agentName: next.team.defaultAgentName,
+    };
+    const outcome = convertAgentPin(teamRef, agentConnections);
+    countAgent(outcome);
+    if (outcome === "converted") {
+      delete next.team.defaultAgentConnectionId;
+      next.team.defaultAgentKind = teamRef.agentKind;
+      next.team.defaultAgentName = teamRef.agentName;
+    }
+  }
+  for (const binding of Object.values(next.roles ?? {})) {
+    if (!binding) continue;
+    countAgent(convertAgentPin(binding, agentConnections));
+  }
+  for (const stage of next.stages ?? []) {
+    for (const step of stage.steps ?? []) {
+      countAgent(convertAgentPin(step, agentConnections));
+      countNode(convertNodePin(step, workerNodes));
+      if (step.kind === "loop") {
+        for (const spec of [step.evaluator, step.optimizer]) {
+          if (!spec) continue;
+          countAgent(convertAgentPin(spec, agentConnections));
+          countNode(convertNodePin(spec, workerNodes));
+        }
+        if (step.postFixCheck) {
+          countNode(convertNodePin(step.postFixCheck, workerNodes));
+        }
+      }
+    }
+  }
+
+  return {
+    definition: next,
+    convertedAgents,
+    convertedNodes,
+    skippedAgents,
+    skippedNodes,
+    presetWarning,
+    changed:
+      convertedAgents > 0 || convertedNodes > 0,
+  };
 }
 
 export function formatOutputFieldType(field: WorkflowOutputField): string {

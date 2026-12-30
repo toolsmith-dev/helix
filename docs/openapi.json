@@ -1,6 +1,111 @@
 {
   "components": {
     "schemas": {
+      "AgentBindingReport": {
+        "properties": {
+          "pinned": {
+            "type": "boolean"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "refKind": {
+            "enum": [
+              "id",
+              "kind",
+              "name",
+              "default"
+            ],
+            "type": "string"
+          },
+          "resolvedId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvedKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "refKind",
+          "ref",
+          "source",
+          "pinned",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BindingReportEntry": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/AgentBindingReport"
+          },
+          "model": {
+            "$ref": "#/components/schemas/ModelBindingReport"
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingWarning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actor",
+          "agent",
+          "model"
+        ],
+        "type": "object"
+      },
+      "BindingWarning": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "layer",
+          "reference",
+          "reason"
+        ],
+        "type": "object"
+      },
       "CreateWorkflowOutboundWebhookInput": {
         "properties": {
           "customSecret": {
@@ -373,6 +478,24 @@
       },
       "InboundWorkflowWebhookOutcome": {
         "properties": {
+          "bindingReport": {
+            "items": {
+              "$ref": "#/components/schemas/BindingReportEntry"
+            },
+            "type": "array"
+          },
+          "bindingWarnings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingWarning"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deliveryId": {
             "type": [
               "string",
@@ -382,6 +505,15 @@
           "deliveryRecordId": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowLaunchErrorDetail"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -450,6 +582,42 @@
           "signatureStatus",
           "workflowSlug",
           "duplicate"
+        ],
+        "type": "object"
+      },
+      "ModelBindingReport": {
+        "properties": {
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvedValue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "status"
         ],
         "type": "object"
       },
@@ -633,6 +801,17 @@
       "StartWorkflowRunInput": {
         "properties": {
           "agentConnectionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bindingPolicyOverride": {
+            "enum": [
+              "strict",
+              "fallback",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -1059,6 +1238,80 @@
         ],
         "type": "object"
       },
+      "WorkflowBindingPreview": {
+        "properties": {
+          "bindingReport": {
+            "items": {
+              "$ref": "#/components/schemas/BindingReportEntry"
+            },
+            "type": "array"
+          },
+          "bindingWarnings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingWarning"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowLaunchErrorDetail"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "enum": [
+              "strict",
+              "fallback"
+            ],
+            "type": "string"
+          },
+          "requiresFallbackConfirmation": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "policy",
+          "requiresFallbackConfirmation"
+        ],
+        "type": "object"
+      },
+      "WorkflowLaunchErrorDetail": {
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "details": {
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "WorkflowOutboundDelivery": {
         "properties": {
           "attemptCount": {
@@ -1325,6 +1578,13 @@
       },
       "WorkflowSummary": {
         "properties": {
+          "bindingPolicy": {
+            "enum": [
+              "strict",
+              "fallback"
+            ],
+            "type": "string"
+          },
           "category": {
             "type": "string"
           },
@@ -1522,6 +1782,7 @@
               "rejected_replay",
               "rejected_payload",
               "rejected_inputs",
+              "rejected_bindings",
               "failed"
             ],
             "type": "string"
@@ -2621,6 +2882,107 @@
         ]
       }
     },
+    "/api/rpc/list_worker_agent_connections": {
+      "post": {
+        "description": "Lists the agent connections configured on a remote_helix or ssh_remote worker node (via the worker's own list_agent_connections RPC) for remote-target workflow pickers and validation.",
+        "operationId": "listWorkerAgentConnections",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "nodeId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "isDefault": {
+                        "type": "boolean"
+                      },
+                      "kind": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "isDefault"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of worker-local agent connection summaries"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List a worker node's ACP agent connections",
+        "tags": [
+          "Worker Nodes"
+        ]
+      }
+    },
     "/api/rpc/list_workflow_outbound_deliveries": {
       "post": {
         "description": "Lists outbound lifecycle webhook delivery attempts, HTTP status codes, and errors.",
@@ -3047,6 +3409,82 @@
         "summary": "List available workflows",
         "tags": [
           "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/preview_workflow_run": {
+      "post": {
+        "description": "Dry-run launch preflight: resolves agent/model bindings for every actor under the effective binding policy without persisting a run. For strict workflows that fail strict resolution but resolve under fallback, returns the fallback binding report/warnings with `requiresFallbackConfirmation: true` and the strict failure details in `errors`.",
+        "operationId": "previewWorkflowRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/StartWorkflowRunInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowBindingPreview"
+                }
+              }
+            },
+            "description": "Workflow binding preview"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Preview a workflow run's binding resolution",
+        "tags": [
+          "Workflow Runs & Gates"
         ]
       }
     },
@@ -3706,6 +4144,17 @@
                   },
                   "rawContent": {
                     "type": "string"
+                  },
+                  "targetScope": {
+                    "enum": [
+                      "repo",
+                      "workspace",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -3939,7 +4388,7 @@
                 }
               }
             },
-            "description": "Mapped inputs failed required workflow input validation."
+            "description": "Mapped inputs failed required workflow input validation, or strict workflow binding/target resolution failed (`code: BINDING_UNRESOLVED` or `TARGET_NODE_NOT_FOUND` with per-actor `details`, delivery status `rejected_bindings`; no run is created)."
           },
           "429": {
             "content": {

@@ -460,7 +460,12 @@
     "specifyCustomBinaryPath": "Especificar ruta de binario personalizada",
     "customBinaryHint": "¿Instalado fuera de PATH o no detectado automáticamente? Configura la ruta del ejecutable directamente.",
     "notDetectedPresetsLabel": "No detectados automáticamente:",
-    "presetNotAutoDetected": "No se pudo encontrar {{label}} automáticamente en PATH ni en las carpetas estándar. Puedes especificar una ruta de ejecutable personalizada o conservar el comando predeterminado."
+    "presetNotAutoDetected": "No se pudo encontrar {{label}} automáticamente en PATH ni en las carpetas estándar. Puedes especificar una ruta de ejecutable personalizada o conservar el comando predeterminado.",
+    "agentNameLabel": "Nombre del agente",
+    "agentNamePlaceholder": "Nombre del agente",
+    "agentKindLabel": "Tipo de agente",
+    "agentKindEmptyOption": "Autodetectar desde la configuración",
+    "agentKindHint": "Tipo de producto canónico guardado para las vinculaciones portables de flujos de trabajo."
   },
   "automations": {
     "title": "Automatizaciones y Webhooks",

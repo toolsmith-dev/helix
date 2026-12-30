@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   SlidersHorizontal,
   Users,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import type {
   TeamPreset,
+  WorkflowBindingPreview,
   WorkflowInputSpec,
   WorkflowSummary,
 } from "../../types";
@@ -38,6 +40,15 @@ export interface WorkflowLaunchBarHandle {
   openMobileSheet: () => void;
 }
 
+export interface WorkflowLaunchBarPreflight {
+  preview: WorkflowBindingPreview;
+  confirmedFallback: boolean;
+  onConfirmedFallbackChange: (checked: boolean) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  isLaunching?: boolean;
+}
+
 export interface WorkflowLaunchBarProps {
   workflow: WorkflowSummary;
   values: Record<string, unknown>;
@@ -47,8 +58,273 @@ export interface WorkflowLaunchBarProps {
   presets?: TeamPreset[];
   presetOverrideId?: string | null;
   onChangePresetOverride?: (presetId: string | null) => void;
+  /** Binding preflight returned by `preview_workflow_run` for the pending launch. */
+  preflight?: WorkflowLaunchBarPreflight | null;
   isMobile?: boolean;
   disabled?: boolean;
+}
+
+/** Renders the `preview_workflow_run` summary: actor bindings, skipped layers, warnings and errors. */
+export function WorkflowLaunchPreflightPanel({
+  preflight,
+  disabled = false,
+}: {
+  preflight: WorkflowLaunchBarPreflight;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation("workflows");
+  const preview = preflight.preview;
+  const errors = preview.errors ?? [];
+  const report = preview.bindingReport ?? [];
+  const warnings = preview.bindingWarnings ?? [];
+  const requiresConfirmation = Boolean(preview.requiresFallbackConfirmation);
+  const hardBlocked = errors.length > 0 && !requiresConfirmation;
+  const policy = preview.policy === "fallback" ? "fallback" : "strict";
+  const launchDisabled =
+    disabled ||
+    Boolean(preflight.isLaunching) ||
+    (requiresConfirmation && !preflight.confirmedFallback);
+
+  return (
+    <div
+      data-testid="workflow-launch-preflight"
+      data-policy={policy}
+      data-requires-confirmation={requiresConfirmation ? "true" : "false"}
+      data-blocked={hardBlocked ? "true" : "false"}
+      role="region"
+      aria-label={t("launchBar.preflight.title")}
+      className={cn(
+        "mx-2.5 sm:mx-3 mt-1.5 mb-1 rounded-lg border px-2.5 py-2 text-[11px] min-w-0",
+        hardBlocked
+          ? "border-danger/45 bg-danger/[0.06]"
+          : requiresConfirmation
+            ? "border-warning/45 bg-warning/[0.06]"
+            : "border-border/70 bg-muted/25",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="inline-flex items-center gap-1.5 min-w-0 font-semibold text-foreground">
+          {hardBlocked || requiresConfirmation ? (
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-warning"
+              aria-hidden="true"
+            />
+          ) : (
+            <Check
+              className="h-3.5 w-3.5 shrink-0 text-success"
+              aria-hidden="true"
+            />
+          )}
+          <span className="truncate">{t("launchBar.preflight.title")}</span>
+          <span
+            data-testid="workflow-preflight-policy"
+            className={cn(
+              "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold shrink-0",
+              policy === "fallback"
+                ? "border-warning/40 bg-warning/10 text-warning"
+                : "border-info/40 bg-info/10 text-info",
+            )}
+          >
+            {policy === "fallback"
+              ? t("launchBar.preflight.policyFallback")
+              : t("launchBar.preflight.policyStrict")}
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="workflow-preflight-close-btn"
+          aria-label={t("launchBar.preflight.closeAria")}
+          onClick={preflight.onCancel}
+          className="inline-flex items-center justify-center h-5 w-5 rounded text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </div>
+
+      {errors.length > 0 && (
+        <div data-testid="workflow-preflight-errors" className="mt-1.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {requiresConfirmation
+              ? t("launchBar.preflight.errorsFallbackTitle")
+              : t("launchBar.preflight.errorsBlockingTitle")}
+          </div>
+          {errors.map((error, idx) => (
+            <div
+              key={`${error.code}-${error.actor ?? ""}-${error.path ?? ""}-${idx}`}
+              data-testid={`workflow-preflight-error-${idx}`}
+              role="alert"
+              className="rounded border border-danger/35 bg-danger/10 px-2 py-1 text-[10.5px] text-danger break-words"
+            >
+              <div className="font-semibold">
+                {[error.code, error.actor, error.path]
+                  .filter((part) => Boolean(part && part.trim()))
+                  .join(" · ")}
+              </div>
+              <div className="mt-0.5">{error.message}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(report.length > 0 || warnings.length > 0) && (
+        <div className="mt-1.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {requiresConfirmation
+              ? t("launchBar.preflight.fallbackSummaryTitle")
+              : t("launchBar.preflight.resolvedTitle")}
+          </div>
+          {report.map((entry, idx) => {
+            const actorWarnings = entry.warnings ?? [];
+            const agentLabel =
+              entry.agent.resolvedName ||
+              entry.agent.ref ||
+              t("launchBar.preflight.agentUnresolved");
+            const agentKind = entry.agent.resolvedKind || entry.agent.refKind;
+            const modelLabel =
+              entry.model.displayName ||
+              entry.model.resolvedValue ||
+              entry.model.ref ||
+              t("launchBar.preflight.modelDefault");
+            const modelValue =
+              entry.model.resolvedValue &&
+              entry.model.displayName &&
+              entry.model.resolvedValue !== entry.model.displayName
+                ? ` (${entry.model.resolvedValue})`
+                : "";
+            return (
+              <div
+                key={`${entry.actor}-${idx}`}
+                data-testid={`workflow-preflight-actor-${idx}`}
+                className="rounded border border-border/70 bg-background/70 px-2 py-1 min-w-0"
+              >
+                <div className="font-semibold text-foreground break-words">
+                  {entry.actor}
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                  <span
+                    data-testid={`workflow-preflight-actor-${idx}-agent`}
+                    className="break-words"
+                  >
+                    {t("launchBar.preflight.agentLabel")}:{" "}
+                    <span className="text-foreground font-medium">
+                      {agentLabel}
+                    </span>
+                    {agentKind ? ` · ${agentKind}` : ""}
+                    {entry.agent.pinned
+                      ? ` · ${t("launchBar.preflight.pinnedLabel")}`
+                      : ""}
+                  </span>
+                  <span className="break-words">
+                    {t("launchBar.preflight.sourceLabel")}:{" "}
+                    {entry.agent.source}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                  <span
+                    data-testid={`workflow-preflight-actor-${idx}-model`}
+                    className="break-words"
+                  >
+                    {t("launchBar.preflight.modelLabel")}:{" "}
+                    <span className="text-foreground font-medium">
+                      {modelLabel}
+                    </span>
+                    {modelValue}
+                  </span>
+                  {entry.model.source && (
+                    <span className="break-words">
+                      {t("launchBar.preflight.sourceLabel")}:{" "}
+                      {entry.model.source}
+                    </span>
+                  )}
+                </div>
+                {actorWarnings.length > 0 && (
+                  <div className="mt-1 space-y-0.5">
+                    {actorWarnings.map((warning, warnIdx) => (
+                      <div
+                        key={`${warning.code}-${warning.layer}-${warnIdx}`}
+                        data-testid={`workflow-preflight-actor-${idx}-warning-${warnIdx}`}
+                        className="text-[10px] leading-snug text-warning break-words"
+                      >
+                        {t("launchBar.preflight.skippedLayer", {
+                          code: warning.code,
+                          layer: warning.layer,
+                          reason: warning.reason,
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {warnings.map((warning, idx) => (
+            <div
+              key={`${warning.code}-${warning.layer}-${idx}`}
+              data-testid={`workflow-preflight-warning-${idx}`}
+              className="rounded border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning break-words"
+            >
+              {t("launchBar.preflight.warningItem", {
+                code: warning.code,
+                layer: warning.layer,
+                reference: warning.reference,
+                reason: warning.reason,
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {requiresConfirmation && (
+        <div className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5">
+          <label className="flex items-start gap-1.5 cursor-pointer select-none text-[11px] text-warning">
+            <input
+              type="checkbox"
+              data-testid="workflow-preflight-fallback-confirm"
+              checked={preflight.confirmedFallback}
+              disabled={disabled || Boolean(preflight.isLaunching)}
+              onChange={(e) =>
+                preflight.onConfirmedFallbackChange(e.target.checked)
+              }
+              className="mt-0.5 rounded border-input accent-primary"
+            />
+            <span className="min-w-0">
+              <span className="font-semibold block">
+                {t("launchBar.preflight.fallbackConfirmLabel")}
+              </span>
+              <span className="text-[10px] text-warning/90 block">
+                {t("launchBar.preflight.fallbackConfirmHint")}
+              </span>
+            </span>
+          </label>
+        </div>
+      )}
+
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          data-testid="workflow-preflight-cancel-btn"
+          disabled={Boolean(preflight.isLaunching)}
+          onClick={preflight.onCancel}
+          className="inline-flex items-center h-6 px-2 rounded-md border border-border bg-background hover:bg-accent text-[10.5px] font-semibold text-foreground disabled:opacity-50"
+        >
+          {t("launchBar.preflight.cancelButton")}
+        </button>
+        {!hardBlocked && (
+          <button
+            type="button"
+            data-testid="workflow-preflight-confirm-btn"
+            disabled={launchDisabled}
+            onClick={preflight.onConfirm}
+            className="inline-flex items-center h-6 px-2.5 rounded-md bg-primary text-primary-foreground hover:opacity-90 text-[10.5px] font-semibold disabled:opacity-50"
+          >
+            {requiresConfirmation
+              ? t("launchBar.preflight.confirmFallbackButton")
+              : t("launchBar.preflight.confirmButton")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 const MOBILE_BREAKPOINT_QUERY = "(max-width: 639px)";
@@ -109,6 +385,7 @@ const WorkflowLaunchBar = forwardRef<
     presets,
     presetOverrideId = null,
     onChangePresetOverride,
+    preflight = null,
     isMobile,
     disabled = false,
   },
@@ -300,8 +577,17 @@ const WorkflowLaunchBar = forwardRef<
     [onChangeValue],
   );
 
-  if (secondaryInputs.length === 0 && !showPresetOverride) {
+  const showStrip = secondaryInputs.length > 0 || showPresetOverride;
+  if (!showStrip && !preflight) {
     return null;
+  }
+  if (!showStrip) {
+    return preflight ? (
+      <WorkflowLaunchPreflightPanel
+        preflight={preflight}
+        disabled={disabled}
+      />
+    ) : null;
   }
 
   const missingCount = secondaryInputs.reduce(
@@ -830,12 +1116,19 @@ const WorkflowLaunchBar = forwardRef<
             </div>,
             document.body,
           )}
+          {preflight && (
+            <WorkflowLaunchPreflightPanel
+              preflight={preflight}
+              disabled={disabled}
+            />
+          )}
       </>
     );
   }
 
   // Desktop inline parameter pill strip
   return (
+    <>
     <div
       data-testid="workflow-launch-bar"
       data-mobile="false"
@@ -1135,6 +1428,10 @@ const WorkflowLaunchBar = forwardRef<
         </div>
       )}
     </div>
+    {preflight && (
+      <WorkflowLaunchPreflightPanel preflight={preflight} disabled={disabled} />
+    )}
+    </>
   );
 });
 

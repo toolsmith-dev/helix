@@ -1588,6 +1588,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "/api/rpc/fork_workflow",
         "/api/rpc/generate_workflow_with_ai",
         "/api/rpc/start_workflow_run",
+        "/api/rpc/preview_workflow_run",
+        "/api/rpc/list_worker_agent_connections",
         "/api/rpc/resolve_workflow_gate",
         "/api/rpc/get_teamwork_run_snapshot",
         "/api/rpc/list_teamwork_runs_for_session",
@@ -1635,6 +1637,12 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "GenerateWorkflowWithAiInput",
         "GeneratedWorkflowResult",
         "StartWorkflowRunInput",
+        "WorkflowLaunchErrorDetail",
+        "BindingWarning",
+        "AgentBindingReport",
+        "ModelBindingReport",
+        "BindingReportEntry",
+        "WorkflowBindingPreview",
         "ResolveWorkflowGateInput",
         "ResolveWorkflowGateResult",
         "TeamworkRun",
@@ -1762,6 +1770,52 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         );
     }
     assert!(!gate_res_props.contains_key("requeuedTaskKeys"));
+
+    let preview_props = schemas["WorkflowBindingPreview"]["properties"]
+        .as_object()
+        .expect("WorkflowBindingPreview.properties");
+    for key in [
+        "policy",
+        "bindingReport",
+        "bindingWarnings",
+        "errors",
+        "requiresFallbackConfirmation",
+    ] {
+        assert!(
+            preview_props.contains_key(key),
+            "WorkflowBindingPreview missing '{}'",
+            key
+        );
+    }
+
+    let outcome_props = schemas["InboundWorkflowWebhookOutcome"]["properties"]
+        .as_object()
+        .expect("InboundWorkflowWebhookOutcome.properties");
+    for key in [
+        "code",
+        "details",
+        "error",
+        "bindingReport",
+        "bindingWarnings",
+    ] {
+        assert!(
+            outcome_props.contains_key(key),
+            "InboundWorkflowWebhookOutcome missing '{}'",
+            key
+        );
+    }
+
+    let delivery_statuses: Vec<&str> = schemas["WorkflowWebhookDelivery"]["properties"]["status"]
+        ["enum"]
+        .as_array()
+        .expect("WorkflowWebhookDelivery.status enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        delivery_statuses.contains(&"rejected_bindings"),
+        "WorkflowWebhookDelivery.status enum missing 'rejected_bindings'"
+    );
 
     let gen_in_props = schemas["GenerateWorkflowWithAiInput"]["properties"]
         .as_object()
@@ -1974,6 +2028,597 @@ async fn http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project
         }
     }
     assert!(saw_429, "expected 429 Too Many Requests after exceeding rate limit");
+
+    server.abort();
+}
+
+fn build_strict_binding_http_workflow_yaml(slug: &str) -> String {
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: Strict Binding HTTP Flow
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentKind: missing-http-kind
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        role: reviewer
+        prompt: "Do the work"
+"#
+    )
+}
+
+fn build_fallback_binding_http_gate_workflow_yaml(slug: &str) -> String {
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: Fallback Binding HTTP Flow
+version: 1
+mode: strict
+bindingPolicy: fallback
+roles:
+  reviewer:
+    agentKind: missing-http-fallback-kind
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: review_gate
+        kind: human_gate
+        title: Review Gate
+        prompt: "Review the result"
+"#
+    )
+}
+
+fn signed_webhook_headers(secret: &str, body: &[u8], delivery_id: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "X-Helix-Signature-256",
+            format!("sha256={}", compute_hmac_sha256_hex(secret, body)),
+        ),
+        ("X-Delivery-Id", delivery_id.to_string()),
+    ]
+}
+
+#[tokio::test]
+async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fallback_202() {
+    let (state, base_url, token, server) = start_test_server().await;
+    let client = reqwest::Client::new();
+    let workspace = TempDir::new("helix-wf-wh-bindings-http");
+
+    // Default local agent so fallback runs have a runtime target.
+    let default_agent = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_agent_connection",
+        json!({
+            "name": "HTTP Default Agent",
+            "transport": "stdio",
+            "config": json!({"command": "mock-agent", "args": []}).to_string(),
+            "agentKind": "mock-kind"
+        }),
+    )
+    .await;
+
+    // Temporary connection of the workflow's declared kind so save-time validation passes;
+    // it is removed before the webhook launch to simulate a host without that kind.
+    let temporary_agent = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_agent_connection",
+        json!({
+            "name": "HTTP Temporary Reviewer",
+            "transport": "stdio",
+            "config": json!({"command": "mock-agent", "args": []}).to_string(),
+            "agentKind": "missing-http-kind"
+        }),
+    )
+    .await;
+    let temporary_agent_id = temporary_agent["id"]
+        .as_str()
+        .expect("temporary agent id")
+        .to_string();
+
+    let proj = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_project",
+        json!({
+            "name": "Webhook Binding HTTP Project",
+            "description": "",
+            "instructions": "",
+            "workingDir": workspace.path().to_string_lossy().to_string(),
+            "defaultAgentConnectionId": default_agent["id"]
+        }),
+    )
+    .await;
+    let project_id = proj["id"].as_str().expect("project id").to_string();
+
+    // 1. Strict workflow with an unknown role agentKind -> 422 BINDING_UNRESOLVED.
+    let strict_saved = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": project_id,
+                "slug": "strict-binding-http",
+                "format": "yaml",
+                "rawContent": build_strict_binding_http_workflow_yaml("strict-binding-http"),
+            }
+        }),
+    )
+    .await;
+    let strict_workflow_id = strict_saved["summary"]["workflowId"]
+        .as_str()
+        .expect("strict workflow id")
+        .to_string();
+    rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "delete_agent_connection",
+        json!({ "id": temporary_agent_id }),
+    )
+    .await;
+    let strict_endpoint = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_workflow_webhook_endpoint",
+        json!({
+            "input": {
+                "projectId": project_id,
+                "workflowId": strict_workflow_id,
+                "workflowSlug": "strict-binding-http",
+                "authMode": "hmac_sha256"
+            }
+        }),
+    )
+    .await;
+    let strict_secret = strict_endpoint["signingSecret"]
+        .as_str()
+        .expect("strict endpoint secret")
+        .to_string();
+
+    let payload = b"{}";
+    let mut request = client.post(format!("{}/api/webhooks/workflows/strict-binding-http", base_url));
+    for (k, v) in signed_webhook_headers(&strict_secret, payload, "http-strict-bind-1") {
+        request = request.header(k, v);
+    }
+    let resp_422 = request
+        .header("Content-Type", "application/json")
+        .body(payload.to_vec())
+        .send()
+        .await
+        .expect("send strict binding webhook");
+    assert_eq!(resp_422.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rejected_body: Value = resp_422.json().await.expect("422 json");
+    assert_eq!(rejected_body["status"], json!("rejected_bindings"));
+    assert_eq!(rejected_body["httpStatus"], json!(422));
+    assert_eq!(rejected_body["code"], json!("BINDING_UNRESOLVED"));
+    assert!(
+        rejected_body["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("missing-http-kind")),
+        "body={}",
+        rejected_body
+    );
+    let details = rejected_body["details"]
+        .as_array()
+        .expect("details array");
+    assert!(
+        details.iter().any(|d| {
+            d["code"] == json!("UNKNOWN_AGENT_KIND")
+                && d["path"] == json!("roles.reviewer.agentKind")
+                && d["actor"].is_string()
+        }),
+        "details={}",
+        rejected_body["details"]
+    );
+    assert!(rejected_body["runId"].is_null());
+    assert_eq!(count_runs(&state).await, 0);
+    let rejected_delivery_id = rejected_body["deliveryRecordId"]
+        .as_str()
+        .expect("deliveryRecordId")
+        .to_string();
+
+    let rejected_delivery = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "get_workflow_webhook_delivery",
+        json!({ "id": rejected_delivery_id }),
+    )
+    .await;
+    assert_eq!(rejected_delivery["status"], json!("rejected_bindings"));
+    assert!(rejected_delivery["runId"].is_null());
+    assert!(
+        rejected_delivery["errorMessage"]
+            .as_str()
+            .is_some_and(|s| s.contains("BINDING_UNRESOLVED") && s.contains("missing-http-kind")),
+        "delivery={}",
+        rejected_delivery
+    );
+
+    // 2. Replay re-resolves on the current host: after creating the matching kind,
+    //    replaying the rejected delivery launches the run and persists the binding audit.
+    let rescue_agent = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_agent_connection",
+        json!({
+            "name": "HTTP Rescue Reviewer",
+            "transport": "stdio",
+            "config": json!({"command": "mock-agent", "args": []}).to_string(),
+            "agentKind": "missing-http-kind"
+        }),
+    )
+    .await;
+    let rescue_agent_id = rescue_agent["id"].as_str().expect("rescue agent id").to_string();
+
+    let replayed = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "replay_workflow_webhook_delivery",
+        json!({ "deliveryId": rejected_delivery_id }),
+    )
+    .await;
+    assert_eq!(replayed["httpStatus"], json!(202));
+    assert_eq!(replayed["status"], json!("accepted"));
+    let replayed_run_id = replayed["runId"].as_str().expect("replayed run id").to_string();
+    assert_eq!(count_runs(&state).await, 1);
+    let run_config_json: String =
+        sqlx::query_scalar("SELECT config_json FROM teamwork_runs WHERE id = ?")
+            .bind(&replayed_run_id)
+            .fetch_one(&state.db)
+            .await
+            .expect("fetch run config_json");
+    let run_config: Value = serde_json::from_str(&run_config_json).expect("run config json");
+    assert_eq!(
+        run_config["bindingReport"][0]["agent"]["resolvedId"],
+        json!(rescue_agent_id)
+    );
+
+    // 3. Fallback workflow: 202 accepted, binding report/warnings persisted in config_json.
+    let fallback_saved = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": project_id,
+                "slug": "fallback-binding-http",
+                "format": "yaml",
+                "rawContent": build_fallback_binding_http_gate_workflow_yaml("fallback-binding-http"),
+            }
+        }),
+    )
+    .await;
+    let fallback_workflow_id = fallback_saved["summary"]["workflowId"]
+        .as_str()
+        .expect("fallback workflow id")
+        .to_string();
+    let fallback_endpoint = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_workflow_webhook_endpoint",
+        json!({
+            "input": {
+                "projectId": project_id,
+                "workflowId": fallback_workflow_id,
+                "workflowSlug": "fallback-binding-http",
+                "authMode": "hmac_sha256"
+            }
+        }),
+    )
+    .await;
+    let fallback_secret = fallback_endpoint["signingSecret"]
+        .as_str()
+        .expect("fallback endpoint secret")
+        .to_string();
+    let mut fallback_request =
+        client.post(format!("{}/api/webhooks/workflows/fallback-binding-http", base_url));
+    for (k, v) in signed_webhook_headers(&fallback_secret, payload, "http-fallback-bind-1") {
+        fallback_request = fallback_request.header(k, v);
+    }
+    let resp_202 = fallback_request
+        .header("Content-Type", "application/json")
+        .body(payload.to_vec())
+        .send()
+        .await
+        .expect("send fallback binding webhook");
+    assert_eq!(resp_202.status(), StatusCode::ACCEPTED);
+    let accepted_body: Value = resp_202.json().await.expect("202 json");
+    assert_eq!(accepted_body["status"], json!("accepted"));
+    assert_eq!(accepted_body["httpStatus"], json!(202));
+    assert!(accepted_body["code"].is_null());
+    assert!(accepted_body["details"].is_null());
+    assert!(
+        accepted_body["bindingReport"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "accepted_body={}",
+        accepted_body
+    );
+    assert!(
+        accepted_body["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND"))),
+        "accepted_body={}",
+        accepted_body
+    );
+    let fallback_run_id = accepted_body["runId"].as_str().expect("fallback run id");
+    let fallback_config_json: String =
+        sqlx::query_scalar("SELECT config_json FROM teamwork_runs WHERE id = ?")
+            .bind(fallback_run_id)
+            .fetch_one(&state.db)
+            .await
+            .expect("fetch fallback run config_json");
+    let fallback_config: Value =
+        serde_json::from_str(&fallback_config_json).expect("fallback run config json");
+    assert!(
+        fallback_config["bindingReport"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "config={}",
+        fallback_config
+    );
+    assert!(
+        fallback_config["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND"))),
+        "config={}",
+        fallback_config
+    );
+    // The fallback run used the project's default agent (runtime/project default).
+    assert_eq!(
+        fallback_config["bindingReport"][0]["agent"]["resolvedId"],
+        json!(default_agent["id"])
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn http_preview_workflow_run_rpc_returns_binding_preview_without_creating_run() {
+    let (state, base_url, token, server) = start_test_server().await;
+    let client = reqwest::Client::new();
+    let workspace = TempDir::new("helix-wf-wh-preview-http");
+
+    let agent = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_agent_connection",
+        json!({
+            "name": "HTTP Preview Agent",
+            "transport": "stdio",
+            "config": json!({"command": "mock-agent", "args": []}).to_string(),
+            "agentKind": "preview-kind"
+        }),
+    )
+    .await;
+    let agent_id = agent["id"].as_str().expect("agent id").to_string();
+    let temporary_agent = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_agent_connection",
+        json!({
+            "name": "HTTP Preview Temporary Reviewer",
+            "transport": "stdio",
+            "config": json!({"command": "mock-agent", "args": []}).to_string(),
+            "agentKind": "missing-http-kind"
+        }),
+    )
+    .await;
+    let temporary_agent_id = temporary_agent["id"]
+        .as_str()
+        .expect("temporary agent id")
+        .to_string();
+    let proj = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_project",
+        json!({
+            "name": "Preview Binding HTTP Project",
+            "description": "",
+            "instructions": "",
+            "workingDir": workspace.path().to_string_lossy().to_string(),
+            "defaultAgentConnectionId": agent_id
+        }),
+    )
+    .await;
+    let project_id = proj["id"].as_str().expect("project id").to_string();
+    let session = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "create_session",
+        json!({
+            "projectId": project_id,
+            "title": "Preview Binding Session"
+        }),
+    )
+    .await;
+    let session_id = session["id"].as_str().expect("session id").to_string();
+
+    let strict_saved = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": project_id,
+                "slug": "preview-strict-http",
+                "format": "yaml",
+                "rawContent": build_strict_binding_http_workflow_yaml("preview-strict-http"),
+            }
+        }),
+    )
+    .await;
+    let strict_workflow_id = strict_saved["summary"]["workflowId"]
+        .as_str()
+        .expect("strict workflow id")
+        .to_string();
+    // Remove the temporary matching connection so the workflow's declared kind is missing
+    // on this host at preview time (strict fails, fallback resolves via project default).
+    rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "delete_agent_connection",
+        json!({ "id": temporary_agent_id }),
+    )
+    .await;
+
+    // 1. Strict workflow: strict fails on UNKNOWN_AGENT_KIND, fallback resolves -> confirmation.
+    let preview = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": strict_workflow_id,
+                "projectId": project_id,
+                "inputs": {}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(preview["policy"], json!("strict"));
+    assert_eq!(preview["requiresFallbackConfirmation"], json!(true));
+    let preview_errors = preview["errors"].as_array().expect("preview errors");
+    assert!(
+        preview_errors.iter().any(|e| {
+            e["code"] == json!("UNKNOWN_AGENT_KIND")
+                && e["path"] == json!("roles.reviewer.agentKind")
+                && e["actor"].is_string()
+        }),
+        "errors={}",
+        preview["errors"]
+    );
+    let preview_report = preview["bindingReport"].as_array().expect("preview report");
+    assert!(!preview_report.is_empty(), "preview={}", preview);
+    assert_eq!(preview_report[0]["agent"]["resolvedId"], json!(agent_id));
+    assert!(
+        preview["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND"))),
+        "preview={}",
+        preview
+    );
+    assert_eq!(count_runs(&state).await, 0, "preview must not persist a run");
+
+    // 2. Explicit fallback override -> policy fallback, no confirmation, no errors.
+    let preview_fallback = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": strict_workflow_id,
+                "projectId": project_id,
+                "inputs": {},
+                "bindingPolicyOverride": "fallback"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(preview_fallback["policy"], json!("fallback"));
+    assert_eq!(preview_fallback["requiresFallbackConfirmation"], json!(false));
+    assert!(
+        preview_fallback
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .is_none_or(|e| e.is_empty()),
+        "preview={}",
+        preview_fallback
+    );
+    assert!(
+        preview_fallback["bindingReport"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+    );
+
+    // 3. Fallback workflow resolves directly without confirmation.
+    let fallback_saved = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": project_id,
+                "slug": "preview-fallback-http",
+                "format": "yaml",
+                "rawContent": build_fallback_binding_http_gate_workflow_yaml("preview-fallback-http"),
+            }
+        }),
+    )
+    .await;
+    let fallback_workflow_id = fallback_saved["summary"]["workflowId"]
+        .as_str()
+        .expect("fallback workflow id")
+        .to_string();
+    let preview_fb_wf = rpc_call(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": fallback_workflow_id,
+                "projectId": project_id,
+                "inputs": {}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(preview_fb_wf["policy"], json!("fallback"));
+    assert_eq!(preview_fb_wf["requiresFallbackConfirmation"], json!(false));
+    assert!(
+        preview_fb_wf
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .is_none_or(|e| e.is_empty()),
+        "preview={}",
+        preview_fb_wf
+    );
+    assert!(
+        preview_fb_wf["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND")))
+    );
+    assert_eq!(count_runs(&state).await, 0);
 
     server.abort();
 }

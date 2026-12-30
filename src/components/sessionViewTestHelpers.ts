@@ -29,6 +29,14 @@ export function createSessionViewApiMock() {
     listTeamPresets: vi.fn().mockResolvedValue([]),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
     listWorkflows: vi.fn().mockResolvedValue([]),
+    listWorkerAgentConnections: vi.fn().mockResolvedValue([]),
+    previewWorkflowRun: vi.fn().mockResolvedValue({
+      policy: "strict",
+      bindingReport: [],
+      bindingWarnings: [],
+      errors: [],
+      requiresFallbackConfirmation: false,
+    }),
     validateWorkflow: vi.fn().mockResolvedValue({
       valid: true,
       diagnostics: [],
@@ -253,6 +261,8 @@ export function resetSessionViewMocks(
   clearPendingMessages();
   vi.mocked(listenFn as (...args: unknown[]) => Promise<() => void>).mockResolvedValue(() => {});
   vi.mocked(api.getSessionLiveState).mockResolvedValue(null);
+  vi.mocked(api.getTeamworkRunSnapshot).mockReset();
+  vi.mocked(api.listTeamworkRunsForSession).mockReset().mockResolvedValue([]);
   vi.mocked(api.getSessionGitBranch).mockReset().mockResolvedValue(null);
   vi.mocked(api.getSessionGitDiff).mockReset().mockResolvedValue([]);
   vi.mocked(api.getSessionGitDiffView).mockReset().mockResolvedValue({
@@ -290,6 +300,17 @@ export function resetSessionViewMocks(
   }
   if (api.getWorkflow && vi.isMockFunction(api.getWorkflow)) {
     vi.mocked(api.getWorkflow).mockReset().mockResolvedValue(null as never);
+  }
+  if (api.previewWorkflowRun && vi.isMockFunction(api.previewWorkflowRun)) {
+    vi.mocked(api.previewWorkflowRun)
+      .mockReset()
+      .mockResolvedValue({
+        policy: "strict",
+        bindingReport: [],
+        bindingWarnings: [],
+        errors: [],
+        requiresFallbackConfirmation: false,
+      });
   }
   if (api.startWorkflowRun && vi.isMockFunction(api.startWorkflowRun)) {
     vi.mocked(api.startWorkflowRun).mockReset().mockResolvedValue({

@@ -17,22 +17,24 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::models::Message;
+use crate::models::{Message, Session};
 use crate::service::{
     self, AcpSessionManager,
 };
 use crate::workflows::{
     clamp_loop_max_iterations, evaluate_template_value, evaluate_when_expr, interpolate_template,
-    normalize_role_key, parse_output_schema_json, parse_workflow_node_config, validate_step_outputs,
-    CheckExpectation, LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext,
+    normalize_role_key, parse_output_schema_json, parse_workflow_node_config,
+    resolve_agent_ref_fields, validate_step_outputs, AgentResolutionContext, CheckExpectation,
+    LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext, WorkflowBindingPolicy,
     WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW, MAX_LOOP_ITERATIONS,
     MIN_LOOP_ITERATIONS,
 };
 
 pub use super::executor::{
-    bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
-    prepare_local_worker_workspace, resolve_effective_target_node_id,
+    bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task,
+    effective_run_binding_policy, poll_container_health, prepare_local_worker_workspace,
+    record_worker_binding_resolved, resolve_effective_target_node_id,
     resolve_remote_agent_connection_id, resolve_remote_task_spec_binding, select_worker_executor,
     select_worker_executor_for_task, EphemeralContainerExecutor, LocalWorkerExecutor,
     PeerStreamBridgeState, RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor,
@@ -753,6 +755,8 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: session.agent_connection_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: inherited_config_options.clone(),
             instructions: "Design tailored worker roles for this goal and decompose the work into a minimal, clear DAG of tasks.".to_string(),
             enabled: true,
@@ -772,7 +776,8 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
 
     if !inherited_config_options.is_empty() {
         for role in &mut roles {
-            if role.agent_connection_id.is_none() {
+            let declares_logical = role_declares_logical_agent(role);
+            if role.agent_connection_id.is_none() && !declares_logical {
                 role.agent_connection_id = session.agent_connection_id.clone();
             }
             if role.agent_connection_id == session.agent_connection_id {
@@ -783,6 +788,24 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
                 }
             }
         }
+    }
+
+    // Remote-native team runs resolve role logical refs on the worker host; resolving
+    // them against the coordinator here would fail for kinds/names only present there.
+    let session_is_remote_native = match session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(node_id) => crate::worker_nodes::get_worker_node(db, node_id)
+            .await
+            .map(|node| super::remote_run::is_remote_native_worker_kind(&node.kind))
+            .unwrap_or(false),
+        None => false,
+    };
+    if !session_is_remote_native {
+        resolve_teamwork_role_logical_bindings(db, &session, &mut roles).await?;
     }
 
     Ok(TeamworkRunConfig {
@@ -812,7 +835,69 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .unwrap_or(true),
         auto_roles: input.auto_roles,
         inherited_config_options,
+        binding_policy: None,
+        binding_report: Vec::new(),
+        binding_warnings: Vec::new(),
     })
+}
+
+fn role_declares_logical_agent(role: &TeamRoleConfig) -> bool {
+    role.agent_kind
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || role
+            .agent_name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+}
+
+/// Resolves logical `agentKind` / `agentName` role refs against this host's
+/// connections (and project default agent). Runs on whichever host executes the team
+/// run: the coordinator for local runs, and the remote worker for remote-native runs.
+/// Note: auto-DAG / remote-native team role refs remain single-reference and resolve
+/// strictly (`BINDING_UNRESOLVED`); per-role layered fallback/audit is scoped to
+/// workflow actors and `RemoteTaskSpec` binding layers.
+pub async fn resolve_teamwork_role_logical_bindings(
+    db: &Db,
+    session: &Session,
+    roles: &mut [TeamRoleConfig],
+) -> Result<(), String> {
+    if !roles.iter().any(role_declares_logical_agent) {
+        return Ok(());
+    }
+    let ctx = AgentResolutionContext::load_for_project(
+        db,
+        session.project_id.as_deref(),
+        session.agent_connection_id.as_deref(),
+    )
+    .await?;
+    for role in roles.iter_mut() {
+        if !role_declares_logical_agent(role) {
+            continue;
+        }
+        match resolve_agent_ref_fields(
+            role.agent_connection_id.as_deref(),
+            role.agent_kind.as_deref(),
+            role.agent_name.as_deref(),
+            &ctx,
+        ) {
+            Ok(Some(resolved)) => {
+                role.agent_connection_id = Some(resolved.agent.id.clone());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Err(format!(
+                    "BINDING_UNRESOLVED: {}: role '{}': {}",
+                    error.code(WorkflowBindingPolicy::Strict),
+                    role.role,
+                    error.reason()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
@@ -4243,6 +4328,30 @@ fn is_model_config_key(key: &str) -> bool {
     )
 }
 
+/// Builds the remote-target `WorkflowNodeConfig` for a loop substep so the dispatched
+/// `RemoteTaskSpec` carries the full declared binding layer chain (`bindingLayers`) in
+/// addition to the flattened top-level refs and policy.
+pub fn build_remote_loop_substep_node_config(
+    spec: &LoopAgentSpec,
+    sub_agent: Option<&str>,
+    policy: WorkflowBindingPolicy,
+) -> WorkflowNodeConfig {
+    let clean_opt = |raw: Option<&str>| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let mut ncfg = WorkflowNodeConfig::default();
+    ncfg.skills = spec.skills.clone();
+    ncfg.agent_connection_id = sub_agent.map(str::to_string);
+    ncfg.agent_kind = clean_opt(spec.agent_kind.as_deref());
+    ncfg.agent_name = clean_opt(spec.agent_name.as_deref());
+    ncfg.model = clean_opt(spec.model.as_deref());
+    ncfg.binding_policy = Some(policy.as_str().to_string());
+    ncfg.binding_layers = spec.binding_layers.clone();
+    ncfg
+}
+
 #[async_trait]
 impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
     async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
@@ -4322,12 +4431,24 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
         } else {
             serde_json::to_string(&sub_config_opts).unwrap_or_else(|_| "{}".to_string())
         };
-        let sub_node_cfg_json = if req.spec.skills.is_empty() {
-            None
-        } else {
+        let sub_is_remote = sub_target_node.is_some();
+        let sub_node_cfg_json = {
             let mut sub_ncfg = WorkflowNodeConfig::default();
             sub_ncfg.skills = req.spec.skills.clone();
-            serde_json::to_string(&sub_ncfg).ok()
+            if sub_is_remote {
+                // Remote loop substeps carry the loop spec's logical refs + full declared
+                // binding chain so the remote worker resolves lower layers under fallback.
+                sub_ncfg = build_remote_loop_substep_node_config(
+                    &req.spec,
+                    sub_agent.as_deref(),
+                    effective_run_binding_policy(&req.cfg),
+                );
+            }
+            if sub_ncfg == WorkflowNodeConfig::default() {
+                None
+            } else {
+                serde_json::to_string(&sub_ncfg).ok()
+            }
         };
 
         let mut sub_task = before_task.clone();
