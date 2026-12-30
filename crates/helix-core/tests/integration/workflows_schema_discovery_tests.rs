@@ -1051,20 +1051,31 @@ async fn additive_migration_upgrades_existing_teamwork_runs_and_tasks_cleanly() 
     )
     .await
     .unwrap();
-    let sess = create_session(&pool, Some(proj.id.clone()), "Existing Sess".into(), None)
-        .await
-        .unwrap();
+    // Seed the session row with raw SQL against the historical schema: at this
+    // pre-workflows migration point the sessions table predates later migrations
+    // (e.g. fallback columns), so the current `create_session` model cannot read back.
+    let session_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO sessions (id, project_id, title, created_at, updated_at) VALUES (?, ?, 'Existing Sess', ?, ?)",
+    )
+    .bind(&session_id)
+    .bind(&proj.id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let run_id = Uuid::new_v4().to_string();
     let task_id = Uuid::new_v4().to_string();
-    let now = Utc::now();
 
     sqlx::query(
         "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at)
-         VALUES (?, ?, 'Pre-migration run', 'completed', '{\"max_parallel_workers\":2}', ?, ?)",
+        VALUES (?, ?, 'Pre-migration run', 'completed', '{\"max_parallel_workers\":2}', ?, ?)",
     )
     .bind(&run_id)
-    .bind(&sess.id)
+    .bind(&session_id)
     .bind(&now)
     .bind(&now)
     .execute(&pool)

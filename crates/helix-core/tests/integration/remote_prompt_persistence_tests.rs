@@ -10,6 +10,7 @@ use helix_core::events::EventSink;
 use helix_core::models::REMOTE_SYNC_MODE_EXISTING_PATH;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
+use helix_core::ui_preferences::{save_ui_settings, FallbackTarget, UiSettings};
 use helix_core::worker::{CreateSessionWorkerOptions, RemoteTaskSpec};
 use helix_core::worker_nodes::{
     create_worker_node, UpsertWorkerNodeInput, WORKER_KIND_REMOTE_HELIX,
@@ -51,10 +52,22 @@ struct MockRemotePeer {
 }
 
 async fn start_mock_remote_peer() -> MockRemotePeer {
-    start_mock_remote_peer_with_followup_gate(false).await
+    start_mock_remote_peer_with_options(false, "Initial remote response.").await
 }
 
 async fn start_mock_remote_peer_with_followup_gate(gate_followups: bool) -> MockRemotePeer {
+    start_mock_remote_peer_with_options(gate_followups, "Initial remote response.").await
+}
+
+async fn start_mock_remote_peer_with_initial_text(initial_response_text: &str) -> MockRemotePeer {
+    start_mock_remote_peer_with_options(false, initial_response_text).await
+}
+
+async fn start_mock_remote_peer_with_options(
+    gate_followups: bool,
+    initial_response_text: &str,
+) -> MockRemotePeer {
+    let initial_response_text = initial_response_text.to_string();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://127.0.0.1:{}", addr.port());
@@ -82,6 +95,7 @@ async fn start_mock_remote_peer_with_followup_gate(gate_followups: bool) -> Mock
             let followup_prompts = Arc::clone(&followup_prompts_srv);
             let followup_started = Arc::clone(&followup_started_srv);
             let followup_release = Arc::clone(&followup_release_srv);
+            let initial_response_text = initial_response_text.clone();
 
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
@@ -179,6 +193,7 @@ async fn start_mock_remote_peer_with_followup_gate(gate_followups: bool) -> Mock
                         .await;
 
                     let ws_tx_bg = ws_tx.clone();
+                    let initial_response_text = initial_response_text.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                         let _ = ws_tx_bg.send(
@@ -187,7 +202,7 @@ async fn start_mock_remote_peer_with_followup_gate(gate_followups: bool) -> Mock
                                 "payload": {
                                     "remoteTaskId": rtid,
                                     "kind": "text",
-                                    "delta": "Initial remote response."
+                                    "delta": initial_response_text
                                 }
                             })
                             .to_string(),
@@ -635,5 +650,71 @@ async fn remote_bound_turn_emits_sessions_app_control_changed_on_start_and_finis
             json!({ "scope": "sessions" })
         ],
         "expected start and finish sessions app-control-changed events"
+    );
+}
+
+#[tokio::test]
+async fn remote_classified_failure_records_remote_worker_skip_reason() {
+    let peer = start_mock_remote_peer_with_initial_text(
+        "⚠ Your AI credits balance is too low to continue.",
+    )
+    .await;
+    let (db, acp, session) = setup_remote_session(peer.base_url.clone()).await;
+
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        "remote-agent-linux".to_string(),
+        vec![FallbackTarget::new(
+            "remote-agent-linux".to_string(),
+            "remote-fallback".to_string(),
+        )],
+    );
+    save_ui_settings(&db, ui, None)
+        .await
+        .expect("save fallback settings");
+
+    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingEventSink {
+        events: Arc::clone(&events),
+    });
+
+    // The remote turn returns Ok(false) (normal stop) while its classified
+    // completion is credits_exceeded from normal end_turn assistant text.
+    service::send_prompt(
+        Some(sink),
+        &db,
+        &acp,
+        session.id.clone(),
+        "Check remote credits".to_string(),
+        None,
+    )
+    .await
+    .expect("remote turn should return normally");
+
+    let updated = service::get_session(&db, session.id.clone())
+        .await
+        .expect("session");
+    assert_eq!(
+        updated.completion_state.as_deref(),
+        Some("credits_exceeded")
+    );
+    assert_eq!(
+        updated.fallback_skipped_reason.as_deref(),
+        Some("remote_worker_session")
+    );
+    assert!(!updated.fallback_used);
+
+    let events = events.lock().unwrap();
+    assert!(
+        events.iter().any(|(event, payload)| {
+            event == "prompt-update"
+                && payload.get("type").and_then(Value::as_str) == Some("modelFallbackSkipped")
+                && payload.get("reason").and_then(Value::as_str)
+                    == Some("remote_worker_session")
+        }),
+        "expected modelFallbackSkipped(remote_worker_session) event: {events:?}"
     );
 }

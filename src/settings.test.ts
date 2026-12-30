@@ -594,17 +594,22 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     expect(sanitized.autoFallbackEnabled).toBe(true);
     expect(sanitized.autoFallbackOnAuth).toBe(false);
     expect(sanitized.agentFallbackModels).toEqual({
-      "agent-1": ["model-b", "model-c"],
+      "agent-1": [
+        { agentConnectionId: "agent-1", modelId: "model-b" },
+        { agentConnectionId: "agent-1", modelId: "model-c" },
+      ],
     });
 
     saveSettings({
       ...DEFAULT_SETTINGS,
       autoFallbackEnabled: true,
-      agentFallbackModels: { "agent-1": ["model-b"] },
+      agentFallbackModels: {
+        "agent-1": [{ agentConnectionId: "agent-1", modelId: "model-b" }],
+      },
     });
     expect(loadSettings().autoFallbackEnabled).toBe(true);
     expect(loadSettings().agentFallbackModels).toEqual({
-      "agent-1": ["model-b"],
+      "agent-1": [{ agentConnectionId: "agent-1", modelId: "model-b" }],
     });
   });
 

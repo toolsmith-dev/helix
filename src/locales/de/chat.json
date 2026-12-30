@@ -119,12 +119,30 @@
     "indicatorTooltip": "Läuft auf Fallback-Modell {{model}} ({{reason}})",
     "indicatorTooltipWithOriginal": "Von {{original}} zu {{model}} gewechselt ({{reason}})",
     "switchedToast": "Zu {{model}} gewechselt wegen {{reason}}",
+    "skippedChip": "Fallback übersprungen: {{reason}}",
+    "skippedChipWithDetail": "Fallback übersprungen: {{reason}} ({{detail}})",
+    "skippedTooltip": "Automatischer Fallback wurde nicht ausgeführt: {{reason}}",
+    "skippedTooltipWithDetail": "Automatischer Fallback wurde nicht ausgeführt: {{reason}} ({{detail}})",
+    "disabledChip": "Automatischer Fallback für diese Sitzung deaktiviert",
+    "disabledTooltip": "Der automatische Modell-Fallback ist für diese Sitzung deaktiviert.",
     "reasons": {
       "credits": "Guthaben erschöpft",
       "quota": "Kontingent überschritten",
       "rateLimit": "Ratenlimit (429)",
       "providerUnavailable": "Anbieter nicht verfügbar",
+      "modelError": "Modell nicht verfügbar",
       "auth": "Authentifizierung abgelaufen"
+    },
+    "skipReasons": {
+      "autoFallbackDisabled": "automatischer Fallback ist deaktiviert",
+      "sessionFallbackDisabled": "Fallback ist für diese Sitzung deaktiviert",
+      "noChainForAgent": "keine Fallback-Kette für diesen Agenten konfiguriert",
+      "triggerDisabled": "dieser Fehlertyp ist kein aktivierter Auslöser",
+      "failureNotClassified": "der Fehler konnte nicht klassifiziert werden",
+      "remoteWorkerSession": "Sitzungen auf Remote-Workern unterstützen keinen lokalen Fallback",
+      "handoffFailed": "Wechsel zum Fallback-Agenten fehlgeschlagen",
+      "candidatesExhausted": "alle Fallback-Kandidaten wurden versucht",
+      "initialConnectFailed": "die erste Verbindung zum Agenten ist fehlgeschlagen"
     }
   },
   "wakeup": {

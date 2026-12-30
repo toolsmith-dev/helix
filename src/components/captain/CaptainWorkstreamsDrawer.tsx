@@ -326,6 +326,40 @@ const DEFAULT_WORKSTREAM_FILTERS: Record<WorkstreamFilterKey, boolean> = {
   merged: false,
 };
 
+export const WORKSTREAM_FILTERS_STORAGE_KEY =
+  "helix_captain_workstreams_filters";
+
+export function loadStoredWorkstreamFilters(): Record<
+  WorkstreamFilterKey,
+  boolean
+> {
+  try {
+    const raw = window.localStorage.getItem(WORKSTREAM_FILTERS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_WORKSTREAM_FILTERS };
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return { ...DEFAULT_WORKSTREAM_FILTERS };
+    }
+    const stored = parsed as Record<string, unknown>;
+    const filters: Record<WorkstreamFilterKey, boolean> = {
+      ...DEFAULT_WORKSTREAM_FILTERS,
+    };
+    for (const key of Object.keys(filters) as WorkstreamFilterKey[]) {
+      const value = stored[key];
+      if (typeof value === "boolean") {
+        filters[key] = value;
+      }
+    }
+    return filters;
+  } catch {
+    return { ...DEFAULT_WORKSTREAM_FILTERS };
+  }
+}
+
 const WORKSTREAM_FILTER_PRIORITY: Record<WorkstreamFilterKey, number> = {
   needs_you: 0,
   failed: 1,
@@ -699,9 +733,20 @@ export default function CaptainWorkstreamsDrawer({
 
   const [enabledFilters, setEnabledFilters] = useState<
     Record<WorkstreamFilterKey, boolean>
-  >(DEFAULT_WORKSTREAM_FILTERS);
+  >(() => loadStoredWorkstreamFilters());
   const [stopConfirmTarget, setStopConfirmTarget] =
     useState<StopWorkstreamConfirmTarget | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WORKSTREAM_FILTERS_STORAGE_KEY,
+        JSON.stringify(enabledFilters),
+      );
+    } catch {
+      // Ignore quota/privacy-mode storage errors
+    }
+  }, [enabledFilters]);
 
   const closeStopConfirm = useCallback(() => {
     setStopConfirmTarget(null);
