@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -146,6 +146,15 @@ export default function WorkflowHumanGateHeroCard({
     string | null
   >(null);
   const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    setSteeringNote("");
+    setBusyDecision(null);
+    setResolvedDecision(null);
+    setErrorMsg(null);
+    setExpandedArtifactPath(null);
+    inFlightRef.current = false;
+  }, [gateTask.id]);
 
   const payload = useMemo(() => parseGatePayload(gateTask), [gateTask]);
 

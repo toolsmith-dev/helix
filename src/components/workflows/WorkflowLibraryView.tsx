@@ -407,6 +407,15 @@ export function WorkflowLibraryView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const closeImportModal = useCallback(() => {
     setImportModalOpen(false);
@@ -421,17 +430,32 @@ export function WorkflowLibraryView({
 
   const loadWorkflows = useCallback(async () => {
     if (isControlled) return;
+    const seq = ++loadSeqRef.current;
     setInternalLoading(true);
     setInternalError(null);
     try {
       const items = await listWorkflows(projectId);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setInternalWorkflows(Array.isArray(items) ? items : []);
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setInternalError(formatErrorMessage(err));
     } finally {
-      setInternalLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setInternalLoading(false);
+      }
     }
   }, [isControlled, projectId]);
+
+  useEffect(() => {
+    setPendingDeleteId(null);
+    setFeedback(null);
+    setCopiedWorkflowId(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [projectId]);
 
   useEffect(() => {
     if (!isControlled) {
@@ -647,10 +671,14 @@ export function WorkflowLibraryView({
       setForkingKey(key);
       setFeedback(null);
       try {
+        const effectiveProjectId =
+          targetScope === "repo" || workflow.sourceKind === "repo"
+            ? (workflow.projectId ?? projectId ?? null)
+            : null;
         const record = await forkWorkflow({
           sourceWorkflowId: workflow.workflowId,
           targetScope,
-          projectId: targetScope === "repo" ? projectId : null,
+          projectId: effectiveProjectId,
         });
         onWorkflowForked?.(record, targetScope);
         if (!isControlled && record?.summary) {
@@ -1167,9 +1195,12 @@ export function WorkflowLibraryView({
                     ? tWf("library.badges.workspace")
                     : tWf("library.badges.blueprint");
 
-              const primaryForkScope: WorkflowTargetScope = canWriteRepo
-                ? "repo"
-                : "workspace";
+              const primaryForkScope: WorkflowTargetScope =
+                workflow.sourceKind === "repo"
+                  ? "workspace"
+                  : canWriteRepo
+                    ? "repo"
+                    : "workspace";
               const primaryForkLabel =
                 primaryForkScope === "repo"
                   ? workflow.sourceKind === "workspace"
@@ -1185,7 +1216,9 @@ export function WorkflowLibraryView({
                 workflow.sourceKind === "builtin";
 
               const showSecondaryWorkspaceFork =
-                canWriteRepo && workflow.sourceKind !== "workspace";
+                canWriteRepo && workflow.sourceKind === "builtin";
+              const showSecondaryRepoDuplicate =
+                canWriteRepo && workflow.sourceKind === "repo";
 
               const firstDiagnostic = workflow.diagnostics?.[0];
 
@@ -1502,6 +1535,30 @@ export function WorkflowLibraryView({
                               className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {isForkingWorkspace ? (
+                                <Loader2
+                                  className="h-3 w-3 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <FolderPlus
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          )}
+
+                          {showSecondaryRepoDuplicate && (
+                            <button
+                              type="button"
+                              data-testid={`workflow-duplicate-repo-btn-${workflow.slug}`}
+                              aria-label={tWf("library.actions.duplicateInRepo")}
+                              title={tWf("library.actions.duplicateInRepo")}
+                              disabled={isForkingRepo}
+                              onClick={() => void handleFork(workflow, "repo")}
+                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-[7px] border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground dark:border-[#2b4268] dark:bg-[#131d33] dark:hover:bg-[#192642] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isForkingRepo ? (
                                 <Loader2
                                   className="h-3 w-3 animate-spin"
                                   aria-hidden="true"

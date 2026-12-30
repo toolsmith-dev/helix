@@ -131,6 +131,7 @@
       "forkToRepo": "Cloner vers le dépôt",
       "forkToWorkspace": "Cloner vers l'espace",
       "promoteToRepo": "Promouvoir vers le dépôt",
+      "duplicateInRepo": "Dupliquer dans le dépôt",
       "delete": "Supprimer",
       "confirmDelete": "Confirmer la suppression",
       "cancel": "Annuler",
@@ -215,7 +216,8 @@
       "forkedToWorkspace": "{{name}} cloné vers l'espace de travail",
       "deleted": "Workflow {{name}} supprimé",
       "deleteConfirmMessage": "Supprimer « {{name}} » ? Cette action est irréversible.",
-      "actionFailed": "Échec de l'action workflow : {{error}}"
+      "actionFailed": "Échec de l'action workflow : {{error}}",
+      "loadFailed": "Impossible de charger le workflow : {{error}}"
     }
   },
   "editor": {
@@ -277,7 +279,13 @@
       "diagnosticsTitle": "Diagnostics de validation",
       "lineNumber": "Ligne {{line}}",
       "fixErrorsBeforeSave": "Corrigez les erreurs de validation avant d'enregistrer.",
-      "emptyDraft": "Le contenu du workflow ne peut pas être vide."
+      "emptyDraft": "Le contenu du workflow ne peut pas être vide.",
+      "yamlOutOfSync": "Le YAML contient des erreurs non synchronisées — corrigez-les dans l'onglet YAML avant de modifier visuellement ou de formater."
+    },
+    "unsaved": {
+      "prompt": "Abandonner les modifications non enregistrées du workflow ?",
+      "discard": "Abandonner",
+      "keepEditing": "Continuer l'édition"
     },
     "canvas": {
       "stageLabel": "Étape {{index}} · {{name}}",

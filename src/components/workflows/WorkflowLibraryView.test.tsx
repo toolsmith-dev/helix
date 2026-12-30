@@ -591,4 +591,133 @@ describe("WorkflowLibraryView", () => {
     const selectTrigger = screen.getByTestId("workflow-library-project-select");
     expect(selectTrigger).toBeInTheDocument();
   });
+
+  it("shows Fork to Workspace + Duplicate in Repo on Repo cards and preserves projectId when forking Repo -> Workspace", async () => {
+    const forkedRecord: WorkflowRecord = {
+      summary: {
+        ...sampleWorkflows[0],
+        workflowId: "workspace:feature-ship",
+        sourceKind: "workspace",
+        projectId: null,
+        relativePath: null,
+      },
+      rawContent: "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      definition: null,
+    };
+    mockApi.forkWorkflow.mockResolvedValue(forkedRecord);
+
+    renderControlled();
+
+    const primaryBtn = screen.getByTestId(
+      "workflow-fork-primary-btn-feature-ship",
+    );
+    expect(primaryBtn).toHaveTextContent("Fork to Workspace");
+
+    const duplicateBtn = screen.getByTestId(
+      "workflow-duplicate-repo-btn-feature-ship",
+    );
+    expect(duplicateBtn).toHaveAttribute("title", "Duplicate in Repo");
+
+    fireEvent.click(primaryBtn);
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledWith({
+        sourceWorkflowId: "repo:feature-ship",
+        targetScope: "workspace",
+        projectId: "proj-1",
+      });
+    });
+
+    fireEvent.click(duplicateBtn);
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenLastCalledWith({
+        sourceWorkflowId: "repo:feature-ship",
+        targetScope: "repo",
+        projectId: "proj-1",
+      });
+    });
+  });
+
+  it("ignores stale listWorkflows responses and resets delete/feedback state when projectId changes", async () => {
+    let resolveFirst!: (val: WorkflowSummary[]) => void;
+    let resolveSecond!: (val: WorkflowSummary[]) => void;
+    mockApi.listWorkflows
+      .mockImplementationOnce(
+        () =>
+          new Promise<WorkflowSummary[]>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<WorkflowSummary[]>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    // Switch project before first request finishes
+    rerender(
+      <WorkflowLibraryView
+        projectId="proj-2"
+        projectName="helix-docs"
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    // Second request resolves first with proj-2 workflow
+    resolveSecond([sampleWorkflows[2]]);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("workflow-card-ci-auto-healer"),
+      ).toBeInTheDocument();
+    });
+
+    // Stale first request resolves later -> MUST NOT overwrite proj-2 list
+    resolveFirst([sampleWorkflows[0]]);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("workflow-card-ci-auto-healer"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("workflow-card-feature-ship"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Open delete confirm on proj-2, then switch project -> confirmation resets
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-ci-auto-healer"));
+    expect(
+      screen.getByTestId("workflow-delete-confirm-ci-auto-healer"),
+    ).toBeInTheDocument();
+
+    mockApi.listWorkflows.mockResolvedValueOnce([sampleWorkflows[2]]);
+    rerender(
+      <WorkflowLibraryView
+        projectId="proj-3"
+        projectName="helix-other"
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("workflow-delete-confirm-ci-auto-healer"),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

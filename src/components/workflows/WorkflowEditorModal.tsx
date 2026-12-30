@@ -22,6 +22,7 @@ import {
 import type {
   TeamPreset,
   WorkflowDefinition,
+  WorkflowFormat,
   WorkflowMode,
   WorkflowRecord,
   WorkflowStep,
@@ -80,6 +81,22 @@ type MobilePaneTab = "visual" | "inspector" | "yaml";
 
 const VALIDATE_DEBOUNCE_MS = 300;
 
+function detectWorkflowFormat(
+  record: WorkflowRecord | null,
+  rawContent?: string | null,
+): WorkflowFormat {
+  if (record?.summary.format === "markdown") return "markdown";
+  const path = record?.summary.relativePath || record?.summary.filePath || "";
+  if (/\.md$/i.test(path)) return "markdown";
+  if (
+    rawContent &&
+    /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(rawContent.trimStart())
+  ) {
+    return "markdown";
+  }
+  return "yaml";
+}
+
 export function WorkflowEditorModal({
   open,
   onClose,
@@ -108,11 +125,15 @@ export function WorkflowEditorModal({
 
   const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
   const [rawYaml, setRawYaml] = useState("");
+  const [workflowFormat, setWorkflowFormat] = useState<WorkflowFormat>("yaml");
   const [slug, setSlug] = useState("new-workflow");
   const [targetScope, setTargetScope] = useState<WorkflowTargetScope>(
     hasGitProject ? "repo" : "workspace",
   );
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [yamlOutOfSync, setYamlOutOfSync] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
   const [diagnostics, setDiagnostics] = useState<
     WorkflowValidationDiagnostic[]
@@ -131,6 +152,11 @@ export function WorkflowEditorModal({
   const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const validationSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const workflowFormatRef = useRef<WorkflowFormat>("yaml");
+
+  useEffect(() => {
+    workflowFormatRef.current = workflowFormat;
+  }, [workflowFormat]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -144,6 +170,17 @@ export function WorkflowEditorModal({
 
   const handleClose = useCallback(() => {
     if (isSaving || isDeleting) return;
+    if (isDirty) {
+      setConfirmingDiscard(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, isSaving, isDeleting, onClose]);
+
+  const handleForceDiscardClose = useCallback(() => {
+    if (isSaving || isDeleting) return;
+    setConfirmingDiscard(false);
+    setIsDirty(false);
     onClose();
   }, [isSaving, isDeleting, onClose]);
 
@@ -167,9 +204,14 @@ export function WorkflowEditorModal({
   const runValidation = useCallback(
     async (
       yamlText: string,
-      options?: { syncDefinitionFromYaml?: boolean; showToastNote?: boolean },
+      options?: {
+        syncDefinitionFromYaml?: boolean;
+        showToastNote?: boolean;
+        format?: WorkflowFormat;
+      },
     ) => {
       const seq = ++validationSeqRef.current;
+      const effectiveFormat = options?.format ?? workflowFormatRef.current;
       if (!yamlText.trim()) {
         setDiagnostics([
           {
@@ -184,33 +226,41 @@ export function WorkflowEditorModal({
         setHasValidatedOnce(true);
         if (options?.syncDefinitionFromYaml) {
           setDefinition(null);
+          setYamlOutOfSync(true);
         }
         return false;
       }
 
       setIsValidating(true);
       try {
-        const result = await validateWorkflow(yamlText, "yaml");
+        const result = await validateWorkflow(yamlText, effectiveFormat);
         if (!mountedRef.current || seq !== validationSeqRef.current) {
           return false;
         }
         const diags = Array.isArray(result?.diagnostics)
           ? result.diagnostics
           : [];
+        const isValidResult =
+          result?.valid ?? diags.every((d) => d.severity !== "error");
         setDiagnostics(diags);
         setHasValidatedOnce(true);
         setIsValidating(false);
 
-        if (options?.syncDefinitionFromYaml && result?.definition) {
-          setDefinition(result.definition);
-          if (result.definition.id) {
-            setSlug(slugifyWorkflowId(result.definition.id, "workflow"));
+        if (options?.syncDefinitionFromYaml) {
+          if (result?.definition && isValidResult) {
+            setDefinition(result.definition);
+            setYamlOutOfSync(false);
+            if (result.definition.id) {
+              setSlug(slugifyWorkflowId(result.definition.id, "workflow"));
+            }
+            setSelectedStepId((prev) =>
+              prev && findStepById(result.definition!, prev)
+                ? prev
+                : getFirstStepId(result.definition!),
+            );
+          } else {
+            setYamlOutOfSync(true);
           }
-          setSelectedStepId((prev) =>
-            prev && findStepById(result.definition!, prev)
-              ? prev
-              : getFirstStepId(result.definition!),
-          );
         }
 
         if (options?.showToastNote) {
@@ -229,7 +279,7 @@ export function WorkflowEditorModal({
             );
           }
         }
-        return result?.valid ?? diags.every((d) => d.severity !== "error");
+        return isValidResult;
       } catch (err) {
         if (!mountedRef.current || seq !== validationSeqRef.current) {
           return false;
@@ -244,6 +294,9 @@ export function WorkflowEditorModal({
             message: msg,
           },
         ]);
+        if (options?.syncDefinitionFromYaml) {
+          setYamlOutOfSync(true);
+        }
         setHasValidatedOnce(true);
         setIsValidating(false);
         return false;
@@ -253,13 +306,17 @@ export function WorkflowEditorModal({
   );
 
   const scheduleValidation = useCallback(
-    (yamlText: string, syncDefinitionFromYaml: boolean) => {
+    (
+      yamlText: string,
+      syncDefinitionFromYaml: boolean,
+      format?: WorkflowFormat,
+    ) => {
       if (validationTimerRef.current) {
         clearTimeout(validationTimerRef.current);
       }
       validationTimerRef.current = setTimeout(() => {
         validationTimerRef.current = null;
-        void runValidation(yamlText, { syncDefinitionFromYaml });
+        void runValidation(yamlText, { syncDefinitionFromYaml, format });
       }, VALIDATE_DEBOUNCE_MS);
     },
     [runValidation],
@@ -277,6 +334,9 @@ export function WorkflowEditorModal({
     setSaveError(null);
     setValidationStatusNote(null);
     setConfirmingDelete(false);
+    setConfirmingDiscard(false);
+    setIsDirty(false);
+    setYamlOutOfSync(false);
     setShowMetaBar(false);
     setViewMode("visual");
     setMobileTab("visual");
@@ -300,6 +360,9 @@ export function WorkflowEditorModal({
           : def
             ? serializeWorkflowDefinitionToYaml(def)
             : "";
+      const detectedFormat = detectWorkflowFormat(initialRecord, yaml);
+      workflowFormatRef.current = detectedFormat;
+      setWorkflowFormat(detectedFormat);
       const initSlug = slugifyWorkflowId(
         initialSlug || initialRecord.summary.slug || def?.id || "workflow",
         "workflow",
@@ -311,12 +374,18 @@ export function WorkflowEditorModal({
       setDiagnostics(initialRecord.summary.diagnostics ?? []);
       setHasValidatedOnce(true);
       if (yaml.trim()) {
-        void runValidation(yaml, { syncDefinitionFromYaml: !def });
+        void runValidation(yaml, {
+          syncDefinitionFromYaml: !def,
+          format: detectedFormat,
+        });
       }
       return;
     }
 
     if (initialYaml && initialYaml.trim().length > 0) {
+      const detectedFormat = detectWorkflowFormat(null, initialYaml);
+      workflowFormatRef.current = detectedFormat;
+      setWorkflowFormat(detectedFormat);
       setDefinition(null);
       setRawYaml(initialYaml);
       setSlug(
@@ -328,7 +397,10 @@ export function WorkflowEditorModal({
       setSelectedStepId(null);
       setDiagnostics([]);
       setHasValidatedOnce(false);
-      void runValidation(initialYaml, { syncDefinitionFromYaml: true });
+      void runValidation(initialYaml, {
+        syncDefinitionFromYaml: true,
+        format: detectedFormat,
+      });
       return;
     }
 
@@ -337,22 +409,38 @@ export function WorkflowEditorModal({
       title: initialTitle,
     });
     const starterYaml = serializeWorkflowDefinitionToYaml(starter);
+    workflowFormatRef.current = "yaml";
+    setWorkflowFormat("yaml");
     setDefinition(starter);
     setRawYaml(starterYaml);
     setSlug(starter.id);
     setSelectedStepId(getFirstStepId(starter));
     setDiagnostics([]);
     setHasValidatedOnce(false);
-    void runValidation(starterYaml, { syncDefinitionFromYaml: false });
+    void runValidation(starterYaml, {
+      syncDefinitionFromYaml: false,
+      format: "yaml",
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialRecord, initialYaml, initialSlug, initialTitle, hasGitProject]);
 
   // Apply a visual mutation: update definition + serialize YAML + schedule validation.
+  // Never overwrite user-edited invalid/unsynced YAML from a stale definition.
   const applyVisualDefinition = useCallback(
     (nextDef: WorkflowDefinition, nextSelectedStepId?: string | null) => {
+      if (yamlOutOfSync) {
+        setSaveError(t("editor.validation.yamlOutOfSync"));
+        return;
+      }
       const serialized = serializeWorkflowDefinitionToYaml(nextDef);
+      if (workflowFormatRef.current !== "yaml") {
+        workflowFormatRef.current = "yaml";
+        setWorkflowFormat("yaml");
+      }
       setDefinition(nextDef);
       setRawYaml(serialized);
+      setIsDirty(true);
+      setConfirmingDiscard(false);
       setSlug(slugifyWorkflowId(nextDef.id || slug, "workflow"));
       setSaveError(null);
       setValidationStatusNote(null);
@@ -363,14 +451,17 @@ export function WorkflowEditorModal({
           prev && findStepById(nextDef, prev) ? prev : getFirstStepId(nextDef),
         );
       }
-      scheduleValidation(serialized, false);
+      scheduleValidation(serialized, false, "yaml");
     },
-    [scheduleValidation, slug],
+    [scheduleValidation, slug, t, yamlOutOfSync],
   );
 
   const handleYamlChange = useCallback(
     (nextYaml: string) => {
       setRawYaml(nextYaml);
+      setIsDirty(true);
+      setConfirmingDiscard(false);
+      setYamlOutOfSync(true);
       setSaveError(null);
       setValidationStatusNote(null);
       scheduleValidation(nextYaml, true);
@@ -378,24 +469,44 @@ export function WorkflowEditorModal({
     [scheduleValidation],
   );
 
+  const flushPendingYamlSync = useCallback(() => {
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+      validationTimerRef.current = null;
+      void runValidation(rawYaml, { syncDefinitionFromYaml: true });
+    }
+  }, [rawYaml, runValidation]);
+
   const handleSwitchViewMode = useCallback(
     (nextMode: DesktopViewMode) => {
       setViewMode(nextMode);
-      if (nextMode === "visual" && validationTimerRef.current) {
-        clearTimeout(validationTimerRef.current);
-        validationTimerRef.current = null;
-        void runValidation(rawYaml, { syncDefinitionFromYaml: true });
+      if (nextMode === "visual" || nextMode === "split") {
+        flushPendingYamlSync();
       }
     },
-    [rawYaml, runValidation],
+    [flushPendingYamlSync],
   );
 
   const handleFormatYaml = useCallback(() => {
-    if (!definition) return;
+    if (!definition || yamlOutOfSync) {
+      if (yamlOutOfSync) {
+        setSaveError(t("editor.validation.yamlOutOfSync"));
+      }
+      return;
+    }
     const formatted = serializeWorkflowDefinitionToYaml(definition);
+    if (workflowFormatRef.current !== "yaml") {
+      workflowFormatRef.current = "yaml";
+      setWorkflowFormat("yaml");
+    }
     setRawYaml(formatted);
-    void runValidation(formatted, { syncDefinitionFromYaml: false });
-  }, [definition, runValidation]);
+    setIsDirty(true);
+    setConfirmingDiscard(false);
+    void runValidation(formatted, {
+      syncDefinitionFromYaml: false,
+      format: "yaml",
+    });
+  }, [definition, runValidation, t, yamlOutOfSync]);
 
   const handleAddStage = useCallback(() => {
     const base =
@@ -492,17 +603,27 @@ export function WorkflowEditorModal({
         .replace(/[^a-z0-9-]+/g, "-")
         .replace(/^-+/, "");
       setSlug(cleaned);
-      if (definition && cleaned.replace(/-+$/, "").length > 0) {
+      setIsDirty(true);
+      setConfirmingDiscard(false);
+      if (
+        definition &&
+        !yamlOutOfSync &&
+        cleaned.replace(/-+$/, "").length > 0
+      ) {
         const nextDef = updateWorkflowMeta(definition, {
           id: slugifyWorkflowId(cleaned, definition.id || "workflow"),
         });
         const serialized = serializeWorkflowDefinitionToYaml(nextDef);
+        if (workflowFormatRef.current !== "yaml") {
+          workflowFormatRef.current = "yaml";
+          setWorkflowFormat("yaml");
+        }
         setDefinition(nextDef);
         setRawYaml(serialized);
-        scheduleValidation(serialized, false);
+        scheduleValidation(serialized, false, "yaml");
       }
     },
-    [definition, scheduleValidation],
+    [definition, scheduleValidation, yamlOutOfSync],
   );
 
   const handleToggleMode = useCallback(() => {
@@ -537,7 +658,9 @@ export function WorkflowEditorModal({
     }
 
     const isValidNow = await runValidation(rawYaml, {
-      syncDefinitionFromYaml: viewMode === "yaml" || !definition,
+      syncDefinitionFromYaml:
+        viewMode === "yaml" || yamlOutOfSync || !definition,
+      format: workflowFormatRef.current,
     });
     if (!isValidNow) {
       setSaveError(t("editor.validation.fixErrorsBeforeSave"));
@@ -564,10 +687,12 @@ export function WorkflowEditorModal({
         projectId: projectId ?? null,
         slug: normalizedSlug,
         workflowId: sameScopeExistingId ?? null,
-        format: "yaml",
+        format: workflowFormatRef.current,
         rawContent: rawYaml,
       });
       if (!mountedRef.current) return;
+      setIsDirty(false);
+      setConfirmingDiscard(false);
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -594,6 +719,7 @@ export function WorkflowEditorModal({
     t,
     targetScope,
     viewMode,
+    yamlOutOfSync,
   ]);
 
   const handleDelete = useCallback(async () => {
@@ -603,6 +729,8 @@ export function WorkflowEditorModal({
     try {
       await deleteWorkflow(initialRecord.summary.workflowId, projectId ?? null);
       if (!mountedRef.current) return;
+      setIsDirty(false);
+      setConfirmingDiscard(false);
       onDeleted?.(initialRecord.summary.workflowId);
       onClose();
     } catch (err) {
@@ -657,9 +785,10 @@ export function WorkflowEditorModal({
     slug || definition?.id || "workflow",
     "workflow",
   );
+  const pathExt = workflowFormat === "markdown" ? "md" : "yaml";
   const pathChipText =
     targetScope === "repo"
-      ? `.helix/workflows/${normalizedSlugPreview}.yaml`
+      ? `.helix/workflows/${normalizedSlugPreview}.${pathExt}`
       : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
   const modeLabel =
     definition?.mode === "guided"
@@ -718,8 +847,9 @@ export function WorkflowEditorModal({
                   data-testid="workflow-editor-name-input"
                   aria-label="Workflow name"
                   value={definition.name}
+                  disabled={yamlOutOfSync}
                   onChange={(e) => handleNameChange(e.target.value)}
-                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[100px] max-w-[155px] xl:max-w-[180px] truncate"
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[100px] max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
                 />
               ) : (
                 <h2 className="text-sm font-bold tracking-tight truncate max-w-[155px] xl:max-w-[180px]">
@@ -746,7 +876,7 @@ export function WorkflowEditorModal({
                 type="button"
                 data-testid="workflow-editor-mode-chip"
                 onClick={handleToggleMode}
-                disabled={!definition}
+                disabled={!definition || yamlOutOfSync}
                 className="hidden 2xl:inline-flex items-center h-6 px-2 rounded-full border border-border dark:border-[#2a3f62] bg-muted/60 dark:bg-[#132038] hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
               >
                 {modeLabel}
@@ -868,6 +998,10 @@ export function WorkflowEditorModal({
                   onChange={(val) => {
                     const nextScope = val as WorkflowTargetScope;
                     if (nextScope === "repo" && !hasGitProject) return;
+                    if (nextScope !== targetScope) {
+                      setIsDirty(true);
+                      setConfirmingDiscard(false);
+                    }
                     setTargetScope(nextScope);
                   }}
                 />
@@ -949,6 +1083,65 @@ export function WorkflowEditorModal({
             </button>
           </div>
         </header>
+
+        {/* UNSAVED CHANGES DISCARD CONFIRMATION BANNER */}
+        {confirmingDiscard && (
+          <div
+            role="alert"
+            data-testid="workflow-editor-unsaved-banner"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-500/45 bg-amber-500/15 text-amber-950 dark:text-amber-100 text-xs shrink-0"
+          >
+            <div className="inline-flex items-center gap-2 min-w-0 font-semibold">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+              <span>{t("editor.unsaved.prompt")}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="workflow-cancel-discard-btn"
+                onClick={() => setConfirmingDiscard(false)}
+                className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground"
+              >
+                {t("editor.unsaved.keepEditing")}
+              </button>
+              <button
+                type="button"
+                data-testid="workflow-confirm-discard-btn"
+                onClick={handleForceDiscardClose}
+                className="inline-flex items-center h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+              >
+                {t("editor.unsaved.discard")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* YAML OUT-OF-SYNC BANNER (prevents clobbering edited YAML from stale visual state) */}
+        {yamlOutOfSync && (
+          <div
+            role="status"
+            data-testid="workflow-editor-yaml-out-of-sync-banner"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-rose-500/35 bg-rose-500/10 text-rose-900 dark:text-rose-200 text-xs shrink-0"
+          >
+            <div className="inline-flex items-center gap-2 min-w-0">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>{t("editor.validation.yamlOutOfSync")}</span>
+            </div>
+            {viewMode !== "yaml" && (
+              <button
+                type="button"
+                data-testid="workflow-jump-to-yaml-btn"
+                onClick={() => {
+                  setViewMode("yaml");
+                  setMobileTab("yaml");
+                }}
+                className="inline-flex items-center h-6 px-2 rounded-md border border-rose-500/40 bg-background/80 hover:bg-background text-[11px] font-semibold text-rose-700 dark:text-rose-300 shrink-0"
+              >
+                {t("editor.modeToggle.yaml")}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* READ-ONLY BLUEPRINT BANNER */}
         {isReadOnlyBlueprint && (
@@ -1073,11 +1266,7 @@ export function WorkflowEditorModal({
             data-testid="workflow-mobile-tab-visual"
             onClick={() => {
               setMobileTab("visual");
-              if (validationTimerRef.current) {
-                clearTimeout(validationTimerRef.current);
-                validationTimerRef.current = null;
-                void runValidation(rawYaml, { syncDefinitionFromYaml: true });
-              }
+              flushPendingYamlSync();
             }}
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
@@ -1093,7 +1282,10 @@ export function WorkflowEditorModal({
             role="tab"
             aria-selected={mobileTab === "inspector"}
             data-testid="workflow-mobile-tab-inspector"
-            onClick={() => setMobileTab("inspector")}
+            onClick={() => {
+              setMobileTab("inspector");
+              flushPendingYamlSync();
+            }}
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
               mobileTab === "inspector"
@@ -1152,6 +1344,7 @@ export function WorkflowEditorModal({
               onAddParallelStep={handleAddParallelStep}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              isReadOnly={yamlOutOfSync}
             />
           </div>
 
@@ -1171,7 +1364,7 @@ export function WorkflowEditorModal({
               onChangeYaml={handleYamlChange}
               diagnostics={diagnostics}
               isValidating={isValidating}
-              canFormat={Boolean(definition)}
+              canFormat={Boolean(definition) && !yamlOutOfSync && !hasValidationErrors}
               onFormatYaml={handleFormatYaml}
             />
           </div>
@@ -1190,6 +1383,7 @@ export function WorkflowEditorModal({
               hasValidationErrors={hasValidationErrors}
               teamPresets={teamPresets}
               workerNodes={workerNodes}
+              isReadOnly={yamlOutOfSync}
               onUpdateStep={handleUpdateStep}
               onUpdateStageName={handleUpdateStageName}
               onRemoveStep={handleRemoveStep}

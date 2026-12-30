@@ -1848,4 +1848,119 @@ describe("TeamworkDagGraph", () => {
 
     resolveSpy.mockRestore();
   });
+
+  it("resets WorkflowHumanGateHeroCard local resolved/steering state when advancing to a different gate task", async () => {
+    const wfRun: TeamworkRun = {
+      ...run,
+      id: "wf-run-seq",
+      status: "awaiting_gate",
+      workflow_id: "repo:feature-ship",
+      workflow_slug: "feature-ship",
+    };
+
+    const gateA: TeamworkTask = {
+      ...makeTask("t-gate-a", "spec_gate", "human_gate", [], "awaiting_gate"),
+      title: "Approve Spec",
+      node_kind: "human_gate",
+      gate_payload_json: JSON.stringify({
+        runId: "wf-run-seq",
+        taskId: "t-gate-a",
+        taskKey: "spec_gate",
+        title: "Approve Spec",
+        prompt: "Review spec A",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: {
+          approve: { enabled: true, label: "Approve Spec" },
+          requestChanges: { enabled: true, label: "Request Changes" },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-30T00:00:00Z",
+      }),
+    };
+
+    const resolveSpy = vi
+      .spyOn(api, "resolveWorkflowGate")
+      .mockResolvedValue({
+        runId: "wf-run-seq",
+        taskId: "t-gate-a",
+        taskKey: "spec_gate",
+        decision: "approve",
+        resetTaskKeys: [],
+        alreadyResolved: false,
+        taskStatus: "completed",
+        runStatus: "running",
+        run: { ...wfRun, status: "running" },
+        task: { ...gateA, status: "completed" },
+      });
+
+    const gateB: TeamworkTask = {
+      ...makeTask("t-gate-b", "merge_gate", "human_gate", ["spec_gate"], "awaiting_gate"),
+      title: "Approve Merge",
+      node_kind: "human_gate",
+      gate_payload_json: JSON.stringify({
+        runId: "wf-run-seq",
+        taskId: "t-gate-b",
+        taskKey: "merge_gate",
+        title: "Approve Merge",
+        prompt: "Review PR merge B",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: {
+          approve: { enabled: true, label: "Approve Merge" },
+          requestChanges: { enabled: true, label: "Request Changes" },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-30T00:05:00Z",
+      }),
+    };
+
+    const { rerender } = render(
+      <TeamworkDagGraph
+        run={wfRun}
+        tasks={[gateA]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const heroA = screen.getByTestId("workflow-human-gate-hero-card");
+    fireEvent.change(
+      within(heroA).getByRole("textbox", { name: /optional steering note/i }),
+      { target: { value: "Looks good for spec" } },
+    );
+    fireEvent.click(within(heroA).getByTestId("gate-approve-btn"));
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Advance run to gate B -> steering note and resolved state MUST reset cleanly
+    rerender(
+      <TeamworkDagGraph
+        run={wfRun}
+        tasks={[{ ...gateA, status: "completed" }, gateB]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const heroB = screen.getByTestId("workflow-human-gate-hero-card");
+    expect(heroB).toHaveTextContent("Approve Merge");
+    expect(
+      within(heroB).getByRole("textbox", { name: /optional steering note/i }),
+    ).toHaveValue("");
+    expect(within(heroB).getByTestId("gate-approve-btn")).toBeEnabled();
+
+    resolveSpy.mockRestore();
+  });
 });

@@ -1367,4 +1367,47 @@ describe("TeamworkDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: /artifacts\/report\.md/i }));
     expect(onOpenWorkspaceFile).toHaveBeenCalledWith("artifacts/report.md");
   });
+
+  it("renders non-passing loop verdict pill in amber tone", () => {
+    const wfTasks: TeamworkTask[] = [
+      {
+        ...tasks[0],
+        id: "t-loop-fail",
+        task_key: "review_fix",
+        title: "Review ⇄ Fix",
+        status: "in_progress",
+        node_kind: "loop",
+        loop_iteration: 2,
+        loop_max_iterations: 3,
+        outputs_json: JSON.stringify({
+          verdict: "NEEDS_REWORK",
+          passed: false,
+          iterationsUsed: 2,
+          maxIterations: 3,
+        }),
+      },
+    ];
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running", workflow_id: "repo:feature-ship" }}
+        tasks={wfTasks}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const verdictPill = screen.getByText("NEEDS_REWORK");
+    expect(verdictPill.className).toContain("amber");
+    expect(verdictPill.className).not.toContain("emerald");
+  });
 });

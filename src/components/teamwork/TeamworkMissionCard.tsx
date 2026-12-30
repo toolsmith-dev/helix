@@ -460,6 +460,7 @@ export default function TeamworkMissionCard({
 
       {awaitingGateTask && (
         <WorkflowHumanGateHeroCard
+          key={awaitingGateTask.id}
           run={run}
           gateTask={awaitingGateTask}
           tasks={tasks}

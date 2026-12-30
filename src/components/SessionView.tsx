@@ -6121,6 +6121,7 @@ export default function SessionView({
         : [wf, ...prev],
     );
     selectWorkflowForComposer(wf);
+    setTeamworkCanvasTab("chat");
     onConsumePendingWorkflowSelection?.(pendingWorkflowToSelect.nonce);
     window.requestAnimationFrame(() => {
       composerInputRef.current?.focus();

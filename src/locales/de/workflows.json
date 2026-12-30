@@ -131,6 +131,7 @@
       "forkToRepo": "In Repo forken",
       "forkToWorkspace": "In Workspace forken",
       "promoteToRepo": "Ins Repo übernehmen",
+      "duplicateInRepo": "Im Repo duplizieren",
       "delete": "Löschen",
       "confirmDelete": "Löschen bestätigen",
       "cancel": "Abbrechen",
@@ -215,7 +216,8 @@
       "forkedToWorkspace": "{{name}} in den Workspace geforkt",
       "deleted": "Workflow {{name}} gelöscht",
       "deleteConfirmMessage": "„{{name}}“ wirklich löschen? Dies kann nicht rückgängig gemacht werden.",
-      "actionFailed": "Workflow-Aktion fehlgeschlagen: {{error}}"
+      "actionFailed": "Workflow-Aktion fehlgeschlagen: {{error}}",
+      "loadFailed": "Workflow konnte nicht geladen werden: {{error}}"
     }
   },
   "editor": {
@@ -277,7 +279,13 @@
       "diagnosticsTitle": "Validierungsdiagnose",
       "lineNumber": "Zeile {{line}}",
       "fixErrorsBeforeSave": "Behebe Validierungsfehler vor dem Speichern.",
-      "emptyDraft": "Workflow-Inhalt darf nicht leer sein."
+      "emptyDraft": "Workflow-Inhalt darf nicht leer sein.",
+      "yamlOutOfSync": "YAML enthält nicht synchronisierte Fehler — behebe sie im YAML-Tab, bevor du visuell bearbeitest oder formatierst."
+    },
+    "unsaved": {
+      "prompt": "Ungespeicherte Workflow-Änderungen verwerfen?",
+      "discard": "Verwerfen",
+      "keepEditing": "Weiter bearbeiten"
     },
     "canvas": {
       "stageLabel": "Phase {{index}} · {{name}}",

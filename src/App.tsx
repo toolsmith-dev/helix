@@ -353,7 +353,12 @@ function writeLastNewChatProjectId(projectId: string | null) {
 }
 
 function App() {
-  const { t } = useTranslation(["missionControl", "navigation", "common"]);
+  const { t } = useTranslation([
+    "missionControl",
+    "navigation",
+    "common",
+    "workflows",
+  ]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessionsByProject, setSessionsByProject] = useState<
     Record<string, Session[]>
@@ -4954,8 +4959,20 @@ function App() {
           record =
             (await getWorkflow(workflow.workflowId, activeProjId)) ?? null;
         }
-      } catch {
-        record = null;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setPopoutError(
+          t("workflows:library.feedback.loadFailed", { error: message }),
+        );
+        return;
+      }
+      if (!record && typeof getWorkflow === "function") {
+        setPopoutError(
+          t("workflows:library.feedback.loadFailed", {
+            error: workflow.name || workflow.slug,
+          }),
+        );
+        return;
       }
       setWorkflowEditorState({
         open: true,
@@ -4970,6 +4987,7 @@ function App() {
       workflowsLibraryProjectId,
       resolveWorkflowProjectId,
       refreshTeamPresetsForEditor,
+      t,
     ],
   );
 

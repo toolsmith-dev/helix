@@ -1017,6 +1017,7 @@ export function MobileAdvancedMoreSheet({
   showIssues = true,
   isCreatingSession = false,
 }: MobileAdvancedMoreSheetProps) {
+  const { t } = useTranslation("navigation");
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1100,7 +1101,7 @@ export function MobileAdvancedMoreSheet({
               className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-foreground hover:bg-accent transition-colors cursor-pointer text-left"
             >
               <Workflow className="h-4 w-4 text-primary shrink-0" />
-              <span>Workflows</span>
+              <span>{t("views.workflows")}</span>
             </button>
           )}
 

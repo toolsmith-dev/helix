@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
@@ -88,6 +88,12 @@ export function WorkflowStepInspector({
     () => findStepById(definition, selectedStepId),
     [definition, selectedStepId],
   );
+
+  const [stepIdDraft, setStepIdDraft] = useState(location?.step.id ?? "");
+
+  useEffect(() => {
+    setStepIdDraft(location?.step.id ?? "");
+  }, [location?.stageIndex, location?.stepIndex, location?.step.id]);
 
   const allStepIds = useMemo(() => collectStepIds(definition), [definition]);
 
@@ -413,12 +419,20 @@ export function WorkflowStepInspector({
             type="text"
             data-testid="inspector-step-id-input"
             aria-label={t("editor.inspector.stepId")}
-            value={step.id}
+            value={stepIdDraft}
             disabled={isReadOnly}
             onChange={(e) => {
               const nextId = e.target.value.replace(/\s+/g, "_");
-              commit((prev) => ({ ...prev, id: nextId }));
-              onSelectStepId?.(nextId);
+              setStepIdDraft(nextId);
+              if (nextId.length > 0) {
+                commit((prev) => ({ ...prev, id: nextId }));
+                onSelectStepId?.(nextId);
+              }
+            }}
+            onBlur={() => {
+              if (!stepIdDraft.trim()) {
+                setStepIdDraft(step.id);
+              }
             }}
             className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
@@ -1057,6 +1071,7 @@ export function WorkflowStepInspector({
                   ...prev,
                   postFixCheck: cmd.trim()
                     ? {
+                        ...prev.postFixCheck,
                         kind: "check",
                         title: prev.postFixCheck?.title || "Post-Fix Check",
                         command: cmd,

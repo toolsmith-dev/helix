@@ -131,6 +131,7 @@
       "forkToRepo": "Fork to Repo",
       "forkToWorkspace": "Fork to Workspace",
       "promoteToRepo": "Promote to Repo",
+      "duplicateInRepo": "Duplicate in Repo",
       "delete": "Delete",
       "confirmDelete": "Confirm Delete",
       "cancel": "Cancel",
@@ -215,7 +216,8 @@
       "forkedToWorkspace": "Forked {{name}} to Workspace",
       "deleted": "Deleted workflow {{name}}",
       "deleteConfirmMessage": "Delete \"{{name}}\"? This cannot be undone.",
-      "actionFailed": "Workflow action failed: {{error}}"
+      "actionFailed": "Workflow action failed: {{error}}",
+      "loadFailed": "Failed to load workflow: {{error}}"
     }
   },
   "editor": {
@@ -277,7 +279,13 @@
       "diagnosticsTitle": "Validation Diagnostics",
       "lineNumber": "Line {{line}}",
       "fixErrorsBeforeSave": "Resolve validation errors before saving.",
-      "emptyDraft": "Workflow content cannot be empty."
+      "emptyDraft": "Workflow content cannot be empty.",
+      "yamlOutOfSync": "YAML has unsynced errors — fix them in the YAML tab before editing visually or formatting."
+    },
+    "unsaved": {
+      "prompt": "Discard unsaved workflow changes?",
+      "discard": "Discard",
+      "keepEditing": "Keep Editing"
     },
     "canvas": {
       "stageLabel": "Stage {{index}} · {{name}}",

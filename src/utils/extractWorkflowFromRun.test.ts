@@ -318,4 +318,203 @@ describe("extractWorkflowFromRun", () => {
     expect(draft.definition.stages[0].steps).toHaveLength(1);
     expect(draft.rawYaml).toContain("apiVersion: helix.workflow/v1");
   });
+
+  it("quotes YAML 1.2 reserved leading scalars, float/special literals, unsafe map keys, and multiline strings with leading indentation", () => {
+    const yaml = serializeWorkflowDefinitionToYaml({
+      apiVersion: "helix.workflow/v1",
+      id: "yaml-quoting",
+      name: "@YAML Quoting",
+      description: ".inf",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      inputs: {
+        "true": { type: "string", label: "+42", default: "-.inf" },
+        "bad:key": { type: "string", label: ".nan", placeholder: "`backtick`" },
+      },
+      stages: [
+        {
+          id: "s1",
+          name: "Stage 1",
+          steps: [
+            {
+              id: "step_1",
+              kind: "agent",
+              title: "Agent Step",
+              role: "reviewer",
+              skills: ["@code-review", "`cmd`", "+1", ".nan"],
+              configOptions: {
+                "model:id": "claude-opus",
+                "on": "high",
+              },
+              prompt: "  indented first line\r\nsecond line",
+              outputs: {
+                "yes": { type: "string", required: true },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    // Leading @, `, +, .inf, -.inf, .nan MUST be double-quoted in YAML 1.2
+    expect(yaml).toContain('name: "@YAML Quoting"');
+    expect(yaml).toContain('description: ".inf"');
+    expect(yaml).toContain('label: "+42"');
+    expect(yaml).toContain('default: "-.inf"');
+    expect(yaml).toContain('label: ".nan"');
+    expect(yaml).toContain('placeholder: "`backtick`"');
+    expect(yaml).toContain(
+      'skills: ["@code-review", "`cmd`", "+1", ".nan"]',
+    );
+    // Unsafe map keys MUST be quoted
+    expect(yaml).toContain('  "true":');
+    expect(yaml).toContain('  "bad:key":');
+    expect(yaml).toContain('"model:id": claude-opus');
+    expect(yaml).toContain('"on": high');
+    expect(yaml).toContain('"yes":');
+    // CRLF normalized & explicit block indentation indicator used when first non-empty line starts with spaces
+    expect(yaml).not.toContain("\r");
+    expect(yaml).toContain(
+      "        prompt: |2-\n            indented first line\n          second line",
+    );
+  });
+
+  it("preserves loop passWhen, evaluator/optimizer agentConnectionId & configOptions, and postFixCheck pattern & targetNodeId", () => {
+    const run = makeRun({ workflow_slug: "loop-roundtrip" });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-loop",
+        task_key: "review_loop",
+        title: "Review Loop",
+        node_kind: "loop",
+        node_config_json: JSON.stringify({
+          stageId: "quality",
+          stageName: "Quality",
+          stageIndex: 0,
+          maxIterations: 4,
+          passWhen: "${{ steps.review_loop.outputs.verdict == 'pass' }}",
+          onExhausted: "human_gate",
+          evaluator: {
+            role: "reviewer",
+            agentConnectionId: "agent-claude",
+            configOptions: { model: "claude-opus", effort: "high" },
+            prompt: "Audit carefully.",
+          },
+          optimizer: {
+            role: "implementer",
+            agentConnectionId: "agent-codex",
+            configOptions: { model: "gpt-5" },
+            useWorktree: true,
+            prompt: "Patch issues.",
+          },
+          postFixCheck: {
+            command: "pnpm test",
+            expect: "output_matches",
+            pattern: "0 failed",
+            timeoutSeconds: 240,
+            targetNodeId: "node-linux-1",
+          },
+        }),
+      }),
+    ];
+
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const loop = draft.definition.stages[0].steps[0];
+    expect(loop.passWhen).toBe(
+      "${{ steps.review_loop.outputs.verdict == 'pass' }}",
+    );
+    expect(loop.evaluator?.agentConnectionId).toBe("agent-claude");
+    expect(loop.evaluator?.configOptions).toEqual({
+      model: "claude-opus",
+      effort: "high",
+    });
+    expect(loop.optimizer?.agentConnectionId).toBe("agent-codex");
+    expect(loop.optimizer?.configOptions).toEqual({ model: "gpt-5" });
+    expect(loop.postFixCheck?.pattern).toBe("0 failed");
+    expect(loop.postFixCheck?.targetNodeId).toBe("node-linux-1");
+
+    expect(draft.rawYaml).toContain(
+      'passWhen: "${{ steps.review_loop.outputs.verdict == \'pass\' }}"',
+    );
+    expect(draft.rawYaml).toContain("agentConnectionId: agent-claude");
+    expect(draft.rawYaml).toContain("agentConnectionId: agent-codex");
+    expect(draft.rawYaml).toContain("pattern: 0 failed");
+    expect(draft.rawYaml).toContain("targetNodeId: node-linux-1");
+  });
+
+  it("ensures validator parity: omits invalid/self routeTo, keeps outputs on rework-to-loop, and sanitizes unknown template roots", () => {
+    const run = makeRun({
+      goal_prompt: "Deploy service with ${{ secrets.API_KEY }}",
+    });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t1",
+        task_key: "T1",
+        title: "Build Artifact",
+        description:
+          "Use ${{ secrets.NPM_TOKEN }} and ${{ inputs.goal }} plus ${{ env.STAGE }}",
+        acceptance_criteria: "Emit ${{ steps.t1.outputs.bundle_path }} cleanly",
+        assigned_role: "implementer",
+        retry_count: 1,
+        output_schema_json: JSON.stringify({
+          bundle_path: { type: "file_path", required: true },
+        }),
+        position: 0,
+      }),
+      makeTask({
+        id: "t2",
+        task_key: "T2",
+        title: "Check Self & Unknown Route",
+        node_kind: "check",
+        depends_on_json: JSON.stringify(["T1"]),
+        node_config_json: JSON.stringify({
+          command: "pnpm test",
+          expect: "exit_0",
+          onFail: { routeTo: "T2", maxIterations: 2 },
+        }),
+        position: 1,
+      }),
+      makeTask({
+        id: "t3",
+        task_key: "T3",
+        title: "Gate Unknown Route",
+        node_kind: "human_gate",
+        depends_on_json: JSON.stringify(["T2"]),
+        node_config_json: JSON.stringify({
+          actions: {
+            approve: { label: "Approve", next: "continue" },
+            rework: { label: "Rework", routeTo: "nonexistent_task" },
+          },
+        }),
+        position: 2,
+      }),
+    ];
+
+    const draft = extractWorkflowFromRun({ run, tasks });
+
+    // Reworked agent step converted to loop preserves original declared outputs alongside verdict/findings
+    const loopStep = draft.definition.stages[0].steps[0];
+    expect(loopStep.kind).toBe("loop");
+    expect(loopStep.evaluator?.outputs?.bundle_path).toMatchObject({
+      type: "file_path",
+      required: true,
+    });
+    expect(loopStep.evaluator?.outputs?.verdict).toBeDefined();
+    expect(loopStep.evaluator?.outputs?.findings).toBeDefined();
+
+    // Unknown template roots sanitized while valid Helix roots preserved
+    expect(loopStep.optimizer?.prompt).not.toContain("${{ secrets.");
+    expect(loopStep.optimizer?.prompt).not.toContain("${{ env.");
+    expect(loopStep.optimizer?.prompt).toContain("{{ secrets.NPM_TOKEN }}");
+    expect(loopStep.optimizer?.prompt).toContain("${{ inputs.goal }}");
+    expect(loopStep.optimizer?.prompt).toContain("${{ steps.t1.outputs.bundle_path }}");
+    expect(loopStep.optimizer?.prompt).toContain("${{ loop.iteration }}");
+
+    // Self-referencing check onFail.routeTo and nonexistent human_gate rework.routeTo are omitted
+    const checkStep = draft.definition.stages[1].steps[0];
+    expect(checkStep.onFail?.routeTo).toBeUndefined();
+    const gateStep = draft.definition.stages[2].steps[0];
+    expect(gateStep.actions?.rework?.routeTo).toBeUndefined();
+  });
 });

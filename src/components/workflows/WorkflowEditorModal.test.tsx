@@ -813,4 +813,200 @@ describe("WorkflowEditorModal", () => {
     ) as HTMLTextAreaElement;
     expect(yamlArea.value).toContain("kind: check");
   });
+
+  it("prevents clobbering unsynced invalid YAML, flushes validation on YAML -> Split & Mobile Inspector, respects markdown format, and guards unsaved changes", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+
+    const markdownRecord: WorkflowRecord = {
+      ...repoRecord,
+      summary: {
+        ...repoRecord.summary,
+        format: "markdown",
+        relativePath: ".helix/workflows/feature-ship.md",
+      },
+      rawContent: "---\napiVersion: helix.workflow/v1\nid: feature-ship\n---\n## Step\n",
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={markdownRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Respects markdown format in validation and path chip
+    expect(validateWorkflowMock).toHaveBeenCalledWith(
+      markdownRecord.rawContent,
+      "markdown",
+    );
+    expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
+      ".helix/workflows/feature-ship.md",
+    );
+
+    // Switch to YAML and enter invalid content
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    validateWorkflowMock.mockClear();
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: false,
+      diagnostics: [
+        {
+          path: "root",
+          line: 2,
+          severity: "error",
+          code: "SYNTAX_ERROR",
+          message: "Unexpected token",
+        },
+      ],
+      definition: null,
+    } satisfies WorkflowValidationResult);
+
+    const brokenText = "---\nbad: [yaml\n";
+    fireEvent.change(screen.getByTestId("workflow-yaml-textarea"), {
+      target: { value: brokenText },
+    });
+
+    // Switching YAML -> Split flushes pending debounced validation immediately
+    fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(validateWorkflowMock).toHaveBeenCalledWith(brokenText, "markdown");
+
+    // Out-of-sync banner shown, Format YAML disabled, rawYaml preserved intact
+    expect(
+      screen.getByTestId("workflow-editor-yaml-out-of-sync-banner"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-format-yaml-btn")).toBeDisabled();
+    expect(
+      (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe(brokenText);
+
+    // Editing again and tapping Mobile Inspector tab also flushes validation
+    validateWorkflowMock.mockClear();
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: true,
+      diagnostics: [],
+      definition: sampleDefinition,
+    } satisfies WorkflowValidationResult);
+
+    const fixedMd = "---\napiVersion: helix.workflow/v1\nid: feature-ship\n---\n";
+    fireEvent.change(screen.getByTestId("workflow-yaml-textarea"), {
+      target: { value: fixedMd },
+    });
+    fireEvent.click(screen.getByTestId("workflow-mobile-tab-inspector"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(validateWorkflowMock).toHaveBeenCalledWith(fixedMd, "markdown");
+
+    // Saving preserves markdown format
+    fireEvent.click(screen.getByTestId("workflow-save-btn"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(saveWorkflowMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        format: "markdown",
+        rawContent: fixedMd,
+      }),
+    );
+
+    vi.useRealTimers();
+  });
+
+  it("shows unsaved-changes discard confirmation when closing a dirty editor and keeps Step Inspector mounted when clearing Step ID", async () => {
+    const onClose = vi.fn();
+
+    const loopWithPostFix: WorkflowDefinition = {
+      ...sampleDefinition,
+      stages: sampleDefinition.stages.map((stage) => ({
+        ...stage,
+        steps: stage.steps.map((step) =>
+          step.id === "review_fix"
+            ? {
+                ...step,
+                postFixCheck: {
+                  kind: "check",
+                  title: "Post-Fix Check",
+                  command: "pnpm test",
+                  expect: "output_matches",
+                  pattern: "PASS",
+                  timeoutSeconds: 180,
+                  targetNodeId: "node-linux-1",
+                },
+              }
+            : step,
+        ),
+      })),
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={{
+          ...repoRecord,
+          definition: loopWithPostFix,
+          rawContent: serializeWorkflowDefinitionToYaml(loopWithPostFix),
+        }}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    // Select loop step & edit postFixCheck command -> preserves pattern & targetNodeId
+    fireEvent.click(screen.getByTestId("dag-step-card-review_fix"));
+    const postFixInput = screen.getByTestId("inspector-loop-postfix-input");
+    fireEvent.change(postFixInput, { target: { value: "pnpm test --run" } });
+
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const yamlVal = (
+      screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement
+    ).value;
+    expect(yamlVal).toContain("command: pnpm test --run");
+    expect(yamlVal).toContain("pattern: PASS");
+    expect(yamlVal).toContain("targetNodeId: node-linux-1");
+
+    // Switch back to Visual and temporarily clear Step ID -> inspector stays mounted!
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    const stepIdInput = screen.getByTestId(
+      "inspector-step-id-input",
+    ) as HTMLInputElement;
+    fireEvent.change(stepIdInput, { target: { value: "" } });
+    expect(screen.getByTestId("inspector-step-id-input")).toBeInTheDocument();
+    expect(stepIdInput.value).toBe("");
+    fireEvent.change(stepIdInput, { target: { value: "quality_gate_loop" } });
+    expect(stepIdInput.value).toBe("quality_gate_loop");
+
+    // Editor is dirty -> clicking Close prompts discard confirmation instead of closing immediately
+    fireEvent.click(screen.getByTestId("workflow-editor-close-btn"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId("workflow-editor-unsaved-banner"),
+    ).toBeInTheDocument();
+
+    // Keep Editing dismisses banner without closing
+    fireEvent.click(screen.getByTestId("workflow-cancel-discard-btn"));
+    expect(
+      screen.queryByTestId("workflow-editor-unsaved-banner"),
+    ).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Pressing Escape prompts again, then Discard closes
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.getByTestId("workflow-editor-unsaved-banner"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-confirm-discard-btn"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

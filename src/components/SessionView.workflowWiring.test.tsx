@@ -1173,4 +1173,69 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       }),
     );
   });
+
+  it("switches teamworkCanvasTab from dag back to chat when pendingWorkflowToSelect pre-selects a workflow", async () => {
+    const standardRunSession: Session = {
+      ...projectSession,
+      id: "sess-dag-switch",
+      title: "Active DAG Session",
+    };
+    const runningRun = {
+      id: "run-active-dag",
+      session_id: "sess-dag-switch",
+      preset_id: null,
+      goal_prompt: "Run active DAG",
+      status: "running" as const,
+      config_json: JSON.stringify({ maxParallelWorkers: 2 }),
+      error: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:01:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([runningRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+      stats: undefined,
+      artifacts: [],
+    });
+
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <SessionView
+        session={standardRunSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onConsumePendingWorkflowSelection={onConsume}
+        onBack={vi.fn()}
+      />,
+    );
+
+    // Switch session to the DAG canvas tab (hides composer)
+    const dagTabBtn = await screen.findByRole("button", { name: /dag/i });
+    fireEvent.click(dagTabBtn);
+
+    // Now pre-select a workflow from the Library -> must switch back to Chat so composer & chip are visible
+    rerender(
+      <SessionView
+        session={standardRunSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        pendingWorkflowToSelect={{
+          workflow: featureShipWorkflow,
+          nonce: 42,
+        }}
+        onConsumePendingWorkflowSelection={onConsume}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledWith(42);
+      expect(
+        screen.getByTestId("composer-workflow-active-chip"),
+      ).toHaveTextContent("Feature Ship Pipeline");
+    });
+  });
 });

@@ -549,6 +549,7 @@ export default function TeamworkDrawer({
 
               {awaitingGateTask && (
                 <WorkflowHumanGateHeroCard
+                  key={awaitingGateTask.id}
                   run={run}
                   gateTask={awaitingGateTask}
                   tasks={tasks}
@@ -1108,7 +1109,14 @@ export default function TeamworkDrawer({
                                   : t("workflows:liveRun.loop.badge")}
                               </span>
                               {loopSummary?.verdict && (
-                                <span className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono uppercase">
+                                <span
+                                  className={cn(
+                                    "px-1.5 py-0.5 rounded border font-mono uppercase",
+                                    loopSummary.passed === false
+                                      ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                                      : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                                  )}
+                                >
                                   {loopSummary.verdict}
                                 </span>
                               )}

@@ -131,6 +131,7 @@
       "forkToRepo": "Bifurcar al repo",
       "forkToWorkspace": "Bifurcar al espacio",
       "promoteToRepo": "Promover al repo",
+      "duplicateInRepo": "Duplicar en repo",
       "delete": "Eliminar",
       "confirmDelete": "Confirmar eliminación",
       "cancel": "Cancelar",
@@ -215,7 +216,8 @@
       "forkedToWorkspace": "{{name}} bifurcado al espacio de trabajo",
       "deleted": "Flujo {{name}} eliminado",
       "deleteConfirmMessage": "¿Eliminar \"{{name}}\"? Esta acción no se puede deshacer.",
-      "actionFailed": "Error en la acción del flujo: {{error}}"
+      "actionFailed": "Error en la acción del flujo: {{error}}",
+      "loadFailed": "No se pudo cargar el flujo: {{error}}"
     }
   },
   "editor": {
@@ -277,7 +279,13 @@
       "diagnosticsTitle": "Diagnósticos de validación",
       "lineNumber": "Línea {{line}}",
       "fixErrorsBeforeSave": "Corrige los errores de validación antes de guardar.",
-      "emptyDraft": "El contenido del flujo no puede estar vacío."
+      "emptyDraft": "El contenido del flujo no puede estar vacío.",
+      "yamlOutOfSync": "El YAML tiene errores sin sincronizar: corrígelos en la pestaña YAML antes de editar visualmente o formatear."
+    },
+    "unsaved": {
+      "prompt": "¿Descartar los cambios sin guardar del flujo?",
+      "discard": "Descartar",
+      "keepEditing": "Seguir editando"
     },
     "canvas": {
       "stageLabel": "Etapa {{index}} · {{name}}",

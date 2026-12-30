@@ -434,4 +434,28 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     expect(yamlInput.value).toContain("apiVersion: helix.workflow/v1");
     expect(yamlInput.value).toContain("pnpm test");
   });
+
+  it("surfaces an error banner instead of opening a blank editor when getWorkflow fails on Edit", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listWorkflows).mockResolvedValue([featureShipSummary]);
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(
+      new Error("Permission denied reading .helix/workflows/feature-ship.yaml"),
+    );
+
+    render(<App />);
+
+    await user.click(await screen.findByTestId("sidebar-nav-workflows"));
+    const editBtn = await screen.findByTestId(
+      "workflow-edit-btn-feature-ship",
+    );
+    await user.click(editBtn);
+
+    const toast = await screen.findByTestId("popout-error-toast");
+    expect(toast).toHaveTextContent(
+      /Permission denied reading \.helix\/workflows\/feature-ship\.yaml/,
+    );
+    expect(
+      screen.queryByTestId("workflow-editor-modal"),
+    ).not.toBeInTheDocument();
+  });
 });

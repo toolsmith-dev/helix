@@ -844,6 +844,7 @@ export default function TeamworkDagGraph({
 
       {awaitingGateTask && (
         <WorkflowHumanGateHeroCard
+          key={awaitingGateTask.id}
           run={run}
           gateTask={awaitingGateTask}
           tasks={tasks}

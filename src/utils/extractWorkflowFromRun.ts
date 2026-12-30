@@ -243,14 +243,35 @@ function taskExperiencedRework(
   });
 }
 
+const ALLOWED_TEMPLATE_ROOTS = new Set(["inputs", "steps", "run", "loop"]);
+
+/**
+ * Rewrite stray non-Helix `${{ ... }}` expressions (e.g., GitHub Actions `${{ secrets.TOKEN }}`)
+ * from raw Auto-DAG task prose so extracted YAML never triggers `UNKNOWN_TEMPLATE_ROOT`
+ * in `crates/helix-core/src/workflows/validator.rs`.
+ */
+function sanitizeUnknownTemplateExpressions(text: string): string {
+  if (!text.includes("${{")) return text;
+  return text.replace(/\$\{\{([\s\S]*?)\}\}/g, (fullMatch, expr: string) => {
+    const trimmedExpr = expr.trim();
+    const rootMatch = trimmedExpr.match(/^([A-Za-z_][A-Za-z0-9_]*)\b/);
+    if (rootMatch && ALLOWED_TEMPLATE_ROOTS.has(rootMatch[1])) {
+      return fullMatch;
+    }
+    return `{{${expr}}}`;
+  });
+}
+
 function parameterizeText(text: string, goalPrompt: string): string {
   const trimmed = text.trim();
   const goal = goalPrompt.trim();
   if (!trimmed) return "";
-  if (goal.length >= 12 && trimmed.includes(goal)) {
-    return trimmed.split(goal).join("${{ inputs.goal }}");
+  const sanitized = sanitizeUnknownTemplateExpressions(trimmed);
+  const sanitizedGoal = sanitizeUnknownTemplateExpressions(goal);
+  if (sanitizedGoal.length >= 12 && sanitized.includes(sanitizedGoal)) {
+    return sanitized.split(sanitizedGoal).join("${{ inputs.goal }}");
   }
-  return trimmed;
+  return sanitized;
 }
 
 function buildInputsSpec(run: TeamworkRun): Record<string, WorkflowInputSpec> {
@@ -369,11 +390,16 @@ function convertTaskToWorkflowStep(
   );
   const outputs = buildStepOutputs(task);
 
+  const validStepIds = new Set(keyToStepId.values());
   const remapStepRef = (ref: string | null | undefined): string | undefined => {
     if (!ref) return undefined;
     const trimmed = ref.trim();
     if (!trimmed) return undefined;
-    return keyToStepId.get(trimmed) ?? sanitizeWorkflowIdentifier(trimmed, trimmed);
+    const mapped =
+      keyToStepId.get(trimmed) ??
+      (validStepIds.has(trimmed) ? trimmed : undefined);
+    if (!mapped || mapped === stepId) return undefined;
+    return mapped;
   };
 
   if (kind === "check") {
@@ -382,11 +408,10 @@ function convertTaskToWorkflowStep(
       cfg?.command?.trim() ||
       parameterizedDesc ||
       "echo 'Configure shell check command'";
+    const remappedFailRoute = remapStepRef(cfg?.onFail?.routeTo);
     const onFail = cfg?.onFail
       ? {
-          ...(cfg.onFail.routeTo
-            ? { routeTo: remapStepRef(cfg.onFail.routeTo) }
-            : {}),
+          ...(remappedFailRoute ? { routeTo: remappedFailRoute } : {}),
           ...(cfg.onFail.maxIterations
             ? {
                 maxIterations: Math.min(
@@ -421,15 +446,21 @@ function convertTaskToWorkflowStep(
     const prompt =
       parameterizedDesc ||
       `Review outputs for "${title}" on \${{ inputs.goal }} and approve to continue.`;
+    const remappedReworkRoute = remapStepRef(cfg?.actions?.rework?.routeTo);
     const actions = cfg?.actions
       ? {
           ...(cfg.actions.approve ? { approve: cfg.actions.approve } : {}),
           ...(cfg.actions.rework
             ? {
                 rework: {
-                  ...cfg.actions.rework,
-                  ...(cfg.actions.rework.routeTo
-                    ? { routeTo: remapStepRef(cfg.actions.rework.routeTo) }
+                  ...(cfg.actions.rework.label
+                    ? { label: cfg.actions.rework.label }
+                    : {}),
+                  ...(cfg.actions.rework.next
+                    ? { next: cfg.actions.rework.next }
+                    : {}),
+                  ...(remappedReworkRoute
+                    ? { routeTo: remappedReworkRoute }
                     : {}),
                 },
               }
@@ -479,17 +510,33 @@ function convertTaskToWorkflowStep(
       title,
       ...(cfg?.when ? { when: cfg.when } : {}),
       maxIterations,
+      ...(cfg?.passWhen ? { passWhen: cfg.passWhen } : {}),
       onExhausted: cfg?.onExhausted ?? "human_gate",
       evaluator: {
         kind: "agent",
+        ...(cfg?.evaluator?.title ? { title: cfg.evaluator.title } : {}),
         role: cfg?.evaluator?.role || "reviewer",
+        ...(cfg?.evaluator?.skills && cfg.evaluator.skills.length > 0
+          ? { skills: cfg.evaluator.skills }
+          : {}),
         useWorktree: cfg?.evaluator?.useWorktree ?? false,
+        ...(cfg?.evaluator?.agentConnectionId
+          ? { agentConnectionId: cfg.evaluator.agentConnectionId }
+          : {}),
+        ...(cfg?.evaluator?.targetNodeId
+          ? { targetNodeId: cfg.evaluator.targetNodeId }
+          : {}),
+        ...(cfg?.evaluator?.configOptions &&
+        Object.keys(cfg.evaluator.configOptions).length > 0
+          ? { configOptions: cfg.evaluator.configOptions }
+          : {}),
         prompt: evaluatorPrompt,
         outputs:
           cfg?.evaluator?.outputs &&
           Object.keys(cfg.evaluator.outputs).length > 0
             ? cfg.evaluator.outputs
             : {
+                ...(outputs ?? {}),
                 verdict: {
                   type: "enum",
                   values: ["pass", "needs_rework"],
@@ -503,9 +550,27 @@ function convertTaskToWorkflowStep(
       },
       optimizer: {
         kind: "agent",
+        ...(cfg?.optimizer?.title ? { title: cfg.optimizer.title } : {}),
         role: cfg?.optimizer?.role || task.assigned_role || "implementer",
+        ...(cfg?.optimizer?.skills && cfg.optimizer.skills.length > 0
+          ? { skills: cfg.optimizer.skills }
+          : {}),
         useWorktree: cfg?.optimizer?.useWorktree ?? task.use_worktree,
+        ...(cfg?.optimizer?.agentConnectionId
+          ? { agentConnectionId: cfg.optimizer.agentConnectionId }
+          : {}),
+        ...(cfg?.optimizer?.targetNodeId
+          ? { targetNodeId: cfg.optimizer.targetNodeId }
+          : {}),
+        ...(cfg?.optimizer?.configOptions &&
+        Object.keys(cfg.optimizer.configOptions).length > 0
+          ? { configOptions: cfg.optimizer.configOptions }
+          : {}),
         prompt: optimizerPrompt,
+        ...(cfg?.optimizer?.outputs &&
+        Object.keys(cfg.optimizer.outputs).length > 0
+          ? { outputs: cfg.optimizer.outputs }
+          : {}),
       },
       ...(cfg?.postFixCheck?.command
         ? {
@@ -514,8 +579,14 @@ function convertTaskToWorkflowStep(
               title: cfg.postFixCheck.title || "Post-Fix Check",
               command: cfg.postFixCheck.command,
               expect: cfg.postFixCheck.expect || "exit_0",
+              ...(cfg.postFixCheck.pattern
+                ? { pattern: cfg.postFixCheck.pattern }
+                : {}),
               ...(cfg.postFixCheck.timeoutSeconds
                 ? { timeoutSeconds: cfg.postFixCheck.timeoutSeconds }
+                : {}),
+              ...(cfg.postFixCheck.targetNodeId
+                ? { targetNodeId: cfg.postFixCheck.targetNodeId }
                 : {}),
             },
           }
@@ -554,6 +625,7 @@ function convertTaskToWorkflowStep(
           "Return verdict `pass` when ready or `needs_rework` with actionable findings.",
         ].join("\n\n"),
         outputs: {
+          ...(outputs ?? {}),
           verdict: {
             type: "enum",
             values: ["pass", "needs_rework"],
@@ -745,7 +817,10 @@ export function extractWorkflowFromRun(
 // Deterministic YAML Serializer for WorkflowDefinition (lossless & serde_yaml safe)
 // ============================================================================
 
-const YAML_SAFE_PLAIN_RE = /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+\- ]*$/;
+// YAML 1.2 plain scalars MUST NOT start with reserved indicator characters
+// (`@`, `` ` ``, `+`, `-`, `?`, `:`, `,`, `[`, `]`, `{`, `}`, `#`, `&`, `*`, `!`, `|`, `>`, `'`, `"`, `%`).
+const YAML_SAFE_PLAIN_RE = /^[A-Za-z0-9_./][A-Za-z0-9_./\- ]*$/;
+const YAML_SAFE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const YAML_RESERVED_WORDS = new Set([
   "true",
   "false",
@@ -755,26 +830,50 @@ const YAML_RESERVED_WORDS = new Set([
   "off",
   "null",
   "~",
+  ".inf",
+  "+.inf",
+  "-.inf",
+  ".nan",
+  "inf",
+  "nan",
 ]);
+
+function formatYamlKey(key: string): string {
+  if (
+    key.length > 0 &&
+    YAML_SAFE_KEY_RE.test(key) &&
+    !YAML_RESERVED_WORDS.has(key.toLowerCase())
+  ) {
+    return key;
+  }
+  return JSON.stringify(key);
+}
 
 function formatYamlScalar(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "0";
-  const str = String(value);
+  const str = String(value).replace(/\r\n?/g, "\n");
   if (str.length === 0) return '""';
   const lower = str.toLowerCase();
-  const isNumericLike = /^[+-]?(\d+(\.\d+)?|0x[0-9a-f]+)$/i.test(str);
+  const isNumericLike =
+    /^[+-]?(\d+(\.\d+)?([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?|0x[0-9a-f]+|0o[0-7]+|0b[01]+)$/i.test(
+      str,
+    );
   const hasLeadingOrTrailingSpace = str.trim() !== str;
+  const hasControlChars = /[\x00-\x1f\x7f]/.test(str);
   if (
     !hasLeadingOrTrailingSpace &&
+    !hasControlChars &&
     !YAML_RESERVED_WORDS.has(lower) &&
     !isNumericLike &&
     YAML_SAFE_PLAIN_RE.test(str) &&
     !str.includes(": ") &&
+    !str.endsWith(":") &&
     !str.includes(" #") &&
     !str.includes("${{") &&
-    !str.startsWith("-")
+    !str.startsWith("-") &&
+    !str.startsWith("+")
   ) {
     return str;
   }
@@ -789,12 +888,37 @@ function pushYamlField(
 ): void {
   if (value === undefined || value === null) return;
   const pad = " ".repeat(indent);
+  const formattedKey = formatYamlKey(key);
 
-  if (typeof value === "string" && value.includes("\n")) {
-    lines.push(`${pad}${key}: |`);
-    for (const line of value.split("\n")) {
-      lines.push(line.length > 0 ? `${pad}  ${line}` : "");
+  if (typeof value === "string") {
+    const normalized = value.replace(/\r\n?/g, "\n");
+    if (normalized.includes("\n")) {
+      // If string contains non-printable control chars (other than newline), fall back to JSON double-quoted scalar.
+      if (/[\x00-\x08\x0b-\x1f\x7f]/.test(normalized)) {
+        lines.push(`${pad}${formattedKey}: ${JSON.stringify(normalized)}`);
+        return;
+      }
+      const splitLines = normalized.split("\n");
+      const firstNonEmpty = splitLines.find((line) => line.length > 0);
+      const needsExplicitIndent =
+        firstNonEmpty !== undefined && /^[ \t]/.test(firstNonEmpty);
+      const hasTrailingNewline = normalized.endsWith("\n");
+      const blockHeader = needsExplicitIndent
+        ? hasTrailingNewline
+          ? "|2"
+          : "|2-"
+        : "|";
+      lines.push(`${pad}${formattedKey}: ${blockHeader}`);
+      const contentLines =
+        needsExplicitIndent && hasTrailingNewline
+          ? splitLines.slice(0, -1)
+          : splitLines;
+      for (const line of contentLines) {
+        lines.push(line.length > 0 ? `${pad}  ${line}` : "");
+      }
+      return;
     }
+    lines.push(`${pad}${formattedKey}: ${formatYamlScalar(normalized)}`);
     return;
   }
 
@@ -808,14 +932,18 @@ function pushYamlField(
           typeof item === "boolean",
       ) &&
       value.length <= 5 &&
-      value.every((item) => !String(item).includes("\n") && String(item).length < 40)
+      value.every(
+        (item) =>
+          !String(item).replace(/\r\n?/g, "\n").includes("\n") &&
+          String(item).length < 40,
+      )
     ) {
       lines.push(
-        `${pad}${key}: [${value.map((item) => formatYamlScalar(item)).join(", ")}]`,
+        `${pad}${formattedKey}: [${value.map((item) => formatYamlScalar(item)).join(", ")}]`,
       );
       return;
     }
-    lines.push(`${pad}${key}:`);
+    lines.push(`${pad}${formattedKey}:`);
     for (const item of value) {
       lines.push(`${pad}  - ${formatYamlScalar(item)}`);
     }
@@ -827,14 +955,14 @@ function pushYamlField(
       ([, v]) => v !== undefined && v !== null,
     );
     if (entries.length === 0) return;
-    lines.push(`${pad}${key}:`);
+    lines.push(`${pad}${formattedKey}:`);
     for (const [childKey, childVal] of entries) {
       pushYamlField(lines, indent + 2, childKey, childVal);
     }
     return;
   }
 
-  lines.push(`${pad}${key}: ${formatYamlScalar(value)}`);
+  lines.push(`${pad}${formattedKey}: ${formatYamlScalar(value)}`);
 }
 
 function serializeOutputsMap(
@@ -848,7 +976,7 @@ function serializeOutputsMap(
   const pad = " ".repeat(indent);
   lines.push(`${pad}outputs:`);
   for (const [fieldName, field] of entries) {
-    lines.push(`${pad}  ${fieldName}:`);
+    lines.push(`${pad}  ${formatYamlKey(fieldName)}:`);
     pushYamlField(lines, indent + 4, "type", field.type);
     if (field.values && field.values.length > 0) {
       pushYamlField(lines, indent + 4, "values", field.values);
@@ -932,6 +1060,9 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
     if (step.maxIterations) {
       pushYamlField(lines, inner, "maxIterations", step.maxIterations);
     }
+    if (step.passWhen) {
+      pushYamlField(lines, inner, "passWhen", step.passWhen);
+    }
     if (step.onExhausted) {
       pushYamlField(lines, inner, "onExhausted", step.onExhausted);
     }
@@ -958,12 +1089,31 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.evaluator.useWorktree,
         );
       }
+      if (step.evaluator.agentConnectionId) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "agentConnectionId",
+          step.evaluator.agentConnectionId,
+        );
+      }
       if (step.evaluator.targetNodeId) {
         pushYamlField(
           lines,
           inner + 2,
           "targetNodeId",
           step.evaluator.targetNodeId,
+        );
+      }
+      if (
+        step.evaluator.configOptions &&
+        Object.keys(step.evaluator.configOptions).length > 0
+      ) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "configOptions",
+          step.evaluator.configOptions,
         );
       }
       pushYamlField(lines, inner + 2, "prompt", step.evaluator.prompt);
@@ -992,12 +1142,31 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.optimizer.useWorktree,
         );
       }
+      if (step.optimizer.agentConnectionId) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "agentConnectionId",
+          step.optimizer.agentConnectionId,
+        );
+      }
       if (step.optimizer.targetNodeId) {
         pushYamlField(
           lines,
           inner + 2,
           "targetNodeId",
           step.optimizer.targetNodeId,
+        );
+      }
+      if (
+        step.optimizer.configOptions &&
+        Object.keys(step.optimizer.configOptions).length > 0
+      ) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "configOptions",
+          step.optimizer.configOptions,
         );
       }
       pushYamlField(lines, inner + 2, "prompt", step.optimizer.prompt);
@@ -1029,6 +1198,14 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
           step.postFixCheck.timeoutSeconds,
         );
       }
+      if (step.postFixCheck.targetNodeId) {
+        pushYamlField(
+          lines,
+          inner + 2,
+          "targetNodeId",
+          step.postFixCheck.targetNodeId,
+        );
+      }
     }
   }
 }
@@ -1058,7 +1235,7 @@ export function serializeWorkflowDefinitionToYaml(
     lines.push("");
     lines.push("inputs:");
     for (const [key, spec] of Object.entries(definition.inputs)) {
-      lines.push(`  ${key}:`);
+      lines.push(`  ${formatYamlKey(key)}:`);
       pushYamlField(lines, 4, "type", spec.type);
       if (spec.label) pushYamlField(lines, 4, "label", spec.label);
       if (spec.placeholder) {
