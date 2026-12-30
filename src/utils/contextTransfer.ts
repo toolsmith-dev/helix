@@ -295,6 +295,93 @@ const BANNER_FAILURE_CONTINUATION_WORDS: Record<string, true> = {
   killed: true,
 };
 
+const BANNER_NEGATION_WORDS: Record<string, true> = {
+  not: true,
+  never: true,
+  no: true,
+  cannot: true,
+  "can't": true,
+  "won't": true,
+  "wouldn't": true,
+  "didn't": true,
+  "doesn't": true,
+  "don't": true,
+  "hasn't": true,
+  "haven't": true,
+  "hadn't": true,
+  "wasn't": true,
+  "weren't": true,
+  "isn't": true,
+  "aren't": true,
+  "couldn't": true,
+  "shouldn't": true,
+  "mightn't": true,
+  "mustn't": true,
+};
+
+const BANNER_OBJECT_NOUNS: Record<string, true> = {
+  bug: true,
+  bugs: true,
+  test: true,
+  tests: true,
+  handling: true,
+  case: true,
+  cases: true,
+  issue: true,
+  issues: true,
+  worker: true,
+  workers: true,
+  attempt: true,
+  attempts: true,
+  call: true,
+  calls: true,
+  request: true,
+  requests: true,
+  response: true,
+  responses: true,
+  message: true,
+  messages: true,
+  error: true,
+  errors: true,
+  timeout: true,
+  limit: true,
+  config: true,
+  configuration: true,
+  policy: true,
+  logic: true,
+  code: true,
+  path: true,
+  paths: true,
+  handler: true,
+  handlers: true,
+  middleware: true,
+  layer: true,
+  guard: true,
+  interface: true,
+  implementation: true,
+  feature: true,
+  flow: true,
+  workflow: true,
+  job: true,
+  jobs: true,
+};
+
+const BANNER_HISTORICAL_FAILURE_MARKERS: Record<string, true> = {
+  twice: true,
+  once: true,
+  previously: true,
+  earlier: true,
+};
+
+const BANNER_SEGMENT_CONJUNCTIONS: Record<string, true> = {
+  but: true,
+  then: true,
+  and: true,
+  so: true,
+  plus: true,
+  afterward: true,
+};
+
 const BANNER_TAIL_WORDS: Record<string, true> = {
   please: true,
   try: true,
@@ -421,31 +508,69 @@ function isFailedToolMessage(message: Message): boolean {
   return Boolean(tool && FAILED_TOOL_STATUSES[tool.status] === true);
 }
 
-function clauseContainsFailureSignal(clause: string): boolean {
-  return clause
+function bannerTokens(text: string): string[] {
+  return text
     .split(/\s+/)
     .map((word) =>
       word
         .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
         .toLowerCase(),
     )
-    .filter(Boolean)
-    .some(
-      (word) =>
-        word !== "error" &&
-        word !== "errors" &&
-        BANNER_FAILURE_CONTINUATION_WORDS[word] === true,
-    );
+    .filter(Boolean);
+}
+
+function isNegatedFailureToken(tokens: string[], index: number): boolean {
+  return tokens
+    .slice(Math.max(0, index - 2), index)
+    .some((token) => BANNER_NEGATION_WORDS[token] === true);
+}
+
+function isHistoricalFailureToken(tokens: string[], index: number): boolean {
+  if (
+    tokens
+      .slice(Math.max(0, index - 3), index)
+      .some((token) => token === "after")
+  ) {
+    return true;
+  }
+  const next = tokens[index + 1] ?? "";
+  return BANNER_HISTORICAL_FAILURE_MARKERS[next] === true;
+}
+
+function isObjectNounAfterFailure(tokens: string[], index: number): boolean {
+  const next = tokens[index + 1] ?? "";
+  return BANNER_OBJECT_NOUNS[next] === true;
+}
+
+function failureSignalsInSegment(segment: string): [boolean, boolean] {
+  const tokens = bannerTokens(segment);
+  let terminal = false;
+  let negated = false;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const isCodePair =
+      (token === "exit" || token === "status" || token === "error") &&
+      tokens[index + 1] === "code";
+    const isStandalone =
+      BANNER_FAILURE_CONTINUATION_WORDS[token] === true &&
+      token !== "error" &&
+      token !== "errors";
+    if (!isCodePair && !isStandalone) continue;
+    if (isNegatedFailureToken(tokens, index)) {
+      negated = true;
+      continue;
+    }
+    if (isStandalone && isObjectNounAfterFailure(tokens, index)) continue;
+    if (isHistoricalFailureToken(tokens, index)) continue;
+    terminal = true;
+  }
+  return [terminal, negated];
 }
 
 function startsWithFailureContinuation(rest: string): boolean {
-  const lower = rest.trimStart().toLowerCase();
-  const words = lower
-    .split(/\s+/)
-    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
-    .filter(Boolean);
-  const first = words[0] ?? "";
-  const second = words[1] ?? "";
+  const tokens = bannerTokens(rest);
+  const first = tokens[0] ?? "";
+  const second = tokens[1] ?? "";
   if (
     (first === "exit" || first === "status" || first === "error") &&
     second === "code"
@@ -453,20 +578,38 @@ function startsWithFailureContinuation(rest: string): boolean {
     return true;
   }
   let index = 0;
-  while (
-    index < words.length &&
-    BANNER_FAILURE_AUXILIARIES[words[index]] === true
-  ) {
-    index += 1;
+  let negated = false;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (BANNER_NEGATION_WORDS[token] === true) {
+      negated = true;
+      index += 1;
+      continue;
+    }
+    if (BANNER_FAILURE_AUXILIARIES[token] === true) {
+      index += 1;
+      continue;
+    }
+    break;
   }
-  const word = words[index] ?? "";
+  if (negated) return false;
+  const token = tokens[index] ?? "";
+  const next = tokens[index + 1] ?? "";
   if (
-    (word === "exit" || word === "status" || word === "error") &&
-    words[index + 1] === "code"
+    (token === "exit" || token === "status" || token === "error") &&
+    next === "code"
   ) {
     return true;
   }
-  return BANNER_FAILURE_CONTINUATION_WORDS[word] === true;
+  if (
+    BANNER_FAILURE_CONTINUATION_WORDS[token] === true &&
+    token !== "error" &&
+    token !== "errors"
+  ) {
+    if (BANNER_OBJECT_NOUNS[next] === true) return false;
+    return true;
+  }
+  return false;
 }
 
 function containsWordBounded(haystack: string, needle: string): boolean {
@@ -523,7 +666,6 @@ function isBannerRemediationContinuation(rest: string): boolean {
     }
     if (!changed) break;
   }
-  if (clauseContainsFailureSignal(candidate)) return false;
   const prefix = BANNER_REMEDIATION_PREFIXES.find((item) =>
     candidate.startsWith(item),
   );
@@ -536,11 +678,52 @@ function isBannerRemediationContinuation(rest: string): boolean {
   return containsBannerRemediationPhrase(candidate);
 }
 
-function containsBannerRemediationClause(rest: string): boolean {
-  const clauses = rest
-    .split(/[;,—–\-\n\r]/u)
-    .concat(rest.split(". "));
-  return clauses.some(isBannerRemediationContinuation);
+type BannerSegmentKind = "healthy" | "failure" | "neutral";
+
+function splitBannerSegments(rest: string): string[] {
+  const segments: string[] = [];
+  for (const piece of rest.split(/[;,—–\-\n\r]/u)) {
+    for (const sentencePiece of piece.split(". ")) {
+      let current: string[] = [];
+      for (const word of sentencePiece.split(/\s+/)) {
+        if (!word) continue;
+        const cleaned = word
+          .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+          .toLowerCase();
+        if (BANNER_SEGMENT_CONJUNCTIONS[cleaned] === true) {
+          if (current.length > 0) {
+            segments.push(current.join(" "));
+            current = [];
+          }
+        } else {
+          current.push(word);
+        }
+      }
+      if (current.length > 0) segments.push(current.join(" "));
+    }
+  }
+  return segments;
+}
+
+function classifyBannerSegment(segment: string): BannerSegmentKind {
+  const [terminalFailure, negatedFailure] = failureSignalsInSegment(segment);
+  const remediation = isBannerRemediationContinuation(segment);
+  if (terminalFailure) return "failure";
+  if (remediation || negatedFailure) return "healthy";
+  return "neutral";
+}
+
+function tailReadsHealthy(rest: string): boolean {
+  let lastHealthy: number | null = null;
+  let lastFailure: number | null = null;
+  splitBannerSegments(rest).forEach((segment, index) => {
+    const kind = classifyBannerSegment(segment);
+    if (kind === "healthy") lastHealthy = index;
+    if (kind === "failure") lastFailure = index;
+  });
+  if (lastHealthy === null) return false;
+  if (lastFailure === null) return true;
+  return lastHealthy > lastFailure;
 }
 
 function isBannerAnchorBoundary(rest: string): boolean {
@@ -555,25 +738,14 @@ function bannerRestLooksLikeBanner(rest: string): boolean {
   const first = trimmed[0];
   if (first === ":") {
     const after = trimmed.slice(1).trimStart();
-    return (
-      !isBannerRemediationContinuation(after) &&
-      !containsBannerRemediationClause(after)
-    );
+    return !tailReadsHealthy(after);
   }
   if (".!?;,—–-".includes(first)) {
     const after = trimmed.replace(/^[.!?;,—–\-\s]+/u, "");
-    return (
-      !isBannerRemediationContinuation(after) &&
-      !containsBannerRemediationClause(after)
-    );
+    return !tailReadsHealthy(after);
   }
   if (first === "(" || first === "[") return true;
-  if (
-    isBannerRemediationContinuation(trimmed) ||
-    containsBannerRemediationClause(trimmed)
-  ) {
-    return false;
-  }
+  if (tailReadsHealthy(trimmed)) return false;
   const firstWord =
     trimmed
       .split(/\s+/)[0]

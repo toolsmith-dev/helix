@@ -1408,6 +1408,26 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
             "Request failed: response was fixed upstream but still failed with status 500",
             "provider_error",
         ),
+        (
+            "Rate limit exceeded; retry eventually succeeded, but then failed.",
+            "rate_limit",
+        ),
+        (
+            "Request failed: response was fixed, but still failed.",
+            "provider_error",
+        ),
+        (
+            "Request failed: I fixed it, but it still failed with status 500.",
+            "provider_error",
+        ),
+        (
+            "Rate limit exceeded; retry succeeded, but failed again.",
+            "rate_limit",
+        ),
+        (
+            "Rate limit exceeded; retry failed with exit code 1",
+            "rate_limit",
+        ),
     ] {
         let err = validate_handoff_summary(banner, Some("end_turn"), None)
             .expect_err("failure banner must be rejected");
@@ -1500,6 +1520,14 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Rate limit exceeded; retry has succeeded.",
         "Rate limit exceeded; retry finally succeeded.",
         "Request failed: retry has succeeded.",
+        "Request failed: I fixed the timeout bug.",
+        "Request failed: I fixed the failing test.",
+        "Rate limit exceeded for 3 requests; I fixed the failing test.",
+        "Request failed: I added timeout handling.",
+        "Tool execution failed: tests failed and I fixed it.",
+        "Rate limit exceeded; retry failed and I fixed it.",
+        "Request failed: retry succeeded after it failed twice.",
+        "Request failed: tests have not failed.",
     ] {
         assert!(
             validate_handoff_summary(legit, Some("end_turn"), None).is_ok(),
@@ -5020,6 +5048,14 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Rate limit exceeded; retry has succeeded.",
         "Rate limit exceeded; retry finally succeeded.",
         "Request failed: retry has succeeded.",
+        "Request failed: I fixed the timeout bug.",
+        "Request failed: I fixed the failing test.",
+        "Rate limit exceeded for 3 requests; I fixed the failing test.",
+        "Request failed: I added timeout handling.",
+        "Tool execution failed: tests failed and I fixed it.",
+        "Rate limit exceeded; retry failed and I fixed it.",
+        "Request failed: retry succeeded after it failed twice.",
+        "Request failed: tests have not failed.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
         assert_eq!(classify_terminal_content(reply), None, "healthy reply: {}", reply);
@@ -5067,6 +5103,31 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
             "Request failed: response was fixed upstream but still failed with status 500",
             "failed",
             "provider_error",
+        ),
+        (
+            "Rate limit exceeded; retry eventually succeeded, but then failed.",
+            "failed",
+            "rate_limit",
+        ),
+        (
+            "Request failed: response was fixed, but still failed.",
+            "failed",
+            "provider_error",
+        ),
+        (
+            "Request failed: I fixed it, but it still failed with status 500.",
+            "failed",
+            "provider_error",
+        ),
+        (
+            "Rate limit exceeded; retry succeeded, but failed again.",
+            "failed",
+            "rate_limit",
+        ),
+        (
+            "Rate limit exceeded; retry failed with exit code 1",
+            "failed",
+            "rate_limit",
         ),
     ] {
         assert_eq!(

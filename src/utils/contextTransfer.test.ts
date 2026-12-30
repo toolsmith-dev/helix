@@ -112,6 +112,38 @@ describe("contextTransfer preflight detection", () => {
       classifyTerminalFailureBanner("Request failed: retry has succeeded."),
     ).toBeNull();
     expect(
+      classifyTerminalFailureBanner("Request failed: I fixed the timeout bug."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: I fixed the failing test."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded for 3 requests; I fixed the failing test.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: I added timeout handling."),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Tool execution failed: tests failed and I fixed it.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry failed and I fixed it.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: retry succeeded after it failed twice.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner("Request failed: tests have not failed."),
+    ).toBeNull();
+    expect(
       classifyTerminalFailureBanner(
         "Quota exceeded: fixed by resetting the counter.",
       ),
@@ -184,6 +216,31 @@ describe("contextTransfer preflight detection", () => {
         "Request failed: response was fixed upstream but still failed with status 500",
       ),
     ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry eventually succeeded, but then failed.",
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: response was fixed, but still failed.",
+      ),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: I fixed it, but it still failed with status 500.",
+      ),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry succeeded, but failed again.",
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded; retry failed with exit code 1",
+      ),
+    ).toBe("rate_limit");
   });
 
   it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
@@ -205,6 +262,14 @@ describe("contextTransfer preflight detection", () => {
       "Rate limit exceeded; retry has succeeded.",
       "Rate limit exceeded; retry finally succeeded.",
       "Request failed: retry has succeeded.",
+      "Request failed: I fixed the timeout bug.",
+      "Request failed: I fixed the failing test.",
+      "Rate limit exceeded for 3 requests; I fixed the failing test.",
+      "Request failed: I added timeout handling.",
+      "Tool execution failed: tests failed and I fixed it.",
+      "Rate limit exceeded; retry failed and I fixed it.",
+      "Request failed: retry succeeded after it failed twice.",
+      "Request failed: tests have not failed.",
     ]) {
       expect(
         detectPendingTurnPreflight(completed, [

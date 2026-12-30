@@ -1659,6 +1659,89 @@ const BANNER_FAILURE_CONTINUATION_WORDS: &[&str] = &[
     "killed",
 ];
 
+/// Negation words that cancel a nearby failure token ("tests have not failed").
+const BANNER_NEGATION_WORDS: &[&str] = &[
+    "not",
+    "never",
+    "no",
+    "cannot",
+    "can't",
+    "won't",
+    "wouldn't",
+    "didn't",
+    "doesn't",
+    "don't",
+    "hasn't",
+    "haven't",
+    "hadn't",
+    "wasn't",
+    "weren't",
+    "isn't",
+    "aren't",
+    "couldn't",
+    "shouldn't",
+    "mightn't",
+    "mustn't",
+];
+
+/// Nouns that turn a preceding failure word into an object/modifier rather than a
+/// predicate ("timeout bug", "timeout handling", "failing test", "stopped worker").
+const BANNER_OBJECT_NOUNS: &[&str] = &[
+    "bug",
+    "bugs",
+    "test",
+    "tests",
+    "handling",
+    "case",
+    "cases",
+    "issue",
+    "issues",
+    "worker",
+    "workers",
+    "attempt",
+    "attempts",
+    "call",
+    "calls",
+    "request",
+    "requests",
+    "response",
+    "responses",
+    "message",
+    "messages",
+    "error",
+    "errors",
+    "timeout",
+    "limit",
+    "config",
+    "configuration",
+    "policy",
+    "logic",
+    "code",
+    "path",
+    "paths",
+    "handler",
+    "handlers",
+    "middleware",
+    "layer",
+    "guard",
+    "interface",
+    "implementation",
+    "feature",
+    "flow",
+    "workflow",
+    "job",
+    "jobs",
+];
+
+/// Tokens after a failure word that make it historical context rather than the
+/// terminal outcome ("retry succeeded after it failed twice").
+const BANNER_HISTORICAL_FAILURE_MARKERS: &[&str] = &[
+    "twice",
+    "once",
+    "previously",
+    "earlier",
+];
+
 /// Terminal credit/quota notices that are never legitimate handoff summaries.
 /// In summary mode these reject regardless of trailing upgrade text.
 const STRICT_BANNER_ANCHORS: &[(&str, &str)] = &[
@@ -1807,53 +1890,122 @@ const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
     ("mcp tool failed", "provider_error"),
 ];
 
-/// True when any clause-level failure signal appears in the text ("failed", "failing",
-/// "exhausted", ...). Used to fail toward treating a clause as a banner even when it
-/// also contains a remediation phrase ("was fixed upstream but still failed").
-/// "error"/"errors" alone are intentionally excluded so legitimate summaries like
-/// "fixed by handling an error code" are not rejected; `starts_with_failure_continuation`
-/// still catches "error code" tails.
-fn clause_contains_failure_signal(clause: &str) -> bool {
-    clause
-        .split_whitespace()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerSegmentKind {
+    Healthy,
+    Failure,
+    Neutral,
+}
+
+fn banner_tokens(text: &str) -> Vec<String> {
+    text.split_whitespace()
         .map(|word| {
             word.trim_matches(|c: char| !c.is_alphanumeric())
                 .to_ascii_lowercase()
         })
         .filter(|word| !word.is_empty())
-        .any(|word| {
-            !matches!(word.as_str(), "error" | "errors")
-                && BANNER_FAILURE_CONTINUATION_WORDS.contains(&word.as_str())
-        })
+        .collect()
+}
+
+fn is_negated_failure_token(tokens: &[String], index: usize) -> bool {
+    let start = index.saturating_sub(2);
+    tokens[start..index]
+        .iter()
+        .any(|token| BANNER_NEGATION_WORDS.contains(&token.as_str()))
+}
+
+fn is_historical_failure_token(tokens: &[String], index: usize) -> bool {
+    let start = index.saturating_sub(3);
+    if tokens[start..index].iter().any(|token| token == "after") {
+        return true;
+    }
+    tokens
+        .get(index + 1)
+        .is_some_and(|token| BANNER_HISTORICAL_FAILURE_MARKERS.contains(&token.as_str()))
+}
+
+fn is_object_noun_after_failure(tokens: &[String], index: usize) -> bool {
+    tokens
+        .get(index + 1)
+        .is_some_and(|token| BANNER_OBJECT_NOUNS.contains(&token.as_str()))
+}
+
+/// Scan a clause for failure predicates, distinguishing real outcomes from negated,
+/// historical, or object-noun uses ("have not failed", "failed twice", "timeout bug").
+/// Returns `(has_terminal_failure, has_negated_failure)`.
+fn failure_signals_in_segment(segment: &str) -> (bool, bool) {
+    let tokens = banner_tokens(segment);
+    let mut terminal = false;
+    let mut negated = false;
+    for index in 0..tokens.len() {
+        let token = tokens[index].as_str();
+        let is_code_pair = matches!(token, "exit" | "status" | "error")
+            && tokens.get(index + 1).map(String::as_str) == Some("code");
+        let is_standalone = BANNER_FAILURE_CONTINUATION_WORDS.contains(&token)
+            && !matches!(token, "error" | "errors");
+        if !is_code_pair && !is_standalone {
+            continue;
+        }
+        if is_negated_failure_token(&tokens, index) {
+            negated = true;
+            continue;
+        }
+        if is_standalone && is_object_noun_after_failure(&tokens, index) {
+            continue;
+        }
+        if is_historical_failure_token(&tokens, index) {
+            continue;
+        }
+        terminal = true;
+    }
+    (terminal, negated)
 }
 
 /// True when the beginning of a remediation remainder is actually a failure tail
 /// ("tests failed", "retries exhausted", "retry failed", "tests have failed",
 /// "retries are exhausted", "tests failing", "exit code 1"), scanning past auxiliary
-/// and negation words.
+/// and negation words but ignoring object nouns ("timeout bug", "failing test").
 fn starts_with_failure_continuation(rest: &str) -> bool {
-    let lower = rest.trim_start().to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split_whitespace()
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let first = words.first().copied().unwrap_or("");
-    let second = words.get(1).copied().unwrap_or("");
+    let tokens = banner_tokens(rest);
+    let first = tokens.first().map(String::as_str).unwrap_or("");
+    let second = tokens.get(1).map(String::as_str).unwrap_or("");
     if matches!(first, "exit" | "status" | "error") && second == "code" {
         return true;
     }
     let mut index = 0usize;
-    while index < words.len() && BANNER_FAILURE_AUXILIARIES.contains(&words[index]) {
-        index += 1;
+    let mut negated = false;
+    while index < tokens.len() {
+        let token = tokens[index].as_str();
+        if BANNER_NEGATION_WORDS.contains(&token) {
+            negated = true;
+            index += 1;
+            continue;
+        }
+        if BANNER_FAILURE_AUXILIARIES.contains(&token) {
+            index += 1;
+            continue;
+        }
+        break;
     }
-    let word = words.get(index).copied().unwrap_or("");
-    if matches!(word, "exit" | "status" | "error")
-        && words.get(index + 1).copied() == Some("code")
-    {
+    if negated {
+        return false;
+    }
+    let Some(token) = tokens.get(index).map(String::as_str) else {
+        return false;
+    };
+    let next = tokens.get(index + 1).map(String::as_str);
+    if matches!(token, "exit" | "status" | "error") && next == Some("code") {
         return true;
     }
-    BANNER_FAILURE_CONTINUATION_WORDS.contains(&word)
+    if BANNER_FAILURE_CONTINUATION_WORDS.contains(&token)
+        && !matches!(token, "error" | "errors")
+    {
+        if next.is_some_and(|word| BANNER_OBJECT_NOUNS.contains(&word)) {
+            return false;
+        }
+        return true;
+    }
+    false
 }
 
 /// Word-boundary-aware substring check: `fixed by` must not match "prefixed by".
@@ -1884,10 +2036,10 @@ fn contains_banner_remediation_phrase(candidate: &str) -> bool {
 }
 
 /// True when `rest` starts a remediation clause, optionally preceded by a conjunction
-/// ("and", "then", ...) and/or a subject ("I", "we", "it", ...), e.g. "handling was
-/// improved", "I fixed it and reran the tests", or "response was fixed by retrying".
-/// Failure continuations such as "tests failed" or "retries exhausted" are never
-/// treated as remediation.
+/// and/or a subject ("I", "we", "it", ...), e.g. "handling was improved", "I fixed it",
+/// or "response was fixed by retrying". Failure continuations such as "tests failed",
+/// "retries are exhausted", or "timeout garbage" (non-object) are not remediation;
+/// object nouns such as "timeout bug"/"failing test" stay healthy.
 fn is_banner_remediation_continuation(rest: &str) -> bool {
     let mut candidate = rest.trim_start().to_ascii_lowercase();
     for _ in 0..4 {
@@ -1919,9 +2071,6 @@ fn is_banner_remediation_continuation(rest: &str) -> bool {
             break;
         }
     }
-    if clause_contains_failure_signal(&candidate) {
-        return false;
-    }
     if let Some(prefix) = BANNER_REMEDIATION_PREFIXES
         .iter()
         .find(|prefix| candidate.starts_with(**prefix))
@@ -1938,15 +2087,67 @@ fn is_banner_remediation_continuation(rest: &str) -> bool {
     contains_banner_remediation_phrase(&candidate)
 }
 
-/// True when any clause of the remainder after an anchor reads like remediation work
-/// (for example "; I fixed it and reran the tests", ", added backoff",
-/// "- I fixed it", or a following line "I added backoff"). This keeps assistant
-/// replies and summaries that merely mention a failure phrase from being classified as
-/// banners while real instruction-only banners still match.
-fn contains_banner_remediation_clause(rest: &str) -> bool {
-    rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '-' | '\n' | '\r'))
-        .chain(rest.split(". "))
-        .any(is_banner_remediation_continuation)
+/// Split text after an anchor into ordered segments at clause punctuation, sentence
+/// boundaries, and coordinating conjunctions. This keeps later failure clauses from
+/// being hidden by an earlier remediation clause.
+fn split_banner_segments(rest: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    for piece in rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '-' | '\n' | '\r')) {
+        for sentence_piece in piece.split(". ") {
+            let mut current: Vec<&str> = Vec::new();
+            for word in sentence_piece.split_whitespace() {
+                let cleaned = word
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_ascii_lowercase();
+                if matches!(
+                    cleaned.as_str(),
+                    "but" | "then" | "and" | "so" | "plus" | "afterward"
+                ) {
+                    if !current.is_empty() {
+                        segments.push(current.join(" "));
+                        current.clear();
+                    }
+                } else {
+                    current.push(word);
+                }
+            }
+            if !current.is_empty() {
+                segments.push(current.join(" "));
+            }
+        }
+    }
+    segments
+}
+
+fn classify_banner_segment(segment: &str) -> BannerSegmentKind {
+    let (terminal_failure, negated_failure) = failure_signals_in_segment(segment);
+    let remediation = is_banner_remediation_continuation(segment);
+    if terminal_failure {
+        BannerSegmentKind::Failure
+    } else if remediation || negated_failure {
+        BannerSegmentKind::Healthy
+    } else {
+        BannerSegmentKind::Neutral
+    }
+}
+
+/// True when the tail after an anchor reads as remediation/negated-failure work with no
+/// terminal failure clause after the last healthy clause.
+fn tail_reads_healthy(rest: &str) -> bool {
+    let mut last_healthy: Option<usize> = None;
+    let mut last_failure: Option<usize> = None;
+    for (index, segment) in split_banner_segments(rest).iter().enumerate() {
+        match classify_banner_segment(segment) {
+            BannerSegmentKind::Healthy => last_healthy = Some(index),
+            BannerSegmentKind::Failure => last_failure = Some(index),
+            BannerSegmentKind::Neutral => {}
+        }
+    }
+    match (last_healthy, last_failure) {
+        (Some(healthy), Some(failure)) => healthy > failure,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 fn is_banner_anchor_boundary(rest: &str) -> bool {
@@ -1967,8 +2168,7 @@ fn banner_rest_looks_like_banner(rest: &str) -> bool {
     let first = trimmed.chars().next().unwrap_or_default();
     if first == ':' {
         let after = trimmed[1..].trim_start();
-        return !is_banner_remediation_continuation(after)
-            && !contains_banner_remediation_clause(after);
+        return !tail_reads_healthy(after);
     }
     if matches!(first, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-') {
         let after = trimmed.trim_start_matches(|c: char| {
@@ -1977,13 +2177,12 @@ fn banner_rest_looks_like_banner(rest: &str) -> bool {
                 '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t' | '\n' | '\r'
             )
         });
-        return !is_banner_remediation_continuation(after)
-            && !contains_banner_remediation_clause(after);
+        return !tail_reads_healthy(after);
     }
     if matches!(first, '(' | '[') {
         return true;
     }
-    if is_banner_remediation_continuation(trimmed) || contains_banner_remediation_clause(trimmed) {
+    if tail_reads_healthy(trimmed) {
         return false;
     }
     let first_word = trimmed
