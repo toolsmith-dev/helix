@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import CaptainWorkstreamsDrawer from "./CaptainWorkstreamsDrawer";
+import CaptainWorkstreamsDrawer, {
+  WORKSTREAM_FILTERS_STORAGE_KEY,
+} from "./CaptainWorkstreamsDrawer";
 import type { CaptainWorkstreamSummary } from "../../types";
 
 function makeWorkstream(
@@ -34,6 +36,7 @@ describe("CaptainWorkstreamsDrawer timing, grouping, and pagination", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    window.localStorage.removeItem(WORKSTREAM_FILTERS_STORAGE_KEY);
   });
 
   it("ticks live elapsed time every 1s for active workstreams and cleans up timers on zero-active and unmount", () => {
