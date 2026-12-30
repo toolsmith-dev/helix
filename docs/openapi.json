@@ -1336,6 +1336,13 @@
       },
       "WorkflowSummary": {
         "properties": {
+          "bindingPolicy": {
+            "enum": [
+              "strict",
+              "fallback"
+            ],
+            "type": "string"
+          },
           "category": {
             "type": "string"
           },
@@ -3717,6 +3724,17 @@
                   },
                   "rawContent": {
                     "type": "string"
+                  },
+                  "targetScope": {
+                    "enum": [
+                      "repo",
+                      "workspace",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
