@@ -505,13 +505,14 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             "Workflows",
             "validateWorkflow",
             "Validate workflow YAML or Markdown",
-            "Statically validates raw workflow content and returns structured diagnostics.",
+            "Validates raw workflow content against schema, DAG, check, loop, and input/output rules plus persisted agent catalogs for explicit agent/model bindings. Pass projectId to resolve project default agent context.",
             json!({
                 "type": "object",
                 "required": ["rawContent"],
                 "properties": {
                     "rawContent": { "type": "string" },
-                    "format": { "type": ["string", "null"], "enum": ["yaml", "markdown", null] }
+                    "format": { "type": ["string", "null"], "enum": ["yaml", "markdown", null] },
+                    "projectId": { "type": ["string", "null"] }
                 }
             }),
             "Validation diagnostics",

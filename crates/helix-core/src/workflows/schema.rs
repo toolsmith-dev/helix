@@ -131,6 +131,25 @@ impl WorkflowFormat {
     }
 }
 
+fn is_none_or_blank_string(opt: &Option<String>) -> bool {
+    match opt.as_deref() {
+        Some(s) => s.trim().is_empty(),
+        None => true,
+    }
+}
+
+/// Role-level default agent + model binding declared under the workflow's top-level `roles` map.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRoleBinding {
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_options: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowTeamDefaults {
@@ -144,6 +163,10 @@ pub struct WorkflowTeamDefaults {
     pub auto_approve_workers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub default_agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub default_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +572,8 @@ pub struct LoopAgentSpec {
     pub use_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -602,6 +627,8 @@ pub struct WorkflowStep {
     pub use_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -686,6 +713,8 @@ pub struct WorkflowDefinition {
     pub mode: WorkflowMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<WorkflowTeamDefaults>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, WorkflowRoleBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, WorkflowInputSpec>,
     #[serde(default, skip_serializing_if = "WorkflowTriggers::is_empty")]
