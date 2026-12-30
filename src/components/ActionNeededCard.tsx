@@ -1825,7 +1825,7 @@ export default function ActionNeededCard({
           onClick={(e) => e.stopPropagation()}
           className="flex flex-wrap items-center justify-between gap-2 pt-0.5 min-w-0"
         >
-          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-none min-w-0">
+          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial min-w-0">
             {approveEnabled && (
               <button
                 type="button"
@@ -1877,7 +1877,7 @@ export default function ActionNeededCard({
             {abortEnabled && abortConfirming && (
               <div
                 data-testid={`workflow-gate-abort-confirm-bar-${item.id}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/45 bg-destructive/10 px-2 py-1"
+                className="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0 rounded-lg border border-destructive/45 bg-destructive/10 px-2 py-1"
               >
                 <button
                   type="button"

@@ -1326,4 +1326,99 @@ describe("ActionNeededCard helpers & component", () => {
     expect(reconciled.needsAttentionCount).toBe(0);
     expect(reconciled.healthState).toBe("idle");
   });
+
+  it("keeps compact workflow gate action controls shrinkable and wrapping so Abort is not clipped inside narrow cards", async () => {
+    const user = userEvent.setup();
+    const gateItem: ActionNeededItem = {
+      id: "workflow_gate:gate-task-pr-368",
+      kind: "workflow_approval_gate",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "Ready to Merge PR #368?",
+      subtitle: "Feature Ship Pipeline · Merge PR #368",
+      createdAt: "2026-12-29T10:00:00Z",
+      payload: {
+        runId: "run-368",
+        taskId: "gate-task-pr-368",
+        taskKey: "merge_gate",
+        sessionId: "cap-1",
+        workflowName: "Feature Ship Pipeline",
+        stageName: "Merge PR #368",
+        title: "Ready to Merge PR #368?",
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T10:00:00Z",
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={gateItem}
+        compact
+        testId="mc-needs-you-item-workflow_gate:gate-task-pr-368"
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId(
+      "mc-needs-you-item-workflow_gate:gate-task-pr-368",
+    );
+    expect(card.className).toContain("overflow-hidden");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+
+    const approveBtn = screen.getByTestId(
+      "workflow-gate-approve-workflow_gate:gate-task-pr-368",
+    );
+    const reworkBtn = screen.getByTestId(
+      "workflow-gate-rework-workflow_gate:gate-task-pr-368",
+    );
+    const abortBtn = screen.getByTestId(
+      "workflow-gate-abort-workflow_gate:gate-task-pr-368",
+    );
+    expect(approveBtn).toHaveTextContent("Approve & Merge");
+    expect(reworkBtn).toHaveTextContent("Request Changes");
+    expect(abortBtn).toHaveTextContent("Abort");
+
+    // Controls group must be a shrinkable wrapping container (not flex-none),
+    // otherwise its max-content width overflows the overflow-hidden card.
+    const controlsRow = approveBtn.parentElement;
+    expect(controlsRow).not.toBeNull();
+    expect(controlsRow!.className).toContain("flex-wrap");
+    expect(controlsRow!.className).toContain("min-w-0");
+    expect(controlsRow!.className).toContain("sm:flex-initial");
+    expect(controlsRow!.className).not.toMatch(/(?:^|\s)sm:flex-none(?:\s|$)/);
+    expect(controlsRow!.className).not.toMatch(/(?:^|\s)flex-none(?:\s|$)/);
+    expect(reworkBtn.parentElement).toBe(controlsRow);
+    expect(abortBtn.parentElement).toBe(controlsRow);
+
+    // Confirmation bar also wraps within the card width
+    await user.click(abortBtn);
+    const confirmBar = screen.getByTestId(
+      "workflow-gate-abort-confirm-bar-workflow_gate:gate-task-pr-368",
+    );
+    expect(confirmBar.className).toContain("flex-wrap");
+    expect(confirmBar.className).toContain("min-w-0");
+    expect(confirmBar.className).toContain("max-w-full");
+    expect(
+      screen.getByTestId(
+        "workflow-gate-abort-confirm-workflow_gate:gate-task-pr-368",
+      ),
+    ).toHaveTextContent("Confirm Abort");
+    expect(
+      screen.getByTestId(
+        "workflow-gate-abort-cancel-workflow_gate:gate-task-pr-368",
+      ),
+    ).toHaveTextContent("Cancel");
+  });
 });
