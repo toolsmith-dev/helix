@@ -458,4 +458,25 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
       screen.queryByTestId("workflow-editor-modal"),
     ).not.toBeInTheDocument();
   });
+
+  it("opens WorkflowEditorModal with the inline AI Workflow Builder expanded when clicking Generate with AI in Workflow Library", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByTestId("sidebar-nav-workflows"));
+    expect(
+      await screen.findByTestId("workflow-library-view"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("workflow-library-generate-ai-btn"));
+
+    const modal = await screen.findByTestId("workflow-editor-modal");
+    expect(modal).toBeInTheDocument();
+    expect(
+      within(modal).getByTestId("workflow-ai-builder-bar"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).getByTestId("workflow-ai-prompt-textarea"),
+    ).toBeInTheDocument();
+  });
 });

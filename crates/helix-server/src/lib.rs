@@ -5449,6 +5449,18 @@ async fn dispatch_command_extended(
             let res = helix_core::workflows::fork_workflow(db, input).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "generate_workflow_with_ai" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::GenerateWorkflowWithAiInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::generate_workflow_with_ai(
+                db,
+                &acp.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "start_workflow_run" => {
             let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
             let input: helix_core::workflows::StartWorkflowRunInput =

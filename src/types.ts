@@ -4152,6 +4152,26 @@ export interface ForkWorkflowInput {
   projectId?: string | null;
 }
 
+export interface GenerateWorkflowWithAiInput {
+  projectId?: string | null;
+  prompt: string;
+  currentYaml?: string | null;
+  format?: WorkflowFormat | null;
+  agentConnectionId?: string | null;
+  configOptions?: Record<string, string> | null;
+}
+
+export interface GeneratedWorkflowResult {
+  rawContent: string;
+  format: WorkflowFormat;
+  definition?: WorkflowDefinition | null;
+  diagnostics: WorkflowValidationDiagnostic[];
+  valid: boolean;
+  summary: string;
+  repairAttempts: number;
+  stackSignals: string[];
+}
+
 /** Shared launch contract for Wave 2 (#367 runtime compiler and #370 composer UX). */
 export interface StartWorkflowRunInput {
   sessionId: string;

@@ -739,6 +739,7 @@ pub fn run() {
             commands::save_workflow,
             commands::delete_workflow,
             commands::fork_workflow,
+            commands::generate_workflow_with_ai,
             commands::start_workflow_run,
             commands::resolve_workflow_gate,
             commands::create_workflow_webhook_endpoint,

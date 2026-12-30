@@ -7692,6 +7692,27 @@ pub async fn run_ephemeral_acp_prompt(
     prompt: String,
     timeout: std::time::Duration,
 ) -> Result<(String, String), String> {
+    run_ephemeral_acp_prompt_with_config_options(
+        db,
+        secret_store,
+        agent_connection_id,
+        working_dir,
+        prompt,
+        None,
+        timeout,
+    )
+    .await
+}
+
+pub async fn run_ephemeral_acp_prompt_with_config_options(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    agent_connection_id: Option<String>,
+    working_dir: Option<String>,
+    prompt: String,
+    config_options: Option<std::collections::BTreeMap<String, String>>,
+    timeout: std::time::Duration,
+) -> Result<(String, String), String> {
     let resolved_agent_id = match agent_connection_id
         .as_deref()
         .map(str::trim)
@@ -7789,6 +7810,22 @@ pub async fn run_ephemeral_acp_prompt(
             ));
         }
     };
+
+    if let Some(overrides) = config_options {
+        for (config_id, value) in overrides {
+            let trimmed_id = config_id.trim();
+            let trimmed_val = value.trim();
+            if !trimmed_id.is_empty() && !trimmed_val.is_empty() {
+                let _ = client
+                    .set_config_option(
+                        new_res.session_id.clone(),
+                        trimmed_id.to_string(),
+                        trimmed_val.to_string(),
+                    )
+                    .await;
+            }
+        }
+    }
 
     let reply_buf: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
     let reply_buf_cb = reply_buf.clone();

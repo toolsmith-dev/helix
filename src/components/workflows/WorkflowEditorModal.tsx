@@ -10,16 +10,21 @@ import {
   Info,
   LayoutGrid,
   Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
   Play,
   Plus,
   Save,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from "lucide-react";
 import type {
+  AgentConnection,
+  GeneratedWorkflowResult,
   TeamPreset,
   WorkflowDefinition,
   WorkflowFormat,
@@ -47,6 +52,7 @@ import SearchableConfigSelect, {
 import WorkflowEditorDagCanvas from "./WorkflowEditorDagCanvas";
 import WorkflowStepInspector from "./WorkflowStepInspector";
 import WorkflowEditorYamlPane from "./WorkflowEditorYamlPane";
+import WorkflowAiBuilderBar from "./WorkflowAiBuilderBar";
 import {
   addParallelStepToStage,
   addStageToDefinition,
@@ -72,8 +78,23 @@ export interface WorkflowEditorModalProps {
   hasGitProject?: boolean;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
+  agentConnections?: AgentConnection[];
+  defaultAgentConnectionId?: string | null;
+  initialAiBuilderOpen?: boolean;
   onSaved?: (record: WorkflowRecord) => void;
   onDeleted?: (workflowId: string) => void;
+}
+
+interface PreAiWorkflowSnapshot {
+  rawYaml: string;
+  definition: WorkflowDefinition | null;
+  workflowFormat: WorkflowFormat;
+  slug: string;
+  selectedStepId: string | null;
+  diagnostics: WorkflowValidationDiagnostic[];
+  yamlOutOfSync: boolean;
+  isDirty: boolean;
+  hasValidatedOnce: boolean;
 }
 
 type DesktopViewMode = "visual" | "yaml" | "split";
@@ -108,6 +129,9 @@ export function WorkflowEditorModal({
   hasGitProject = false,
   teamPresets = [],
   workerNodes = [],
+  agentConnections = [],
+  defaultAgentConnectionId = null,
+  initialAiBuilderOpen = false,
   onSaved,
   onDeleted,
 }: WorkflowEditorModalProps) {
@@ -121,7 +145,15 @@ export function WorkflowEditorModal({
 
   const [viewMode, setViewMode] = useState<DesktopViewMode>("visual");
   const [mobileTab, setMobileTab] = useState<MobilePaneTab>("visual");
+  const [isMaximized, setIsMaximized] = useState(false);
   const [showMetaBar, setShowMetaBar] = useState(false);
+  const [aiBuilderOpen, setAiBuilderOpen] = useState(false);
+  const [aiFocusToken, setAiFocusToken] = useState(0);
+  const [preAiSnapshot, setPreAiSnapshot] =
+    useState<PreAiWorkflowSnapshot | null>(null);
+  const [lastAiResult, setLastAiResult] =
+    useState<GeneratedWorkflowResult | null>(null);
+  const [aiRevertedNotice, setAiRevertedNotice] = useState<string | null>(null);
 
   const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
   const [rawYaml, setRawYaml] = useState("");
@@ -186,11 +218,13 @@ export function WorkflowEditorModal({
 
   useHistoryOverlay("workflow-editor", open, handleClose);
 
-  // Escape key closes modal unless a SearchableConfigSelect popover is open.
+  // Escape key closes modal unless a SearchableConfigSelect popover is open
+  // or an inner control (like the AI builder textarea) already handled Escape.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (e.defaultPrevented) return;
       if (document.querySelector('[data-searchable-select-popover="true"]')) {
         return;
       }
@@ -337,7 +371,15 @@ export function WorkflowEditorModal({
     setConfirmingDiscard(false);
     setIsDirty(false);
     setYamlOutOfSync(false);
+    setIsMaximized(false);
     setShowMetaBar(false);
+    setAiBuilderOpen(Boolean(initialAiBuilderOpen));
+    if (initialAiBuilderOpen) {
+      setAiFocusToken((n) => n + 1);
+    }
+    setPreAiSnapshot(null);
+    setLastAiResult(null);
+    setAiRevertedNotice(null);
     setViewMode("visual");
     setMobileTab("visual");
 
@@ -422,7 +464,15 @@ export function WorkflowEditorModal({
       format: "yaml",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialRecord, initialYaml, initialSlug, initialTitle, hasGitProject]);
+  }, [
+    open,
+    initialRecord,
+    initialYaml,
+    initialSlug,
+    initialTitle,
+    hasGitProject,
+    initialAiBuilderOpen,
+  ]);
 
   // Apply a visual mutation: update definition + serialize YAML + schedule validation.
   // Never overwrite user-edited invalid/unsynced YAML from a stale definition.
@@ -633,6 +683,102 @@ export function WorkflowEditorModal({
     applyVisualDefinition(updateWorkflowMeta(definition, { mode: nextMode }));
   }, [applyVisualDefinition, definition]);
 
+  const handleApplyAiGenerated = useCallback(
+    (result: GeneratedWorkflowResult) => {
+      if (validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+        validationTimerRef.current = null;
+      }
+      validationSeqRef.current += 1;
+
+      setPreAiSnapshot({
+        rawYaml,
+        definition,
+        workflowFormat: workflowFormatRef.current,
+        slug,
+        selectedStepId,
+        diagnostics,
+        yamlOutOfSync,
+        isDirty,
+        hasValidatedOnce,
+      });
+
+      const nextFormat: WorkflowFormat =
+        result.format === "markdown" ? "markdown" : "yaml";
+      workflowFormatRef.current = nextFormat;
+      setWorkflowFormat(nextFormat);
+      setRawYaml(result.rawContent);
+
+      const nextDiagnostics = Array.isArray(result.diagnostics)
+        ? result.diagnostics
+        : [];
+      setDiagnostics(nextDiagnostics);
+      setHasValidatedOnce(true);
+      setIsValidating(false);
+      setSaveError(null);
+      setValidationStatusNote(null);
+      setAiRevertedNotice(null);
+      setConfirmingDiscard(false);
+      setIsDirty(true);
+      setLastAiResult(result);
+
+      if (result.definition) {
+        setDefinition(result.definition);
+        setYamlOutOfSync(!result.valid);
+        if (result.definition.id) {
+          setSlug(slugifyWorkflowId(result.definition.id, "workflow"));
+        }
+        setSelectedStepId(getFirstStepId(result.definition));
+      } else if (result.valid && result.rawContent.trim()) {
+        setYamlOutOfSync(false);
+        void runValidation(result.rawContent, {
+          syncDefinitionFromYaml: true,
+          format: nextFormat,
+        });
+      } else {
+        setYamlOutOfSync(true);
+      }
+    },
+    [
+      definition,
+      diagnostics,
+      hasValidatedOnce,
+      isDirty,
+      rawYaml,
+      runValidation,
+      selectedStepId,
+      slug,
+      yamlOutOfSync,
+    ],
+  );
+
+  const handleUndoAiGenerated = useCallback(() => {
+    if (!preAiSnapshot) return;
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+      validationTimerRef.current = null;
+    }
+    validationSeqRef.current += 1;
+
+    workflowFormatRef.current = preAiSnapshot.workflowFormat;
+    setWorkflowFormat(preAiSnapshot.workflowFormat);
+    setRawYaml(preAiSnapshot.rawYaml);
+    setDefinition(preAiSnapshot.definition);
+    setSlug(preAiSnapshot.slug);
+    setSelectedStepId(preAiSnapshot.selectedStepId);
+    setDiagnostics(preAiSnapshot.diagnostics);
+    setYamlOutOfSync(preAiSnapshot.yamlOutOfSync);
+    setIsDirty(preAiSnapshot.isDirty);
+    setHasValidatedOnce(preAiSnapshot.hasValidatedOnce);
+    setIsValidating(false);
+    setSaveError(null);
+    setValidationStatusNote(null);
+    setConfirmingDiscard(false);
+    setPreAiSnapshot(null);
+    setLastAiResult(null);
+    setAiRevertedNotice(t("editor.aiBuilder.revertedNotice"));
+  }, [preAiSnapshot, t]);
+
   const errorCount = useMemo(
     () => diagnostics.filter((d) => d.severity === "error").length,
     [diagnostics],
@@ -804,7 +950,10 @@ export function WorkflowEditorModal({
   const modalContent = (
     <div
       data-testid="workflow-editor-backdrop"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-3 md:p-5 overflow-hidden"
+      className={cn(
+        "fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm overflow-hidden",
+        isMaximized ? "p-0" : "p-0 sm:p-3 md:p-5",
+      )}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           handleClose();
@@ -818,12 +967,18 @@ export function WorkflowEditorModal({
           initialRecord ? t("editor.titleEdit") : t("editor.titleNew")
         }
         data-testid="workflow-editor-modal"
-        className="relative flex flex-col w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a] bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0"
+        data-maximized={isMaximized ? "true" : "false"}
+        className={cn(
+          "relative flex flex-col bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0",
+          isMaximized
+            ? "w-screen h-screen max-w-none max-h-none rounded-none border-0"
+            : "w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a]",
+        )}
       >
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
         <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
           {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 xl:flex-initial">
+          <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto sm:flex-1 xl:flex-initial">
             <button
               type="button"
               data-testid="workflow-editor-back-btn"
@@ -836,7 +991,7 @@ export function WorkflowEditorModal({
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
               <Zap
                 className="h-4 w-4 text-emerald-500 dark:text-emerald-300 shrink-0"
                 aria-hidden="true"
@@ -849,10 +1004,10 @@ export function WorkflowEditorModal({
                   value={definition.name}
                   disabled={yamlOutOfSync}
                   onChange={(e) => handleNameChange(e.target.value)}
-                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[100px] max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 w-full sm:w-auto min-w-0 sm:min-w-[100px] sm:max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
                 />
               ) : (
-                <h2 className="text-sm font-bold tracking-tight truncate max-w-[155px] xl:max-w-[180px]">
+                <h2 className="text-sm font-bold tracking-tight truncate min-w-0 sm:max-w-[155px] xl:max-w-[180px]">
                   {displayName}
                 </h2>
               )}
@@ -940,8 +1095,36 @@ export function WorkflowEditorModal({
             </button>
           </div>
 
-          {/* Right Cluster: Settings, Validate, Destination Split-Control, Save, Delete, Close */}
-          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+          {/* Right Cluster: AI Builder, Settings, Validate, Destination Split-Control, Save, Delete, Close */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto shrink-0 max-w-full">
+            <button
+              type="button"
+              data-testid="workflow-ai-builder-toggle"
+              aria-expanded={aiBuilderOpen}
+              aria-label={t("editor.aiBuilder.toggleButtonAria")}
+              title={t("editor.aiBuilder.toggleButtonAria")}
+              onClick={() => {
+                setAiBuilderOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setAiFocusToken((n) => n + 1);
+                  }
+                  return next;
+                });
+              }}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0",
+                aiBuilderOpen
+                  ? "border-violet-500/60 bg-violet-500/18 text-violet-800 dark:border-violet-400/60 dark:bg-violet-500/22 dark:text-violet-200"
+                  : "border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/18 text-violet-700 dark:border-violet-400/35 dark:bg-violet-500/12 dark:hover:bg-violet-500/20 dark:text-violet-300",
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {t("editor.aiBuilder.toggleButton")}
+              </span>
+            </button>
+
             <button
               type="button"
               data-testid="workflow-editor-settings-toggle"
@@ -1074,6 +1257,26 @@ export function WorkflowEditorModal({
 
             <button
               type="button"
+              data-testid="workflow-editor-maximize-btn"
+              aria-pressed={isMaximized}
+              aria-label={
+                isMaximized ? t("editor.restoreAria") : t("editor.maximizeAria")
+              }
+              title={
+                isMaximized ? t("editor.restoreAria") : t("editor.maximizeAria")
+              }
+              onClick={() => setIsMaximized((prev) => !prev)}
+              className="hidden sm:inline-flex items-center justify-center h-8 w-8 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {isMaximized ? (
+                <Minimize2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
               data-testid="workflow-editor-close-btn"
               aria-label={t("editor.closeAria")}
               onClick={handleClose}
@@ -1083,6 +1286,28 @@ export function WorkflowEditorModal({
             </button>
           </div>
         </header>
+
+        {/* INLINE AI WORKFLOW BUILDER BAR */}
+        <WorkflowAiBuilderBar
+          open={aiBuilderOpen}
+          onCollapse={() => setAiBuilderOpen(false)}
+          projectId={projectId}
+          currentYaml={rawYaml}
+          workflowFormat={workflowFormat}
+          isRefineMode={Boolean(
+            initialRecord || initialYaml || isDirty || lastAiResult,
+          )}
+          agentConnections={agentConnections}
+          defaultAgentConnectionId={defaultAgentConnectionId}
+          focusToken={aiFocusToken}
+          onApplyGenerated={handleApplyAiGenerated}
+          canUndo={Boolean(preAiSnapshot)}
+          onUndo={handleUndoAiGenerated}
+          lastResult={lastAiResult}
+          onDismissLastResult={() => setLastAiResult(null)}
+          revertedNotice={aiRevertedNotice}
+          onDismissRevertedNotice={() => setAiRevertedNotice(null)}
+        />
 
         {/* UNSAVED CHANGES DISCARD CONFIRMATION BANNER */}
         {confirmingDiscard && (

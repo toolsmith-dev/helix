@@ -440,6 +440,7 @@ function App() {
     initialSlug: string | null;
     initialTitle: string | null;
     projectId: string | null;
+    initialAiBuilderOpen: boolean;
   }>({
     open: false,
     initialRecord: null,
@@ -447,6 +448,7 @@ function App() {
     initialSlug: null,
     initialTitle: null,
     projectId: null,
+    initialAiBuilderOpen: false,
   });
   const [pendingWorkflowSelection, setPendingWorkflowSelection] = useState<{
     sessionId: string;
@@ -4931,7 +4933,7 @@ function App() {
   );
 
   const openNewWorkflowEditor = useCallback(
-    (projectId?: string | null) => {
+    (projectId?: string | null, options?: { openAiBuilder?: boolean }) => {
       const resolvedProjectId = resolveWorkflowProjectId(projectId);
       refreshTeamPresetsForEditor(resolvedProjectId);
       setWorkflowEditorState({
@@ -4941,6 +4943,7 @@ function App() {
         initialSlug: null,
         initialTitle: null,
         projectId: resolvedProjectId,
+        initialAiBuilderOpen: Boolean(options?.openAiBuilder),
       });
     },
     [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
@@ -4981,6 +4984,7 @@ function App() {
         initialSlug: workflow.slug,
         initialTitle: workflow.name,
         projectId: activeProjId,
+        initialAiBuilderOpen: false,
       });
     },
     [
@@ -5003,6 +5007,7 @@ function App() {
         initialSlug: suggestedSlug ?? null,
         initialTitle: null,
         projectId: activeProjId,
+        initialAiBuilderOpen: false,
       });
     },
     [
@@ -5033,6 +5038,7 @@ function App() {
         initialSlug: extracted.slug,
         initialTitle: extracted.name,
         projectId: resolvedProjectId,
+        initialAiBuilderOpen: false,
       });
     },
     [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
@@ -7526,6 +7532,11 @@ function App() {
               onNewWorkflow={() =>
                 openNewWorkflowEditor(workflowsLibraryProjectId)
               }
+              onGenerateWithAi={() =>
+                openNewWorkflowEditor(workflowsLibraryProjectId, {
+                  openAiBuilder: true,
+                })
+              }
               onEditWorkflow={(wf) => void handleEditWorkflowFromLibrary(wf)}
               onRunWorkflow={(wf) => void handleRunWorkflowFromLibrary(wf)}
               onImportYaml={handleImportWorkflowYaml}
@@ -9255,6 +9266,17 @@ function App() {
         )}
         teamPresets={teamPresets}
         workerNodes={workerNodes}
+        agentConnections={agentConnections}
+        defaultAgentConnectionId={
+          (workflowEditorState.projectId
+            ? projects.find((p) => p.id === workflowEditorState.projectId)
+                ?.default_agent_connection_id
+            : null) ??
+          agentConnections.find((a) => a.is_default)?.id ??
+          agentConnections[0]?.id ??
+          null
+        }
+        initialAiBuilderOpen={workflowEditorState.initialAiBuilderOpen}
         onSaved={() => {
           setWorkflowsRefreshKey((k) => k + 1);
         }}

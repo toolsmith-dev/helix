@@ -8,6 +8,8 @@ import {
   within,
 } from "@testing-library/react";
 import type {
+  AgentConnection,
+  GeneratedWorkflowResult,
   TeamPreset,
   WorkflowDefinition,
   WorkflowRecord,
@@ -24,11 +26,14 @@ import WorkflowEditorModal from "./WorkflowEditorModal";
 const validateWorkflowMock = vi.fn();
 const saveWorkflowMock = vi.fn();
 const deleteWorkflowMock = vi.fn();
+const generateWorkflowWithAiMock = vi.fn();
 
 vi.mock("../../api", () => ({
   validateWorkflow: (...args: unknown[]) => validateWorkflowMock(...args),
   saveWorkflow: (...args: unknown[]) => saveWorkflowMock(...args),
   deleteWorkflow: (...args: unknown[]) => deleteWorkflowMock(...args),
+  generateWorkflowWithAi: (...args: unknown[]) =>
+    generateWorkflowWithAiMock(...args),
 }));
 
 const sampleDefinition: WorkflowDefinition = {
@@ -262,6 +267,27 @@ const sampleWorkers: WorkerNode[] = [
     enabled: true,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleAgents: AgentConnection[] = [
+  {
+    id: "agent-claude",
+    name: "Claude Code",
+    transport: "stdio",
+    config: "{}",
+    is_default: true,
+    default_config_options: "{}",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "agent-codex",
+    name: "Codex CLI",
+    transport: "stdio",
+    config: "{}",
+    is_default: false,
+    default_config_options: "{}",
+    created_at: "2026-01-01T00:00:00Z",
   },
 ];
 
@@ -1008,5 +1034,429 @@ describe("WorkflowEditorModal", () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("workflow-confirm-discard-btn"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-opens inline AI Workflow Builder via initialAiBuilderOpen, supports starter chips, agent selection, generation without auto-save, stack pills, repair badge, and 1-click Undo/Revert", async () => {
+    const generatedDef: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "ci-approval-release",
+      name: "CI Approval Release",
+      description: "Run repo checks, pause for human approval, summarize release.",
+      version: 1,
+      category: "release",
+      mode: "strict",
+      stages: [
+        {
+          id: "ci_checks",
+          name: "CI Checks",
+          steps: [
+            {
+              id: "run_ci",
+              kind: "check",
+              title: "Run Cargo & Vitest",
+              command: "cargo nextest run --workspace && pnpm test",
+              expect: "exit_0",
+            },
+          ],
+        },
+        {
+          id: "release_gate",
+          name: "Approval Gate",
+          steps: [
+            {
+              id: "approve_release",
+              kind: "human_gate",
+              title: "Approve Release",
+              prompt: "Approve release after verifying checks.",
+            },
+          ],
+        },
+      ],
+    };
+    const generatedYaml = serializeWorkflowDefinitionToYaml(generatedDef);
+
+    generateWorkflowWithAiMock.mockResolvedValueOnce({
+      rawContent: generatedYaml,
+      format: "yaml",
+      definition: generatedDef,
+      diagnostics: [],
+      valid: true,
+      summary: "Built a 2-stage CI checks + approval gate workflow.",
+      repairAttempts: 1,
+      stackSignals: ["Rust (Cargo)", "Node (pnpm)"],
+    } satisfies GeneratedWorkflowResult);
+
+    const onClose = vi.fn();
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        projectId="proj-1"
+        hasGitProject={true}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+        initialAiBuilderOpen={true}
+      />,
+    );
+
+    // Inline AI Builder bar is auto-expanded in Generate ("New Draft") mode
+    expect(screen.getByTestId("workflow-ai-builder-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
+      "New Draft",
+    );
+    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveTextContent(
+      "Generate",
+    );
+
+    // Zero native <select> and zero nested <button> elements
+    expect(document.body.querySelectorAll("select")).toHaveLength(0);
+    expect(document.body.querySelectorAll("button button")).toHaveLength(0);
+
+    // Capture initial pre-generation YAML so we can verify exact 1-click Undo/Revert
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const initialYamlSnapshot = (
+      screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement
+    ).value;
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+
+    // Select Codex CLI via SearchableConfigSelect
+    fireEvent.click(screen.getByTestId("workflow-ai-agent-select"));
+    const agentListbox = screen.getByRole("listbox", {
+      name: /AI Agent options/i,
+    });
+    fireEvent.click(within(agentListbox).getByText("Codex CLI"));
+
+    // Click quick starter chip and submit via Ctrl+Enter
+    fireEvent.click(screen.getByTestId("workflow-ai-starter-ci-gate"));
+    const promptTextarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    expect(promptTextarea.value).toContain("human approval gate");
+
+    fireEvent.keyDown(promptTextarea, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledWith({
+        projectId: "proj-1",
+        prompt: promptTextarea.value,
+        currentYaml: null,
+        format: "yaml",
+        agentConnectionId: "agent-codex",
+      });
+    });
+
+    // Populates Visual DAG + YAML + summary banner + stack pills + repair badge
+    expect(
+      await screen.findByTestId("dag-step-card-run_ci"),
+    ).toBeInTheDocument();
+
+    // Never auto-saves!
+    expect(saveWorkflowMock).not.toHaveBeenCalled();
+
+    expect(
+      screen.getByTestId("dag-step-card-approve_release"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-result-summary")).toHaveTextContent(
+      "Built a 2-stage CI checks + approval gate workflow.",
+    );
+    expect(screen.getByTestId("workflow-ai-stack-signals")).toHaveTextContent(
+      "Rust (Cargo)",
+    );
+    expect(screen.getByTestId("workflow-ai-stack-signals")).toHaveTextContent(
+      "Node (pnpm)",
+    );
+    expect(screen.getByTestId("workflow-ai-repair-badge")).toHaveTextContent(
+      "Auto-repaired (1 pass)",
+    );
+
+    // Switches to Refine mode after first generation & marks editor dirty
+    expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
+      "Refining Current",
+    );
+    fireEvent.click(screen.getByTestId("workflow-editor-close-btn"));
+    expect(
+      screen.getByTestId("workflow-editor-unsaved-banner"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-cancel-discard-btn"));
+
+    // 1-click Undo / Revert restores exact pre-generation YAML & clean state
+    fireEvent.click(screen.getByTestId("workflow-ai-undo-btn"));
+    expect(screen.getByTestId("workflow-ai-reverted-banner")).toHaveTextContent(
+      "Reverted to previous workflow draft.",
+    );
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    expect(
+      (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe(initialYamlSnapshot);
+
+    // Editor is clean again after reverting -> close closes immediately without unsaved prompt
+    fireEvent.click(screen.getByTestId("workflow-editor-close-btn"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("refines an existing workflow by passing currentYaml, collapses on Escape without closing modal, and handles errors and cancellation", async () => {
+    const refinedDef: WorkflowDefinition = {
+      ...sampleDefinition,
+      name: "Feature Ship Pipeline (Refined)",
+      stages: [
+        ...sampleDefinition.stages,
+        {
+          id: "post_ship_check",
+          name: "Post-Ship Check",
+          steps: [
+            {
+              id: "smoke_test",
+              kind: "check",
+              title: "Smoke Test",
+              command: "pnpm run build",
+              expect: "exit_0",
+            },
+          ],
+        },
+      ],
+    };
+    const refinedYaml = serializeWorkflowDefinitionToYaml(refinedDef);
+
+    const onClose = vi.fn();
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={repoRecord}
+        projectId="proj-1"
+        hasGitProject={true}
+        agentConnections={sampleAgents}
+      />,
+    );
+
+    // Collapsed by default when editing an existing workflow
+    expect(
+      screen.queryByTestId("workflow-ai-builder-bar"),
+    ).not.toBeInTheDocument();
+
+    // Open via header toggle button -> Refine mode
+    fireEvent.click(screen.getByTestId("workflow-ai-builder-toggle"));
+    expect(screen.getByTestId("workflow-ai-builder-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
+      "Refining Current",
+    );
+    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveTextContent(
+      "Refine",
+    );
+
+    // Escape inside prompt textarea collapses AI bar WITHOUT closing modal
+    const promptTextarea = screen.getByTestId("workflow-ai-prompt-textarea");
+    fireEvent.keyDown(promptTextarea, { key: "Escape" });
+    expect(
+      screen.queryByTestId("workflow-ai-builder-bar"),
+    ).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Re-open AI builder and test error handling
+    fireEvent.click(screen.getByTestId("workflow-ai-builder-toggle"));
+    generateWorkflowWithAiMock.mockRejectedValueOnce(
+      new Error("Agent timed out"),
+    );
+
+    fireEvent.change(screen.getByTestId("workflow-ai-prompt-textarea"), {
+      target: { value: "Add a smoke test stage at the end" },
+    });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-ai-error")).toHaveTextContent(
+        "AI generation failed: Agent timed out",
+      );
+    });
+    expect(generateWorkflowWithAiMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        prompt: "Add a smoke test stage at the end",
+        currentYaml: sampleYaml,
+      }),
+    );
+
+    // Test Cancel during an in-flight request ignores late response
+    let resolveLate!: (value: GeneratedWorkflowResult) => void;
+    generateWorkflowWithAiMock.mockImplementationOnce(
+      () =>
+        new Promise<GeneratedWorkflowResult>((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    expect(screen.getByTestId("workflow-ai-cancel-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-ai-cancel-btn"));
+    expect(
+      screen.queryByTestId("workflow-ai-cancel-btn"),
+    ).not.toBeInTheDocument();
+
+    // Late resolution must be ignored
+    await act(async () => {
+      resolveLate({
+        rawContent: refinedYaml,
+        format: "yaml",
+        definition: refinedDef,
+        diagnostics: [],
+        valid: true,
+        summary: "Should be ignored after cancel",
+        repairAttempts: 0,
+        stackSignals: [],
+      });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId("dag-step-card-smoke_test"),
+    ).not.toBeInTheDocument();
+
+    // Submit again and let refine succeed
+    generateWorkflowWithAiMock.mockResolvedValueOnce({
+      rawContent: refinedYaml,
+      format: "yaml",
+      definition: refinedDef,
+      diagnostics: [],
+      valid: true,
+      summary: "Added post-ship smoke test check stage.",
+      repairAttempts: 0,
+      stackSignals: ["Node (pnpm)"],
+    } satisfies GeneratedWorkflowResult);
+
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("dag-step-card-smoke_test"),
+      ).toBeInTheDocument();
+    });
+
+    // Undo restores original workflow YAML cleanly
+    fireEvent.click(screen.getByTestId("workflow-ai-undo-btn"));
+    expect(
+      screen.queryByTestId("dag-step-card-smoke_test"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    expect(
+      (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe(sampleYaml);
+  });
+
+  it("toggles full-screen maximized mode via the header button with accessible aria-pressed and aria-label", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const backdrop = screen.getByTestId("workflow-editor-backdrop");
+    const modal = screen.getByTestId("workflow-editor-modal");
+    const maxBtn = screen.getByTestId("workflow-editor-maximize-btn");
+
+    // Default centered modal state
+    expect(maxBtn).toHaveAttribute("aria-pressed", "false");
+    expect(maxBtn).toHaveAttribute("aria-label", "Maximize workflow editor");
+    expect(maxBtn).toHaveAttribute("title", "Maximize workflow editor");
+    expect(modal).toHaveAttribute("data-maximized", "false");
+    expect(modal.className).toContain("sm:max-w-[1380px]");
+    expect(modal.className).toContain("sm:rounded-2xl");
+    expect(backdrop.className).toContain("sm:p-3");
+
+    // Maximize -> full viewport, no backdrop padding
+    fireEvent.click(maxBtn);
+    expect(maxBtn).toHaveAttribute("aria-pressed", "true");
+    expect(maxBtn).toHaveAttribute("aria-label", "Exit full screen");
+    expect(maxBtn).toHaveAttribute("title", "Exit full screen");
+    expect(modal).toHaveAttribute("data-maximized", "true");
+    expect(modal.className).toContain("w-screen");
+    expect(modal.className).toContain("h-screen");
+    expect(modal.className).toContain("max-w-none");
+    expect(modal.className).toContain("max-h-none");
+    expect(modal.className).toContain("rounded-none");
+    expect(modal.className).toContain("border-0");
+    expect(backdrop.className).not.toContain("sm:p-3");
+
+    // Click again -> restores centered sizing
+    fireEvent.click(maxBtn);
+    expect(maxBtn).toHaveAttribute("aria-pressed", "false");
+    expect(maxBtn).toHaveAttribute("aria-label", "Maximize workflow editor");
+    expect(modal).toHaveAttribute("data-maximized", "false");
+    expect(modal.className).toContain("sm:max-w-[1380px]");
+    expect(backdrop.className).toContain("sm:p-3");
+  });
+
+  it("prevents long parallel lane titles from clipping the right-hand role badge", () => {
+    const longParallelDef: WorkflowDefinition = {
+      ...sampleDefinition,
+      stages: [
+        {
+          id: "parallel_impl",
+          name: "Parallel Implementation",
+          steps: [
+            {
+              id: "impl_rust_backend",
+              kind: "agent",
+              title: "Implement Rust Backend & Integration Tests",
+              role: "backend_engineer",
+              useWorktree: true,
+              prompt: "Implement backend and tests.",
+            },
+            {
+              id: "impl_react_frontend",
+              kind: "agent",
+              title: "Implement React Frontend & Vitest Coverage",
+              role: "frontend_engineer",
+              useWorktree: true,
+              prompt: "Implement frontend and tests.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={{
+          ...repoRecord,
+          definition: longParallelDef,
+          rawContent: serializeWorkflowDefinitionToYaml(longParallelDef),
+        }}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const headerRow = screen.getByTestId("dag-step-header-impl_rust_backend");
+    expect(headerRow.className).toContain("flex");
+    expect(headerRow.className).toContain("justify-between");
+    expect(headerRow.className).toContain("min-w-0");
+
+    const titleWrapper = headerRow.firstElementChild as HTMLElement;
+    expect(titleWrapper.className).toContain("min-w-0");
+    expect(titleWrapper.className).toContain("flex-1");
+
+    const titlePill = titleWrapper.firstElementChild as HTMLElement;
+    expect(titlePill).toHaveAttribute(
+      "title",
+      "Implement Rust Backend & Integration Tests",
+    );
+    expect(titlePill.className).toContain("min-w-0");
+    expect(titlePill.className).toContain("overflow-hidden");
+    expect(titlePill.className).not.toContain("shrink-0");
+
+    const roleBadge = screen.getByTestId("dag-step-role-impl_rust_backend");
+    expect(roleBadge).toHaveTextContent("Backend Engineer");
+    expect(roleBadge).toHaveAttribute("title", "Backend Engineer");
+    expect(roleBadge.className).toContain("shrink-0");
+    expect(roleBadge.className).toContain("max-w-[45%]");
+    expect(roleBadge.className).toContain("overflow-hidden");
+    expect(roleBadge.firstElementChild?.className).toContain("truncate");
   });
 });
