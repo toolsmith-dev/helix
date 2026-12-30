@@ -195,6 +195,8 @@ import type {
   WorkflowGateResolvedEvent,
   SaveWorkflowInput,
   ForkWorkflowInput,
+  GenerateWorkflowWithAiInput,
+  GeneratedWorkflowResult,
   WorkflowFormat,
   WorkflowRecord,
   WorkflowSummary,
@@ -1953,6 +1955,11 @@ export const deleteWorkflow = (
 export const forkWorkflow = (
   input: ForkWorkflowInput,
 ): Promise<WorkflowRecord> => invoke("fork_workflow", { input });
+
+export const generateWorkflowWithAi = (
+  input: GenerateWorkflowWithAiInput,
+): Promise<GeneratedWorkflowResult> =>
+  invoke("generate_workflow_with_ai", { input });
 
 export const startWorkflowRun = (
   input: StartWorkflowRunInput,

@@ -720,4 +720,54 @@ describe("WorkflowLibraryView", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it("renders Generate with AI CTA in header and empty state with zero nested buttons", () => {
+    const onGenerateWithAi = vi.fn();
+    const onNewWorkflow = vi.fn();
+    const { container, rerender } = render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        hasGitProject={true}
+        workflows={sampleWorkflows}
+        onNewWorkflow={onNewWorkflow}
+        onGenerateWithAi={onGenerateWithAi}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    const headerAiBtn = screen.getByTestId("workflow-library-generate-ai-btn");
+    expect(headerAiBtn).toHaveTextContent("Generate with AI");
+    fireEvent.click(headerAiBtn);
+    expect(onGenerateWithAi).toHaveBeenCalledTimes(1);
+    expect(onNewWorkflow).not.toHaveBeenCalled();
+
+    // Zero native <select> and zero nested <button> elements
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+    expect(container.querySelectorAll("button button")).toHaveLength(0);
+
+    // Empty state also exposes Generate with AI CTA
+    rerender(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        hasGitProject={true}
+        workflows={[]}
+        onNewWorkflow={onNewWorkflow}
+        onGenerateWithAi={onGenerateWithAi}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    const emptyAiBtn = screen.getByTestId(
+      "workflow-library-empty-generate-ai-btn",
+    );
+    expect(emptyAiBtn).toHaveTextContent("Generate with AI");
+    fireEvent.click(emptyAiBtn);
+    expect(onGenerateWithAi).toHaveBeenCalledTimes(2);
+  });
 });
