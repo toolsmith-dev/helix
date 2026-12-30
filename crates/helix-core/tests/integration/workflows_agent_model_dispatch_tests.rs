@@ -1413,6 +1413,211 @@ stages:
     assert!(err.contains(&fx.claude.id), "err={}", err);
 }
 
+#[tokio::test]
+async fn compiler_remote_target_refs_and_preset_roles_stay_opaque_without_local_lookup() {
+    let fx = setup_binding_fixture().await;
+
+    // Remote-targeted workflow role + step target with a remote-only agent id/model.
+    let remote_step_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-step-opaque
+name: Remote Step Opaque
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-reviewer
+    model: Remote Reviewer Opus
+    configOptions:
+      effort: high
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        targetNodeId: node-remote-1
+        prompt: "Review on the remote worker"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        remote_step_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote-targeted step must compile without local agent lookup");
+    let task = &plan.tasks[0];
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-reviewer"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let opts = parse_opts(&task.config_options_json);
+    assert_eq!(
+        opts.get("model").map(String::as_str),
+        Some("Remote Reviewer Opus")
+    );
+    assert_eq!(opts.get("effort").map(String::as_str), Some("high"));
+
+    // Remote-targeted preset role: remote-only agent id and target node in the preset.
+    let _remote_preset = create_team_preset(
+        &fx.db,
+        TeamPresetInput {
+            name: "Remote Compile Preset".to_string(),
+            description: String::new(),
+            project_id: None,
+            roles: vec![TeamRoleConfig {
+                role: "reviewer".to_string(),
+                label: "Remote Reviewer".to_string(),
+                agent_connection_id: Some("remote-agent-1".to_string()),
+                config_options: HashMap::from([(
+                    "model".to_string(),
+                    "Remote Opus".to_string(),
+                )]),
+                instructions: String::new(),
+                enabled: true,
+                target_node_id: Some("node-remote-1".to_string()),
+            }],
+            max_parallel_workers: 3,
+            max_retries: 10,
+            auto_run_plan: false,
+            auto_approve_workers: true,
+            auto_merge_worktrees: true,
+            is_default: false,
+        },
+    )
+    .await
+    .expect("create remote compile preset");
+    let remote_preset_yaml = r#"apiVersion: helix.workflow/v1
+id: remote-preset-opaque
+name: Remote Preset Opaque
+version: 1
+mode: strict
+team:
+  preset: remote-compile-preset
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        prompt: "Review on the remote worker"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        remote_preset_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("remote-targeted preset role must compile without local agent lookup");
+    let task = &plan.tasks[0];
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-agent-1"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let opts = parse_opts(&task.config_options_json);
+    assert_eq!(opts.get("model").map(String::as_str), Some("Remote Opus"));
+}
+
+#[tokio::test]
+async fn compiler_loop_parent_binding_propagates_to_container_and_remote_actors() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: loop-parent-compile
+name: Loop Parent Compile
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review Loop
+        role: reviewer
+        targetNodeId: node-remote-1
+        agentConnectionId: remote-loop-agent
+        model: Remote Loop Model
+        configOptions:
+          effort: high
+          parent_only: kept
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          prompt: "Evaluate"
+        optimizer:
+          role: implementer
+          prompt: "Fix"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("loop parent remote binding must compile opaquely");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    assert_eq!(task.agent_connection_id.as_deref(), Some("remote-loop-agent"));
+    assert_eq!(task.target_node_id.as_deref(), Some("node-remote-1"));
+    let parent_opts = parse_opts(&task.config_options_json);
+    assert_eq!(
+        parent_opts.get("model").map(String::as_str),
+        Some("Remote Loop Model")
+    );
+    assert_eq!(parent_opts.get("effort").map(String::as_str), Some("high"));
+    assert_eq!(
+        parent_opts.get("parent_only").map(String::as_str),
+        Some("kept")
+    );
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    for (label, actor) in [
+        ("evaluator", node_cfg.evaluator.expect("evaluator")),
+        ("optimizer", node_cfg.optimizer.expect("optimizer")),
+    ] {
+        assert_eq!(
+            actor.agent_connection_id.as_deref(),
+            Some("remote-loop-agent"),
+            "{label} must inherit parent agent opaquely"
+        );
+        assert_eq!(
+            actor.model.as_deref(),
+            Some("Remote Loop Model"),
+            "{label} must inherit parent model raw"
+        );
+        assert_eq!(
+            actor.target_node_id.as_deref(),
+            Some("node-remote-1"),
+            "{label} must inherit parent target"
+        );
+        assert_eq!(
+            actor.config_options.get("model").map(String::as_str),
+            Some("Remote Loop Model"),
+            "{label} configOptions"
+        );
+        assert_eq!(
+            actor.config_options.get("effort").map(String::as_str),
+            Some("high")
+        );
+        assert_eq!(
+            actor.config_options.get("parent_only").map(String::as_str),
+            Some("kept")
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Executor dispatch proof: local worker, loop substep, remote task spec
 // ---------------------------------------------------------------------------
@@ -1908,8 +2113,6 @@ roles:
   implementer:
     agentConnectionId: Mock Agent B
     model: Model B Pro
-    configOptions:
-      thought_level: low
 stages:
   - id: review_stage
     name: Review Stage
@@ -1921,6 +2124,7 @@ stages:
         configOptions:
           mode: auto
           effort: medium
+          parent_only: kept
         evaluator:
           role: reviewer
           prompt: "Evaluate the work"
@@ -1965,14 +2169,18 @@ stages:
     let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
     let cfg = run_team_cfg(&run);
 
-    // Simulate parent task options carrying a stale cross-role model plus a parent-only
-    // option that must survive the substep merge.
+    // Simulate a stale parent loop-task model. Parent step-layer options (including
+    // `parent_only`) are resolved into each substep spec by the compiler; the parent
+    // task's merged role-level options must not leak into a different substep role.
     let mut parent_opts = parse_opts(&parent.config_options_json);
     assert_eq!(
         parent_opts.get("model").map(String::as_str),
         Some("a-opus")
     );
-    parent_opts.insert("parent_only".to_string(), "kept".to_string());
+    assert_eq!(
+        parent_opts.get("parent_only").map(String::as_str),
+        Some("kept")
+    );
     parent_opts.insert("model".to_string(), "a-sonnet".to_string());
     query("UPDATE teamwork_tasks SET config_options_json = ? WHERE id = ?")
         .bind(serde_json::to_string(&parent_opts).expect("serialize parent options"))
@@ -2048,11 +2256,13 @@ stages:
     assert_eq!(
         opt_overrides.get("parent_only").map(String::as_str),
         Some("kept"),
-        "parent loop-task options must not be dropped"
+        "parent step-layer options must reach every loop substep"
     );
     assert_eq!(
-        opt_overrides.get("thought_level").map(String::as_str),
-        Some("low")
+        opt_overrides.get("thought_level"),
+        None,
+        "parent reviewer role option thought_level=high must not leak into optimizer: {:?}",
+        opt_overrides
     );
     assert_eq!(opt_overrides.get("mode").map(String::as_str), Some("auto"));
     assert_eq!(
@@ -2078,6 +2288,13 @@ stages:
             .iter()
             .any(|(k, v)| k == "parent_only" && v == "kept"),
         "parent-only option must reach the optimizer session, got: {:?}",
+        opt_calls
+    );
+    assert!(
+        !opt_calls
+            .iter()
+            .any(|(k, v)| k == "thought_level" && v == "high"),
+        "parent reviewer role option must not leak into the optimizer session: {:?}",
         opt_calls
     );
     assert!(
