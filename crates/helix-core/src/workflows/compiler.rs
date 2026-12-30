@@ -1240,6 +1240,19 @@ pub async fn start_workflow_run(
         crate::activity::emit_project_activity_updated(&db, &acp_manager, sink.as_ref(), pid).await;
     }
 
+    super::webhooks::spawn_workflow_outbound_event(
+        db.clone(),
+        Arc::clone(&acp_manager.secret_store),
+        super::webhooks::WORKFLOW_EVENT_RUN_STARTED,
+        run.clone(),
+        None,
+        serde_json::json!({
+            "status": run.status,
+            "goalPrompt": run.goal_prompt,
+            "executionMode": run.execution_mode,
+        }),
+    );
+
     let run_id_bg = run.id.clone();
     let sink_bg = sink.clone();
     let db_bg = db.clone();

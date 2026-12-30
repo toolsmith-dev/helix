@@ -145,6 +145,7 @@ mod workflows_human_gate_tests;
 mod workflows_loop_stage_tests;
 mod workflows_runtime_compiler_tests;
 mod workflows_schema_discovery_tests;
+mod workflows_webhooks_tests;
 mod workspace_directory_tests;
 mod workspace_files_tests;
 mod workspace_media_tests;

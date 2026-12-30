@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+
+use crate::webhooks::{WebhookEventFilter, WebhookFieldRule};
 
 pub const WORKFLOW_API_VERSION: &str = "helix.workflow/v1";
 pub const MAX_WORKFLOW_SLUG_LEN: usize = 64;
@@ -211,6 +215,225 @@ pub struct WorkflowTrigger {
     pub cron: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs_map: BTreeMap<String, String>,
+}
+
+fn default_webhook_trigger_enabled() -> bool {
+    true
+}
+
+fn deserialize_optional_webhook_filter<'de, D>(
+    deserializer: D,
+) -> Result<Option<WebhookEventFilter>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptionalFilterVisitor;
+
+    impl<'de> Visitor<'de> for OptionalFilterVisitor {
+        type Value = Option<WebhookEventFilter>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a webhook filter object, a list of field rules, or null")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let rules: Vec<WebhookFieldRule> =
+                Deserialize::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
+            Ok(Some(WebhookEventFilter {
+                rules,
+                ..Default::default()
+            }))
+        }
+
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let filter: WebhookEventFilter =
+                Deserialize::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(Some(filter))
+        }
+    }
+
+    deserializer.deserialize_any(OptionalFilterVisitor)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowWebhookTriggerConfig {
+    #[serde(default = "default_webhook_trigger_enabled")]
+    pub enabled: bool,
+    #[serde(
+        default,
+        alias = "auth_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auth_mode: Option<String>,
+    #[serde(
+        default,
+        alias = "require_timestamp",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub require_timestamp: Option<bool>,
+    #[serde(
+        default,
+        alias = "replay_window_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub replay_window_seconds: Option<i64>,
+    #[serde(
+        default,
+        alias = "input_mapping",
+        alias = "inputsMap",
+        alias = "inputs_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub input_mapping: BTreeMap<String, String>,
+    #[serde(
+        default,
+        alias = "filter_rules",
+        alias = "filters",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_webhook_filter"
+    )]
+    pub filter_rules: Option<WebhookEventFilter>,
+}
+
+/// Supports both legacy `triggers: [ { type: ... } ]` list syntax and declarative
+/// `triggers: { webhook: { ... } }` object syntax without breaking existing workflows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowTriggers {
+    pub items: Vec<WorkflowTrigger>,
+    pub webhook: Option<WorkflowWebhookTriggerConfig>,
+}
+
+impl WorkflowTriggers {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.webhook.is_none()
+    }
+
+    /// Resolves the declarative webhook trigger configuration if defined via either
+    /// `triggers.webhook` or a list entry with `type: webhook`.
+    pub fn webhook_config(&self) -> Option<WorkflowWebhookTriggerConfig> {
+        if let Some(ref wh) = self.webhook {
+            return Some(wh.clone());
+        }
+        self.items
+            .iter()
+            .find(|t| t.trigger_type.eq_ignore_ascii_case("webhook"))
+            .map(|t| WorkflowWebhookTriggerConfig {
+                enabled: true,
+                auth_mode: None,
+                require_timestamp: None,
+                replay_window_seconds: None,
+                input_mapping: t.inputs_map.clone(),
+                filter_rules: None,
+            })
+    }
+}
+
+impl Serialize for WorkflowTriggers {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if self.webhook.is_none() {
+            return self.items.serialize(serializer);
+        }
+        let field_count = 1 + usize::from(!self.items.is_empty());
+        let mut map = serializer.serialize_map(Some(field_count))?;
+        if let Some(ref wh) = self.webhook {
+            map.serialize_entry("webhook", wh)?;
+        }
+        if !self.items.is_empty() {
+            map.serialize_entry("items", &self.items)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkflowTriggers {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct WorkflowTriggersVisitor;
+
+        impl<'de> Visitor<'de> for WorkflowTriggersVisitor {
+            type Value = WorkflowTriggers;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a list of workflow triggers or a triggers mapping object")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(WorkflowTriggers::default())
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(WorkflowTriggers::default())
+            }
+
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let items: Vec<WorkflowTrigger> =
+                    Deserialize::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
+                Ok(WorkflowTriggers {
+                    items,
+                    webhook: None,
+                })
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut webhook: Option<WorkflowWebhookTriggerConfig> = None;
+                let mut items: Vec<WorkflowTrigger> = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "webhook" => {
+                            webhook = map.next_value()?;
+                        }
+                        "items" => {
+                            items = map.next_value()?;
+                        }
+                        _ => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(WorkflowTriggers { items, webhook })
+            }
+        }
+
+        deserializer.deserialize_any(WorkflowTriggersVisitor)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,8 +688,8 @@ pub struct WorkflowDefinition {
     pub team: Option<WorkflowTeamDefaults>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, WorkflowInputSpec>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub triggers: Vec<WorkflowTrigger>,
+    #[serde(default, skip_serializing_if = "WorkflowTriggers::is_empty")]
+    pub triggers: WorkflowTriggers,
     #[serde(default)]
     pub stages: Vec<WorkflowStage>,
 }

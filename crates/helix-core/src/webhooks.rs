@@ -48,7 +48,7 @@ const MAX_PAYLOAD_PREVIEW_CHARS: usize = 2000;
 // Models & Filter Types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookFieldRule {
     pub path: String,
@@ -57,7 +57,7 @@ pub struct WebhookFieldRule {
     pub value: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookEventFilter {
     #[serde(default)]
