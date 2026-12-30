@@ -188,17 +188,22 @@
     "resolving": "正在解决…",
     "resolveMerge": "解决并合并",
     "merging": "正在合并…",
-    "mergeBranch": "合并分支"
+    "mergeBranch": "合并分支",
+    "saveAsWorkflow": "保存为工作流",
+    "workflowRun": "工作流",
+    "awaitingHumanGate": "已在人工审批关卡暂停"
   },
   "drawer": {
     "ariaLabel": "团队协作抽屉",
     "title": "团队协作看板",
     "closeAria": "关闭团队协作抽屉",
+    "saveAsWorkflow": "保存为工作流",
     "tabsAria": "团队协作看板标签页",
     "tabs": {
       "tasks": "任务（{{count}}）",
       "workers": "执行者（{{count}}）",
-      "feed": "动态（{{count}}）"
+      "feed": "动态（{{count}}）",
+      "outputs": "输出（{{count}}）"
     },
     "noWorkersTitle": "暂无执行者会话",
     "noWorkersDescription": "规划器向团队分派任务后，执行者将显示在此处。"

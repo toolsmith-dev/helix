@@ -188,17 +188,22 @@
     "resolving": "Wird gelöst...",
     "resolveMerge": "Lösen / Mergen",
     "merging": "Wird gemergt...",
-    "mergeBranch": "Branch mergen"
+    "mergeBranch": "Branch mergen",
+    "saveAsWorkflow": "Als Workflow speichern",
+    "workflowRun": "Workflow",
+    "awaitingHumanGate": "Am Freigabe-Gate pausiert"
   },
   "drawer": {
     "ariaLabel": "Teamwork-Seitenleiste",
     "title": "Teamwork-Board",
     "closeAria": "Teamwork-Seitenleiste schließen",
+    "saveAsWorkflow": "Als Workflow speichern",
     "tabsAria": "Teamwork-Board-Tabs",
     "tabs": {
       "tasks": "Aufgaben ({{count}})",
       "workers": "Worker ({{count}})",
-      "feed": "Feed ({{count}})"
+      "feed": "Feed ({{count}})",
+      "outputs": "Ausgaben ({{count}})"
     },
     "noWorkersTitle": "Noch keine Worker-Sitzungen",
     "noWorkersDescription": "Worker erscheinen hier, sobald der Planer Aufgaben an das Team verteilt."

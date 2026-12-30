@@ -46,6 +46,15 @@ export function createAppApiMock() {
     deleteTeamPreset: vi.fn(),
     startTeamworkRun: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
+    getWorkflow: vi.fn().mockResolvedValue(null),
+    validateWorkflow: vi.fn().mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: null,
+    }),
+    saveWorkflow: vi.fn(),
+    deleteWorkflow: vi.fn().mockResolvedValue(undefined),
+    forkWorkflow: vi.fn(),
     startWorkflowRun: vi.fn(),
     resolveWorkflowGate: vi.fn().mockResolvedValue({
       runId: "",
