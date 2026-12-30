@@ -2474,6 +2474,97 @@ async fn validation_db_all_remote_loop_explicit_container_role_is_consistent_wit
 }
 
 #[tokio::test]
+async fn validation_db_remote_loop_container_with_mixed_and_local_actor_overrides_validates() {
+    let fx = setup_validation_fixture().await;
+
+    // The container itself targets remote (`step.targetNodeId`), with a remote-only
+    // explicit container role distinct from actor roles. One actor overrides locally
+    // while the other inherits the remote step target.
+    let mixed_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "        targetNodeId: node-remote-1\n",
+            "          role: evaluator\n          targetNodeId: local\n",
+            "          role: implementer\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &mixed_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "remote loop container with mixed actor overrides must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected mixed-override container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: mixed_yaml,
+        },
+    )
+    .await
+    .expect("remote loop container with mixed actor overrides must save");
+
+    // Both actors explicitly override to local under the remote loop container target.
+    let both_local_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "        targetNodeId: node-remote-1\n",
+            "          role: evaluator\n          targetNodeId: local\n",
+            "          role: implementer\n          targetNodeId: local\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &both_local_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "remote loop container with both actors local must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected both-local container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: both_local_yaml,
+        },
+    )
+    .await
+    .expect("remote loop container with both actors local must save");
+}
+
+#[tokio::test]
 async fn validation_db_targetless_remote_role_still_requires_static_remote_target() {
     let fx = setup_validation_fixture().await;
 

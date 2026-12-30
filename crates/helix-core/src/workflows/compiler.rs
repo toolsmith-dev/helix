@@ -669,10 +669,12 @@ pub async fn compile_workflow_plan(
     let mut actor_role_keys: HashSet<String> = HashSet::new();
     let mut role_has_local_actor: HashSet<String> = HashSet::new();
     let mut role_has_remote_actor: HashSet<String> = HashSet::new();
-    // Container roles of loops whose actors all target remote workers are not local
-    // role consumers either: when such a role is not used by any local actor, its
-    // workflow/preset/run/team bindings resolve opaquely like remote actor roles.
-    let mut all_remote_loop_container_roles: HashSet<String> = HashSet::new();
+    // Container roles of loops whose container itself targets a remote worker or whose
+    // actors all target remote workers are not local role consumers either: when such a
+    // role is not used by any local actor, its workflow/preset/run/team bindings resolve
+    // opaquely like remote actor roles. This mirrors the validator's container
+    // classification (static step/container target or all actors remote).
+    let mut remote_loop_container_roles: HashSet<String> = HashSet::new();
     let mut existing_role_keys: HashSet<String> =
         roles.iter().map(|r| normalize_role_key(&r.role)).collect();
     let synthesized_role_target = match &run_worker_override {
@@ -766,10 +768,22 @@ pub async fn compile_workflow_plan(
                 ensure_role(&mut roles, &mut existing_role_keys, &role_key);
             }
             if let Some(container_key) = container_role {
-                if !loop_actor_remotes.is_empty()
-                    && loop_actor_remotes.iter().all(|remote| *remote)
-                {
-                    all_remote_loop_container_roles.insert(container_key.clone());
+                let container_role_target = roles
+                    .iter()
+                    .find(|r| normalize_role_key(&r.role) == container_key)
+                    .map(|r| r.target_node_id.clone())
+                    .unwrap_or_else(|| synthesized_role_target.clone());
+                let container_target_remote = actor_target_is_remote(
+                    None,
+                    step.target_node_id.as_deref(),
+                    container_role_target.as_deref(),
+                    &run_worker_override,
+                    session.worker_node_id.as_deref(),
+                );
+                let all_loop_actors_remote = !loop_actor_remotes.is_empty()
+                    && loop_actor_remotes.iter().all(|remote| *remote);
+                if container_target_remote || all_loop_actors_remote {
+                    remote_loop_container_roles.insert(container_key.clone());
                 }
                 ensure_role(&mut roles, &mut existing_role_keys, &container_key);
             }
@@ -799,7 +813,7 @@ pub async fn compile_workflow_plan(
         let role_target_remote = target_ref_is_remote(role.target_node_id.as_deref());
         let has_remote_actor = is_step_actor && role_has_remote_actor.contains(role_key);
         let all_actors_remote = has_remote_actor && !role_has_local_actor.contains(role_key);
-        let all_remote_loop_container = all_remote_loop_container_roles.contains(role_key)
+        let all_remote_loop_container = remote_loop_container_roles.contains(role_key)
             && !role_has_local_actor.contains(role_key);
         let remote_resolution = role_target_remote || all_actors_remote || all_remote_loop_container;
         let layers = build_binding_layers(&BindingLayerRequest {
