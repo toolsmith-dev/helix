@@ -19,7 +19,10 @@ use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
     build_worker_prompt, build_worker_prompt_checked, cancel_teamwork_run,
 };
-use helix_core::teamwork::executor::{LocalWorkerExecutor, WorkerExecContext, WorkerExecutor};
+use helix_core::teamwork::executor::{
+    evaluate_worker_continuation_step, wait_for_wakeup_or_cancel, ContinuationStepDecision,
+    LocalWorkerExecutor, WakeupWaitOutcome, WorkerExecContext, WorkerExecutor,
+};
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_task, upsert_teamwork_tasks, TeamworkRunConfig,
     TeamworkSessionBinding, UpsertTeamworkTaskInput,
@@ -1039,4 +1042,222 @@ async fn build_worker_prompt_includes_os_agnostic_wakeup_guidance_without_intern
             && !rendered.contains("/bin/sh"),
         "worker prompt wakeup guidance must remain OS-agnostic"
     );
+}
+
+#[tokio::test]
+async fn wait_for_wakeup_or_cancel_clears_dropped_cancel_sender_without_spin_loop() {
+    // Subcase A: Cancel sender dropped while value is `false` -> receiver is
+    // cleared to `None` on the first wake and subsequent waits sleep the full
+    // poll interval instead of tight-spinning on `Err(RecvError)`.
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let mut opt_rx = Some(cancel_rx);
+    let notify = Notify::new();
+    drop(cancel_tx);
+
+    {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let outcome =
+            wait_for_wakeup_or_cancel(notified, &mut opt_rx, Duration::from_millis(120)).await;
+        assert_eq!(outcome, WakeupWaitOutcome::ReCheck);
+        assert!(
+            opt_rx.is_none(),
+            "dropped run_cancel_rx sender must clear receiver to None to prevent spin-loop"
+        );
+    }
+
+    // Subsequent call must wait for `poll_interval` instead of returning in 0ms.
+    let start = tokio::time::Instant::now();
+    {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let outcome =
+            wait_for_wakeup_or_cancel(notified, &mut opt_rx, Duration::from_millis(120)).await;
+        assert_eq!(outcome, WakeupWaitOutcome::ReCheck);
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(80),
+        "expected poll_interval sleep without busy-spinning, elapsed={:?}",
+        elapsed
+    );
+
+    // Subcase B: Sender sets `true` and then drops before wait -> still Cancelled.
+    let (cancel_tx2, cancel_rx2) = watch::channel(false);
+    let _ = cancel_tx2.send(true);
+    drop(cancel_tx2);
+    let mut opt_rx2 = Some(cancel_rx2);
+    {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let outcome =
+            wait_for_wakeup_or_cancel(notified, &mut opt_rx2, Duration::from_millis(120)).await;
+        assert_eq!(outcome, WakeupWaitOutcome::Cancelled);
+    }
+}
+
+#[tokio::test]
+async fn local_worker_executor_handles_dropped_cancel_sender_without_spinning() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let state = MockWorkerState::new(vec![
+        MockTurnAction::ScheduleWakeup {
+            delay_seconds: 60,
+            reason: "Wait with dropped cancel token".into(),
+            dedupe_key: Some("dropped-cancel".into()),
+            interval_seconds: None,
+            max_fires: None,
+        },
+        MockTurnAction::ReportCompleted {
+            summary: "Completed cleanly after cancel sender dropped".into(),
+        },
+    ]);
+    let ws_url = start_scripted_ws_acp_agent(Arc::clone(&state)).await;
+    let agent = service::create_agent_connection(
+        &db,
+        "Mock Dropped Cancel Agent".into(),
+        "websocket".into(),
+        json!({ "url": ws_url }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (run, cfg, task) = setup_run_and_task(&db, Some(agent.id.clone()), 2).await;
+    let run_id = run.id.clone();
+
+    let (cancel_tx, _cancel_rx) = watch::channel(false);
+    acp.teamwork_cancel_tokens
+        .lock()
+        .await
+        .insert(run_id.clone(), cancel_tx);
+
+    let exec_handle = tokio::spawn({
+        let db = db.clone();
+        let acp = Arc::clone(&acp);
+        let sink_dyn = Arc::clone(&sink_dyn);
+        async move {
+            LocalWorkerExecutor
+                .execute(WorkerExecContext {
+                    sink: Some(sink_dyn),
+                    db,
+                    acp_manager: acp,
+                    run,
+                    cfg,
+                    task,
+                })
+                .await
+        }
+    });
+
+    state.wait_for_prompt_count(1).await;
+    // Remove and drop the cancel sender while the worker is paused on its wakeup.
+    let dropped_tx = acp.teamwork_cancel_tokens.lock().await.remove(&run_id);
+    drop(dropped_tx);
+
+    // Worker must stay cleanly paused (no premature nudge, no cancel).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.prompts().len(), 1);
+
+    let claimed = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        Utc::now() + ChronoDuration::seconds(120),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed.len(), 1);
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+        .await
+        .expect("worker should finish cleanly after wakeup fires")
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(state.prompts().len(), 2);
+}
+
+#[tokio::test]
+async fn continuation_step_rechecks_task_status_after_wakeup_guard_drop_preventing_spurious_nudge() {
+    // Subcase A: Wakeup turn reports `completed` and drops `WakeupDispatchGuard`
+    // between the initial `get_teamwork_task` read and the wakeup-guard checks.
+    {
+        let db = init_memory_db().await.unwrap();
+        let acp = Arc::new(AcpSessionManager::default());
+        let (run, _cfg, task) = setup_run_and_task(&db, None, 2).await;
+        let child_session_id = format!("child-{}", Uuid::new_v4());
+
+        // Hold a real WakeupDispatchGuard simulating an in-flight wakeup turn.
+        let mut guard = Some(acp.begin_wakeup_dispatch(&child_session_id));
+        assert!(acp.has_in_flight_wakeup_dispatch(&child_session_id));
+
+        let db_for_race = db.clone();
+        let task_id_for_race = task.id.clone();
+        let decision = evaluate_worker_continuation_step(
+            &db,
+            &acp,
+            &run.id,
+            &task.id,
+            &child_session_id,
+            None,
+            move || async move {
+                // Exact TOCTOU race: task transitions to `completed` in DB and
+                // WakeupDispatchGuard drops BEFORE the executor inspects guards.
+                sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+                    .bind(&task_id_for_race)
+                    .execute(&db_for_race)
+                    .await
+                    .unwrap();
+                drop(guard.take());
+            },
+        )
+        .await;
+
+        assert_eq!(
+            decision,
+            ContinuationStepDecision::StopTaskFinished,
+            "completed task during wakeup-guard transition must never trigger a spurious nudge"
+        );
+    }
+
+    // Subcase B: Run is cancelled in that same transition window -> StopCancelled.
+    {
+        let db = init_memory_db().await.unwrap();
+        let acp = Arc::new(AcpSessionManager::default());
+        let (run, _cfg, task) = setup_run_and_task(&db, None, 2).await;
+        let child_session_id = format!("child-{}", Uuid::new_v4());
+
+        let mut guard = Some(acp.begin_wakeup_dispatch(&child_session_id));
+        let db_for_race = db.clone();
+        let run_id_for_race = run.id.clone();
+        let decision = evaluate_worker_continuation_step(
+            &db,
+            &acp,
+            &run.id,
+            &task.id,
+            &child_session_id,
+            None,
+            move || async move {
+                sqlx::query("UPDATE teamwork_runs SET status = 'cancelled' WHERE id = ?")
+                    .bind(&run_id_for_race)
+                    .execute(&db_for_race)
+                    .await
+                    .unwrap();
+                drop(guard.take());
+            },
+        )
+        .await;
+
+        assert_eq!(
+            decision,
+            ContinuationStepDecision::StopCancelled,
+            "cancelled run during wakeup-guard transition must stop without nudging"
+        );
+    }
 }

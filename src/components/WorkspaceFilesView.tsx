@@ -2457,8 +2457,8 @@ export default function WorkspaceFilesView({
                     "relative flex-1 min-h-[240px] max-h-[75vh] w-full overflow-hidden flex items-center justify-center p-4 rounded-xl border border-border/70 bg-card/40 select-none",
                     canPanImage
                       ? isImagePanning
-                        ? "cursor-grabbing"
-                        : "cursor-grab"
+                        ? "cursor-grabbing touch-none"
+                        : "cursor-grab touch-none"
                       : "cursor-default",
                   )}
                 >

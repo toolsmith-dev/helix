@@ -1309,6 +1309,7 @@ describe("WorkspaceFilesView", () => {
     expect(resetBtn).toBeDisabled();
     expect(stage).toHaveAttribute("data-zoom-mode", "fit");
     expect(stage).not.toHaveClass("cursor-grab");
+    expect(stage).not.toHaveClass("touch-none");
 
     // Step zoom in up to 400% upper bound
     for (let i = 0; i < 15; i += 1) {
@@ -1318,6 +1319,7 @@ describe("WorkspaceFilesView", () => {
     expect(stage).toHaveAttribute("data-zoom-mode", "custom");
     expect(stage).toHaveAttribute("data-zoom-scale", "4");
     expect(stage).toHaveClass("cursor-grab");
+    expect(stage).toHaveClass("touch-none");
     expect(zoomInBtn).toBeDisabled();
     expect(resetBtn).not.toBeDisabled();
 
@@ -1328,6 +1330,7 @@ describe("WorkspaceFilesView", () => {
     expect(fitBtn).toHaveAttribute("aria-pressed", "false");
     expect(stage).toHaveAttribute("data-zoom-mode", "custom");
     expect(stage).toHaveClass("cursor-grab");
+    expect(stage).toHaveClass("touch-none");
 
     // Step zoom out down to 25% lower bound
     for (let i = 0; i < 6; i += 1) {
@@ -1337,6 +1340,7 @@ describe("WorkspaceFilesView", () => {
     expect(stage).toHaveAttribute("data-zoom-scale", "0.25");
     expect(zoomOutBtn).toBeDisabled();
     expect(stage).not.toHaveClass("cursor-grab");
+    expect(stage).not.toHaveClass("touch-none");
 
     // Reset restores Fit mode
     fireEvent.click(resetBtn);

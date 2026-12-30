@@ -591,7 +591,7 @@ impl AcpSessionManager {
     /// Begin tracking an in-flight wakeup dispatch for `session_id`.
     /// The returned RAII guard decrements the counter and notifies reactive
     /// waiters when dropped.
-    pub(crate) fn begin_wakeup_dispatch(&self, session_id: &str) -> WakeupDispatchGuard {
+    pub fn begin_wakeup_dispatch(&self, session_id: &str) -> WakeupDispatchGuard {
         if let Ok(mut map) = self.in_flight_wakeup_dispatches.lock() {
             *map.entry(session_id.to_string()).or_insert(0) += 1;
         }

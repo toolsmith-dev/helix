@@ -270,37 +270,134 @@ pub struct LocalWorkerExecutor;
 const WORKER_WAKEUP_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WakeupWaitOutcome {
+pub enum WakeupWaitOutcome {
     ReCheck,
     Cancelled,
 }
 
-async fn wait_for_wakeup_or_cancel(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContinuationStepDecision {
+    StopTaskFinished,
+    StopCancelled,
+    WaitForWakeup,
+    SendNudge,
+}
+
+pub async fn wait_for_wakeup_or_cancel(
     notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
-    run_cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    run_cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
     poll_interval: Duration,
 ) -> WakeupWaitOutcome {
-    if let Some(rx) = run_cancel_rx {
+    if let Some(rx) = run_cancel_rx.as_mut() {
         if *rx.borrow() {
             return WakeupWaitOutcome::Cancelled;
         }
-        tokio::select! {
-            _ = notified => WakeupWaitOutcome::ReCheck,
+        let outcome = tokio::select! {
+            _ = notified => Ok(WakeupWaitOutcome::ReCheck),
             changed = rx.changed() => {
-                if changed.is_ok() && *rx.borrow() {
-                    WakeupWaitOutcome::Cancelled
-                } else {
-                    WakeupWaitOutcome::ReCheck
+                match changed {
+                    Ok(()) => {
+                        if *rx.borrow() {
+                            Ok(WakeupWaitOutcome::Cancelled)
+                        } else {
+                            Ok(WakeupWaitOutcome::ReCheck)
+                        }
+                    }
+                    Err(_) => {
+                        if *rx.borrow() {
+                            Ok(WakeupWaitOutcome::Cancelled)
+                        } else {
+                            Err(())
+                        }
+                    }
                 }
             }
-            _ = tokio::time::sleep(poll_interval) => WakeupWaitOutcome::ReCheck,
-        }
-    } else {
-        tokio::select! {
-            _ = notified => WakeupWaitOutcome::ReCheck,
-            _ = tokio::time::sleep(poll_interval) => WakeupWaitOutcome::ReCheck,
+            _ = tokio::time::sleep(poll_interval) => Ok(WakeupWaitOutcome::ReCheck),
+        };
+        match outcome {
+            Ok(wait_outcome) => return wait_outcome,
+            Err(()) => {
+                // Sender was dropped without signalling cancellation. Clear the
+                // receiver so subsequent waits do not tight-spin on `Err(_)`.
+                *run_cancel_rx = None;
+                return WakeupWaitOutcome::ReCheck;
+            }
         }
     }
+
+    tokio::select! {
+        _ = notified => WakeupWaitOutcome::ReCheck,
+        _ = tokio::time::sleep(poll_interval) => WakeupWaitOutcome::ReCheck,
+    }
+}
+
+/// Evaluate what the worker continuation loop should do next after a turn ends.
+///
+/// Checks task/run status before inspecting wakeup/turn guards (so completed or
+/// cancelled tasks exit immediately even when a recurring wakeup is still
+/// pending), and re-verifies task/run status AFTER observing that all wakeup
+/// and active-turn guards are clear (preventing a TOCTOU race where a wakeup
+/// turn completes the task and drops its `WakeupDispatchGuard` between the
+/// initial status read and the guard checks).
+pub async fn evaluate_worker_continuation_step<F, Fut>(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+    task_id: &str,
+    child_session_id: &str,
+    run_cancel_rx: Option<&tokio::sync::watch::Receiver<bool>>,
+    before_guard_check: F,
+) -> ContinuationStepDecision
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if run_cancel_rx.is_some_and(|rx| *rx.borrow()) {
+        return ContinuationStepDecision::StopCancelled;
+    }
+    let Ok(current) = get_teamwork_task(db, task_id).await else {
+        return ContinuationStepDecision::StopTaskFinished;
+    };
+    if current.status != "in_progress" {
+        return ContinuationStepDecision::StopTaskFinished;
+    }
+    if let Ok(current_run) = get_teamwork_run(db, run_id).await {
+        if current_run.status == "cancelled" {
+            return ContinuationStepDecision::StopCancelled;
+        }
+    }
+
+    before_guard_check().await;
+
+    let has_pending = crate::captain_wakeups::has_pending_wakeup(db, child_session_id)
+        .await
+        .unwrap_or(false);
+    let wakeup_in_flight = acp_manager.has_in_flight_wakeup_dispatch(child_session_id);
+    let turn_active = acp_manager.has_active_turn(child_session_id);
+
+    if has_pending || wakeup_in_flight || turn_active {
+        return ContinuationStepDecision::WaitForWakeup;
+    }
+
+    // Re-verify after all wakeup/turn guards read `false` so a task that
+    // completed or was cancelled while transitioning out of a wakeup turn
+    // can never receive a spurious continuation nudge.
+    if run_cancel_rx.is_some_and(|rx| *rx.borrow()) {
+        return ContinuationStepDecision::StopCancelled;
+    }
+    let Ok(rechecked) = get_teamwork_task(db, task_id).await else {
+        return ContinuationStepDecision::StopTaskFinished;
+    };
+    if rechecked.status != "in_progress" {
+        return ContinuationStepDecision::StopTaskFinished;
+    }
+    if let Ok(rechecked_run) = get_teamwork_run(db, run_id).await {
+        if rechecked_run.status == "cancelled" {
+            return ContinuationStepDecision::StopCancelled;
+        }
+    }
+
+    ContinuationStepDecision::SendNudge
 }
 
 #[async_trait]
@@ -495,66 +592,61 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 .map(|tx| tx.subscribe());
 
             loop {
-                if run_cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-                    cancelled_while_waiting = true;
-                    break;
-                }
-                let Ok(current) = get_teamwork_task(&db, &task.id).await else {
-                    break;
-                };
-                if current.status != "in_progress" {
-                    break;
-                }
-                if let Ok(current_run) = get_teamwork_run(&db, &run.id).await {
-                    if current_run.status == "cancelled" {
+                match evaluate_worker_continuation_step(
+                    &db,
+                    &acp_manager,
+                    &run.id,
+                    &task.id,
+                    &child_session.id,
+                    run_cancel_rx.as_ref(),
+                    || async {},
+                )
+                .await
+                {
+                    ContinuationStepDecision::StopCancelled => {
                         cancelled_while_waiting = true;
                         break;
                     }
-                }
+                    ContinuationStepDecision::StopTaskFinished => {
+                        break;
+                    }
+                    ContinuationStepDecision::WaitForWakeup => {
+                        // Wakeup-aware pause: while the worker has a pending scheduled
+                        // wakeup or a wakeup-dispatched/active turn running, wait
+                        // reactively without consuming `max_continuations`, keeping
+                        // `teamwork_session_bindings` and the ACP session alive.
+                        let session_notify = acp_manager.session_wakeup_notifier(&child_session.id);
+                        let notified = session_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
 
-                // Wakeup-aware pause: while the worker has a pending scheduled
-                // wakeup or a wakeup-dispatched/active turn running, wait
-                // reactively without consuming `max_continuations`, keeping
-                // `teamwork_session_bindings` and the ACP session alive.
-                let has_pending =
-                    crate::captain_wakeups::has_pending_wakeup(&db, &child_session.id)
+                        // Re-check after enabling notification so we cannot miss a
+                        // wakeup completion that raced with registration.
+                        let still_pending =
+                            crate::captain_wakeups::has_pending_wakeup(&db, &child_session.id)
+                                .await
+                                .unwrap_or(false);
+                        let still_in_flight =
+                            acp_manager.has_in_flight_wakeup_dispatch(&child_session.id);
+                        let still_active = acp_manager.has_active_turn(&child_session.id);
+                        if !still_pending && !still_in_flight && !still_active {
+                            continue;
+                        }
+
+                        if wait_for_wakeup_or_cancel(
+                            notified,
+                            &mut run_cancel_rx,
+                            WORKER_WAKEUP_WAIT_POLL_INTERVAL,
+                        )
                         .await
-                        .unwrap_or(false);
-                let wakeup_in_flight =
-                    acp_manager.has_in_flight_wakeup_dispatch(&child_session.id);
-                let turn_active = acp_manager.has_active_turn(&child_session.id);
-
-                if has_pending || wakeup_in_flight || turn_active {
-                    let session_notify = acp_manager.session_wakeup_notifier(&child_session.id);
-                    let notified = session_notify.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-
-                    // Re-check after enabling notification so we cannot miss a
-                    // wakeup completion that raced with registration.
-                    let still_pending =
-                        crate::captain_wakeups::has_pending_wakeup(&db, &child_session.id)
-                            .await
-                            .unwrap_or(false);
-                    let still_in_flight =
-                        acp_manager.has_in_flight_wakeup_dispatch(&child_session.id);
-                    let still_active = acp_manager.has_active_turn(&child_session.id);
-                    if !still_pending && !still_in_flight && !still_active {
+                            == WakeupWaitOutcome::Cancelled
+                        {
+                            cancelled_while_waiting = true;
+                            break;
+                        }
                         continue;
                     }
-
-                    if wait_for_wakeup_or_cancel(
-                        notified,
-                        run_cancel_rx.as_mut(),
-                        WORKER_WAKEUP_WAIT_POLL_INTERVAL,
-                    )
-                    .await
-                        == WakeupWaitOutcome::Cancelled
-                    {
-                        cancelled_while_waiting = true;
-                        break;
-                    }
-                    continue;
+                    ContinuationStepDecision::SendNudge => {}
                 }
 
                 if continuations_used >= max_continuations {
