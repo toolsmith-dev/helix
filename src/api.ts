@@ -199,6 +199,19 @@ import type {
   WorkflowRecord,
   WorkflowSummary,
   WorkflowValidationResult,
+  CreateWorkflowWebhookEndpointInput,
+  CreateWorkflowWebhookEndpointResult,
+  UpdateWorkflowWebhookEndpointInput,
+  WorkflowWebhookEndpoint,
+  RotateWorkflowWebhookSecretResult,
+  WorkflowWebhookDelivery,
+  InboundWorkflowWebhookOutcome,
+  CreateWorkflowOutboundWebhookInput,
+  CreateWorkflowOutboundWebhookResult,
+  UpdateWorkflowOutboundWebhookInput,
+  WorkflowOutboundWebhook,
+  RotateWorkflowOutboundSecretResult,
+  WorkflowOutboundDelivery,
   StorageCleanupPreview,
   StorageCleanupRequest,
   StorageCleanupResult,
@@ -1983,6 +1996,101 @@ export const onWorkflowGateResolved = (
       }
     },
   );
+
+// Helix Workflow Webhooks (Inbound & Outbound — #384)
+export const createWorkflowWebhookEndpoint = (
+  input: CreateWorkflowWebhookEndpointInput,
+): Promise<CreateWorkflowWebhookEndpointResult> =>
+  invoke("create_workflow_webhook_endpoint", { input });
+
+export const listWorkflowWebhookEndpoints = (
+  projectId?: string | null,
+  workflowSlug?: string | null,
+): Promise<WorkflowWebhookEndpoint[]> =>
+  invoke("list_workflow_webhook_endpoints", {
+    projectId: projectId ?? null,
+    workflowSlug: workflowSlug ?? null,
+  });
+
+export const updateWorkflowWebhookEndpoint = (
+  id: string,
+  input: UpdateWorkflowWebhookEndpointInput,
+): Promise<WorkflowWebhookEndpoint> =>
+  invoke("update_workflow_webhook_endpoint", { id, input });
+
+export const deleteWorkflowWebhookEndpoint = (id: string): Promise<void> =>
+  invoke("delete_workflow_webhook_endpoint", { id });
+
+export const rotateWorkflowWebhookSecret = (
+  id: string,
+  customSecret?: string | null,
+): Promise<RotateWorkflowWebhookSecretResult> =>
+  invoke("rotate_workflow_webhook_secret", {
+    id,
+    customSecret: customSecret ?? null,
+  });
+
+export const listWorkflowWebhookDeliveries = (params?: {
+  endpointId?: string | null;
+  workflowSlug?: string | null;
+  limit?: number | null;
+}): Promise<WorkflowWebhookDelivery[]> =>
+  invoke("list_workflow_webhook_deliveries", {
+    endpointId: params?.endpointId ?? null,
+    workflowSlug: params?.workflowSlug ?? null,
+    limit: params?.limit ?? null,
+  });
+
+export const getWorkflowWebhookDelivery = (
+  id: string,
+): Promise<WorkflowWebhookDelivery> =>
+  invoke("get_workflow_webhook_delivery", { id });
+
+export const replayWorkflowWebhookDelivery = (
+  deliveryId: string,
+): Promise<InboundWorkflowWebhookOutcome> =>
+  invoke("replay_workflow_webhook_delivery", { deliveryId });
+
+export const createWorkflowOutboundWebhook = (
+  input: CreateWorkflowOutboundWebhookInput,
+): Promise<CreateWorkflowOutboundWebhookResult> =>
+  invoke("create_workflow_outbound_webhook", { input });
+
+export const listWorkflowOutboundWebhooks = (
+  projectId?: string | null,
+): Promise<WorkflowOutboundWebhook[]> =>
+  invoke("list_workflow_outbound_webhooks", {
+    projectId: projectId ?? null,
+  });
+
+export const updateWorkflowOutboundWebhook = (
+  id: string,
+  input: UpdateWorkflowOutboundWebhookInput,
+): Promise<WorkflowOutboundWebhook> =>
+  invoke("update_workflow_outbound_webhook", { id, input });
+
+export const deleteWorkflowOutboundWebhook = (id: string): Promise<void> =>
+  invoke("delete_workflow_outbound_webhook", { id });
+
+export const rotateWorkflowOutboundSecret = (
+  id: string,
+  customSecret?: string | null,
+): Promise<RotateWorkflowOutboundSecretResult> =>
+  invoke("rotate_workflow_outbound_secret", {
+    id,
+    customSecret: customSecret ?? null,
+  });
+
+export const listWorkflowOutboundDeliveries = (params?: {
+  webhookId?: string | null;
+  runId?: string | null;
+  limit?: number | null;
+}): Promise<WorkflowOutboundDelivery[]> =>
+  invoke("list_workflow_outbound_deliveries", {
+    webhookId: params?.webhookId ?? null,
+    runId: params?.runId ?? null,
+    limit: params?.limit ?? null,
+  });
 
 export const generateTeamPreset = (
   input: GenerateTeamPresetInput,
