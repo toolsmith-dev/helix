@@ -718,6 +718,327 @@ async fn resolve_workflow_gate_approve_resumes_dag_and_is_idempotent() {
 }
 
 #[tokio::test]
+async fn shell_check_on_fail_human_gate_pauses_and_resolves_approve_or_abort() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let sink = RecordingEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let workspace = TempDir::new("helix-gate-check-onfail");
+
+    let proj = create_test_project(&db, "Check OnFail Gate Project", workspace.path()).await;
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Check OnFail Gate Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: check-onfail-gate
+name: Shell Check Gate Pipeline
+version: 1
+mode: strict
+stages:
+  - id: verify
+    name: Verify
+    steps:
+      - id: failing_check
+        kind: check
+        title: Failing Check
+        command: "exit 4"
+        expect: exit_0
+        timeoutSeconds: 20
+        onFail:
+          action: human_gate
+  - id: after
+    name: After Gate
+    steps:
+      - id: downstream_check
+        kind: check
+        title: Downstream After Approval
+        command: "{}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        cmd_echo_stdout("DOWNSTREAM_AFTER_APPROVE").replace('"', "\\\"")
+    );
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj.id.clone()),
+            slug: Some("check-onfail-gate".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml,
+        },
+    )
+    .await
+    .expect("save check onFail gate workflow");
+
+    let (run, _) = compile_and_persist_workflow_run(
+        Some(&sink_dyn),
+        &db,
+        &StartWorkflowRunInput {
+            session_id: sess.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(proj.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("compile check onFail gate workflow");
+
+    execute_teamwork_dag(Some(sink_dyn.clone()), db.clone(), acp.clone(), run.id.clone()).await;
+
+    let paused_snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("gate snapshot");
+    assert_eq!(paused_snap.run.status, "awaiting_gate");
+    assert!(paused_snap.run.error.is_none());
+
+    let gate_task = paused_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("failing_check gate task");
+    assert_eq!(gate_task.status, "awaiting_gate");
+    assert!(gate_task
+        .result_summary
+        .as_deref()
+        .unwrap_or("")
+        .contains("Human Gate required"));
+    let downstream_before = paused_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream_check");
+    assert_eq!(downstream_before.status, "pending");
+
+    let payload_raw = gate_task
+        .gate_payload_json
+        .as_deref()
+        .expect("gate_payload_json persisted");
+    let payload_val: Value = serde_json::from_str(payload_raw).expect("parse raw gate payload");
+    assert_eq!(payload_val["kind"], "check_failed");
+    assert_eq!(payload_val["stepId"], "failing_check");
+    assert!(payload_val["prompt"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Exit code: 4"));
+
+    let payload: WorkflowGatePayload =
+        serde_json::from_str(payload_raw).expect("parse WorkflowGatePayload");
+    assert_eq!(payload.run_id, run.id);
+    assert_eq!(payload.task_id, gate_task.id);
+    assert_eq!(payload.task_key, "failing_check");
+    assert_eq!(payload.workflow_name.as_deref(), Some("Shell Check Gate Pipeline"));
+    assert_eq!(payload.stage_name.as_deref(), Some("Verify"));
+    assert_eq!(payload.title, "Human Gate: Failing Check (Shell Check Failed)");
+    assert!(payload.prompt.contains("Shell Check `failing_check`"));
+    assert!(payload.prompt.contains("Exit code: 4"));
+    assert!(payload
+        .summary
+        .as_deref()
+        .unwrap_or("")
+        .contains("Shell Check failed on failing_check"));
+    assert!(payload.available_actions.approve.enabled);
+    assert_eq!(
+        payload.available_actions.approve.label,
+        "Approve & Continue"
+    );
+    assert!(!payload.available_actions.request_changes.enabled);
+    assert!(payload.available_actions.abort.enabled);
+    assert_eq!(payload.available_actions.abort.label, "Abort");
+    let check_pill = payload
+        .summary_pills
+        .iter()
+        .find(|p| p.kind == "check")
+        .expect("check summary pill");
+    assert_eq!(check_pill.step_id, "failing_check");
+    assert_eq!(check_pill.tone, "failed");
+    assert_eq!(check_pill.exit_code, Some(4));
+    assert_eq!(payload.upstream_outputs["failing_check"]["passed"], false);
+    assert_eq!(payload.upstream_outputs["failing_check"]["exit_code"], 4);
+
+    // Realtime events, inbox card, and task/run status persistence
+    {
+        let events = sink.snapshot();
+        assert!(events.iter().any(|(name, p)| {
+            name == EVENT_WORKFLOW_GATE_AWAITING
+                && p["taskId"] == gate_task.id
+                && p["taskKey"] == "failing_check"
+                && p["projectId"] == proj.id
+        }));
+        assert!(events
+            .iter()
+            .any(|(name, p)| name == "teamwork:task_updated" && p["status"] == "awaiting_gate"));
+        assert!(events
+            .iter()
+            .any(|(name, p)| name == "teamwork:run_updated" && p["status"] == "awaiting_gate"));
+        assert!(events.iter().any(|(name, _)| name == "inbox:updated"));
+    }
+    let inbox = get_inbox_summary(&db, &acp).await.expect("get_inbox_summary");
+    assert!(inbox.action_needed.iter().any(|i| {
+        i.kind == ActionNeededKind::WorkflowApprovalGate
+            && i.id == format!("workflow_gate:{}", gate_task.id)
+    }));
+
+    // Request Changes without an explicit routeTo is rejected for check failure gates
+    let rework_err = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run.id.clone(),
+            task_id: gate_task.id.clone(),
+            decision: "request_changes".to_string(),
+            note: Some("Please retry".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect_err("request_changes should be rejected on check failure gate");
+    assert!(rework_err.contains("approve") && rework_err.contains("abort"));
+
+    // Approve & Continue unblocks downstream and completes the run
+    let approve_res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run.id.clone(),
+            task_id: gate_task.id.clone(),
+            decision: "approve".to_string(),
+            note: Some("Accepted failed check output".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("approve check failure gate");
+    assert!(!approve_res.already_resolved);
+    assert_eq!(approve_res.decision, "approve");
+    assert_eq!(approve_res.task_status, "completed");
+
+    let completed_snap = wait_for_run_status(&db, &run.id, &["completed"], 15).await;
+    let completed_check = completed_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("completed failing_check");
+    assert_eq!(completed_check.status, "completed");
+    let completed_out: Value = serde_json::from_str(
+        completed_check
+            .outputs_json
+            .as_deref()
+            .expect("approved check outputs"),
+    )
+    .expect("parse approved check outputs");
+    assert_eq!(completed_out["passed"], false);
+    assert_eq!(completed_out["decision"], "approve");
+    assert_eq!(completed_out["approvedByHuman"], true);
+    let completed_downstream = completed_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream_check");
+    assert_eq!(completed_downstream.status, "completed");
+    let downstream_out: Value = serde_json::from_str(
+        completed_downstream
+            .outputs_json
+            .as_deref()
+            .expect("downstream outputs"),
+    )
+    .expect("parse downstream outputs");
+    assert!(downstream_out["stdout_tail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("DOWNSTREAM_AFTER_APPROVE"));
+
+    let inbox_after = get_inbox_summary(&db, &acp).await.expect("inbox after approve");
+    assert_eq!(inbox_after.action_needed_count, 0);
+
+    // Abort at the check failure gate cancels the run and leaves downstream pending
+    let sess2 = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Check OnFail Gate Abort Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create abort session");
+    let (abort_run, _) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: sess2.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(proj.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("compile abort run");
+    execute_teamwork_dag(None, db.clone(), acp.clone(), abort_run.id.clone()).await;
+
+    let abort_snap = get_teamwork_run_snapshot(&db, abort_run.id.clone())
+        .await
+        .expect("abort gate snapshot");
+    assert_eq!(abort_snap.run.status, "awaiting_gate");
+    let abort_gate = abort_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("abort gate task");
+    assert_eq!(abort_gate.status, "awaiting_gate");
+
+    let abort_res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: abort_run.id.clone(),
+            task_id: abort_gate.id.clone(),
+            decision: "abort".to_string(),
+            note: Some("Do not continue".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("abort check failure gate");
+    assert_eq!(abort_res.decision, "abort");
+    assert_eq!(abort_res.task_status, "cancelled");
+    assert_eq!(abort_res.run_status, "cancelled");
+
+    let abort_final = get_teamwork_run_snapshot(&db, abort_run.id.clone())
+        .await
+        .expect("abort final snapshot");
+    assert_eq!(abort_final.run.status, "cancelled");
+    let abort_downstream = abort_final
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("abort downstream_check");
+    assert_eq!(abort_downstream.status, "pending");
+}
+
+#[tokio::test]
 async fn resolve_workflow_gate_request_changes_routes_back_resets_downstream_and_resumes() {
     let db = init_memory_db().await.expect("init memory db");
     let acp = new_test_acp_manager();

@@ -1826,6 +1826,257 @@ stages:
         .contains("ERR_PERMANENT_FAILURE"));
 }
 
+async fn compile_shell_check_onfail_workflow(
+    db: &helix_core::db::Db,
+    project_id: &str,
+    session_id: &str,
+    slug: &str,
+    action: Option<&str>,
+) -> helix_core::teamwork::TeamworkRun {
+    let on_fail_block = match action {
+        Some(action) => format!("        onFail:\n          action: {}\n", action),
+        None => String::new(),
+    };
+    let yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: Shell Check OnFail Semantics ({slug})
+version: 1
+mode: strict
+stages:
+  - id: verify
+    name: Verify
+    steps:
+      - id: failing_check
+        kind: check
+        title: Failing Check
+        command: "{}"
+        expect: exit_0
+        timeoutSeconds: 20
+{on_fail_block}  - id: after
+    name: After
+    steps:
+      - id: downstream_check
+        kind: check
+        title: Downstream After Check
+        command: "{}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        cmd_echo_stderr_and_exit("CHECK_FAIL_DETAIL", 3).replace('"', "\\\""),
+        cmd_echo_stdout("DOWNSTREAM_RAN").replace('"', "\\\""),
+    );
+
+    let saved = save_workflow(
+        db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project_id.to_string()),
+            slug: Some(slug.to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml,
+        },
+    )
+    .await
+    .expect("save onFail workflow");
+
+    let (run, _) = compile_and_persist_workflow_run(
+        None,
+        db,
+        &StartWorkflowRunInput {
+            session_id: session_id.to_string(),
+            workflow_id: saved.summary.workflow_id,
+            inputs: BTreeMap::new(),
+            project_id: Some(project_id.to_string()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("compile onFail workflow");
+    run
+}
+
+#[tokio::test]
+async fn shell_check_on_fail_action_fail_continue_and_omitted_semantics() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-wf-onfail-actions");
+    let project = service::create_project(
+        &db,
+        "OnFail Actions Project".into(),
+        String::new(),
+        String::new(),
+        temp_dir.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "OnFail Actions Session".into(),
+        None,
+    )
+    .await
+    .expect("create session");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+
+    // 6C. `onFail.action: fail` -> task failed, terminal failed run (no Retry/Skip pause).
+    let fail_run = compile_shell_check_onfail_workflow(
+        &db,
+        &project.id,
+        &session.id,
+        "onfail-fail-action",
+        Some("fail"),
+    )
+    .await;
+    execute_teamwork_dag(
+        None,
+        db.clone(),
+        Arc::clone(&acp_manager),
+        fail_run.id.clone(),
+    )
+    .await;
+
+    let fail_snap = get_teamwork_run_snapshot(&db, fail_run.id.clone())
+        .await
+        .expect("fail snapshot");
+    assert_eq!(
+        fail_snap.run.status, "failed",
+        "onFail.action=fail must terminate the run as failed"
+    );
+    assert!(
+        fail_snap.run.completed_at.is_some(),
+        "terminal failed run must persist completed_at"
+    );
+    let fail_err = fail_snap.run.error.as_deref().unwrap_or("");
+    assert!(
+        fail_err.contains("Shell Check failed on failing_check")
+            && fail_err.contains("CHECK_FAIL_DETAIL")
+            && fail_err.contains("onFail.action=fail"),
+        "expected clear terminal error with check failure details, got: {:?}",
+        fail_snap.run.error
+    );
+    let fail_task = fail_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("failing_check");
+    assert_eq!(fail_task.status, "failed");
+    assert!(fail_task
+        .result_summary
+        .as_deref()
+        .unwrap_or("")
+        .contains("onFail.action=fail"));
+    assert!(fail_task
+        .rework_feedback
+        .as_deref()
+        .unwrap_or("")
+        .contains("CHECK_FAIL_DETAIL"));
+    let fail_out: Value =
+        serde_json::from_str(fail_task.outputs_json.as_deref().expect("check outputs"))
+            .expect("parse check outputs");
+    assert_eq!(fail_out["passed"], false);
+    assert_eq!(fail_out["exit_code"], 3);
+    let fail_downstream = fail_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream_check");
+    assert_eq!(fail_downstream.status, "pending");
+
+    // 6D. `onFail.action: continue` -> check marked completed despite failure; downstream runs.
+    let continue_run = compile_shell_check_onfail_workflow(
+        &db,
+        &project.id,
+        &session.id,
+        "onfail-continue-action",
+        Some("continue"),
+    )
+    .await;
+    execute_teamwork_dag(
+        None,
+        db.clone(),
+        Arc::clone(&acp_manager),
+        continue_run.id.clone(),
+    )
+    .await;
+
+    let continue_snap = get_teamwork_run_snapshot(&db, continue_run.id.clone())
+        .await
+        .expect("continue snapshot");
+    assert_eq!(continue_snap.run.status, "completed");
+    let continue_task = continue_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("failing_check");
+    assert_eq!(continue_task.status, "completed");
+    assert!(continue_task
+        .result_summary
+        .as_deref()
+        .unwrap_or("")
+        .contains("continuing per onFail.action=continue"));
+    let continue_out: Value =
+        serde_json::from_str(continue_task.outputs_json.as_deref().expect("check outputs"))
+            .expect("parse check outputs");
+    assert_eq!(continue_out["passed"], false);
+    assert_eq!(continue_out["exit_code"], 3);
+    let continue_downstream = continue_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream_check");
+    assert_eq!(continue_downstream.status, "completed");
+
+    // 6E. Omitted `onFail` -> legacy paused run with Retry/Skip message.
+    let omitted_run = compile_shell_check_onfail_workflow(
+        &db,
+        &project.id,
+        &session.id,
+        "onfail-omitted",
+        None,
+    )
+    .await;
+    execute_teamwork_dag(
+        None,
+        db.clone(),
+        Arc::clone(&acp_manager),
+        omitted_run.id.clone(),
+    )
+    .await;
+
+    let omitted_snap = get_teamwork_run_snapshot(&db, omitted_run.id.clone())
+        .await
+        .expect("omitted snapshot");
+    assert_eq!(omitted_snap.run.status, "paused");
+    assert!(omitted_snap
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Paused: Shell Check failed on failing_check"));
+    let omitted_task = omitted_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "failing_check")
+        .expect("failing_check");
+    assert_eq!(omitted_task.status, "failed");
+    let omitted_downstream = omitted_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream_check");
+    assert_eq!(omitted_downstream.status, "pending");
+}
+
 // ---------------------------------------------------------------------------
 // 7. Worker MCP `teamwork_report_task_result` Structured Outputs & Validation
 // ---------------------------------------------------------------------------
