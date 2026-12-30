@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
@@ -60,10 +60,13 @@ const NO_WORKER_AGENTS = (
   reason: "node",
 });
 
+export type StageColumnCount = 2 | 3;
+
 export interface WorkflowEditorDagCanvasProps {
   definition: WorkflowDefinition | null;
   selectedStepId: string | null;
   onSelectStep: (stepId: string) => void;
+  stageColumns?: StageColumnCount;
   onAddStage: () => void;
   onAddParallelStep: (stageIndex: number) => void;
   teamPresets?: TeamPreset[];
@@ -78,7 +81,43 @@ export interface WorkflowEditorDagCanvasProps {
   isReadOnly?: boolean;
 }
 
-const STAGES_PER_ROW = 3;
+export const DEFAULT_STAGE_COLUMNS: StageColumnCount = 3;
+export const STAGE_GRID_CONNECTOR_WIDTH = 22;
+export const STAGE_BRIDGE_VIEWBOX_WIDTH = 820;
+export const STAGE_BRIDGE_VIEWBOX_HEIGHT = 28;
+
+const STAGE_GRID_COLUMNS_CLASS: Record<StageColumnCount, string> = {
+  2: "grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)]",
+  3: "grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)]",
+};
+
+export interface StageBridgeGeometry {
+  leftX: number;
+  rightX: number;
+  pathD: string;
+  arrowPoints: string;
+}
+
+export function computeStageBridgeGeometry(
+  stageColumns: StageColumnCount,
+  viewBoxWidth = STAGE_BRIDGE_VIEWBOX_WIDTH,
+): StageBridgeGeometry {
+  const stageWidth =
+    (viewBoxWidth - (stageColumns - 1) * STAGE_GRID_CONNECTOR_WIDTH) /
+    stageColumns;
+  const leftX = Math.round((stageWidth / 2) * 100) / 100;
+  const rightX = Math.round((viewBoxWidth - stageWidth / 2) * 100) / 100;
+  const rightCurveX = Math.round((rightX - 10) * 100) / 100;
+  const leftCurveX = Math.round((leftX + 10) * 100) / 100;
+  const arrowLeftX = Math.round((leftX - 4) * 100) / 100;
+  const arrowRightX = Math.round((leftX + 4) * 100) / 100;
+  return {
+    leftX,
+    rightX,
+    pathD: `M ${rightX} 0 L ${rightX} 10 Q ${rightX} 15 ${rightCurveX} 15 L ${leftCurveX} 15 Q ${leftX} 15 ${leftX} 20 L ${leftX} 27`,
+    arrowPoints: `${arrowLeftX},23 ${arrowRightX},23 ${leftX},28`,
+  };
+}
 
 function chunkStages(
   stages: WorkflowStage[],
@@ -105,6 +144,7 @@ export function WorkflowEditorDagCanvas({
   definition,
   selectedStepId,
   onSelectStep,
+  stageColumns = DEFAULT_STAGE_COLUMNS,
   onAddStage,
   onAddParallelStep,
   teamPresets,
@@ -170,8 +210,41 @@ export function WorkflowEditorDagCanvas({
   };
 
   const stageRows = useMemo(
-    () => chunkStages(definition?.stages ?? [], STAGES_PER_ROW),
-    [definition?.stages],
+    () => chunkStages(definition?.stages ?? [], stageColumns),
+    [definition?.stages, stageColumns],
+  );
+
+  const hasStageRows = Boolean(definition && definition.stages.length > 0);
+  const stageGridRef = useRef<HTMLDivElement | null>(null);
+  const [stageGridWidth, setStageGridWidth] = useState(0);
+
+  // Bridge anchors must track the actual stage column centers: the 22px
+  // connector tracks are fixed pixels while the SVG stretches across the grid.
+  useEffect(() => {
+    const el = stageGridRef.current;
+    if (!el) return;
+    const syncWidth = (rawWidth: number) => {
+      if (rawWidth <= 0) return;
+      const nextWidth = Math.round(rawWidth * 100) / 100;
+      setStageGridWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    };
+    syncWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      syncWidth(
+        entries[0]?.contentRect.width ?? el.getBoundingClientRect().width,
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasStageRows]);
+
+  const stageGridColumnsClass = STAGE_GRID_COLUMNS_CLASS[stageColumns];
+  const stageBridgeViewBoxWidth =
+    stageGridWidth > 0 ? stageGridWidth : STAGE_BRIDGE_VIEWBOX_WIDTH;
+  const stageBridgeGeometry = computeStageBridgeGeometry(
+    stageColumns,
+    stageBridgeViewBoxWidth,
   );
 
   const presetLabel = useMemo(() => {
@@ -570,6 +643,7 @@ export function WorkflowEditorDagCanvas({
   return (
     <div
       data-testid="workflow-editor-dag-canvas"
+      data-stage-columns={stageColumns}
       className="helix-dag-canvas-grid flex flex-col justify-between gap-3.5 h-full min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 bg-muted/20"
     >
       {/* Top Toolbar: Legend + Add Stage */}
@@ -629,14 +703,26 @@ export function WorkflowEditorDagCanvas({
           </button>
         </div>
       ) : (
-        <div className="flex-1 flex flex-col justify-center gap-3 min-w-0">
+        <div
+          ref={stageGridRef}
+          className="flex-1 flex flex-col justify-center gap-3 min-w-0"
+        >
           {stageRows.map((row, rowIdx) => {
             const hasParallelBeforeBridge = row.stages.some(
               (s) => s.steps.length > 1,
             );
             return (
-              <div key={`row-${row.startIndex}`} className="flex flex-col gap-3 min-w-0">
-                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)] items-start gap-y-3 md:gap-y-0">
+              <div
+                key={`row-${row.startIndex}`}
+                data-testid={`dag-stage-row-${rowIdx}`}
+                className="flex flex-col gap-3 min-w-0"
+              >
+                <div
+                  className={cn(
+                    "grid items-start gap-y-3 md:gap-y-0",
+                    stageGridColumnsClass,
+                  )}
+                >
                   {row.stages.map((stage, colIdx) => {
                     const globalStageIdx = row.startIndex + colIdx;
                     const stageNumLabel = String(globalStageIdx + 1).padStart(
@@ -753,19 +839,20 @@ export function WorkflowEditorDagCanvas({
                     className="hidden md:flex relative h-7 items-center justify-center"
                   >
                     <svg
-                      viewBox="0 0 820 28"
+                      data-testid={`dag-stage-bridge-${rowIdx}`}
+                      viewBox={`0 0 ${stageBridgeViewBoxWidth} ${STAGE_BRIDGE_VIEWBOX_HEIGHT}`}
                       preserveAspectRatio="none"
                       className="w-full h-7 overflow-visible"
                     >
                       <path
-                        d="M 690 0 L 690 10 Q 690 15 680 15 L 140 15 Q 130 15 130 20 L 130 27"
+                        d={stageBridgeGeometry.pathD}
                         fill="none"
                         className="stroke-border"
                         strokeWidth="1.8"
                         strokeDasharray="4 3"
                       />
                       <polygon
-                        points="126,23 134,23 130,28"
+                        points={stageBridgeGeometry.arrowPoints}
                         className="fill-info"
                       />
                     </svg>

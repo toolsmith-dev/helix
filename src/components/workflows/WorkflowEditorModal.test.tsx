@@ -24,6 +24,7 @@ import {
   type BrowserHistoryController,
 } from "../../hooks/useBrowserNavigationHistory";
 import WorkflowEditorModal from "./WorkflowEditorModal";
+import { computeStageBridgeGeometry } from "./WorkflowEditorDagCanvas";
 
 const validateWorkflowMock = vi.fn();
 const saveWorkflowMock = vi.fn();
@@ -1608,6 +1609,208 @@ describe("WorkflowEditorModal", () => {
     expect(roleBadge.className).toContain("max-w-[45%]");
     expect(roleBadge.className).toContain("overflow-hidden");
     expect(roleBadge.firstElementChild?.className).toContain("truncate");
+  });
+
+  it("computes inter-row bridge geometry from the stage column count", () => {
+    const twoColumns = computeStageBridgeGeometry(2);
+    expect(twoColumns.leftX).toBe(199.5);
+    expect(twoColumns.rightX).toBe(620.5);
+    expect(twoColumns.pathD).toBe(
+      "M 620.5 0 L 620.5 10 Q 620.5 15 610.5 15 L 209.5 15 Q 199.5 15 199.5 20 L 199.5 27",
+    );
+    expect(twoColumns.arrowPoints).toBe("195.5,23 203.5,23 199.5,28");
+
+    const threeColumns = computeStageBridgeGeometry(3);
+    expect(threeColumns.leftX).toBe(129.33);
+    expect(threeColumns.rightX).toBe(690.67);
+    expect(threeColumns.pathD).toBe(
+      "M 690.67 0 L 690.67 10 Q 690.67 15 680.67 15 L 139.33 15 Q 129.33 15 129.33 20 L 129.33 27",
+    );
+    expect(threeColumns.arrowPoints).toBe("125.33,23 133.33,23 129.33,28");
+
+    // Measured grid width maps 1:1 to the SVG viewBox for exact column centers.
+    const measuredTwoColumns = computeStageBridgeGeometry(2, 573.2);
+    expect(measuredTwoColumns.leftX).toBe(137.8);
+    expect(measuredTwoColumns.rightX).toBe(435.4);
+    expect(measuredTwoColumns.pathD).toBe(
+      "M 435.4 0 L 435.4 10 Q 435.4 15 425.4 15 L 147.8 15 Q 137.8 15 137.8 20 L 137.8 27",
+    );
+    expect(measuredTwoColumns.arrowPoints).toBe(
+      "133.8,23 141.8,23 137.8,28",
+    );
+  });
+
+  it("gives the DAG pane a wider share and two-column stage layout in split mode", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const body = screen.getByTestId("workflow-editor-main-body");
+    const canvas = screen.getByTestId("workflow-editor-dag-canvas");
+    const splitBtn = screen.getByTestId("workflow-mode-split-btn");
+    const twoColumnBridge = computeStageBridgeGeometry(2);
+    const threeColumnBridge = computeStageBridgeGeometry(3);
+
+    // Split toggle is exposed from xl, matching the three-pane layout breakpoint.
+    expect(splitBtn.className).toContain("xl:inline-flex");
+    expect(splitBtn.className).not.toContain("2xl:inline-flex");
+
+    // Visual mode keeps the three-column stage layout (six stages -> two rows).
+    expect(body.className).toContain(
+      "lg:grid-cols-[minmax(0,1fr)_372px]",
+    );
+    expect(body.className).not.toContain("xl:grid-cols-");
+    expect(canvas).toHaveAttribute("data-stage-columns", "3");
+    const visualRows = [0, 1].map((idx) =>
+      screen.getByTestId(`dag-stage-row-${idx}`),
+    );
+    expect(screen.queryByTestId("dag-stage-row-2")).toBeNull();
+    visualRows.forEach((row) => {
+      expect(row.firstElementChild?.className).toContain(
+        "md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)]",
+      );
+    });
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-spec"),
+    ).toBeInTheDocument();
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-sign_off"),
+    ).toBeInTheDocument();
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-parallel_impl"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("dag-stage-bridge-1")).toBeNull();
+    const visualBridge = screen.getByTestId("dag-stage-bridge-0");
+    expect(visualBridge).toHaveAttribute("viewBox", "0 0 820 28");
+    expect(visualBridge.querySelector("path")).toHaveAttribute(
+      "d",
+      threeColumnBridge.pathD,
+    );
+    expect(visualBridge.querySelector("polygon")).toHaveAttribute(
+      "points",
+      threeColumnBridge.arrowPoints,
+    );
+
+    // Split mode gives the DAG a larger share (min 520px vs 300px for YAML)
+    // and flows stages in two columns so labels have room at 1440x900.
+    fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
+    expect(body.className).toContain(
+      "xl:grid-cols-[minmax(520px,1.5fr)_minmax(300px,1fr)_356px]",
+    );
+    expect(canvas).toHaveAttribute("data-stage-columns", "2");
+    const splitRows = [0, 1, 2].map((idx) =>
+      screen.getByTestId(`dag-stage-row-${idx}`),
+    );
+    expect(screen.queryByTestId("dag-stage-row-3")).toBeNull();
+    splitRows.forEach((row) => {
+      const gridClass = row.firstElementChild?.className ?? "";
+      expect(gridClass).toContain(
+        "md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)]",
+      );
+      expect(gridClass).not.toContain("_22px_minmax(0,1fr)_22px_");
+    });
+    expect(
+      within(splitRows[0]).getByTestId("dag-stage-col-spec"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[0]).getByTestId("dag-stage-col-sign_off"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[1]).getByTestId("dag-stage-col-parallel_impl"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[1]).getByTestId("dag-stage-col-auto_check"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[2]).getByTestId("dag-stage-col-quality_loop"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[2]).getByTestId("dag-stage-col-ship"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("dag-stage-bridge-2")).toBeNull();
+    [0, 1].forEach((idx) => {
+      const bridge = screen.getByTestId(`dag-stage-bridge-${idx}`);
+      expect(bridge).toHaveAttribute("viewBox", "0 0 820 28");
+      expect(bridge.querySelector("path")).toHaveAttribute(
+        "d",
+        twoColumnBridge.pathD,
+      );
+      expect(bridge.querySelector("polygon")).toHaveAttribute(
+        "points",
+        twoColumnBridge.arrowPoints,
+      );
+    });
+    expect(screen.getByTestId("workflow-yaml-textarea")).toBeInTheDocument();
+
+    // Returning to visual mode restores the three-column stage rows and bridges.
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    expect(screen.getByTestId("workflow-editor-dag-canvas")).toHaveAttribute(
+      "data-stage-columns",
+      "3",
+    );
+    expect(screen.queryByTestId("dag-stage-row-2")).toBeNull();
+    expect(screen.queryByTestId("dag-stage-bridge-1")).toBeNull();
+    expect(
+      screen.getByTestId("dag-stage-bridge-0").querySelector("path"),
+    ).toHaveAttribute("d", threeColumnBridge.pathD);
+  });
+
+  it("anchors split-mode bridges to the measured stage grid width", () => {
+    const originalResizeObserver = window.ResizeObserver;
+    let observerCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observerCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+    try {
+      render(
+        <WorkflowEditorModal
+          open={true}
+          onClose={vi.fn()}
+          initialRecord={repoRecord}
+          hasGitProject={true}
+          projectId="proj-1"
+        />,
+      );
+      fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
+      expect(observerCallback).not.toBeNull();
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              contentRect: { width: 573.2 },
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+
+      const measuredBridge = computeStageBridgeGeometry(2, 573.2);
+      const bridge = screen.getByTestId("dag-stage-bridge-0");
+      expect(bridge).toHaveAttribute("viewBox", "0 0 573.2 28");
+      expect(bridge.querySelector("path")).toHaveAttribute(
+        "d",
+        measuredBridge.pathD,
+      );
+      expect(bridge.querySelector("polygon")).toHaveAttribute(
+        "points",
+        measuredBridge.arrowPoints,
+      );
+    } finally {
+      window.ResizeObserver = originalResizeObserver;
+    }
   });
 
   it("lets authors pick an agent connection + catalog model for an agent step and previews the effective binding", async () => {
