@@ -1259,15 +1259,38 @@ export function serializeWorkflowDefinitionToYaml(
     }
   }
 
-  if (definition.triggers && definition.triggers.length > 0) {
+  if (Array.isArray(definition.triggers)) {
+    if (definition.triggers.length > 0) {
+      lines.push("");
+      lines.push("triggers:");
+      for (const trig of definition.triggers) {
+        lines.push(`  - type: ${formatYamlScalar(trig.type)}`);
+        if (trig.label) pushYamlField(lines, 4, "label", trig.label);
+        if (trig.cron) pushYamlField(lines, 4, "cron", trig.cron);
+        if (trig.inputsMap && Object.keys(trig.inputsMap).length > 0) {
+          pushYamlField(lines, 4, "inputsMap", trig.inputsMap);
+        }
+      }
+    }
+  } else if (
+    definition.triggers &&
+    (definition.triggers.webhook ||
+      (definition.triggers.items && definition.triggers.items.length > 0))
+  ) {
     lines.push("");
     lines.push("triggers:");
-    for (const trig of definition.triggers) {
-      lines.push(`  - type: ${formatYamlScalar(trig.type)}`);
-      if (trig.label) pushYamlField(lines, 4, "label", trig.label);
-      if (trig.cron) pushYamlField(lines, 4, "cron", trig.cron);
-      if (trig.inputsMap && Object.keys(trig.inputsMap).length > 0) {
-        pushYamlField(lines, 4, "inputsMap", trig.inputsMap);
+    if (definition.triggers.webhook) {
+      pushYamlField(lines, 2, "webhook", definition.triggers.webhook);
+    }
+    if (definition.triggers.items && definition.triggers.items.length > 0) {
+      lines.push("  items:");
+      for (const trig of definition.triggers.items) {
+        lines.push(`    - type: ${formatYamlScalar(trig.type)}`);
+        if (trig.label) pushYamlField(lines, 6, "label", trig.label);
+        if (trig.cron) pushYamlField(lines, 6, "cron", trig.cron);
+        if (trig.inputsMap && Object.keys(trig.inputsMap).length > 0) {
+          pushYamlField(lines, 6, "inputsMap", trig.inputsMap);
+        }
       }
     }
   }
