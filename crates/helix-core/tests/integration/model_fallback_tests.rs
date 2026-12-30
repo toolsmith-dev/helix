@@ -1203,6 +1203,34 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         Some("credits")
     );
     assert_eq!(
+        classify_terminal_content("Provider error: The account is out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("You have no credits left."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Your account has no credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("AI credit balance is too low to continue."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Your account is currently out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Request failed with insufficient credits"),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Generation failed with insufficient credits"),
+        Some("credits")
+    );
+    assert_eq!(
         classify_terminal_content("Insufficient credits — please top up"),
         Some("credits")
     );
@@ -1253,6 +1281,10 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         "If your account is out of credits, you can top up in Settings.",
         "I can help with out of credits errors.",
         "The provider returns 402. Out of credits errors mean the balance is zero.",
+        "The account is out of credits per the invoice.",
+        "You have out of credits errors in your logs.",
+        "The account is out of credits according to the invoice.",
+        "Error: The account is out of credits per the invoice.",
     ] {
         assert_eq!(
             classify_terminal_content(prose),
@@ -1334,6 +1366,7 @@ fn resolve_fallback_skip_reason_precedence_unit() {
         session_kind: "standard".to_string(),
         workstream_status: None,
         workstream_dismissed_at: None,
+        workstream_auto_merge_suppressed_at: None,
         completion_state: None,
         completion_error: None,
         failure_category: None,
@@ -1693,6 +1726,63 @@ async fn terminal_credits_end_turn_reply_classifies_records_skip_and_falls_back(
 }
 
 #[tokio::test]
+async fn explanatory_credit_prose_end_turn_stays_completed_without_fallback_or_retry() {
+    let h = setup_fallback_harness("helix-fallback-prose-negative", "A", &["A", "B"]).await;
+    let prose = "The account is out of credits per the invoice.";
+    h.state
+        .custom_replies
+        .lock()
+        .unwrap()
+        .insert("A".to_string(), prose.to_string());
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "explain the invoice".to_string(),
+        None,
+    )
+    .await
+    .expect("explanatory credit prose must stay a completed turn");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.completion_state.as_deref(), Some("completed"));
+    assert!(s.completion_error.is_none());
+    assert!(s.failure_category.is_none());
+    assert!(!s.fallback_used);
+    assert!(s.fallback_skipped_reason.is_none());
+    assert!(s.fallback_skipped_detail.is_none());
+    assert_prompt_history(
+        &h.state.prompt_history.lock().unwrap().clone(),
+        &[("A", "explain the invoice")],
+    );
+    assert!(prompt_update_events_of_type(&h.sink.events(), "modelFallback").is_empty());
+    assert!(prompt_update_events_of_type(&h.sink.events(), "modelFallbackSkipped").is_empty());
+    let msgs = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    let last_asst = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .expect("assistant message");
+    assert_eq!(last_asst.content.trim(), prose);
+}
+
+#[tokio::test]
 async fn credits_text_in_tool_output_does_not_trigger_fallback() {
     let h = setup_fallback_harness("helix-fallback-tool-output", "A", &["A", "B"]).await;
     h.state.emit_credit_tool_output.store(true, Ordering::SeqCst);
@@ -1980,6 +2070,74 @@ async fn initial_connect_failure_records_initial_connect_failed_skip_reason() {
     assert!(console_texts(&events)
         .iter()
         .any(|text| text.contains("initial_connect_failed")));
+}
+
+#[tokio::test]
+async fn opted_out_session_initial_connect_failure_does_not_record_skip_or_bump_updated_at() {
+    let h = setup_fallback_harness("helix-fallback-opted-out-initial", "A", &["A"]).await;
+    let broken_agent = create_agent_connection(
+        &h.db,
+        "Broken Opted-Out Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"nonexistent-helix-opted-out-agent-bin","args":[]}"#.to_string(),
+        None,
+    )
+    .await
+    .expect("create broken agent");
+    let broken_agent_id = broken_agent.id.clone();
+    sqlx::query("UPDATE sessions SET agent_connection_id = ? WHERE id = ?")
+        .bind(&broken_agent_id)
+        .bind(&h.session_id)
+        .execute(&h.db)
+        .await
+        .expect("point session at broken agent");
+
+    let mut ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    ui.agent_fallback_models.insert(
+        broken_agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    update_session_fallback_config(&h.db, h.session_id.clone(), true, None)
+        .await
+        .expect("disable per-session fallback");
+    let before = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session before failing turn");
+    assert!(before.fallback_disabled);
+    let events_before = h.sink.events().len();
+
+    let err = failing_turn(&h, "hello").await;
+    assert!(
+        err.contains(&broken_agent_id)
+            || err.to_lowercase().contains("spawn")
+            || err.to_lowercase().contains("not found"),
+        "connect error should describe the initial connect failure: {err}"
+    );
+    let after = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session after failing turn");
+    assert_eq!(
+        after.updated_at, before.updated_at,
+        "opted-out initial connect failure must not bump updated_at"
+    );
+    assert!(after.fallback_disabled);
+    assert!(after.fallback_skipped_reason.is_none());
+    assert!(after.fallback_skipped_detail.is_none());
+    let events = h.sink.events();
+    let after_events = &events[events_before..];
+    assert!(!after_events.iter().any(|(event, payload)| {
+        event == "prompt-update"
+            && payload.get("type").and_then(Value::as_str) == Some("modelFallbackSkipped")
+    }));
+    assert!(!console_texts(after_events)
+        .iter()
+        .any(|text| text.contains("Automatic model fallback skipped")));
 }
 
 #[tokio::test]

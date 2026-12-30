@@ -1364,44 +1364,49 @@ fn is_terminal_banner_decoration(c: char) -> bool {
 
 /// Normalize terminal assistant content before failure classification: lowercase,
 /// strip leading decoration (emoji, bullets, punctuation, whitespace), and peel
-/// common error wrappers (`error:`, `warning:`, `your `). Quote/code delimiters
-/// are preserved so quoted or fenced error examples stay prose.
-fn normalize_terminal_content_for_classification(text: &str) -> String {
+/// common error wrappers (`error:`, `provider error:`, `warning:`, `your `).
+/// Returns the normalized text plus whether an explicit error label was peeled
+/// (needed to allow definite frames like `the account is` only in labeled
+/// banners). Quote/code delimiters are preserved so quoted or fenced error
+/// examples stay prose.
+fn normalize_terminal_content_for_classification(text: &str) -> (String, bool) {
     let mut normalized = text.trim().to_lowercase();
+    let mut explicit_error_label = false;
     loop {
         let before = normalized.clone();
         normalized = normalized
             .trim_start_matches(is_terminal_banner_decoration)
             .to_string();
-        for wrapper in [
-            "provider error:",
-            "provider error -",
-            "provider error –",
-            "provider error —",
-            "api error:",
-            "api error -",
-            "billing error:",
-            "billing error -",
-            "request error:",
-            "request error -",
-            "service error:",
-            "service error -",
-            "error:",
-            "error -",
-            "error –",
-            "error —",
-            "warning:",
-            "warning -",
-            "warning –",
-            "warning —",
-            "notice:",
-            "your ",
-            "you are ",
-            "you're ",
-            "youre ",
+        for (wrapper, is_error_label) in [
+            ("provider error:", true),
+            ("provider error -", true),
+            ("provider error –", true),
+            ("provider error —", true),
+            ("api error:", true),
+            ("api error -", true),
+            ("billing error:", true),
+            ("billing error -", true),
+            ("request error:", true),
+            ("request error -", true),
+            ("service error:", true),
+            ("service error -", true),
+            ("error:", true),
+            ("error -", true),
+            ("error –", true),
+            ("error —", true),
+            ("warning:", true),
+            ("warning -", true),
+            ("warning –", true),
+            ("warning —", true),
+            ("notice:", true),
+            ("your ", false),
+            ("you are ", false),
+            ("you're ", false),
+            ("youre ", false),
         ] {
             if let Some(rest) = normalized.strip_prefix(wrapper) {
                 normalized = rest.trim_start().to_string();
+                explicit_error_label |= is_error_label;
                 break;
             }
         }
@@ -1409,22 +1414,26 @@ fn normalize_terminal_content_for_classification(text: &str) -> String {
             break;
         }
     }
-    normalized
+    let normalized = normalized
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    (normalized, explicit_error_label)
 }
 
 /// Unambiguous credit-exhaustion phrases. These are matched as substrings (not
 /// bare "credits") so provider decorations/wrappers/suffixes cannot hide them.
 const TERMINAL_CREDIT_PHRASES: &[&str] = &[
     "ai credits balance is too low",
+    "ai credit balance is too low",
     "credits balance is too low",
     "credit balance is too low",
     "run out of credits",
     "out of credits",
     "insufficient credits",
     "credits exhausted",
+    "no credits left",
+    "no credits",
 ];
 
 /// Anchored lead-ins that may precede a credit-exhaustion phrase in a genuine
@@ -1472,17 +1481,6 @@ const TERMINAL_CREDIT_FAILURE_PREFIXES: &[&str] = &[
     "model has",
     "agent is",
     "agent has",
-    // Definite forms after an explicit error label.
-    "the account is",
-    "the account has",
-    "the balance is",
-    "the balance has",
-    "the plan is",
-    "the subscription is",
-    "the workspace is",
-    "the team is",
-    "the organization is",
-    "the organisation is",
     // Second-person statements.
     "you have",
     "you've",
@@ -1501,23 +1499,105 @@ const TERMINAL_CREDIT_FAILURE_PREFIXES: &[&str] = &[
     "request failed",
     "request failed:",
     "request failed due to",
+    "request failed with",
+    "request failed because of",
     "generation failed",
     "generation failed:",
     "generation failed due to",
+    "generation failed with",
+    "generation failed because of",
 ];
+
+/// Definite billing frames allowed only when normalization actually peeled an
+/// explicit error label (`Error:`, `Provider error:`, `Warning:`, ...). Without
+/// such a label these begin ordinary prose too easily (e.g. "The account is out
+/// of credits per the invoice.").
+const TERMINAL_CREDIT_ERROR_LABEL_PREFIXES: &[&str] = &[
+    "the account is",
+    "the account has",
+    "the balance is",
+    "the balance has",
+    "the plan is",
+    "the subscription is",
+    "the workspace is",
+    "the team is",
+    "the organization is",
+    "the organisation is",
+];
+
+/// True when text after a matched credit phrase still reads like a standalone
+/// provider banner instead of prose that mentions the phrase as a term or
+/// qualifies it with external evidence (e.g. "out of credits errors in your
+/// logs", "... per the invoice", "... according to the invoice").
+fn terminal_credit_phrase_suffix_is_banner(suffix: &str) -> bool {
+    let suffix = suffix.trim_start();
+    if suffix.is_empty() {
+        return true;
+    }
+    let first_word: String = suffix
+        .chars()
+        .take_while(|c| c.is_alphabetic() || *c == '_')
+        .collect::<String>();
+    if matches!(
+        first_word.as_str(),
+        "according"
+            | "per"
+            | "errors"
+            | "wording"
+            | "phrase"
+            | "phrases"
+            | "example"
+            | "examples"
+            | "means"
+            | "mean"
+            | "refers"
+            | "describes"
+            | "typically"
+            | "usually"
+    ) {
+        return false;
+    }
+    !(suffix.starts_with("error message")
+        || suffix.starts_with("error messages")
+        || suffix.starts_with("error wording")
+        || suffix.starts_with("in your ")
+        || suffix.starts_with("in the ")
+        || suffix.starts_with("from the ")
+        || suffix.starts_with("used "))
+}
+
+/// Normalize optional adverbs inside a billing frame ("account is currently"
+/// -> "account is") without loosening the anchored prefix requirement.
+fn normalized_terminal_credit_prefix(prefix: &str) -> &str {
+    let mut prefix = prefix.trim_end();
+    for adverb in [" currently", " now", " already", " completely", " entirely"] {
+        if let Some(stripped) = prefix.strip_suffix(adverb) {
+            prefix = stripped.trim_end();
+        }
+    }
+    prefix
+}
 
 /// True when a credit phrase occurs in an anchored error-statement position: at
 /// the start of the normalized content or after one of the exact provider-banner
 /// lead-ins above. Rejects ordinary prose, reported speech, conditionals, and
 /// quoted/fenced examples such as "If you run out of credits...", "The error
 /// says your account is out of credits.", or "This is out of credits wording...".
-fn terminal_credit_phrase_matches(normalized: &str) -> bool {
+fn terminal_credit_phrase_matches(normalized: &str, explicit_error_label: bool) -> bool {
     for phrase in TERMINAL_CREDIT_PHRASES {
         let Some(pos) = normalized.find(phrase) else {
             continue;
         };
-        let prefix = normalized[..pos].trim_end();
-        if prefix.is_empty() || TERMINAL_CREDIT_FAILURE_PREFIXES.contains(&prefix) {
+        let prefix = normalized_terminal_credit_prefix(&normalized[..pos]);
+        let suffix = &normalized[pos + phrase.len()..];
+        if !terminal_credit_phrase_suffix_is_banner(suffix) {
+            continue;
+        }
+        if prefix.is_empty()
+            || TERMINAL_CREDIT_FAILURE_PREFIXES.contains(&prefix)
+            || (explicit_error_label
+                && TERMINAL_CREDIT_ERROR_LABEL_PREFIXES.contains(&prefix))
+        {
             return true;
         }
     }
@@ -1531,11 +1611,11 @@ fn terminal_credit_phrase_matches(normalized: &str) -> bool {
 /// accepted so normal replies mentioning "rate limit", "quota limit", or
 /// "credits" stay completed.
 pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
-    let lower = normalize_terminal_content_for_classification(text);
+    let (lower, explicit_error_label) = normalize_terminal_content_for_classification(text);
     if lower.is_empty() {
         return None;
     }
-    if terminal_credit_phrase_matches(&lower) {
+    if terminal_credit_phrase_matches(&lower, explicit_error_label) {
         return Some("credits");
     }
     const ANCHORS: &[(&str, &str)] = &[
