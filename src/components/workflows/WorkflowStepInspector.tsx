@@ -379,7 +379,12 @@ export function WorkflowStepInspector({
       stepScopeDiagnostics.push(diagnostic);
     };
     diagnosticsForPathPrefix(diagnostics, stepPath).forEach(addDiagnostic);
-    diagnosticsForRoleBinding(diagnostics, activeEffectiveBinding.roleKey).forEach(
+    const roleDiagnosticPathKey =
+      findWorkflowRoleBindingKey(
+        definition.roles,
+        activeEffectiveBinding.roleKey,
+      ) ?? activeEffectiveBinding.roleKey;
+    diagnosticsForRoleBinding(diagnostics, roleDiagnosticPathKey).forEach(
       addDiagnostic,
     );
     const teamSourced =

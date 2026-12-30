@@ -2182,6 +2182,73 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
   });
 
+  it("surfaces role-level diagnostics for dash/case role keys on the selected step", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "role-key-diagnostics",
+      name: "Role Key Diagnostics",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      roles: {
+        "Code-Reviewer": { model: "claude-missing" },
+      },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "code-reviewer",
+              prompt: "Review changes.",
+            },
+          ],
+        },
+      ],
+    };
+
+    validateWorkflowMock.mockResolvedValue({
+      valid: false,
+      diagnostics: [
+        {
+          path: "roles.Code-Reviewer.model",
+          line: 9,
+          severity: "error",
+          code: "UNKNOWN_MODEL",
+          message:
+            "Model 'claude-missing' is not available on agent Claude Code (agent-claude).",
+        },
+      ],
+      definition: def,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-step-diagnostics")).toHaveTextContent(
+        /Model 'claude-missing' is not available on agent Claude Code/,
+      );
+    });
+    expect(
+      screen.getByTestId("role-binding-diagnostic-count-code_reviewer"),
+    ).toHaveTextContent("1");
+  });
+
   it("shows model probe loading/empty states and recovers from probe errors via retry", async () => {
     const def: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",
