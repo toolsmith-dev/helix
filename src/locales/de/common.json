@@ -45,5 +45,27 @@
     "offlineHint": "Dein Gerät scheint offline zu sein. Die Verbindung wird automatisch wiederhergestellt, sobald du wieder online bist.",
     "retryNow": "Jetzt erneut versuchen",
     "serversLabel": "Server ({{server}})"
+  },
+  "recovery": {
+    "bannerTitleOne": "1 Sitzung wurde durch einen Neustart unterbrochen",
+    "bannerTitleMany": "{{count}} Sitzungen wurden durch einen Neustart unterbrochen",
+    "bannerSubtitle": "Prüfe und setze sie sicher mit einer kurzen Statusprüfung fort oder verwirf sie.",
+    "crashLoopSummary": "{{count}} Auto-Fortsetzung pausiert",
+    "chooseSessions": "Sitzungen auswählen",
+    "hideDetails": "Liste ausblenden",
+    "resumeAll": "Unterbrochene Sitzungen fortsetzen",
+    "resumeSelected": "Ausgewählte fortsetzen ({{count}})",
+    "resuming": "Wird fortgesetzt…",
+    "dismissAll": "Verwerfen",
+    "dismissSelected": "Verwerfen ({{count}})",
+    "dismissAria": "Hinweis zu unterbrochenen Sitzungen schließen",
+    "selectedCount": "{{selected}} von {{total}} ausgewählt",
+    "nudgeHint": "Beim Fortsetzen prüft jeder Agent zuerst git status und letzte Änderungen, bevor er weitermacht.",
+    "selectSessionAria": "{{title}} auswählen",
+    "crashLoopBadge": "Auto-Fortsetzung pausiert ({{count}} Unterbrechungen)",
+    "resumeOne": "Fortsetzen",
+    "dismissOne": "Verwerfen",
+    "resumeFailed": "Unterbrochene Sitzungen konnten nicht fortgesetzt werden.",
+    "dismissFailed": "Unterbrochene Sitzungen konnten nicht verworfen werden."
   }
 }

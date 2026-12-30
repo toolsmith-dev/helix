@@ -791,7 +791,8 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 .lock()
                 .await
                 .remove(&wsid);
-            let _ = service::cancel_prompt(None, acp_manager, wsid.clone()).await;
+            let _ = service::cancel_prompt_for_session(None, Some(db), acp_manager, wsid.clone())
+                .await;
             acp_manager.close_session_acp(&wsid).await;
         }
         Ok(())

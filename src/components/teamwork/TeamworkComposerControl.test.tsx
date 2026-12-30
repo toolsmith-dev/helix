@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import AppTooltipLayer from "../AppTooltipLayer";
 import TeamworkComposerControl, {
   TeamworkActiveChip,
   WorkflowActiveChip,
@@ -294,6 +295,104 @@ describe("TeamworkComposerControl", () => {
     fireEvent.click(toggle);
     expect(onToggleEnabled).toHaveBeenCalledWith(true);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("renders a single custom tooltip on the legacy teamwork switch without a duplicate native title", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <>
+          <AppTooltipLayer />
+          <TeamworkComposerControl
+            enabled={false}
+            onToggleEnabled={vi.fn()}
+            config={{
+              presetId: null,
+              roles: buildDefaultTeamRoles("a1"),
+              maxParallelWorkers: 3,
+              maxRetries: 10,
+              autoRunPlan: false,
+              autoApproveWorkers: true,
+            }}
+            presets={[]}
+            setupOpen={false}
+            onToggleSetup={vi.fn()}
+          />
+        </>,
+      );
+
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      expect(trigger).not.toHaveAttribute("title");
+      expect(trigger).toHaveAttribute("aria-label", "Enable agent teamwork");
+
+      fireEvent.mouseEnter(trigger);
+      fireEvent.mouseOver(trigger);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent(
+        "Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.",
+      );
+
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders a single custom tooltip on the unified workflow picker trigger without a duplicate native title", () => {
+    vi.useFakeTimers();
+    try {
+      const onSelectWorkflow = vi.fn();
+      render(
+        <>
+          <AppTooltipLayer />
+          <TeamworkComposerControl
+            enabled={false}
+            onToggleEnabled={vi.fn()}
+            config={{
+              presetId: null,
+              roles: buildDefaultTeamRoles("a1"),
+              maxParallelWorkers: 3,
+              maxRetries: 10,
+              autoRunPlan: false,
+              autoApproveWorkers: true,
+            }}
+            presets={[]}
+            workflows={SAMPLE_WORKFLOWS}
+            selectedWorkflow={null}
+            onSelectWorkflow={onSelectWorkflow}
+            isMobile={false}
+          />
+        </>,
+      );
+
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      expect(trigger).not.toHaveAttribute("title");
+      expect(trigger).toHaveAttribute("aria-label", "Orchestration and workflows");
+
+      fireEvent.mouseEnter(trigger);
+      fireEvent.mouseOver(trigger);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent(
+        "Launch a deterministic workflow, toggle Auto Team, or pick a saved Team Preset.",
+      );
+
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(screen.getByTestId("orchestration-popover")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens preset dropdown menu to select saved teams, edit team, or create new team", () => {

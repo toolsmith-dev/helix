@@ -603,3 +603,35 @@ async fn ui_settings_show_sidebar_workflows_defaults_true_for_legacy_json_and_ro
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1["settings"]["showSidebarWorkflows"], true);
 }
+
+#[tokio::test]
+async fn ui_settings_auto_resume_interrupted_sessions_defaults_false_and_roundtrips() {
+    let db = init_memory_db().await.expect("init memory db");
+    let recorder = Arc::new(RecordingEventSink::new());
+    let sink: Arc<dyn EventSink> = recorder.clone();
+
+    // Default must be false for safety.
+    assert!(!UiSettings::default().auto_resume_interrupted_sessions);
+    assert!(!service::get_ui_settings(&db).await.auto_resume_interrupted_sessions);
+
+    // Legacy JSON without field defaults to false.
+    service::set_app_setting(&db, UI_SETTINGS_APP_SETTING_KEY, r#"{"compactMessages":true}"#)
+        .await
+        .expect("seed legacy json");
+    assert!(!service::get_ui_settings(&db).await.auto_resume_interrupted_sessions);
+
+    // Enabling persists and emits camelCase JSON field.
+    let updated = UiSettings {
+        auto_resume_interrupted_sessions: true,
+        ..Default::default()
+    };
+    let saved = service::update_ui_settings(&db, updated, Some(&sink))
+        .await
+        .expect("save auto resume");
+    assert!(saved.auto_resume_interrupted_sessions);
+    assert!(service::get_ui_settings(&db).await.auto_resume_interrupted_sessions);
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["settings"]["autoResumeInterruptedSessions"], true);
+}
