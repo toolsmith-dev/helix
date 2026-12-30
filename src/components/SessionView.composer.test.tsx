@@ -8,7 +8,7 @@ import { addPromptHistoryEntry } from "../utils/promptHistory";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import * as backend from "../backend";
-import type { Session, SessionConfigOption } from "../types";
+import type { CaptainWorkstreamSummary, Project, Session, SessionConfigOption } from "../types";
 import { baseSession, resetSessionViewMocks, sampleOptions } from "./sessionViewTestHelpers";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -2815,6 +2815,260 @@ describe("SessionView (composer)", () => {
       expect(
         screen.getByRole("status", { name: "Agent is working" }),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe("Workspace Captain /p & /project keyboard autocomplete (#385)", () => {
+    const wsCaptainSession: Session = {
+      ...baseSession,
+      id: "cap-ws-p-1",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+    };
+
+    const projectCaptainSession: Session = {
+      ...baseSession,
+      id: "cap-proj-p-1",
+      project_id: "proj-helix",
+      title: "Helix Captain",
+      session_kind: "captain",
+    };
+
+    const workspaceProjects: Project[] = [
+      {
+        id: "proj-helix",
+        name: "Helix",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-acp",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#f59e0b",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-skyward",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "/repos/skyward-salvage",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#10b981",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const sampleWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        sessionId: "ws-1",
+        title: "Fix OAuth",
+        projectId: "proj-helix",
+        projectName: "Helix",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt-1",
+        worktreeBranch: "fix/oauth",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        lastMessagePreview: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+      {
+        sessionId: "ws-2",
+        title: "Add tests",
+        projectId: "proj-helix",
+        projectName: "Helix",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt-2",
+        worktreeBranch: "test/ci",
+        isRunning: false,
+        hasPendingPermission: true,
+        hasPendingQuestion: false,
+        state: "needs_you",
+        lastMessagePreview: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T01:00:00Z",
+      },
+      {
+        sessionId: "ws-merged",
+        title: "Old merged task",
+        projectId: "proj-skyward",
+        projectName: "Skyward Salvage",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt-3",
+        worktreeBranch: "feat/old",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "merged",
+        lastMessagePreview: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T12:00:00Z",
+      },
+    ];
+
+    it("supports /p and /project autocomplete with accent dots, working_dir, active counts, text preservation, persistence toggle, and deterministic projectId send", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listCaptainWorkstreams).mockResolvedValue(sampleWorkstreams);
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(
+        <SessionView
+          session={wsCaptainSession}
+          projects={workspaceProjects}
+          settings={DEFAULT_SETTINGS}
+          onBack={vi.fn()}
+        />,
+      );
+
+      // Workspace Captain surfaces both /p and # in the composer hint
+      expect(
+        await screen.findByTestId("captain-composer-workstream-hint"),
+      ).toHaveTextContent("/p for projects · # for workstreams");
+
+      const textarea = screen.getByRole("textbox");
+
+      // Typing /p mid-message opens the project picker with accent dots, paths, and active workstream count
+      await user.type(textarea, "Investigate CI /p");
+
+      const picker = await screen.findByTestId("slash-project-picker");
+      const helixOption = within(picker).getByTestId(
+        "slash-project-option-proj-helix",
+      );
+      const skywardOption = within(picker).getByTestId(
+        "slash-project-option-proj-skyward",
+      );
+      expect(helixOption).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(helixOption).getByTestId("slash-project-accent-proj-helix"),
+      ).toHaveStyle({ backgroundColor: "#f59e0b" });
+      expect(helixOption).toHaveTextContent("C:/dev/helix-acp");
+      expect(
+        within(helixOption).getByTestId("slash-project-active-count-proj-helix"),
+      ).toHaveTextContent("2 active");
+      expect(
+        within(skywardOption).queryByTestId(
+          "slash-project-active-count-proj-skyward",
+        ),
+      ).not.toBeInTheDocument();
+
+      // Keyboard ArrowDown + Enter selects Skyward Salvage and strips ONLY `/p` while keeping surrounding text
+      await user.keyboard("{ArrowDown}{Enter}");
+      expect(textarea).toHaveValue("Investigate CI ");
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+
+      const projectChip = screen.getByTestId("captain-project-target-chip");
+      expect(projectChip).toHaveTextContent("Skyward Salvage · Next only");
+      expect(projectChip).toHaveAttribute("data-persistence", "once");
+      expect(textarea).toHaveAttribute(
+        "placeholder",
+        "Ask Captain about Skyward Salvage…",
+      );
+
+      // Send deterministically passes projectId and auto-clears in Next message only mode
+      fireEvent.submit(textarea.closest("form")!);
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+      });
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "cap-ws-p-1",
+        "Investigate CI",
+        undefined,
+        expect.objectContaining({
+          dispatchTargetOverride: expect.objectContaining({
+            projectId: "proj-skyward",
+            projectName: "Skyward Salvage",
+          }),
+        }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("captain-project-target-chip"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Use /project alias + Tab, toggle Pin until cleared, and verify chip persists across send
+      await user.type(textarea, "/project hel");
+      expect(
+        await screen.findByTestId("slash-project-option-proj-helix"),
+      ).toHaveAttribute("aria-selected", "true");
+      await user.keyboard("{Tab}");
+      expect(textarea).toHaveValue("");
+
+      const scopeBtn = screen.getByTestId("captain-project-target-scope-toggle");
+      fireEvent.click(scopeBtn);
+      expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
+        "Helix · Pinned",
+      );
+      expect(scopeBtn).toHaveAttribute("aria-pressed", "true");
+
+      await user.type(textarea, "Check release notes");
+      fireEvent.submit(textarea.closest("form")!);
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      });
+      expect(api.sendPrompt).toHaveBeenLastCalledWith(
+        "cap-ws-p-1",
+        "Check release notes",
+        undefined,
+        expect.objectContaining({
+          dispatchTargetOverride: expect.objectContaining({
+            projectId: "proj-helix",
+            projectName: "Helix",
+          }),
+        }),
+      );
+      // Pinned chip remains active after send until cleared
+      expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
+        "Helix · Pinned",
+      );
+      fireEvent.click(screen.getByTestId("captain-project-target-clear"));
+      expect(
+        screen.queryByTestId("captain-project-target-chip"),
+      ).not.toBeInTheDocument();
+
+      // Zero collision with @ file mentions and # workstreams still works
+      await user.type(textarea, "Check @src/pages/app.tsx ");
+      expect(
+        screen.queryByTestId("slash-project-picker"),
+      ).not.toBeInTheDocument();
+      await user.type(textarea, "#oauth");
+      expect(
+        await screen.findByTestId("workstream-picker-option-ws-1"),
+      ).toBeInTheDocument();
+    });
+
+    it("does not enable /p project autocomplete in Project-Scoped Captain and keeps # workstream hint", async () => {
+      const user = userEvent.setup();
+      render(
+        <SessionView
+          session={projectCaptainSession}
+          projects={workspaceProjects}
+          settings={DEFAULT_SETTINGS}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByTestId("captain-composer-workstream-hint"),
+      ).toHaveTextContent("# for workstreams");
+      expect(
+        screen.getByTestId("captain-composer-workstream-hint"),
+      ).not.toHaveTextContent("/p");
+
+      const textarea = screen.getByRole("textbox");
+      await user.type(textarea, "/p ");
+      expect(
+        screen.queryByTestId("slash-project-picker"),
+      ).not.toBeInTheDocument();
     });
   });
 });

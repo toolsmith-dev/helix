@@ -5,6 +5,7 @@ import type {
   CaptainWorkstreamSummary,
   ConfigOptionChoice,
   IssueSummary,
+  Project,
   PullRequestSummary,
   Session,
   SessionConfigOption,
@@ -29,7 +30,8 @@ export interface SlashCommandItem extends AvailableCommand {
     | "workflow"
     | "link"
     | "pr"
-    | "workstream";
+    | "workstream"
+    | "project";
 }
 
 export interface SlashArgMatch {
@@ -133,6 +135,10 @@ export function buildSlashCommands(params: {
   hasSourceControl?: boolean;
   hasWorkflows?: boolean;
   isCaptain?: boolean;
+  isWorkspaceCaptain?: boolean;
+  hasProjectTarget?: boolean;
+  projectCommandDescription?: string;
+  projectAliasDescription?: string;
   agentSkills?: AgentSkill[];
 }): SlashCommandItem[] {
   const {
@@ -144,8 +150,13 @@ export function buildSlashCommands(params: {
     hasSourceControl = false,
     hasWorkflows = true,
     isCaptain = false,
+    isWorkspaceCaptain = false,
+    hasProjectTarget,
+    projectCommandDescription = "Target a workspace project for this message",
+    projectAliasDescription = "Target a workspace project for this message (alias for /p)",
     agentSkills = [],
   } = params;
+  const enableProjectTarget = Boolean(hasProjectTarget ?? isWorkspaceCaptain);
   const agentNames = new Set(
     availableCommands.map((cmd) => cmd.name.toLowerCase()),
   );
@@ -340,6 +351,30 @@ export function buildSlashCommands(params: {
       inputHint: "[workstream]",
       source: "helix",
       localAction: "workstream",
+    });
+  }
+
+  if (enableProjectTarget) {
+    const pName = agentNames.has("p") ? "helix:p" : "p";
+    claimed.add(pName.toLowerCase());
+    helixItems.push({
+      name: pName,
+      description: projectCommandDescription,
+      inputHint: "[project]",
+      source: "helix",
+      localAction: "project",
+    });
+
+    const projectName = agentNames.has("project")
+      ? "helix:project"
+      : "project";
+    claimed.add(projectName.toLowerCase());
+    helixItems.push({
+      name: projectName,
+      description: projectAliasDescription,
+      inputHint: "[project]",
+      source: "helix",
+      localAction: "project",
     });
   }
 
@@ -692,6 +727,121 @@ export function parseSlashWorkflowAutocomplete(
     commandName: match[1],
     query,
     workflows: filterWorkflowsForPicker(workflows, query),
+  };
+}
+
+function isFuzzySubsequence(needle: string, haystack: string): boolean {
+  if (!needle || !haystack) return false;
+  let ni = 0;
+  for (let hi = 0; hi < haystack.length && ni < needle.length; hi++) {
+    if (haystack[hi] === needle[ni]) {
+      ni++;
+    }
+  }
+  return ni === needle.length;
+}
+
+export function filterProjectsForPicker(
+  projects: Project[],
+  rawQuery: string,
+): Project[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return projects;
+
+  const queryTokens = query.split(/\s+/).filter(Boolean);
+  const ranked: Array<{ project: Project; rank: number; index: number }> = [];
+
+  projects.forEach((project, index) => {
+    const name = project.name.toLowerCase();
+    const workingDir = (project.working_dir ?? "").toLowerCase();
+    const repoBase = pathBasename(project.working_dir ?? "").toLowerCase();
+
+    let rank: number | null = null;
+    if (
+      name === query ||
+      (repoBase && repoBase === query) ||
+      (workingDir && workingDir === query)
+    ) {
+      rank = 0;
+    } else if (
+      name.startsWith(query) ||
+      (repoBase && repoBase.startsWith(query))
+    ) {
+      rank = 1;
+    } else if (
+      name.includes(query) ||
+      (repoBase && repoBase.includes(query))
+    ) {
+      rank = 2;
+    } else if (workingDir && workingDir.includes(query)) {
+      rank = 3;
+    } else if (
+      queryTokens.length > 1 &&
+      queryTokens.every(
+        (tok) =>
+          name.includes(tok) ||
+          (repoBase && repoBase.includes(tok)) ||
+          (workingDir && workingDir.includes(tok)),
+      )
+    ) {
+      rank = 3;
+    } else if (
+      isFuzzySubsequence(query, name) ||
+      (repoBase && isFuzzySubsequence(query, repoBase))
+    ) {
+      rank = 4;
+    }
+
+    if (rank !== null) {
+      ranked.push({ project, rank, index });
+    }
+  });
+
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((r) => r.project);
+}
+
+export interface SlashProjectMatch {
+  commandName: string;
+  query: string;
+  projects: Project[];
+  token: ActiveSlashToken;
+}
+
+/**
+ * Parse `/p`, `/project`, `/helix:p`, or `/helix:project` with an optional query
+ * at start-of-input or after whitespace so Workspace Captain users can target a
+ * project from anywhere in the composer without colliding with `@` file mentions
+ * or URLs/paths.
+ */
+export function parseSlashProjectAutocomplete(
+  input: string,
+  projects: Project[],
+  cursorPos: number = input.length,
+): SlashProjectMatch | null {
+  if (cursorPos <= 0 || cursorPos > input.length) return null;
+  const beforeCursor = input.slice(0, cursorPos);
+  const match = beforeCursor.match(
+    /(?:^|\s)\/((?:helix:)?(?:p|project))(?:\s+([^\r\n]*))?$/i,
+  );
+  if (!match) return null;
+
+  const fullMatch = match[0];
+  const leadingOffset = fullMatch.startsWith("/") ? 0 : 1;
+  const start = (match.index ?? 0) + leadingOffset;
+  if (start < 0 || input[start] !== "/") return null;
+
+  const commandName = match[1];
+  const query = match[2] ?? "";
+  return {
+    commandName,
+    query,
+    projects: filterProjectsForPicker(projects, query),
+    token: {
+      start,
+      end: cursorPos,
+      query,
+    },
   };
 }
 

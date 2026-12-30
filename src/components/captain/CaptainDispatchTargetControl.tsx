@@ -80,6 +80,101 @@ export interface CaptainDispatchTargetChipProps {
   onReset: () => void;
 }
 
+export interface CaptainProjectTargetChipProps {
+  project: Project;
+  persistence: CaptainDispatchTargetDraft["persistence"];
+  disabled?: boolean;
+  onTogglePersistence: () => void;
+  onClear: () => void;
+}
+
+export function CaptainProjectTargetChip({
+  project,
+  persistence,
+  disabled = false,
+  onTogglePersistence,
+  onClear,
+}: CaptainProjectTargetChipProps) {
+  const { t } = useTranslation("captain");
+  const isPinned = persistence === "pinned";
+  const scopeShortLabel = isPinned
+    ? t("dispatchTarget.scope.pinnedBadge")
+    : t("dispatchTarget.scope.nextBadge");
+  const scopeFullLabel = isPinned
+    ? t("dispatchTarget.scope.pinUntilCleared")
+    : t("dispatchTarget.scope.nextMessageOnly");
+  const accentColor = project.accent_color?.trim() || null;
+
+  return (
+    <div
+      role="group"
+      data-testid="captain-project-target-chip"
+      data-project-target-chip="true"
+      data-project-id={project.id}
+      data-persistence={persistence}
+      aria-label={t("projectTarget.chipAria", {
+        name: project.name,
+        scope: scopeFullLabel,
+      })}
+      title={t("projectTarget.chipTooltip", {
+        name: project.name,
+        scope: scopeFullLabel,
+      })}
+      className={cn(
+        "inline-flex items-center h-6 rounded-lg border border-amber-500/40 bg-amber-500/12 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        disabled && "opacity-50",
+      )}
+    >
+      <button
+        type="button"
+        data-testid="captain-project-target-scope-toggle"
+        aria-label={t("projectTarget.chipScopeToggleAria", {
+          name: project.name,
+        })}
+        aria-pressed={isPinned}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePersistence();
+        }}
+        title={t("projectTarget.chipTooltip", {
+          name: project.name,
+          scope: scopeFullLabel,
+        })}
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-amber-500/15 dark:hover:bg-amber-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/50"
+      >
+        <span
+          data-testid="captain-project-target-accent-dot"
+          aria-hidden="true"
+          className="h-2 w-2 rounded-full shrink-0 bg-amber-500"
+          style={accentColor ? { backgroundColor: accentColor } : undefined}
+        />
+        <span className="truncate min-w-0">
+          <span className="font-semibold">{project.name}</span>
+          <span className="font-normal opacity-80"> · {scopeShortLabel}</span>
+        </span>
+        {isPinned && (
+          <Pin className="h-2.5 w-2.5 shrink-0 opacity-85" aria-hidden="true" />
+        )}
+      </button>
+      <button
+        type="button"
+        data-testid="captain-project-target-clear"
+        aria-label={t("projectTarget.chipRemoveAria", { name: project.name })}
+        title={t("projectTarget.chipRemoveTitle")}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClear();
+        }}
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-amber-500/25 text-current opacity-80 hover:opacity-100 hover:bg-amber-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/50"
+      >
+        <X className="h-2.5 w-2.5" />
+      </button>
+    </div>
+  );
+}
+
 export function CaptainDispatchTargetChip({
   summary,
   tone,
@@ -434,7 +529,8 @@ export default function CaptainDispatchTargetControl({
       const target = e.target as HTMLElement | null;
       if (
         target?.closest?.('[data-searchable-select-popover="true"]') ||
-        target?.closest?.('[data-dispatch-target-chip="true"]')
+        target?.closest?.('[data-dispatch-target-chip="true"]') ||
+        target?.closest?.('[data-project-target-chip="true"]')
       ) {
         return;
       }

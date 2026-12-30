@@ -4,6 +4,7 @@ import type {
   AgentSkill,
   AvailableCommand,
   CaptainWorkstreamSummary,
+  Project,
   Session,
   SessionConfigOption,
   WorkflowSummary,
@@ -12,6 +13,7 @@ import {
   buildLinkableSourceControlItems,
   buildSlashCommands,
   filterConfigChoices,
+  filterProjectsForPicker,
   filterResumeSessions,
   filterResumeTargets,
   findActiveSlashToken,
@@ -19,6 +21,7 @@ import {
   matchConfigChoice,
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
+  parseSlashProjectAutocomplete,
   parseSlashResumeAutocomplete,
   parseSlashWorkflowAutocomplete,
   parseSlashWorkstreamAutocomplete,
@@ -638,6 +641,187 @@ describe("slashCommands", () => {
     expect(parseSlashWorkflowAutocomplete("/wfoo", sampleWorkflows)).toBeNull();
     expect(
       parseSlashWorkflowAutocomplete("/other feat", sampleWorkflows),
+    ).toBeNull();
+  });
+
+  it("registers /p and /project only for Workspace Captain with helix: fallback and ranks/strips project autocomplete", () => {
+    // Hidden for standard sessions and project-scoped Captain
+    const standardCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: false,
+      isWorkspaceCaptain: false,
+    });
+    expect(standardCommands.some((c) => c.localAction === "project")).toBe(false);
+
+    const projectScopedCaptainCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: true,
+      isWorkspaceCaptain: false,
+    });
+    expect(
+      projectScopedCaptainCommands.some((c) => c.localAction === "project"),
+    ).toBe(false);
+
+    // Registered for Workspace Captain
+    const wsCaptainCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: true,
+      isWorkspaceCaptain: true,
+    });
+    const projectCommands = wsCaptainCommands.filter(
+      (c) => c.localAction === "project",
+    );
+    expect(projectCommands.map((c) => c.name)).toEqual(["p", "project"]);
+    expect(projectCommands.every((c) => c.source === "helix")).toBe(true);
+
+    // Conflict fallback to helix:p / helix:project when agent claims them
+    const conflictCommands = buildSlashCommands({
+      availableCommands: [
+        { name: "p", description: "Agent p" },
+        { name: "project", description: "Agent project" },
+      ],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: true,
+      hasProjectTarget: true,
+    });
+    expect(
+      conflictCommands
+        .filter((c) => c.localAction === "project")
+        .map((c) => c.name),
+    ).toEqual(["helix:p", "helix:project"]);
+    expect(conflictCommands.find((c) => c.name === "p")?.source).toBe("agent");
+
+    const sampleProjects: Project[] = [
+      {
+        id: "proj-alpha",
+        name: "Alpha Tools",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/alpha-tools",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#38bdf8",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-helix",
+        name: "Helix",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-acp",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#f59e0b",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-skyward",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "/home/dev/repos/skyward-game",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#10b981",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-sub-helix",
+        name: "Docs Portal",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-docs/portal",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    // Ranking: exact > prefix > substring on name/repo > working_dir > fuzzy subsequence
+    expect(
+      filterProjectsForPicker(sampleProjects, "helix").map((p) => p.id),
+    ).toEqual(["proj-helix", "proj-sub-helix"]);
+    expect(
+      filterProjectsForPicker(sampleProjects, "skyward-game").map((p) => p.id),
+    ).toEqual(["proj-skyward"]);
+    expect(
+      filterProjectsForPicker(sampleProjects, "hlx").map((p) => p.id),
+    ).toEqual(["proj-helix"]);
+
+    // Matches bare /p, /p <query>, /project <query>, /helix:p <query>
+    expect(
+      parseSlashProjectAutocomplete("/p", sampleProjects)?.projects.map(
+        (p) => p.id,
+      ),
+    ).toEqual(["proj-alpha", "proj-helix", "proj-skyward", "proj-sub-helix"]);
+
+    expect(
+      parseSlashProjectAutocomplete("/project sky", sampleProjects)?.projects.map(
+        (p) => p.id,
+      ),
+    ).toEqual(["proj-skyward"]);
+
+    expect(
+      parseSlashProjectAutocomplete("/helix:p acp", sampleProjects),
+    ).toMatchObject({
+      commandName: "helix:p",
+      query: "acp",
+      projects: [sampleProjects[1]],
+      token: { start: 0, end: 12, query: "acp" },
+    });
+
+    // Mid-message /p token strips cleanly via stripActiveSlashToken while preserving text
+    const midPrompt = "Investigate flaky CI /p sky";
+    const midMatch = parseSlashProjectAutocomplete(
+      midPrompt,
+      sampleProjects,
+      midPrompt.length,
+    );
+    expect(midMatch?.projects.map((p) => p.id)).toEqual(["proj-skyward"]);
+    expect(stripActiveSlashToken(midPrompt, midMatch!.token)).toEqual({
+      nextInput: "Investigate flaky CI ",
+      nextCursor: 21,
+    });
+
+    // Prepended /p token with trailing prompt text
+    const prepended = "/p hel Ship PR #42";
+    const prepMatch = parseSlashProjectAutocomplete(prepended, sampleProjects, 6);
+    expect(prepMatch?.projects.map((p) => p.id)).toEqual([
+      "proj-helix",
+      "proj-sub-helix",
+    ]);
+    expect(stripActiveSlashToken(prepended, prepMatch!.token)).toEqual({
+      nextInput: "Ship PR #42",
+      nextCursor: 0,
+    });
+
+    // Zero collision with other slash commands, @ file mentions, or URLs
+    expect(parseSlashProjectAutocomplete("/plan", sampleProjects)).toBeNull();
+    expect(parseSlashProjectAutocomplete("/pr 12", sampleProjects)).toBeNull();
+    expect(
+      parseSlashProjectAutocomplete("Check @src/pages/app.tsx", sampleProjects),
+    ).toBeNull();
+    expect(
+      parseSlashProjectAutocomplete("https://example.com/p/test", sampleProjects),
     ).toBeNull();
   });
 });
