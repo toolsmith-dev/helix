@@ -1454,7 +1454,7 @@ export function WorkflowLibraryView({
                         {firstNonPortableDiagnostic.line
                           ? `L${firstNonPortableDiagnostic.line}: `
                           : ""}
-                        {firstNonPortableDiagnostic.message}{" "}
+                        {firstNonPortableDiagnostic.message}{" — "}
                         <span className="font-semibold">
                           {tWf("library.needsReviewHint")}
                         </span>
