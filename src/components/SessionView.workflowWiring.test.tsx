@@ -557,11 +557,9 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       presetId: "preset-full-review",
       workerNodeId: "worker-linux",
       goalOverride: null,
-      agentConnectionId: "agent-claude",
-      configOptions: {
-        model: "gemini-4-neon",
-        thought_level: "high",
-      },
+      // Ambient session agent/model must NOT leak into RunDefaults.
+      agentConnectionId: null,
+      configOptions: null,
       inputs: {
         issue: "#370",
         branch: "main",
@@ -754,7 +752,9 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       sessionId: "sess-cap-override",
       workflowId: "repo:feature-ship",
       projectId: "proj-helix",
-      presetId: "preset-default",
+      // `team.preset` from the YAML is resolved via workflowPresetOverrideId
+      // only; explicit dispatch selections form RunDefaults.
+      presetId: null,
       workerNodeId: null,
       goalOverride: null,
       agentConnectionId: "agent-codex",
@@ -871,7 +871,9 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         sessionId: "sess-std-wf-1",
         workflowId: "repo:feature-ship",
         projectId: "proj-helix",
-        agentConnectionId: "agent-claude",
+        presetId: null,
+        agentConnectionId: null,
+        configOptions: null,
         inputs: expect.objectContaining({
           issue: "#364",
           goal: "Ship regular session workflow",
@@ -1346,5 +1348,272 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         }),
       );
     });
+  });
+
+  it("runs preview preflight, blocks strict fallback until confirmed, and sends bindingPolicyOverride only after confirmation", async () => {
+    const preview = {
+      policy: "strict" as const,
+      requiresFallbackConfirmation: true,
+      bindingReport: [
+        {
+          actor: "stages[0].steps[0] (role: implementer)",
+          role: "implementer",
+          agent: {
+            refKind: "kind",
+            ref: "omp",
+            resolvedId: "agent-omp",
+            resolvedName: "Oh My Pi (OMP)",
+            resolvedKind: "omp",
+            source: "projectDefault",
+            pinned: false,
+            status: "resolved",
+          },
+          model: {
+            ref: "homelab/auto",
+            resolvedValue: "homelab/auto",
+            displayName: "Auto (Homelab)",
+            source: "projectDefault",
+            status: "canonical",
+          },
+          warnings: [
+            {
+              code: "PINNED_AGENT_ID_NOT_FOUND",
+              layer: "workflowRole:reviewer",
+              reference: "missing-uuid",
+              reason: "pinned agent connection id was not found",
+            },
+          ],
+        },
+      ],
+      bindingWarnings: [
+        {
+          code: "UNKNOWN_AGENT_KIND",
+          layer: "workflowRole:reviewer",
+          reference: "claude-codex",
+          reason: "no local agent connection has kind 'claude-codex'",
+        },
+      ],
+      errors: [
+        {
+          code: "UNKNOWN_AGENT_KIND",
+          path: "roles.reviewer.agentKind",
+          actor: "reviewer",
+          message: "no local agent connection has kind 'claude-codex'",
+        },
+      ],
+    };
+    vi.mocked(api.previewWorkflowRun).mockResolvedValue(preview);
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-release-cut"));
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.previewWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    expect(api.previewWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: "workspace:release-cut",
+        presetId: null,
+        agentConnectionId: null,
+        configOptions: null,
+      }),
+    );
+    expect(api.startWorkflowRun).not.toHaveBeenCalled();
+
+    const panel = await screen.findByTestId("workflow-launch-preflight");
+    expect(panel).toHaveAttribute("data-requires-confirmation", "true");
+    expect(panel).toHaveAttribute("data-blocked", "false");
+    expect(panel).toHaveTextContent("Oh My Pi (OMP)");
+    expect(panel).toHaveTextContent("Auto (Homelab)");
+    expect(panel).toHaveTextContent("projectDefault");
+    expect(panel).toHaveTextContent("PINNED_AGENT_ID_NOT_FOUND");
+    expect(panel).toHaveTextContent(
+      "no local agent connection has kind 'claude-codex'",
+    );
+
+    const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
+    expect(confirmBtn).toBeDisabled();
+
+    const checkbox = screen.getByTestId("workflow-preflight-fallback-confirm");
+    fireEvent.click(checkbox);
+    expect(confirmBtn).toBeEnabled();
+    expect(api.startWorkflowRun).not.toHaveBeenCalled();
+
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    expect(api.startWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-wf-1",
+        workflowId: "workspace:release-cut",
+        projectId: "proj-helix",
+        presetId: null,
+        agentConnectionId: null,
+        configOptions: null,
+        bindingPolicyOverride: "fallback",
+        inputs: { version: "v0.4.0" },
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("workflow-launch-preflight"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Draft and selection reset after the confirmed launch succeeds.
+    await waitFor(() => {
+      expect(textarea).toHaveValue("");
+    });
+  });
+
+  it("blocks launch on hard binding errors and never calls startWorkflowRun", async () => {
+    vi.mocked(api.previewWorkflowRun).mockResolvedValue({
+      policy: "strict",
+      requiresFallbackConfirmation: false,
+      bindingReport: [],
+      bindingWarnings: [],
+      errors: [
+        {
+          code: "NO_LOCAL_AGENT",
+          actor: "implementer",
+          message: "No local agent connection is available",
+        },
+      ],
+    });
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-release-cut"));
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    const panel = await screen.findByTestId("workflow-launch-preflight");
+    expect(panel).toHaveAttribute("data-blocked", "true");
+    expect(panel).toHaveTextContent("No local agent connection is available");
+    expect(panel).toHaveTextContent("NO_LOCAL_AGENT");
+    expect(
+      screen.queryByTestId("workflow-preflight-confirm-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-preflight-fallback-confirm"),
+    ).not.toBeInTheDocument();
+    expect(api.startWorkflowRun).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("workflow-preflight-cancel-btn"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("workflow-launch-preflight"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows fallback policy warnings in preflight without an extra checkbox and launches without override", async () => {
+    vi.mocked(api.previewWorkflowRun).mockResolvedValue({
+      policy: "fallback",
+      requiresFallbackConfirmation: false,
+      bindingReport: [
+        {
+          actor: "stages[0].steps[0] (role: reviewer)",
+          role: "reviewer",
+          agent: {
+            refKind: "kind",
+            ref: "claude-code",
+            resolvedId: "agent-claude",
+            resolvedName: "Claude Code",
+            resolvedKind: "claude-code",
+            source: "workflowRole:reviewer",
+            pinned: false,
+            status: "resolved",
+          },
+          model: {
+            ref: "claude-sonnet",
+            resolvedValue: "claude-sonnet",
+            displayName: "Claude Sonnet",
+            source: "workflowRole:reviewer",
+            status: "canonical",
+          },
+        },
+      ],
+      bindingWarnings: [
+        {
+          code: "UNRESOLVED_TEAM_PRESET",
+          layer: "team.preset",
+          reference: "missing-preset",
+          reason: "team preset was not found locally",
+        },
+      ],
+      errors: [],
+    });
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-release-cut"));
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    const panel = await screen.findByTestId("workflow-launch-preflight");
+    expect(panel).toHaveAttribute("data-policy", "fallback");
+    expect(panel).toHaveAttribute("data-requires-confirmation", "false");
+    expect(panel).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
+    expect(panel).toHaveTextContent("Claude Code");
+    expect(
+      screen.queryByTestId("workflow-preflight-fallback-confirm"),
+    ).not.toBeInTheDocument();
+    expect(api.startWorkflowRun).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(api.startWorkflowRun).mock.calls[0][0];
+    expect(payload.workflowId).toBe("workspace:release-cut");
+    expect(payload.bindingPolicyOverride).toBeUndefined();
+    expect(payload.presetId).toBeNull();
+    expect(payload.agentConnectionId).toBeNull();
+    expect(payload.configOptions).toBeNull();
   });
 });

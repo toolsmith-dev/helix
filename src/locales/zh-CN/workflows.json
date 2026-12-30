@@ -97,6 +97,29 @@
       "done": "完成",
       "clearWorkflow": "清除工作流",
       "resetDefaults": "恢复默认值"
+    },
+    "preflight": {
+      "title": "绑定预检",
+      "closeAria": "关闭绑定预检",
+      "policyStrict": "严格",
+      "policyFallback": "回退",
+      "errorsBlockingTitle": "绑定错误已阻止启动",
+      "errorsFallbackTitle": "严格绑定需要回退",
+      "fallbackSummaryTitle": "将使用的回退绑定",
+      "resolvedTitle": "已解析绑定",
+      "agentLabel": "智能体",
+      "modelLabel": "模型",
+      "sourceLabel": "来源",
+      "pinnedLabel": "已固定",
+      "agentUnresolved": "未解析",
+      "modelDefault": "智能体默认",
+      "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
+      "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
+      "fallbackConfirmLabel": "对缺失的绑定使用我的默认值",
+      "fallbackConfirmHint": "此工作流为严格模式。确认后才会显式允许本次启动使用回退。",
+      "confirmFallbackButton": "使用回退启动",
+      "confirmButton": "启动",
+      "cancelButton": "取消"
     }
   },
   "slash": {
@@ -115,6 +138,7 @@
     "validationMissingFields": "启动前请先填写必填工作流参数：{{fields}}",
     "validationMissingPrimary": "启动此工作流前请先填写 {{field}}。",
     "launchFailed": "启动工作流失败：{{error}}",
+    "preflightFailed": "无法预览工作流绑定：{{error}}",
     "launchStarted": "已启动工作流 {{name}}"
   },
   "library": {
@@ -392,6 +416,14 @@
       "agentPinLabel": "固定到此机器",
       "agentPinHint": "本地固定（不可移植）",
       "agentLogicalHint": "逻辑引用（可移植）",
+      "workerAgentBadge": "Worker 智能体",
+      "workerAgentPinLabel": "固定到此 Worker 的智能体",
+      "workerAgentPinHint": "Worker 固定（不可移植）",
+      "workerAgentLogicalHint": "逻辑引用（可移植）",
+      "workerAgentsLoading": "正在加载 Worker 智能体…",
+      "workerAgentsError": "无法加载 Worker 智能体：{{error}}",
+      "workerAgentsRetry": "重试",
+      "workerAgentsEmpty": "此 Worker 未配置任何智能体连接。",
       "makePortableAgent": "设为可移植",
       "makePortableAgentAria": "将 {{name}} 的固定绑定转换为 agentKind/agentName",
       "makePortableNode": "使用节点名称",

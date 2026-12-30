@@ -4,6 +4,7 @@ import type {
   SessionConfigOption,
   TeamPreset,
   TeamRoleConfig,
+  WorkerAgentConnection,
   WorkerNode,
   WorkflowBindingPolicy,
   WorkflowDefinition,
@@ -53,6 +54,10 @@ export interface EffectiveAgentModelBinding {
   /** Canonical kind of the resolved connection (`agent_connections.agent_kind`). */
   agentKind: string | null;
   agentName: string | null;
+  /** Raw agent ref declared by the winning/attempted layer (before local resolution). */
+  declaredAgentConnectionId: string | null;
+  declaredAgentKind: string | null;
+  declaredAgentName: string | null;
   pinned: boolean;
   agentSource: WorkflowBindingSource;
   /** Explicit model declared by the winning layer (runtime/default agent defaults included). */
@@ -111,6 +116,31 @@ export function isUuidShaped(raw: string | null | undefined): boolean {
 export function agentKindOf(agent: AgentConnection | null | undefined): string | null {
   const kind = normalizeAgentKind(agent?.agent_kind ?? "");
   return kind.length > 0 ? kind : null;
+}
+
+/** Resolves remote-target refs (`targetNodeId`/`targetNodeName`) even when both are set. */
+export function isRemoteTargetRef(
+  targetNodeId: string | null | undefined,
+  targetNodeName: string | null | undefined,
+): boolean {
+  const ref = trimmedOrNull(targetNodeId) ?? trimmedOrNull(targetNodeName);
+  return Boolean(ref && ref !== "local");
+}
+
+/** Adapts a worker-host agent connection to the local `AgentConnection` shape for shared resolution. */
+export function workerAgentToConnection(
+  agent: WorkerAgentConnection,
+): AgentConnection {
+  return {
+    id: agent.id,
+    name: agent.name,
+    transport: "stdio",
+    config: "{}",
+    is_default: agent.isDefault,
+    default_config_options: "{}",
+    created_at: "",
+    agent_kind: agent.kind?.trim() || null,
+  };
 }
 
 /** Builds a portable `agentKind`/`agentName` reference; null when the connection kind is unknown. */
@@ -666,12 +696,20 @@ function resolveBindingLayers(
   let agentRefKind: EffectiveAgentModelBinding["agentRefKind"] = "none";
   let pinned = false;
   let agentSource: WorkflowBindingSource = "default";
+  let declaredAgentConnectionId: string | null = null;
+  let declaredAgentKind: string | null = null;
+  let declaredAgentName: string | null = null;
 
   for (const layer of layers) {
     const declaredId = trimmedOrNull(layer.agentConnectionId);
     const declaredKind = trimmedOrNull(layer.agentKind);
     const declaredName = trimmedOrNull(layer.agentName);
     if (!declaredId && !declaredKind && !declaredName) continue;
+    if (!layer.implicit) {
+      declaredAgentConnectionId = declaredId;
+      declaredAgentKind = declaredKind;
+      declaredAgentName = declaredName;
+    }
     const resolution = resolveAgentRefFields(
       connections,
       declaredId,
@@ -734,6 +772,9 @@ function resolveBindingLayers(
     agentRefKind,
     agentKind: agentKindOf(resolvedAgent),
     agentName: resolvedAgent?.name ?? null,
+    declaredAgentConnectionId,
+    declaredAgentKind,
+    declaredAgentName,
     pinned,
     agentSource: resolvedAgent ? agentSource : "default",
     model: model ?? null,

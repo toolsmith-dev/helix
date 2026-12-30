@@ -97,6 +97,29 @@
       "done": "Listo",
       "clearWorkflow": "Quitar flujo",
       "resetDefaults": "Restablecer valores"
+    },
+    "preflight": {
+      "title": "Verificación de bindings",
+      "closeAria": "Cerrar verificación de bindings",
+      "policyStrict": "Estricto",
+      "policyFallback": "Fallback",
+      "errorsBlockingTitle": "Lanzamiento bloqueado por errores de binding",
+      "errorsFallbackTitle": "Los bindings estrictos requieren un fallback",
+      "fallbackSummaryTitle": "Bindings de fallback que se usarán",
+      "resolvedTitle": "Bindings resueltos",
+      "agentLabel": "Agente",
+      "modelLabel": "Modelo",
+      "sourceLabel": "Origen",
+      "pinnedLabel": "Fijado",
+      "agentUnresolved": "Sin resolver",
+      "modelDefault": "Predeterminado del agente",
+      "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
+      "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
+      "fallbackConfirmLabel": "Usar mis valores predeterminados para los bindings faltantes",
+      "fallbackConfirmHint": "Este flujo es estricto. Confirma para permitir explícitamente el fallback en este lanzamiento.",
+      "confirmFallbackButton": "Lanzar con fallback",
+      "confirmButton": "Lanzar",
+      "cancelButton": "Cancelar"
     }
   },
   "slash": {
@@ -115,6 +138,7 @@
     "validationMissingFields": "Completa los campos obligatorios antes de iniciar: {{fields}}",
     "validationMissingPrimary": "Ingresa {{field}} antes de iniciar este flujo.",
     "launchFailed": "No se pudo iniciar el flujo: {{error}}",
+    "preflightFailed": "No se pudieron previsualizar los bindings del flujo: {{error}}",
     "launchStarted": "Flujo {{name}} iniciado"
   },
   "library": {
@@ -392,6 +416,14 @@
       "agentPinLabel": "Fijar a esta máquina",
       "agentPinHint": "Pin local (no portable)",
       "agentLogicalHint": "Referencia lógica (portable)",
+      "workerAgentBadge": "Agente del worker",
+      "workerAgentPinLabel": "Fijar al agente de este worker",
+      "workerAgentPinHint": "Pin del worker (no portable)",
+      "workerAgentLogicalHint": "Referencia lógica (portable)",
+      "workerAgentsLoading": "Cargando agentes del worker…",
+      "workerAgentsError": "No se pudieron cargar los agentes del worker: {{error}}",
+      "workerAgentsRetry": "Reintentar",
+      "workerAgentsEmpty": "Este worker no tiene conexiones de agente.",
       "makePortableAgent": "Hacer portable",
       "makePortableAgentAria": "Convertir el pin de {{name}} a agentKind/agentName",
       "makePortableNode": "Usar nombre de nodo",

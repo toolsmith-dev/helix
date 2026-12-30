@@ -97,6 +97,29 @@
       "done": "Done",
       "clearWorkflow": "Clear Workflow",
       "resetDefaults": "Reset Defaults"
+    },
+    "preflight": {
+      "title": "Binding preflight",
+      "closeAria": "Close binding preflight",
+      "policyStrict": "Strict",
+      "policyFallback": "Fallback",
+      "errorsBlockingTitle": "Launch blocked by binding errors",
+      "errorsFallbackTitle": "Strict bindings need a fallback",
+      "fallbackSummaryTitle": "Fallback bindings that will be used",
+      "resolvedTitle": "Resolved bindings",
+      "agentLabel": "Agent",
+      "modelLabel": "Model",
+      "sourceLabel": "Source",
+      "pinnedLabel": "Pinned",
+      "agentUnresolved": "Not resolved",
+      "modelDefault": "Agent default",
+      "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
+      "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
+      "fallbackConfirmLabel": "Use my defaults for missing bindings",
+      "fallbackConfirmHint": "This workflow is strict. Confirm to explicitly allow fallback for this launch.",
+      "confirmFallbackButton": "Launch with fallback",
+      "confirmButton": "Launch",
+      "cancelButton": "Cancel"
     }
   },
   "slash": {
@@ -115,6 +138,7 @@
     "validationMissingFields": "Fill in required workflow inputs before launching: {{fields}}",
     "validationMissingPrimary": "Enter {{field}} before launching this workflow.",
     "launchFailed": "Failed to launch workflow: {{error}}",
+    "preflightFailed": "Could not preview workflow bindings: {{error}}",
     "launchStarted": "Launched workflow {{name}}"
   },
   "library": {
@@ -392,6 +416,14 @@
       "agentPinLabel": "Pin to this machine",
       "agentPinHint": "Local pin (non-portable)",
       "agentLogicalHint": "Logical ref (portable)",
+      "workerAgentBadge": "Worker agent",
+      "workerAgentPinLabel": "Pin to this worker's agent",
+      "workerAgentPinHint": "Worker pin (non-portable)",
+      "workerAgentLogicalHint": "Logical ref (portable)",
+      "workerAgentsLoading": "Loading worker agents…",
+      "workerAgentsError": "Could not load worker agents: {{error}}",
+      "workerAgentsRetry": "Retry",
+      "workerAgentsEmpty": "This worker has no agent connections.",
       "makePortableAgent": "Make portable",
       "makePortableAgentAria": "Convert {{name}} pin to agentKind/agentName",
       "makePortableNode": "Use node name",
