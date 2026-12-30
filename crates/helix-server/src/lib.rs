@@ -3130,7 +3130,7 @@ async fn dispatch_command_core(
         }
         "switch_session_context" => {
             let mode: helix_core::models::ContextTransferMode = json_arg(args, "mode")?;
-            let res = Box::pin(service::switch_session_context(
+            let res = Box::pin(service::switch_session_context_with_replay(
                 sink,
                 db,
                 acp,
@@ -3140,6 +3140,7 @@ async fn dispatch_command_core(
                 opt_str_arg(args, "targetModelValue"),
                 mode,
                 opt_str_arg(args, "summaryOverride"),
+                opt_bool_arg(args, "replayPendingRequest")?,
             ))
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
