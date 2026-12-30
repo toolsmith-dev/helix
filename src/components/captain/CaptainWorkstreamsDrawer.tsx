@@ -57,6 +57,21 @@ interface CaptainStopWorkstreamConfirmModalProps {
   onConfirm: () => void;
 }
 
+function resolveStopConfirmFocusTarget(
+  trigger: HTMLButtonElement | null,
+  fallbackTarget: HTMLElement | null,
+): HTMLElement | null {
+  // Inline quick-action triggers are hover/focus-only: once the modal moves
+  // focus into itself the trigger becomes display:none (zero client rects)
+  // and can no longer receive focus. Only restore to the trigger when it is
+  // connected and rendered; otherwise restore to the card's always-visible
+  // overflow menu trigger (or the card itself) captured when the modal opened.
+  if (trigger?.isConnected && trigger.getClientRects().length > 0) {
+    return trigger;
+  }
+  return fallbackTarget?.isConnected ? fallbackTarget : null;
+}
+
 function CaptainStopWorkstreamConfirmModal({
   target,
   onCancel,
@@ -71,11 +86,16 @@ function CaptainStopWorkstreamConfirmModal({
 
   useEffect(() => {
     const previousFocus = target.trigger;
+    const card = previousFocus?.closest<HTMLElement>('[role="button"]');
+    const fallbackFocus =
+      card?.querySelector<HTMLElement>(
+        '[data-testid^="captain-workstream-menu-trigger-"]',
+      ) ??
+      card ??
+      null;
     cancelButtonRef.current?.focus();
     return () => {
-      if (previousFocus && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
+      resolveStopConfirmFocusTarget(previousFocus, fallbackFocus)?.focus();
     };
   }, [target]);
 
