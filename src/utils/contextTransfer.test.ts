@@ -59,6 +59,16 @@ describe("contextTransfer preflight detection", () => {
     ).toBeNull();
     expect(
       classifyTerminalFailureBanner(
+        "Rate limit exceeded handling was added with backoff.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Quota exceeded: fixed by resetting the counter.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
         "The quota has been exceeded error can be retried after reset.",
       ),
     ).toBeNull();
@@ -69,6 +79,43 @@ describe("contextTransfer preflight detection", () => {
     expect(
       classifyTerminalFailureBanner("Authentication failed: invalid API key"),
     ).toBe("auth");
+    expect(
+      classifyTerminalFailureBanner("Your credits balance is too low to continue."),
+    ).toBe("credits");
+    expect(
+      classifyTerminalFailureBanner("You have reached your usage limit."),
+    ).toBe("quota");
+    expect(classifyTerminalFailureBanner("Failed to generate response.")).toBe(
+      "provider_unavailable",
+    );
+    expect(
+      classifyTerminalFailureBanner("Request failed with status 500"),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "You have exceeded your quota of 1000 requests.",
+      ),
+    ).toBe("quota");
+  });
+
+  it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
+    expect(
+      detectPendingTurnPreflight(
+        {
+          completion_state: "completed",
+          failure_category: null,
+          completion_error: null,
+        },
+        [
+          message("u1", "user", "Add retry/backoff for rate limits"),
+          message(
+            "a1",
+            "assistant",
+            "Rate limit exceeded handling was added with backoff.",
+          ),
+        ],
+      ),
+    ).toBeNull();
   });
 
   it("detects the exact credit-banner scenario as a pending credits failure even without completion_state", () => {
@@ -198,7 +245,7 @@ describe("contextTransfer preflight detection", () => {
 
   it("detects attachment-only user messages as pending requests", () => {
     const attachments = JSON.stringify([
-      { id: "att-1", kind: "file", mime_type: "image/png", name: "spec.png" },
+      { id: "att-1", kind: "file", mimeType: "image/png", name: "spec.png" },
     ]);
     expect(
       detectPendingTurnPreflight(

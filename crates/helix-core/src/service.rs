@@ -1364,43 +1364,314 @@ fn truncate_completion_error(text: &str) -> String {
     }
 }
 
-/// Detect terminal error text that an agent emitted as ordinary assistant content
-/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
-/// Only anchored/unambiguous error messages are accepted so normal replies
-/// mentioning "rate limit", "quota limit", or "tool error" stay completed.
-pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
-    let lower = text.trim().to_ascii_lowercase();
-    if lower.is_empty() {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerMatchMode {
+    /// Handoff/compaction summary validation: unambiguous banner anchors reject
+    /// regardless of trailing natural text, while short title-style remediation
+    /// summaries such as `Quota exceeded: fixed by resetting the counter.` pass.
+    Summary,
+    /// Ordinary assistant content: a message is only a failure banner when it
+    /// starts with an anchored banner and the rest is banner-like (punctuation,
+    /// status/error detail, upgrade/retry text) rather than healthy prose.
+    Assistant,
+}
+
+/// Ordinary sentences that start with a failure-adjacent noun are legitimate summaries,
+/// not error banners (for example "Rate limit exceeded handling was added with backoff.").
+const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
+    "fixed",
+    "fix ",
+    "fixing",
+    "handled",
+    "handling",
+    "resolved",
+    "resolving",
+    "added",
+    "adding",
+    "implemented",
+    "implementing",
+    "mitigated",
+    "mitigating",
+    "patched",
+    "prevented",
+    "reduced",
+    "covered",
+    "retried",
+    "retries",
+    "retrying",
+    "was fixed",
+    "were fixed",
+    "was handled",
+    "were handled",
+    "was resolved",
+    "were resolved",
+    "was added",
+    "were added",
+    "was implemented",
+    "were implemented",
+    "was improved",
+    "were improved",
+    "is fixed",
+    "are fixed",
+    "is handled",
+    "are handled",
+    "is resolved",
+    "are resolved",
+    "now ",
+    "tests",
+    "tested",
+    "documented",
+    "investigated",
+    "reproduced",
+    "removed",
+    "replaced",
+    "improved",
+    "middleware",
+];
+
+/// Words that turn an anchored phrase into a banner tail (error detail, upgrade or
+/// retry instructions) rather than an ordinary sentence about that topic.
+const BANNER_TAIL_WORDS: &[&str] = &[
+    "please",
+    "try",
+    "retry",
+    "contact",
+    "upgrade",
+    "purchase",
+    "add",
+    "enable",
+    "wait",
+    "check",
+    "visit",
+    "for",
+    "due",
+    "on",
+    "when",
+    "because",
+    "after",
+    "until",
+    "of",
+    "with",
+    "to",
+    "in",
+    "at",
+    "from",
+    "by",
+    "response",
+    "responses",
+    "error",
+    "errors",
+    "code",
+    "status",
+    "http",
+    "request",
+    "requests",
+    "rate",
+    "limit",
+    "quota",
+    "credits",
+    "credit",
+    "usage",
+    "plan",
+    "billing",
+    "account",
+    "subscription",
+    "could",
+    "cannot",
+    "can't",
+];
+
+/// Unambiguous terminal failure phrases: when the text starts with one of these, it is
+/// a failure banner. In summary mode the trailing text is ignored (upgrade instructions
+/// may follow); in assistant mode the trailing text must still look banner-like.
+const STRONG_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("ai credits balance is too low to continue", "credits"),
+    ("credit balance is too low to continue", "credits"),
+    ("credits balance is too low to continue", "credits"),
+    ("credit balance is too low", "credits"),
+    ("credits balance is too low", "credits"),
+    ("you have exceeded your quota", "quota"),
+    ("you've exceeded your quota", "quota"),
+    ("you have reached your usage limit", "quota"),
+    ("you've reached your usage limit", "quota"),
+    ("you have reached your limit", "quota"),
+    ("you've reached your limit", "quota"),
+    ("failed to generate", "provider_error"),
+    ("request failed", "provider_error"),
+    ("insufficient credits", "credits"),
+    ("out of credits", "credits"),
+    ("credits exhausted", "credits"),
+    ("insufficient quota", "quota"),
+    ("out of quota", "quota"),
+    ("you have no credits", "credits"),
+    ("credit limit exceeded", "credits"),
+];
+
+/// Anchors that may also begin a legitimate title-style summary, so they only count as
+/// a banner when followed by a banner-like boundary/tail or no healthy remediation.
+const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("http 429 too many requests", "rate_limit"),
+    ("http 503 service unavailable", "provider_unavailable"),
+    ("http 502 bad gateway", "provider_unavailable"),
+    ("http 504 gateway timeout", "provider_unavailable"),
+    ("http 500 internal server error", "provider_unavailable"),
+    ("http 401 unauthorized", "auth"),
+    ("http 403 forbidden", "auth"),
+    ("http 500", "provider_unavailable"),
+    ("http 502", "provider_unavailable"),
+    ("http 503", "provider_unavailable"),
+    ("http 504", "provider_unavailable"),
+    ("http 401", "auth"),
+    ("http 403", "auth"),
+    ("429 too many requests", "rate_limit"),
+    ("503 service unavailable", "provider_unavailable"),
+    ("502 bad gateway", "provider_unavailable"),
+    ("504 gateway timeout", "provider_unavailable"),
+    ("500 internal server error", "provider_unavailable"),
+    ("401 unauthorized", "auth"),
+    ("http 429", "rate_limit"),
+    ("too many requests", "rate_limit"),
+    ("quota has been exceeded", "quota"),
+    ("quota exceeded", "quota"),
+    ("usage limit reached", "quota"),
+    ("you have reached your", "quota"),
+    ("you've reached your", "quota"),
+    ("rate limit exceeded", "rate_limit"),
+    ("service unavailable", "provider_unavailable"),
+    ("provider unavailable", "provider_unavailable"),
+    ("internal server error", "provider_unavailable"),
+    ("bad gateway", "provider_unavailable"),
+    ("gateway timeout", "provider_unavailable"),
+    ("upstream connect error", "provider_unavailable"),
+    ("server is overloaded", "provider_unavailable"),
+    ("api is overloaded", "provider_unavailable"),
+    ("overloaded", "provider_unavailable"),
+    ("authentication failed", "auth"),
+    ("authentication error", "auth"),
+    ("auth expired", "auth"),
+    ("invalid api key", "auth"),
+    ("invalid credentials", "auth"),
+    ("not authenticated", "auth"),
+    ("unauthorized", "auth"),
+    ("token expired", "auth"),
+    ("credentials expired", "auth"),
+    ("invalid model", "model_error"),
+    ("unknown model", "model_error"),
+    ("model not found", "model_error"),
+    ("model error", "model_error"),
+    ("model is not available", "model_error"),
+    ("model_unavailable", "model_error"),
+    ("api error", "provider_error"),
+    ("provider error", "provider_error"),
+    ("something went wrong", "provider_error"),
+    ("unable to continue", "provider_error"),
+    ("try again later", "provider_error"),
+    ("tool execution failed", "provider_error"),
+    ("tool call failed", "provider_error"),
+    ("tool error", "provider_error"),
+    ("mcp tool failed", "provider_error"),
+];
+
+fn is_banner_remediation_continuation(rest: &str) -> bool {
+    let lower = rest.trim_start().to_ascii_lowercase();
+    BANNER_REMEDIATION_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_banner_anchor_boundary(rest: &str) -> bool {
+    rest.is_empty()
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_alphanumeric())
+}
+
+/// Decide whether text after an anchored failure phrase is banner-like (error detail,
+/// upgrade/retry instructions, punctuation) or a healthy sentence about that topic.
+fn banner_rest_looks_like_banner(rest: &str) -> bool {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first = trimmed.chars().next().unwrap_or_default();
+    if first == ':' {
+        let after = trimmed[1..].trim_start();
+        return !is_banner_remediation_continuation(after);
+    }
+    if matches!(first, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-') {
+        let after = trimmed.trim_start_matches(|c: char| {
+            matches!(c, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t')
+        });
+        return !is_banner_remediation_continuation(after);
+    }
+    if matches!(first, '(' | '[') {
+        return true;
+    }
+    if is_banner_remediation_continuation(trimmed) {
+        return false;
+    }
+    let first_word = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric());
+    BANNER_TAIL_WORDS.contains(&first_word)
+}
+
+fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    const ANCHORS: &[(&str, &str)] = &[
-        ("ai credits balance is too low to continue", "credits"),
-        ("credit balance is too low to continue", "credits"),
-        ("credits balance is too low", "credits"),
-        ("you have exceeded your quota for this plan", "quota"),
-        ("you have exceeded your quota", "quota"),
-        ("quota exceeded", "quota"),
-        ("quota has been exceeded", "quota"),
-        ("insufficient quota", "quota"),
-        ("out of quota", "quota"),
-        ("insufficient credits", "credits"),
-        ("out of credits", "credits"),
-        ("credits exhausted", "credits"),
-        ("rate limit exceeded", "rate_limit"),
-        ("too many requests", "rate_limit"),
-        ("service unavailable", "provider_unavailable"),
-        ("provider unavailable", "provider_unavailable"),
-        ("internal server error", "provider_unavailable"),
-        ("authentication failed", "auth"),
-        ("auth expired", "auth"),
-        ("invalid api key", "auth"),
-    ];
-    for (prefix, category) in ANCHORS {
-        if lower.starts_with(prefix) {
-            return Some(category);
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let cleaned_lower = cleaned.to_ascii_lowercase();
+    let undecorated_lower = cleaned_lower.strip_prefix("your ").unwrap_or(cleaned_lower.as_str());
+    let candidates = [cleaned_lower.as_str(), undecorated_lower];
+
+    for candidate in candidates {
+        for (anchor, category) in STRONG_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                match mode {
+                    BannerMatchMode::Summary => return Some(category),
+                    BannerMatchMode::Assistant => {
+                        if banner_rest_looks_like_banner(rest) {
+                            return Some(category);
+                        }
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    for candidate in candidates {
+        for (anchor, category) in WEAK_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                if banner_rest_looks_like_banner(rest) {
+                    return Some(category);
+                }
+                return None;
+            }
         }
     }
     None
+}
+
+/// Detect terminal error text that an agent emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply). Only the
+/// first non-empty line is inspected with boundary-aware anchored matching so healthy
+/// replies such as "Rate limit exceeded handling was added with backoff." stay completed.
+pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
+    let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    classify_banner_line(first_line, BannerMatchMode::Assistant)
 }
 
 /// Derive `(completionState, completionError, failureCategory)` for a finished turn.
@@ -11260,59 +11531,58 @@ fn preview_summary_text(text: &str) -> String {
     }
 }
 
+const DEGRADED_HANDOFF_SUMMARY_META_PREFIX: &str = "Automatic handoff summary was unavailable: ";
+const DEGRADED_HANDOFF_SUMMARY_META_SUFFIX: &str =
+    ". Deterministic transcript excerpt follows.";
+const DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER: &str = "[Recent Transcript Excerpt]";
+
 fn is_degraded_handoff_summary(text: &str) -> bool {
     text.trim_start().starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER)
 }
 
-/// Recover the sanitized reason embedded in a degraded summary persisted earlier.
-fn degraded_reason_from_summary(text: &str) -> String {
-    const PREFIX: &str = "Automatic handoff summary was unavailable: ";
-    const SUFFIX: &str = ". Deterministic transcript excerpt follows.";
-    text.lines()
-        .nth(1)
-        .map(str::trim)
-        .and_then(|line| line.strip_prefix(PREFIX))
-        .map(|rest| match rest.strip_suffix(SUFFIX) {
-            Some(reason) => reason.to_string(),
-            None => rest.trim_end_matches('.').to_string(),
-        })
-        .unwrap_or_else(|| "Outgoing agent did not return a usable handoff summary".to_string())
+/// Validate the generated degraded-summary shape produced by
+/// `build_degraded_handoff_summary` and return its sanitized reason. Arbitrary text that
+/// merely starts with the marker prefix (for example a pasted error banner) is rejected.
+fn validate_degraded_handoff_summary(text: &str) -> Result<String, &'static str> {
+    let trimmed = text.trim();
+    let mut lines = trimmed.lines();
+    if lines.next().map(str::trim).unwrap_or("") != DEGRADED_HANDOFF_SUMMARY_HEADER {
+        return Err("missing degraded summary header");
+    }
+    let meta = lines.next().map(str::trim).unwrap_or("");
+    let Some(reason) = meta
+        .strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX)
+        .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
+    else {
+        return Err("missing degraded summary metadata");
+    };
+    if reason.trim().is_empty() {
+        return Err("empty degraded summary reason");
+    }
+    if classify_summary_error_banner(reason).is_some() {
+        return Err("degraded summary reason contained an error banner");
+    }
+    let has_excerpt_header = lines.any(|line| line.trim() == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER);
+    if !has_excerpt_header {
+        return Err("missing degraded summary excerpt header");
+    }
+    if classify_summary_error_banner(trimmed).is_some() {
+        return Err("degraded summary contained an error banner");
+    }
+    Ok(reason.trim().to_string())
 }
 
-/// Detect a short terminal error banner emitted as ordinary assistant content
+/// Recover the sanitized reason embedded in a degraded summary persisted earlier.
+fn degraded_reason_from_summary(text: &str) -> String {
+    validate_degraded_handoff_summary(text).unwrap_or_else(|_| {
+        "Outgoing agent did not return a usable handoff summary".to_string()
+    })
+}
+
+/// Detect a terminal error banner emitted as ordinary assistant content
 /// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
 fn is_terminal_error_banner(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
-    if cleaned.is_empty() {
-        return false;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
-    if classify_terminal_content(cleaned).is_some()
-        || classify_terminal_content(undecorated).is_some()
-    {
-        return true;
-    }
-    const BANNER_PREFIXES: &[&str] = &[
-        "ai credits balance is too low",
-        "credit balance is too low",
-        "credits balance is too low",
-        "you have exceeded your quota",
-        "quota exceeded",
-        "rate limit exceeded",
-        "too many requests",
-        "api error",
-        "request failed",
-        "service unavailable",
-        "provider unavailable",
-        "insufficient credits",
-        "out of credits",
-    ];
-    BANNER_PREFIXES.iter().any(|p| undecorated.starts_with(p))
+    classify_terminal_content(text).is_some()
 }
 
 /// Classify text that looks like an agent failure banner rather than a handoff/compaction
@@ -11361,123 +11631,20 @@ pub fn classify_summary_failure_text(text: &str) -> Option<&'static str> {
     None
 }
 
-/// True when the text after an anchored banner prefix looks like the end of an error
-/// message (punctuation / nothing) rather than the continuation of an ordinary sentence
-/// such as "Invalid API key handling was fixed" or "Rate limit exceeded handling".
-fn is_summary_banner_boundary(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return true;
-    }
-    let first = rest.chars().next().unwrap_or_default();
-    if matches!(
-        first,
-        '.' | ':' | ',' | '!' | ';' | '?' | '—' | '–' | '-' | '(' | ')' | '[' | ']'
-    ) {
-        return true;
-    }
-    const CONTINUATIONS: &[&str] = &[
-        "for ",
-        "on ",
-        "while ",
-        "when ",
-        "because ",
-        "please ",
-        "contact ",
-        "try ",
-        "retry ",
-        "check ",
-        "after ",
-        "until ",
-        "due to ",
-    ];
-    CONTINUATIONS.iter().any(|prefix| rest.starts_with(prefix))
-}
-
-fn summary_banner_anchor_category(text: &str) -> Option<(&'static str, usize)> {
-    const ANCHORS: &[(&str, &str)] = &[
-        ("ai credits balance is too low to continue", "credits"),
-        ("credit balance is too low to continue", "credits"),
-        ("credits balance is too low", "credits"),
-        ("you have exceeded your quota for this plan", "quota"),
-        ("you have exceeded your quota", "quota"),
-        ("quota has been exceeded", "quota"),
-        ("quota exceeded", "quota"),
-        ("insufficient quota", "quota"),
-        ("out of quota", "quota"),
-        ("usage limit reached", "quota"),
-        ("you have reached your", "quota"),
-        ("you've reached your", "quota"),
-        ("insufficient credits", "credits"),
-        ("out of credits", "credits"),
-        ("credits exhausted", "credits"),
-        ("rate limit exceeded", "rate_limit"),
-        ("http 429 too many requests", "rate_limit"),
-        ("429 too many requests", "rate_limit"),
-        ("http 429", "rate_limit"),
-        ("too many requests", "rate_limit"),
-        ("service unavailable", "provider_unavailable"),
-        ("provider unavailable", "provider_unavailable"),
-        ("internal server error", "provider_unavailable"),
-        ("bad gateway", "provider_unavailable"),
-        ("gateway timeout", "provider_unavailable"),
-        ("upstream connect error", "provider_unavailable"),
-        ("server is overloaded", "provider_unavailable"),
-        ("api is overloaded", "provider_unavailable"),
-        ("overloaded", "provider_unavailable"),
-        ("authentication failed", "auth"),
-        ("auth expired", "auth"),
-        ("invalid api key", "auth"),
-        ("invalid credentials", "auth"),
-        ("not authenticated", "auth"),
-        ("unauthorized", "auth"),
-        ("token expired", "auth"),
-        ("credentials expired", "auth"),
-        ("invalid model", "model_error"),
-        ("unknown model", "model_error"),
-        ("model not found", "model_error"),
-        ("model error", "model_error"),
-        ("api error", "provider_error"),
-        ("request failed", "provider_error"),
-        ("provider error", "provider_error"),
-        ("failed to generate", "provider_error"),
-        ("something went wrong", "provider_error"),
-        ("unable to continue", "provider_error"),
-        ("try again later", "provider_error"),
-    ];
-    for (prefix, category) in ANCHORS {
-        if text.starts_with(prefix) {
-            return Some((category, prefix.len()));
-        }
-    }
-    None
-}
-
-/// Detect an agent failure banner in handoff/compaction summary text. Unlike
-/// `classify_summary_failure_text`, this only accepts short messages that START with an
-/// anchored error banner (with an end/punctuation boundary) so legitimate summaries such
-/// as "Goal: finish the rate limit middleware and tests." or "Fixed invalid API key
-/// handling in the provider client." are never rejected.
+/// Detect an agent failure banner in handoff/compaction summary text. Scans every
+/// non-empty line with the boundary-aware banner classifier and applies no size cap, so
+/// an anchored banner padded with long/multiline upgrade text (or embedded after a
+/// degraded-summary header) is still rejected. Legitimate title-style summaries such as
+/// "Quota exceeded: fixed by resetting the counter." pass because of the remediation tail
+/// rule, and ordinary sentences mentioning failure topics pass because the anchor is not
+/// followed by a banner-like tail.
 fn classify_summary_error_banner(text: &str) -> Option<&'static str> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let char_count = trimmed.chars().count();
-    let line_count = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
-    if char_count > 400 || line_count > 4 {
-        return None;
-    }
-    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
-    if cleaned.is_empty() {
-        return None;
-    }
-    let cleaned_lower = cleaned.to_ascii_lowercase();
-    let undecorated_lower = cleaned_lower.strip_prefix("your ");
-    for candidate in std::iter::once(cleaned_lower.as_str()).chain(undecorated_lower) {
-        if let Some((category, matched_len)) = summary_banner_anchor_category(candidate)
-            && is_summary_banner_boundary(&candidate[matched_len..])
-        {
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some(category) = classify_banner_line(line, BannerMatchMode::Summary) {
             return Some(category);
         }
     }
@@ -11545,8 +11712,45 @@ pub fn validate_handoff_summary(
         });
     }
 
-    // Deterministic degraded summaries are produced by us and must remain valid anchors.
+    // Deterministic degraded summaries are produced by us and must remain valid anchors
+    // only when they have the generated shape; a marker prefix followed by a pasted
+    // error banner (or arbitrary text) is rejected.
     if is_degraded_handoff_summary(trimmed) {
+        if validate_degraded_handoff_summary(trimmed).is_err() {
+            let reason_category = trimmed
+                .lines()
+                .nth(1)
+                .map(str::trim)
+                .and_then(|line| line.strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX))
+                .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
+                .and_then(classify_summary_error_banner);
+            let category = text_category.or(reason_category);
+            let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+            return Err(SummaryValidationError {
+                code: if category.is_some() {
+                    "failure_text"
+                } else {
+                    "invalid_degraded_summary"
+                },
+                category,
+                reason: if category.is_some() {
+                    format!(
+                        "Outgoing agent returned an error instead of a handoff summary{}",
+                        suffix
+                    )
+                } else {
+                    "Degraded handoff summary was malformed".to_string()
+                },
+                message: if category.is_some() {
+                    format!(
+                        "Outgoing agent returned an error instead of a handoff summary: {}",
+                        preview_summary_text(trimmed)
+                    )
+                } else {
+                    "Degraded handoff summary was malformed and could not be used".to_string()
+                },
+            });
+        }
         return Ok(trimmed.to_string());
     }
 
@@ -11782,29 +11986,35 @@ fn message_transcript_text(msg: &Message) -> Option<(&'static str, String)> {
 }
 
 /// Find the most recent user message whose turn has no successful assistant reply:
-/// either it is the last chat message, or every trailing assistant message is a terminal
-/// error banner (for example the credits-exhausted reply). A visible `ask_question` tool
-/// message (or a non-failed tool-only turn) means the agent is waiting for / finished a
-/// normal tool turn, not that the user's message failed unanswered.
+/// either the last trailing assistant message is a terminal error banner (for example the
+/// credits-exhausted reply), there is no assistant/tool response, or every trailing tool
+/// failed. A pending `ask_question` tool message or a completed tool-only turn means the
+/// agent is waiting for / finished a normal tool turn, not that the user failed unanswered.
+///
+/// The whole turn after the last user message is evaluated together so a completed tool
+/// followed by a trailing credit banner still reports the user request as pending.
 fn find_pending_user_message(messages: &[Message]) -> Option<&Message> {
-    for msg in messages.iter().rev() {
-        if is_chat_message(msg) {
-            if msg.role == "user" {
-                return Some(msg);
-            }
-            if is_terminal_error_banner(&msg.content) {
-                continue;
-            }
-            return None;
-        }
-        if msg.role == "tool" {
-            if is_pending_ask_question_tool_message(msg) {
-                return None;
-            }
-            if !tool_message_failed(msg) {
-                return None;
-            }
-        }
+    let last_user_idx = messages
+        .iter()
+        .rposition(|m| is_chat_message(m) && m.role == "user")?;
+    let pending_msg = &messages[last_user_idx];
+    let trailing = &messages[last_user_idx + 1..];
+    let trailing_assistants: Vec<&Message> = trailing
+        .iter()
+        .filter(|m| is_chat_message(m) && m.role == "assistant")
+        .collect();
+    if let Some(last_assistant) = trailing_assistants.last() {
+        return is_terminal_error_banner(&last_assistant.content).then_some(pending_msg);
+    }
+    let trailing_tools: Vec<&Message> = trailing.iter().filter(|m| m.role == "tool").collect();
+    if trailing_tools
+        .iter()
+        .any(|m| is_pending_ask_question_tool_message(m))
+    {
+        return None;
+    }
+    if trailing_tools.is_empty() || trailing_tools.iter().any(|m| tool_message_failed(m)) {
+        return Some(pending_msg);
     }
     None
 }
@@ -11819,19 +12029,18 @@ fn pending_request_section(content: &str) -> String {
     )
 }
 
-/// Append a `[Pending User Request]` section unless the summary already carries one.
+/// Append a `[Pending User Request]` section unless the summary already carries this
+/// exact pending request. A header for some older/different pending request must not
+/// suppress the current request.
 fn ensure_pending_request_section(summary: String, pending: Option<&PendingUserRequest>) -> String {
     let Some(pending) = pending else {
         return summary;
     };
-    if summary.contains(PENDING_USER_REQUEST_HEADER) {
+    let section = pending_request_section(&pending.content);
+    if summary.contains(&section) {
         return summary;
     }
-    format!(
-        "{}\n\n{}",
-        summary.trim_end(),
-        pending_request_section(&pending.content)
-    )
+    format!("{}\n\n{}", summary.trim_end(), section)
 }
 
 /// Unanswered user request detected at switch time, keyed by the original user
@@ -11973,16 +12182,22 @@ fn find_pending_user_request(
     let pending = if let Some(last_assistant) = trailing_assistants.last() {
         terminal_failure_category_for_assistant_content(&last_assistant.content).is_some()
             || state_failed
-    } else {
+    } else if cancelled || pending_ask_question {
+        // A pending ask_question card means the agent is waiting for the user's answer,
+        // not that the turn failed unanswered.
+        false
+    } else if state_failed {
         // Failed turn with no assistant reply (for example credits exhausted before any
-        // visible output) is still an unanswered pending request. Explicit completed/running
-        // state means the turn finished normally (or is still in flight); tool-only completed
-        // turns and ask_question turns are not pending.
-        !cancelled
-            && (state_failed
-                || (!completion_state_is_completed_or_running(session, acp_manager)
-                    && !pending_ask_question
-                    && !tool_only_answered))
+        // visible output) is still an unanswered pending request.
+        true
+    } else if completion_state_is_completed_or_running(session, acp_manager) {
+        // Explicit terminal/running state means the turn finished normally (or is still
+        // in flight); tool-only completed turns are not pending.
+        false
+    } else if tool_only_answered {
+        false
+    } else {
+        true
     };
 
     if !pending {
@@ -12358,10 +12573,18 @@ pub fn build_transfer_context_with_pending(
             },
         };
 
+        let pending_section = pending_request
+            .filter(|_| !pending_is_current_prompt)
+            .map(|p| pending_request_section(&message_effective_content(p)));
         let mut sections: Vec<String> = Vec::new();
         let mut pending_covered = false;
         if let Some(summary) = effective_summary.as_deref() {
-            pending_covered = summary.contains(PENDING_USER_REQUEST_HEADER);
+            // Only a summary that already contains THIS exact pending section covers it;
+            // an older pending-request header in the summary must not suppress the current
+            // request.
+            pending_covered = pending_section
+                .as_ref()
+                .is_some_and(|section| summary.contains(section));
             sections.push(format!("[Session Handoff Summary]\n{}", summary));
             if let Some(ref plan) = active_plan {
                 if !summary.contains("[Active Plan]") {
@@ -12382,10 +12605,10 @@ pub fn build_transfer_context_with_pending(
             }
         }
 
-        if let Some(pending) = pending_request.filter(|_| !pending_is_current_prompt)
+        if let Some(section) = pending_section
             && !pending_covered
         {
-            sections.push(pending_request_section(&message_effective_content(pending)));
+            sections.push(section);
         }
 
         if sections.is_empty() {
@@ -12461,11 +12684,16 @@ pub fn build_transfer_context_with_pending(
         ContextTransferMode::Fresh | ContextTransferMode::Compacted => unreachable!(),
     };
 
+    let pending_section = pending_for_context
+        .map(|pending| pending_request_section(&message_effective_content(pending)));
     let anchor_valid = anchor
         .as_ref()
         .filter(|(_, s)| validate_handoff_summary(s, None, None).is_ok());
-    let anchor_summary_has_pending = anchor_valid
-        .is_some_and(|(_, s)| s.contains(PENDING_USER_REQUEST_HEADER));
+    let anchor_summary_has_pending = anchor_valid.is_some_and(|(_, summary)| {
+        pending_section
+            .as_ref()
+            .is_some_and(|section| summary.contains(section))
+    });
 
     let mut sections: Vec<String> = Vec::new();
     if let Some((_, anchor_summary)) = anchor_valid {
@@ -12474,11 +12702,11 @@ pub fn build_transfer_context_with_pending(
     if !lines.is_empty() {
         sections.push(format!("[Conversation History]\n{}", lines.join("\n\n")));
     }
-    if let Some(pending) = pending_for_context
+    if let Some(section) = pending_section
         && !pending_in_raw_history
         && !anchor_summary_has_pending
     {
-        sections.push(pending_request_section(&message_effective_content(pending)));
+        sections.push(section);
     }
     if let Some(plan) = active_plan {
         sections.push(format!("[Active Plan]\n{}", plan));
@@ -12627,24 +12855,11 @@ fn completion_state_failure_detail(
 }
 
 /// Classify an assistant message that is itself a terminal error banner (for example the
-/// exact `⚠ Your AI credits balance is too low to continue.` reply). Anchored so ordinary
-/// replies that merely mention failure topics are not misclassified.
+/// exact `⚠ Your AI credits balance is too low to continue.` reply). Uses the same
+/// boundary-aware anchored detector as `classify_terminal_content`, so ordinary replies
+/// that merely mention failure topics are not misclassified.
 fn terminal_failure_category_for_assistant_content(text: &str) -> Option<&'static str> {
-    if !is_terminal_error_banner(text) {
-        return None;
-    }
-    let trimmed = text.trim();
-    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
-    let lower = cleaned.to_ascii_lowercase();
-    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
-    let (state, _, _) = classify_turn_completion(false, "end_turn", undecorated, &[]);
-    if state.eq_ignore_ascii_case("completed") {
-        classify_summary_failure_text(trimmed)
-    } else {
-        classify_terminal_content(undecorated)
-            .or_else(|| classify_terminal_content(cleaned))
-            .or_else(|| classify_summary_failure_text(trimmed))
-    }
+    classify_terminal_content(text)
 }
 
 /// Detect that the outgoing agent's last turn failed so we never ask an exhausted agent
@@ -13120,6 +13335,16 @@ async fn resolve_compacted_handoff_summary(
 
     if let Some(override_text) = summary_override {
         if is_degraded_handoff_summary(&override_text) {
+            // A marker-prefixed override is only accepted when it has the generated
+            // degraded-summary shape and contains no error banner. A pasted banner after
+            // the marker is rejected and replaced with our deterministic excerpt.
+            let validated_override = match validate_handoff_summary(&override_text, None, None) {
+                Ok(valid) => valid,
+                Err(rejection) => {
+                    let degraded = build_degraded_handoff_summary(prior_msgs, &rejection.reason);
+                    return Ok((Some(degraded), true, Some(rejection.reason)));
+                }
+            };
             if let Some(failure) = source_failure {
                 // The review modal substituted a degraded excerpt for the failed source.
                 // Retry the target summariser now that the user confirmed the switch.
@@ -13163,8 +13388,8 @@ async fn resolve_compacted_handoff_summary(
                     Some(reason),
                 ));
             }
-            let reason = degraded_reason_from_summary(&override_text);
-            return Ok((Some(override_text), true, Some(reason)));
+            let reason = degraded_reason_from_summary(&validated_override);
+            return Ok((Some(validated_override), true, Some(reason)));
         }
         return match validate_handoff_summary(&override_text, None, None) {
             Ok(valid) => Ok((Some(valid), false, None)),

@@ -21,52 +21,196 @@ type CompletionFields = Pick<
   "completion_state" | "failure_category" | "completion_error"
 >;
 
-/**
- * Anchored prefixes that identify assistant content which is really a terminal
- * provider failure banner (for example `⚠ Your AI credits balance is too low to
- * continue.`) rather than a normal reply. Mirrors the backend's
- * `classify_terminal_content` anchors so ordinary replies that merely mention
- * rate limits do not trigger the preflight.
- */
-const TERMINAL_CONTENT_ANCHORS: ReadonlyArray<[string, PendingTurnFailureCategory]> =
-  [
-    ["ai credits balance is too low to continue", "credits"],
-    ["credit balance is too low to continue", "credits"],
-    ["credits balance is too low", "credits"],
-    ["you have exceeded your quota for this plan", "quota"],
-    ["you have exceeded your quota", "quota"],
-    ["quota exceeded", "quota"],
-    ["quota has been exceeded", "quota"],
-    ["insufficient quota", "quota"],
-    ["out of quota", "quota"],
-    ["insufficient credits", "credits"],
-    ["out of credits", "credits"],
-    ["credits exhausted", "credits"],
-    ["rate limit exceeded", "rate_limit"],
-    ["too many requests", "rate_limit"],
-    ["service unavailable", "provider_unavailable"],
-    ["provider unavailable", "provider_unavailable"],
-    ["internal server error", "provider_unavailable"],
-    ["authentication failed", "auth"],
-    ["auth expired", "auth"],
-    ["invalid api key", "auth"],
-  ];
-
-const BANNER_PREFIXES: ReadonlyArray<[string, PendingTurnFailureCategory]> = [
-  ["ai credits balance is too low", "credits"],
+const STRONG_BANNER_ANCHORS: ReadonlyArray<
+  [string, PendingTurnFailureCategory]
+> = [
+  ["ai credits balance is too low to continue", "credits"],
+  ["credit balance is too low to continue", "credits"],
+  ["credits balance is too low to continue", "credits"],
   ["credit balance is too low", "credits"],
   ["credits balance is too low", "credits"],
   ["you have exceeded your quota", "quota"],
-  ["quota exceeded", "quota"],
-  ["rate limit exceeded", "rate_limit"],
-  ["too many requests", "rate_limit"],
-  ["api error", "provider_unavailable"],
+  ["you've exceeded your quota", "quota"],
+  ["you have reached your usage limit", "quota"],
+  ["you've reached your usage limit", "quota"],
+  ["you have reached your limit", "quota"],
+  ["you've reached your limit", "quota"],
+  ["failed to generate", "provider_unavailable"],
   ["request failed", "provider_unavailable"],
-  ["service unavailable", "provider_unavailable"],
-  ["provider unavailable", "provider_unavailable"],
   ["insufficient credits", "credits"],
   ["out of credits", "credits"],
+  ["credits exhausted", "credits"],
+  ["insufficient quota", "quota"],
+  ["out of quota", "quota"],
+  ["you have no credits", "credits"],
+  ["credit limit exceeded", "credits"],
 ];
+
+const WEAK_BANNER_ANCHORS: ReadonlyArray<
+  [string, PendingTurnFailureCategory]
+> = [
+  ["http 429 too many requests", "rate_limit"],
+  ["http 503 service unavailable", "provider_unavailable"],
+  ["http 502 bad gateway", "provider_unavailable"],
+  ["http 504 gateway timeout", "provider_unavailable"],
+  ["http 500 internal server error", "provider_unavailable"],
+  ["http 401 unauthorized", "auth"],
+  ["http 403 forbidden", "auth"],
+  ["http 500", "provider_unavailable"],
+  ["http 502", "provider_unavailable"],
+  ["http 503", "provider_unavailable"],
+  ["http 504", "provider_unavailable"],
+  ["http 401", "auth"],
+  ["http 403", "auth"],
+  ["429 too many requests", "rate_limit"],
+  ["503 service unavailable", "provider_unavailable"],
+  ["502 bad gateway", "provider_unavailable"],
+  ["504 gateway timeout", "provider_unavailable"],
+  ["500 internal server error", "provider_unavailable"],
+  ["401 unauthorized", "auth"],
+  ["http 429", "rate_limit"],
+  ["too many requests", "rate_limit"],
+  ["quota has been exceeded", "quota"],
+  ["quota exceeded", "quota"],
+  ["usage limit reached", "quota"],
+  ["you have reached your", "quota"],
+  ["you've reached your", "quota"],
+  ["rate limit exceeded", "rate_limit"],
+  ["service unavailable", "provider_unavailable"],
+  ["provider unavailable", "provider_unavailable"],
+  ["internal server error", "provider_unavailable"],
+  ["bad gateway", "provider_unavailable"],
+  ["gateway timeout", "provider_unavailable"],
+  ["upstream connect error", "provider_unavailable"],
+  ["server is overloaded", "provider_unavailable"],
+  ["api is overloaded", "provider_unavailable"],
+  ["overloaded", "provider_unavailable"],
+  ["authentication failed", "auth"],
+  ["authentication error", "auth"],
+  ["auth expired", "auth"],
+  ["invalid api key", "auth"],
+  ["invalid credentials", "auth"],
+  ["not authenticated", "auth"],
+  ["unauthorized", "auth"],
+  ["token expired", "auth"],
+  ["credentials expired", "auth"],
+  ["invalid model", "provider_unavailable"],
+  ["unknown model", "provider_unavailable"],
+  ["model not found", "provider_unavailable"],
+  ["model error", "provider_unavailable"],
+  ["model is not available", "provider_unavailable"],
+  ["model_unavailable", "provider_unavailable"],
+  ["api error", "provider_unavailable"],
+  ["provider error", "provider_unavailable"],
+  ["something went wrong", "provider_unavailable"],
+  ["unable to continue", "provider_unavailable"],
+  ["try again later", "provider_unavailable"],
+  ["tool execution failed", "provider_unavailable"],
+  ["tool call failed", "provider_unavailable"],
+  ["tool error", "provider_unavailable"],
+  ["mcp tool failed", "provider_unavailable"],
+];
+
+const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
+  "fixed",
+  "fix ",
+  "fixing",
+  "handled",
+  "handling",
+  "resolved",
+  "resolving",
+  "added",
+  "adding",
+  "implemented",
+  "implementing",
+  "mitigated",
+  "mitigating",
+  "patched",
+  "prevented",
+  "reduced",
+  "covered",
+  "retried",
+  "retries",
+  "retrying",
+  "was fixed",
+  "were fixed",
+  "was handled",
+  "were handled",
+  "was resolved",
+  "were resolved",
+  "was added",
+  "were added",
+  "was implemented",
+  "were implemented",
+  "was improved",
+  "were improved",
+  "is fixed",
+  "are fixed",
+  "is handled",
+  "are handled",
+  "is resolved",
+  "are resolved",
+  "now ",
+  "tests",
+  "tested",
+  "documented",
+  "investigated",
+  "reproduced",
+  "removed",
+  "replaced",
+  "improved",
+  "middleware",
+];
+
+const BANNER_TAIL_WORDS: Record<string, true> = {
+  please: true,
+  try: true,
+  retry: true,
+  contact: true,
+  upgrade: true,
+  purchase: true,
+  add: true,
+  enable: true,
+  wait: true,
+  check: true,
+  visit: true,
+  for: true,
+  due: true,
+  on: true,
+  when: true,
+  because: true,
+  after: true,
+  until: true,
+  of: true,
+  with: true,
+  to: true,
+  in: true,
+  at: true,
+  from: true,
+  by: true,
+  response: true,
+  responses: true,
+  error: true,
+  errors: true,
+  code: true,
+  status: true,
+  http: true,
+  request: true,
+  requests: true,
+  rate: true,
+  limit: true,
+  quota: true,
+  credits: true,
+  credit: true,
+  usage: true,
+  plan: true,
+  billing: true,
+  account: true,
+  subscription: true,
+  could: true,
+  cannot: true,
+  "can't": true,
+};
 
 const FAILED_TOOL_STATUSES: Record<string, true> = {
   failed: true,
@@ -144,30 +288,84 @@ function isFailedToolMessage(message: Message): boolean {
   return Boolean(tool && FAILED_TOOL_STATUSES[tool.status] === true);
 }
 
-/**
- * Classify assistant content that is a terminal failure banner. Returns null for
- * normal assistant replies, even when they discuss quota/rate-limit topics.
- */
-export function classifyTerminalFailureBanner(
-  content: string,
+function isBannerRemediationContinuation(rest: string): boolean {
+  const lower = rest.trimStart().toLowerCase();
+  return BANNER_REMEDIATION_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function isBannerAnchorBoundary(rest: string): boolean {
+  if (!rest) return true;
+  const first = rest[0];
+  return !/[\p{L}\p{N}]/u.test(first);
+}
+
+function bannerRestLooksLikeBanner(rest: string): boolean {
+  const trimmed = rest.trimStart();
+  if (!trimmed) return true;
+  const first = trimmed[0];
+  if (first === ":") {
+    return !isBannerRemediationContinuation(trimmed.slice(1).trimStart());
+  }
+  if (".!?;,—–-".includes(first)) {
+    const after = trimmed.replace(/^[.!?;,—–\-\s]+/u, "");
+    return !isBannerRemediationContinuation(after);
+  }
+  if (first === "(" || first === "[") return true;
+  if (isBannerRemediationContinuation(trimmed)) return false;
+  const firstWord =
+    trimmed
+      .split(/\s+/)[0]
+      ?.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+      .toLowerCase() ?? "";
+  return BANNER_TAIL_WORDS[firstWord] === true;
+}
+
+function classifyBannerLine(
+  line: string,
 ): PendingTurnFailureCategory | null {
-  const trimmed = content.trim();
+  const trimmed = line.trim();
   if (!trimmed) return null;
   const cleaned = trimmed.replace(/^[^\p{L}\p{N}]+/u, "");
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
   const undecorated = lower.startsWith("your ") ? lower.slice(5) : lower;
-  for (const [prefix, category] of TERMINAL_CONTENT_ANCHORS) {
-    if (lower.startsWith(prefix) || undecorated.startsWith(prefix)) {
-      return category;
+  const candidates = [lower, undecorated];
+
+  for (const candidate of candidates) {
+    for (const [anchor, category] of STRONG_BANNER_ANCHORS) {
+      if (!candidate.startsWith(anchor)) continue;
+      const rest = candidate.slice(anchor.length);
+      if (!isBannerAnchorBoundary(rest)) continue;
+      return bannerRestLooksLikeBanner(rest) ? category : null;
     }
   }
-  for (const [prefix, category] of BANNER_PREFIXES) {
-    if (undecorated.startsWith(prefix)) {
-      return category;
+
+  for (const candidate of candidates) {
+    for (const [anchor, category] of WEAK_BANNER_ANCHORS) {
+      if (!candidate.startsWith(anchor)) continue;
+      const rest = candidate.slice(anchor.length);
+      if (!isBannerAnchorBoundary(rest)) continue;
+      return bannerRestLooksLikeBanner(rest) ? category : null;
     }
   }
+
   return null;
+}
+
+/**
+ * Classify assistant content that is a terminal failure banner. Only the first
+ * non-empty line is inspected with boundary-aware anchored matching, so healthy
+ * replies such as "Rate limit exceeded handling was added with backoff." return null.
+ */
+export function classifyTerminalFailureBanner(
+  content: string,
+): PendingTurnFailureCategory | null {
+  const firstLine = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return null;
+  return classifyBannerLine(firstLine);
 }
 
 function mapFailureCategory(
