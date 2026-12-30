@@ -965,7 +965,7 @@ export function WorkflowEditorModal({
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
         <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
           {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 xl:flex-initial">
+          <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto sm:flex-1 xl:flex-initial">
             <button
               type="button"
               data-testid="workflow-editor-back-btn"
@@ -978,7 +978,7 @@ export function WorkflowEditorModal({
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
               <Zap
                 className="h-4 w-4 text-emerald-500 dark:text-emerald-300 shrink-0"
                 aria-hidden="true"
@@ -991,10 +991,10 @@ export function WorkflowEditorModal({
                   value={definition.name}
                   disabled={yamlOutOfSync}
                   onChange={(e) => handleNameChange(e.target.value)}
-                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[100px] max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 w-full sm:w-auto min-w-0 sm:min-w-[100px] sm:max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
                 />
               ) : (
-                <h2 className="text-sm font-bold tracking-tight truncate max-w-[155px] xl:max-w-[180px]">
+                <h2 className="text-sm font-bold tracking-tight truncate min-w-0 sm:max-w-[155px] xl:max-w-[180px]">
                   {displayName}
                 </h2>
               )}
@@ -1083,7 +1083,7 @@ export function WorkflowEditorModal({
           </div>
 
           {/* Right Cluster: AI Builder, Settings, Validate, Destination Split-Control, Save, Delete, Close */}
-          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto shrink-0 max-w-full">
             <button
               type="button"
               data-testid="workflow-ai-builder-toggle"
