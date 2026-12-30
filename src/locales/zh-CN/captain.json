@@ -451,5 +451,23 @@
       "cloudAcpDisabledHint": "启用 Teamwork 时无法选择云端 ACP（Devin / Hermes）— 请先关闭 Teamwork 再使用云端 ACP。"
     },
     "sentBadgePrefix": "派发："
+  },
+  "projectTarget": {
+    "pickerTitle": "目标项目",
+    "pickerHint": "输入关键词筛选工作区项目",
+    "pickerEmpty": "没有匹配的项目",
+    "pickerEmptyNone": "尚未配置工作区项目",
+    "pickerAriaLabel": "选择目标项目",
+    "slashCommandDesc": "为此消息指定目标工作区项目",
+    "slashCommandAliasDesc": "为此消息指定目标工作区项目（/p 的别名）",
+    "activeWorkstreams_one": "{{count}} 个活跃",
+    "activeWorkstreams_other": "{{count}} 个活跃",
+    "chipAria": "目标项目：{{name}}（{{scope}}）",
+    "chipTooltip": "目标项目：{{name}} · {{scope}}",
+    "chipScopeToggleAria": "切换 {{name}} 目标项目的持久生效范围",
+    "chipRemoveAria": "清除目标项目 {{name}}",
+    "chipRemoveTitle": "清除目标项目",
+    "composerHintProjects": "/p 选择项目",
+    "composerHintProjectsAndWorkstreams": "/p 选择项目 · # 引用工作流"
   }
 }

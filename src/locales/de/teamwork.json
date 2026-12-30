@@ -210,6 +210,15 @@
   },
   "readOnlyFooter": {
     "agent": " · Agent: {{name}}",
-    "model": " · Modell: {{name}}"
+    "model": " · Modell: {{name}}",
+    "thinking": " · Thinking: {{level}}"
+  },
+  "dag": {
+    "merged": "Gemergt",
+    "mergedTooltipAria": "Merge-Details: {{source}} in {{target}}",
+    "mergedInto": "Gemergt {{source}} → {{target}}",
+    "targetWorkspaceFallback": "Ziel-Arbeitsbereich",
+    "mergeCommitLabel": "Commit {{sha}}",
+    "mergedAtLabel": "Gemergt {{time}}"
   }
 }

@@ -451,5 +451,23 @@
       "cloudAcpDisabledHint": "Cloud ACP (Devin / Hermes) ist nicht verfügbar, solange Teamwork aktiviert ist — deaktiviere Teamwork, um Cloud ACP zu verwenden."
     },
     "sentBadgePrefix": "Dispatch:"
+  },
+  "projectTarget": {
+    "pickerTitle": "Zielprojekt",
+    "pickerHint": "Tippen, um Workspace-Projekte zu filtern",
+    "pickerEmpty": "Keine passenden Projekte",
+    "pickerEmptyNone": "Keine Workspace-Projekte konfiguriert",
+    "pickerAriaLabel": "Zielprojekt auswählen",
+    "slashCommandDesc": "Ein Workspace-Projekt für diese Nachricht auswählen",
+    "slashCommandAliasDesc": "Ein Workspace-Projekt für diese Nachricht auswählen (Alias für /p)",
+    "activeWorkstreams_one": "{{count}} aktiv",
+    "activeWorkstreams_other": "{{count}} aktiv",
+    "chipAria": "Zielprojekt: {{name}} ({{scope}})",
+    "chipTooltip": "Zielprojekt: {{name}} · {{scope}}",
+    "chipScopeToggleAria": "Geltungsdauer für Zielprojekt {{name}} umschalten",
+    "chipRemoveAria": "Zielprojekt {{name}} entfernen",
+    "chipRemoveTitle": "Zielprojekt entfernen",
+    "composerHintProjects": "/p für Projekte",
+    "composerHintProjectsAndWorkstreams": "/p für Projekte · # für Workstreams"
   }
 }

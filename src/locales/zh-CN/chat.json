@@ -13,6 +13,7 @@
     "placeholderCaptainTeamwork": "描述目标，交由 Captain 通过团队协作执行...",
     "placeholderCaptainWorkstreamRef": "向 Captain 询问所引用的工作流…",
     "placeholderCaptainWorkstreamRefs": "向 Captain 询问所引用的工作流…",
+    "placeholderCaptainProjectTarget": "向 Captain 询问关于 {{project}} 的问题…",
     "placeholderTeamworkFollowUp": "继续与团队沟通（或关闭团队协作以进行快速对话）...",
     "placeholderTeamworkTask": "描述一个需要团队协作完成的复杂任务...",
     "placeholderAfterTeamwork": "继续提问（或开启团队模式发起新任务）...",
