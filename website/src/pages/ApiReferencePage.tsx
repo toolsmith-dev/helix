@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, BookOpen, Download, FileCode2, Loader2 } from 'lucide-react';
-import { DOC_ARTICLES } from '../lib/docs';
 import { withBase } from '../lib/media';
 
 interface ApiReferencePageProps {
@@ -122,9 +121,8 @@ export function ApiReferencePage({ onNavigate }: ApiReferencePageProps) {
 
   const openApiUrl = withBase('openapi.json');
   const scalarBundleUrl = withBase('vendor/scalar-api-reference.js');
-  const hasWebhooksGuide = DOC_ARTICLES.some((d) => d.slug === 'webhooks-and-api');
-  const guideRelPath = hasWebhooksGuide ? '/docs/webhooks-and-api/' : '/docs/getting-started/';
-  const guideHref = withBase(guideRelPath.slice(1));
+  const guideRelPath = '/docs/webhooks-and-api/';
+  const guideHref = withBase('docs/webhooks-and-api/');
 
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
     if (onNavigate && !path.startsWith('http') && !path.startsWith('#')) {

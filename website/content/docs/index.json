@@ -51,11 +51,21 @@
       ]
     },
     {
+      "slug": "workflows",
+      "title": "Helix Workflows (YAML Stage-DAG, Loops & Human Gates)",
+      "description": "Author versioned .helix/workflows/ YAML pipelines with Stage-DAG execution, deterministic shell checks, bounded Review-Fix loops, durable Human Approval Gates, Visual/YAML Split Editor, Workflow Library, and 1-click Save as Workflow.",
+      "category": "Orchestration",
+      "order": 5,
+      "readingTime": "8 min read",
+      "file": "website/content/docs/workflows.md",
+      "media": []
+    },
+    {
       "slug": "acp-agents",
       "title": "Configuring ACP Agents & Transports",
       "description": "Connect Antigravity, Claude Code, Codex, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
       "category": "Agents",
-      "order": 5,
+      "order": 6,
       "readingTime": "5 min read",
       "file": "website/content/docs/acp-agents.md",
       "media": [
@@ -68,7 +78,7 @@
       "title": "Telegram & Messaging Connectors",
       "description": "Chat with Helix and your Workspace or Project Captains from Telegram using long-polling Bot API, one-time pairing codes, interactive tool approvals, and 20 registered slash commands.",
       "category": "Remote & Mobile",
-      "order": 6,
+      "order": 7,
       "readingTime": "6 min read",
       "file": "website/content/docs/messaging-connectors-telegram.md",
       "media": []
@@ -78,7 +88,7 @@
       "title": "Remote Access, Headless Server & Mobile PWA",
       "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, hydrate live chats and PTY terminals on reconnect, run background automations, and install the Mobile PWA over LAN or HTTPS.",
       "category": "Remote & Mobile",
-      "order": 7,
+      "order": 8,
       "readingTime": "7 min read",
       "file": "website/content/docs/remote-headless-pwa.md",
       "media": [
@@ -92,7 +102,7 @@
       "title": "Remote Workers & Multi-Machine Execution",
       "description": "Configure SSH, Remote Helix, and Docker/Podman worker nodes, zero-config git bundle sync, and invoke remote workers via Main Chat, Delegate, or Agent Teamwork.",
       "category": "Remote & Mobile",
-      "order": 8,
+      "order": 9,
       "readingTime": "6 min read",
       "file": "website/content/docs/remote-workers.md",
       "media": [
@@ -104,7 +114,7 @@
       "title": "Linux Workers, Embedded Screen Viewer & helix-desktop MCP",
       "description": "Bootstrap Ubuntu/Debian or Docker Linux workers with preinstalled ACPs, per-session isolated virtual displays (helix-space), the helix-desktop MCP server, and an embedded live Screen viewer over authenticated HTTPS WebSockets.",
       "category": "Remote & Mobile",
-      "order": 9,
+      "order": 10,
       "readingTime": "7 min read",
       "file": "website/content/docs/linux-worker-and-virtual-displays.md",
       "media": [
@@ -116,7 +126,7 @@
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
       "description": "Configure default git worktrees, GitHub/ADO/GitLab source control with AI commit & PR drafts, Local SQLite or Hindsight memory, MCP OAuth 2.1 proxy, CDP Browser, permissions, and Secrets.",
       "category": "Configuration",
-      "order": 10,
+      "order": 11,
       "readingTime": "9 min read",
       "file": "website/content/docs/workspace-memory-mcp-browser.md",
       "media": [
@@ -130,7 +140,7 @@
       "title": "Resource Management, Worktree Storage & Settings Search",
       "description": "Configure live CPU/RAM pressure guards, local workstream concurrency caps, automatic post-merge git worktree cleanup, low disk space warnings, and instant alphabetical Settings search.",
       "category": "Configuration",
-      "order": 11,
+      "order": 12,
       "readingTime": "5 min read",
       "file": "website/content/docs/resources-and-worktrees.md",
       "media": []
@@ -140,9 +150,19 @@
       "title": "Scheduled Automations & Unattended Task Queue",
       "description": "Set up cron schedules with IANA timezones, template variables, and Teamwork presets, plus run unattended worktree-isolated backlog tasks from manual entries or GitHub, Azure DevOps, and GitLab issues.",
       "category": "Automation",
-      "order": 12,
+      "order": 13,
       "readingTime": "6 min read",
       "file": "website/content/docs/automations-and-task-queue.md",
+      "media": []
+    },
+    {
+      "slug": "webhooks-and-api",
+      "title": "Workflow Webhooks & OpenAPI 3.1 API",
+      "description": "Trigger Helix Workflows via HMAC-SHA256 signed inbound webhooks with replay protection, atomic idempotency, and JSONPath mapping, receive signed outbound lifecycle events, and integrate using the live OpenAPI 3.1 specification.",
+      "category": "Automation",
+      "order": 14,
+      "readingTime": "8 min read",
+      "file": "website/content/docs/webhooks-and-api.md",
       "media": []
     },
     {
@@ -150,7 +170,7 @@
       "title": "Headless CLI (helix-cli) & Provider Quotas",
       "description": "Run ACP agents non-interactively in scripts and CI/CD with helix-cli, structured JSON schemas, and exit codes, and monitor rate limits across Claude, Codex, Gemini, and Antigravity.",
       "category": "CLI & Operations",
-      "order": 13,
+      "order": 15,
       "readingTime": "6 min read",
       "file": "website/content/docs/helix-cli-and-quotas.md",
       "media": []
