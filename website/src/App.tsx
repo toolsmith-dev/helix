@@ -4,8 +4,13 @@ import { Navbar } from './components/Navbar';
 import { DOC_ARTICLES, getParsedDoc } from './lib/docs';
 import { SITE_DESCRIPTION, SITE_TITLE } from './lib/landing';
 import { getBaseUrl, withBase } from './lib/media';
+import { ApiReferencePage } from './pages/ApiReferencePage';
 import { DocPage } from './pages/DocPage';
 import { LandingPage } from './pages/LandingPage';
+
+const API_REFERENCE_TITLE = 'API Reference (OpenAPI 3.1) | Helix Docs';
+const API_REFERENCE_DESCRIPTION =
+  'Interactive OpenAPI 3.1 reference for the Helix headless server HTTP API, declarative workflows, human approval gates, and signed inbound or outbound webhooks.';
 
 function normalizeRoutePath(pathname: string): string {
   const base = getBaseUrl();
@@ -24,7 +29,7 @@ function normalizeRoutePath(pathname: string): string {
 }
 
 export function resolveRoute(routePath: string): {
-  type: 'landing' | 'doc';
+  type: 'landing' | 'doc' | 'api';
   slug?: string;
   title: string;
   description: string;
@@ -35,6 +40,14 @@ export function resolveRoute(routePath: string): {
       type: 'landing',
       title: SITE_TITLE,
       description: SITE_DESCRIPTION,
+    };
+  }
+
+  if (clean === '/api') {
+    return {
+      type: 'api',
+      title: API_REFERENCE_TITLE,
+      description: API_REFERENCE_DESCRIPTION,
     };
   }
 
@@ -123,6 +136,8 @@ export function App({ initialPath }: AppProps) {
       <div className="flex-1">
         {route.type === 'doc' && route.slug ? (
           <DocPage slug={route.slug} onNavigate={navigate} />
+        ) : route.type === 'api' ? (
+          <ApiReferencePage onNavigate={navigate} />
         ) : (
           <LandingPage onNavigate={navigate} />
         )}

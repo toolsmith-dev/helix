@@ -959,3 +959,67 @@ test('resolveReleaseDownloads maps direct Tauri assets, ignores .sig files, and 
   assert.equal(fallback.urls.windows, GITHUB_RELEASES_URL);
   assert.equal(fallback.directFlags.windows, false);
 });
+
+test('prerendered /api/ page ships Scalar standalone bundle, exact OpenAPI 3.1 JSON, and SEO metadata', () => {
+  const apiHtmlPath = path.join(websiteRoot, 'dist', 'api', 'index.html');
+  const distOpenApiPath = path.join(websiteRoot, 'dist', 'openapi.json');
+  const sourceOpenApiPath = path.join(websiteRoot, '..', 'docs', 'openapi.json');
+  const distScalarPath = path.join(websiteRoot, 'dist', 'vendor', 'scalar-api-reference.js');
+
+  assert.ok(fs.existsSync(apiHtmlPath), 'Missing prerendered website/dist/api/index.html');
+  assert.ok(fs.existsSync(distOpenApiPath), 'Missing copied website/dist/openapi.json');
+  assert.ok(fs.existsSync(sourceOpenApiPath), 'Missing source docs/openapi.json');
+  assert.ok(fs.existsSync(distScalarPath), 'Missing vendored website/dist/vendor/scalar-api-reference.js');
+  assert.ok(fs.statSync(distScalarPath).size > 100000, 'Vendored Scalar bundle looks unexpectedly small');
+
+  const sourceBytes = fs.readFileSync(sourceOpenApiPath);
+  const distBytes = fs.readFileSync(distOpenApiPath);
+  assert.equal(
+    sourceBytes.equals(distBytes),
+    true,
+    'website/dist/openapi.json must match ../docs/openapi.json byte-for-byte'
+  );
+
+  const parsedSpec = JSON.parse(distBytes.toString('utf-8'));
+  assert.match(String(parsedSpec.openapi || ''), /^3\.1\./, 'OpenAPI spec must be version 3.1.x');
+
+  const apiHtml = fs.readFileSync(apiHtmlPath, 'utf-8');
+  assertSearchTrigger(apiHtml, 'api');
+  assert.ok(
+    apiHtml.includes('rel="canonical" href="https://toolsmith-dev.github.io/helix/api/"'),
+    'API page missing canonical link'
+  );
+  assert.ok(
+    apiHtml.includes('href="/helix/openapi.json"'),
+    'API page missing Download openapi.json link'
+  );
+  assert.ok(
+    apiHtml.includes('Webhooks &amp; API Guide'),
+    'API page missing Webhooks & API Guide link'
+  );
+  assert.ok(
+    apiHtml.includes('id="helix-scalar-api-reference"'),
+    'API page missing Scalar mount host element'
+  );
+  assert.match(
+    apiHtml,
+    /<a\b[^>]*href="\/helix\/api\/"[^>]*aria-current="page"[^>]*>API<\/a>/,
+    'API page Navbar link should mark API as current page'
+  );
+  assert.equal(
+    apiHtml.includes('data-pagefind-body'),
+    false,
+    'API page must stay out of the docs Pagefind index'
+  );
+  assert.equal(
+    apiHtml.includes('—'),
+    false,
+    'API page HTML should not contain em dashes'
+  );
+
+  const landingHtml = fs.readFileSync(distHtmlPath, 'utf-8');
+  assert.ok(
+    landingHtml.includes('href="/helix/api/"'),
+    'Landing page Navbar and Footer should link to /helix/api/'
+  );
+});
