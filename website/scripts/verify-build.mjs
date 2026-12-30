@@ -27,9 +27,31 @@ function assertFileExists(relPath) {
 assertFileExists('index.html');
 assertFileExists('404.html');
 assertFileExists('.nojekyll');
+assertFileExists('api/index.html');
+assertFileExists('openapi.json');
+assertFileExists('vendor/scalar-api-reference.js');
 assertFileExists('docs/index.html');
 assertFileExists('favicon.svg');
 assertFileExists('og-image.png');
+
+// 1a. Verify copied OpenAPI 3.1 spec matches ../docs/openapi.json byte-for-byte
+const repoRoot = path.resolve(rootDir, '..');
+const sourceOpenApiPath = path.join(repoRoot, 'docs', 'openapi.json');
+const distOpenApiPath = path.join(distDir, 'openapi.json');
+if (!fs.existsSync(sourceOpenApiPath)) {
+  errors.push('Missing source OpenAPI spec: ../docs/openapi.json');
+} else if (fs.existsSync(distOpenApiPath)) {
+  const sourceBytes = fs.readFileSync(sourceOpenApiPath);
+  const distBytes = fs.readFileSync(distOpenApiPath);
+  if (!sourceBytes.equals(distBytes)) {
+    errors.push('dist/openapi.json does not match ../docs/openapi.json byte-for-byte');
+  }
+}
+
+const distScalarPath = path.join(distDir, 'vendor', 'scalar-api-reference.js');
+if (fs.existsSync(distScalarPath) && fs.statSync(distScalarPath).size === 0) {
+  errors.push('vendor/scalar-api-reference.js is empty');
+}
 
 for (const article of docsIndex.articles) {
   assertFileExists(path.join('docs', article.slug, 'index.html'));

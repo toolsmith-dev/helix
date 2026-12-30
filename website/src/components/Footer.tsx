@@ -128,6 +128,15 @@ export function Footer({ onNavigate }: FooterProps) {
               </li>
               <li>
                 <a
+                  href={withBase('api/')}
+                  onClick={(e) => handleNav(e, '/api/')}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  API Reference (OpenAPI 3.1)
+                </a>
+              </li>
+              <li>
+                <a
                   href={`${REPO_URL}/releases`}
                   target="_blank"
                   rel="noopener noreferrer"
