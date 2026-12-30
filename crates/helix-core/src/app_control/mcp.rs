@@ -58,6 +58,7 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_manage_workflow",
     "app_start_workflow",
     "app_resolve_workflow_gate",
+    "app_manage_workflow_webhooks",
     "app_sync_project_worker",
     "app_schedule_wakeup",
     "app_list_wakeups",
@@ -1363,6 +1364,71 @@ pub fn app_control_extended_tool_definitions() -> Value {
         .cloned()
         .unwrap_or_default(),
     );
+    items.push(json!({
+        "name": "app_manage_workflow_webhooks",
+        "description": "Create, list, update, delete, rotate secrets, inspect deliveries, or replay deliveries for inbound and outbound Helix Workflow webhooks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "create_inbound",
+                        "list_inbound",
+                        "update_inbound",
+                        "delete_inbound",
+                        "rotate_inbound_secret",
+                        "list_inbound_deliveries",
+                        "get_inbound_delivery",
+                        "replay_delivery",
+                        "create_outbound",
+                        "list_outbound",
+                        "update_outbound",
+                        "delete_outbound",
+                        "rotate_outbound_secret",
+                        "list_outbound_deliveries"
+                    ]
+                },
+                "id": { "type": "string", "description": "Endpoint ID, outbound webhook ID, or delivery ID depending on action." },
+                "projectId": { "type": "string" },
+                "projectName": { "type": "string" },
+                "workflowId": { "type": "string", "description": "Workflow ID or slug for create_inbound." },
+                "workflowSlug": { "type": "string", "description": "Inbound endpoint slug override or filter." },
+                "enabled": { "type": "boolean" },
+                "authMode": { "type": "string", "enum": ["hmac_sha256", "bearer", "either"] },
+                "secretRef": { "type": "string", "description": "Optional SecretStore secret name." },
+                "customSecret": { "type": "string", "description": "Optional explicit signing secret stored encrypted in SecretStore." },
+                "replayWindowSeconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+                "inputMapping": { "type": "object", "additionalProperties": { "type": "string" } },
+                "inputMappingJson": { "type": "string" },
+                "filterRules": { "type": "object" },
+                "filterRulesJson": { "type": "string" },
+                "endpointId": { "type": "string", "description": "Inbound endpoint ID filter for list_inbound_deliveries." },
+                "deliveryId": { "type": "string", "description": "Persisted inbound delivery record ID for replay_delivery or get_inbound_delivery." },
+                "name": { "type": "string", "description": "Display name for outbound workflow webhook." },
+                "url": { "type": "string", "description": "HTTP(S) target URL for outbound workflow webhook." },
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "*",
+                            "workflow.run.started",
+                            "workflow.gate.awaiting",
+                            "workflow.gate.resolved",
+                            "workflow.run.completed",
+                            "workflow.run.failed"
+                        ]
+                    }
+                },
+                "maxRetries": { "type": "integer", "minimum": 0, "maximum": 10 },
+                "webhookId": { "type": "string", "description": "Outbound webhook ID filter for list_outbound_deliveries." },
+                "runId": { "type": "string", "description": "Workflow run ID filter for list_outbound_deliveries." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+            },
+            "required": ["action"]
+        }
+    }));
     if let Some(wakeups) = session_wakeup_tool_definitions().as_array() {
         items.extend(wakeups.iter().cloned());
     }
@@ -3855,6 +3921,178 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 }
             }
             let _ = opt_non_empty_str(obj, "routeTo")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_workflow_webhooks" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "id",
+                    "projectId",
+                    "projectName",
+                    "workflowId",
+                    "workflowSlug",
+                    "enabled",
+                    "authMode",
+                    "secretRef",
+                    "customSecret",
+                    "replayWindowSeconds",
+                    "inputMapping",
+                    "inputMappingJson",
+                    "filterRules",
+                    "filterRulesJson",
+                    "endpointId",
+                    "deliveryId",
+                    "name",
+                    "url",
+                    "events",
+                    "maxRetries",
+                    "webhookId",
+                    "runId",
+                    "limit",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(
+                &action,
+                "action",
+                &[
+                    "create_inbound",
+                    "list_inbound",
+                    "update_inbound",
+                    "delete_inbound",
+                    "rotate_inbound_secret",
+                    "list_inbound_deliveries",
+                    "get_inbound_delivery",
+                    "replay_delivery",
+                    "create_outbound",
+                    "list_outbound",
+                    "update_outbound",
+                    "delete_outbound",
+                    "rotate_outbound_secret",
+                    "list_outbound_deliveries",
+                ],
+            )?;
+            let id = opt_non_empty_str(obj, "id")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let workflow_id = opt_non_empty_str(obj, "workflowId")?;
+            let _ = opt_non_empty_str(obj, "workflowSlug")?;
+            let _ = opt_bool(obj, "enabled")?;
+            if let Some(am) = opt_non_empty_str(obj, "authMode")? {
+                validate_enum(&am, "authMode", &["hmac_sha256", "bearer", "either"])?;
+            }
+            let _ = opt_non_empty_str(obj, "secretRef")?;
+            let _ = opt_non_empty_str(obj, "customSecret")?;
+            let _ = opt_int_in_range(obj, "replayWindowSeconds", 1, 86_400)?;
+            if let Some(mapping_val) = obj.get("inputMapping") {
+                if !mapping_val.is_null() {
+                    let Some(map_obj) = mapping_val.as_object() else {
+                        return Err(AppControlError::invalid_params(
+                            "'inputMapping' must be an object mapping input names to JSONPath strings.",
+                        ));
+                    };
+                    for (k, v) in map_obj {
+                        if !v.is_string() {
+                            return Err(AppControlError::invalid_params(format!(
+                                "'inputMapping.{}' must be a string.",
+                                k
+                            )));
+                        }
+                    }
+                }
+            }
+            let _ = opt_non_empty_str(obj, "inputMappingJson")?;
+            if let Some(filter_val) = obj.get("filterRules") {
+                if !filter_val.is_null() && !filter_val.is_object() {
+                    return Err(AppControlError::invalid_params(
+                        "'filterRules' must be an object.",
+                    ));
+                }
+            }
+            let _ = opt_non_empty_str(obj, "filterRulesJson")?;
+            let _ = opt_non_empty_str(obj, "endpointId")?;
+            let delivery_id = opt_non_empty_str(obj, "deliveryId")?;
+            let name = opt_non_empty_str(obj, "name")?;
+            let url = opt_non_empty_str(obj, "url")?;
+            if let Some(events_val) = obj.get("events") {
+                if !events_val.is_null() {
+                    let Some(arr) = events_val.as_array() else {
+                        return Err(AppControlError::invalid_params(
+                            "'events' must be an array of workflow event names.",
+                        ));
+                    };
+                    for item in arr {
+                        let Some(s) = item.as_str() else {
+                            return Err(AppControlError::invalid_params(
+                                "Each entry in 'events' must be a string.",
+                            ));
+                        };
+                        validate_enum(
+                            s,
+                            "events[]",
+                            &[
+                                "*",
+                                "workflow.run.started",
+                                "workflow.gate.awaiting",
+                                "workflow.gate.resolved",
+                                "workflow.run.completed",
+                                "workflow.run.failed",
+                            ],
+                        )?;
+                    }
+                }
+            }
+            let _ = opt_int_in_range(obj, "maxRetries", 0, 10)?;
+            let _ = opt_non_empty_str(obj, "webhookId")?;
+            let _ = opt_non_empty_str(obj, "runId")?;
+            let _ = opt_int_in_range(obj, "limit", 1, 200)?;
+
+            match action.as_str() {
+                "create_inbound" => {
+                    if workflow_id.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'create_inbound' requires 'workflowId'.",
+                        ));
+                    }
+                }
+                "update_inbound"
+                | "delete_inbound"
+                | "rotate_inbound_secret"
+                | "update_outbound"
+                | "delete_outbound"
+                | "rotate_outbound_secret" => {
+                    if id.is_none() {
+                        return Err(AppControlError::invalid_params(format!(
+                            "Action '{}' requires 'id'.",
+                            action
+                        )));
+                    }
+                }
+                "get_inbound_delivery" | "replay_delivery" => {
+                    if delivery_id.is_none() && id.is_none() {
+                        return Err(AppControlError::invalid_params(format!(
+                            "Action '{}' requires 'deliveryId' (or 'id').",
+                            action
+                        )));
+                    }
+                }
+                "create_outbound" => {
+                    if name.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'create_outbound' requires 'name'.",
+                        ));
+                    }
+                    if url.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'create_outbound' requires 'url'.",
+                        ));
+                    }
+                }
+                _ => {}
+            }
             Ok(Value::Object(obj.clone()))
         }
         "app_sync_project_worker" => {
