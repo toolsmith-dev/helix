@@ -394,7 +394,7 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders violet floating Teamwork chip with click-to-edit popover, click-× disable, and active Users icon + dot", async () => {
+  it("renders themed floating Teamwork chip with click-to-edit popover, click-× disable, and active Users icon + dot", async () => {
     render(
       <SessionView
         session={captainSession}
@@ -407,13 +407,13 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
     const teamworkBtn = await screen.findByTestId("teamwork-composer-trigger");
     fireEvent.click(teamworkBtn);
 
-    // Floating strip and violet chip appear
+    // Floating strip and semantic loop-toned chip appear
     const strip = screen.getByTestId("composer-active-modifiers-strip");
     const teamChip = within(strip).getByTestId("composer-teamwork-active-chip");
     expect(teamChip).toHaveTextContent("Teamwork · Auto");
-    expect(teamChip.className).toContain("border-violet-500/40");
+    expect(teamChip.className).toContain("border-loop/40");
 
-    // Users icon stays icon-only, highlighted violet with corner dot
+    // Users icon stays icon-only, highlighted with corner dot
     expect(teamworkBtn).toHaveAttribute("data-active", "true");
     expect(teamworkBtn).toHaveTextContent("");
     expect(screen.getByTestId("teamwork-active-dot")).toBeInTheDocument();

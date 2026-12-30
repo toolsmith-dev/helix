@@ -149,12 +149,12 @@ function countPresetRoles(preset: TeamPreset): number {
 function getSourceBadgeClass(sourceKind: WorkflowSourceKind): string {
   switch (sourceKind) {
     case "repo":
-      return "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+      return "border-success/40 bg-success/12 text-success";
     case "workspace":
-      return "border-indigo-500/35 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300";
+      return "border-agent/40 bg-agent/12 text-agent";
     case "builtin":
     default:
-      return "border-slate-500/35 bg-slate-500/15 text-slate-700 dark:text-slate-300";
+      return "border-loop/40 bg-loop/12 text-loop";
   }
 }
 
@@ -164,7 +164,7 @@ function renderWorkflowIcon(workflow: WorkflowSummary) {
   if (cat.includes("review") || slug.includes("review")) {
     return (
       <RefreshCw
-        className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-300"
+        className="h-3.5 w-3.5 shrink-0 text-loop"
         aria-hidden="true"
       />
     );
@@ -172,7 +172,7 @@ function renderWorkflowIcon(workflow: WorkflowSummary) {
   if (cat.includes("debug") || cat.includes("bug") || slug.includes("bug")) {
     return (
       <Bug
-        className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-300"
+        className="h-3.5 w-3.5 shrink-0 text-info"
         aria-hidden="true"
       />
     );
@@ -180,7 +180,7 @@ function renderWorkflowIcon(workflow: WorkflowSummary) {
   if (cat.includes("release") || slug.includes("release")) {
     return (
       <Rocket
-        className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300"
+        className="h-3.5 w-3.5 shrink-0 text-warning"
         aria-hidden="true"
       />
     );
@@ -188,14 +188,14 @@ function renderWorkflowIcon(workflow: WorkflowSummary) {
   if (workflow.sourceKind === "builtin") {
     return (
       <Layers
-        className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300"
+        className="h-3.5 w-3.5 shrink-0 text-agent"
         aria-hidden="true"
       />
     );
   }
   return (
     <Zap
-      className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-300"
+      className="h-3.5 w-3.5 shrink-0 text-success"
       aria-hidden="true"
     />
   );
@@ -268,7 +268,7 @@ export function TeamworkActiveChip({
       data-testid="composer-teamwork-active-chip"
       data-teamwork-chip="true"
       className={cn(
-        "inline-flex items-center h-6 rounded-lg border border-violet-500/40 bg-violet-500/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        "inline-flex items-center h-6 rounded-lg border border-loop/40 bg-loop/12 text-loop text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
         disabled && "opacity-50",
       )}
     >
@@ -283,7 +283,7 @@ export function TeamworkActiveChip({
           e.stopPropagation();
           onConfigure();
         }}
-        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-violet-500/15 dark:hover:bg-violet-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-loop/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span className="truncate min-w-0">
@@ -301,7 +301,7 @@ export function TeamworkActiveChip({
           e.stopPropagation();
           onDisable();
         }}
-        className="inline-flex items-center justify-center h-full w-[22px] border-l border-violet-500/25 text-current opacity-80 hover:opacity-100 hover:bg-violet-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-loop/25 text-current opacity-80 hover:opacity-100 hover:bg-loop/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <X className="h-2.5 w-2.5" />
       </button>
@@ -592,15 +592,15 @@ export default function TeamworkComposerControl({
                 className={cn(
                   "group flex items-center gap-1 rounded-xl border transition-colors",
                   isSelected
-                    ? "bg-violet-500/12 dark:bg-violet-500/16 border-violet-500/45 text-foreground font-medium"
-                    : "border-border/60 bg-muted/20 dark:bg-slate-900/45 hover:bg-accent/70 hover:border-border text-foreground",
+                    ? "bg-loop/12 border-loop/45 text-foreground font-medium"
+                    : "border-border/60 bg-muted/20 hover:bg-accent/70 hover:border-border text-foreground",
                 )}
               >
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => handleSelectPresetItem(preset)}
-                  className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50 rounded-xl cursor-pointer"
+                  className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-xl cursor-pointer"
                 >
                   <span className="min-w-0 flex flex-col gap-0.5">
                     <span className="min-w-0 flex items-center gap-1.5">
@@ -608,7 +608,7 @@ export default function TeamworkComposerControl({
                         {preset.name}
                       </span>
                       {isBuiltIn && (
-                        <span className="px-1.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[9.5px] font-semibold shrink-0 leading-none">
+                        <span className="px-1.5 py-0.5 rounded-full border border-info/35 bg-info/12 text-info text-[9.5px] font-semibold shrink-0 leading-none">
                           {t("composer.builtIn")}
                         </span>
                       )}
@@ -621,12 +621,12 @@ export default function TeamworkComposerControl({
                   </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
                     {roleCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full border border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300 text-[10px] font-medium">
+                      <span className="px-1.5 py-0.5 rounded-full border border-loop/30 bg-loop/10 text-loop text-[10px] font-medium">
                         {t("composer.rolesCount", { count: roleCount })}
                       </span>
                     )}
                     {isSelected && (
-                      <span className="h-[18px] w-[18px] rounded-full bg-violet-500 text-white inline-flex items-center justify-center shrink-0">
+                      <span className="h-[18px] w-[18px] rounded-full bg-loop text-loop-foreground inline-flex items-center justify-center shrink-0">
                         <Check className="h-2.5 w-2.5 stroke-[3]" />
                       </span>
                     )}
@@ -647,7 +647,7 @@ export default function TeamworkComposerControl({
                       if (onDuplicatePreset) onDuplicatePreset(preset);
                       else onEditPreset?.(preset);
                     }}
-                    className="shrink-0 mr-1.5 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                    className="shrink-0 mr-1.5 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Copy className="h-3 w-3" />
                   </button>
@@ -666,7 +666,7 @@ export default function TeamworkComposerControl({
                         setMenuOpen(false);
                         onEditPreset(preset);
                       }}
-                      className="shrink-0 mr-1.5 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                      className="shrink-0 mr-1.5 p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -692,7 +692,7 @@ export default function TeamworkComposerControl({
                   onToggleSetup?.();
                 }
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-foreground cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>{t("composer.editTeamAndGuardrails")}</span>
@@ -710,7 +710,7 @@ export default function TeamworkComposerControl({
                   onToggleSetup?.();
                 }
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-primary font-medium cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-primary font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
               <span>{t("composer.createNewTeam")}</span>
@@ -743,7 +743,7 @@ export default function TeamworkComposerControl({
                 placeholder={tWf("picker.search.placeholder")}
                 aria-label={tWf("picker.search.ariaLabel")}
                 data-testid="orchestration-workflow-search"
-                className="w-full h-7 pl-8 pr-7 rounded-lg border border-border/80 bg-muted/35 dark:bg-slate-950/60 text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-colors"
+                className="w-full h-7 pl-8 pr-7 rounded-lg border border-border/80 bg-muted/35 text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/60 focus:ring-1 focus:ring-primary/30 transition-colors"
               />
               {searchQuery && (
                 <button
@@ -751,7 +751,7 @@ export default function TeamworkComposerControl({
                   aria-label={tWf("picker.search.clearAria")}
                   data-testid="orchestration-workflow-search-clear"
                   onClick={() => setSearchQuery("")}
-                  className="absolute right-1.5 h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+                  className="absolute right-1.5 h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -790,7 +790,7 @@ export default function TeamworkComposerControl({
                       {tWf(`picker.sections.${sourceKind}`)}
                     </span>
                     {sourceKind === "repo" && (
-                      <code className="font-mono text-[10px] font-medium normal-case tracking-normal text-emerald-700 dark:text-emerald-300 shrink-0">
+                      <code className="font-mono text-[10px] font-medium normal-case tracking-normal text-success shrink-0">
                         {tWf("picker.sections.repoPath")}
                       </code>
                     )}
@@ -812,10 +812,10 @@ export default function TeamworkComposerControl({
                           data-selected={isSelected ? "true" : "false"}
                           onClick={() => handleSelectWorkflowItem(wf)}
                           className={cn(
-                            "w-full text-left rounded-xl border px-2.5 py-2 flex items-start justify-between gap-2.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50",
+                            "w-full text-left rounded-xl border px-2.5 py-2 flex items-start justify-between gap-2.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             isSelected
-                              ? "bg-indigo-500/12 dark:bg-indigo-500/16 border-indigo-500/50 dark:border-indigo-400/50 ring-1 ring-inset ring-indigo-500/20"
-                              : "border-border/65 bg-muted/25 dark:bg-slate-900/45 hover:bg-accent/70 dark:hover:bg-slate-800/75 hover:border-border",
+                              ? "bg-primary/12 border-primary/50 ring-1 ring-inset ring-primary/20"
+                              : "border-border/65 bg-muted/25 hover:bg-accent/70 hover:border-border",
                             !wf.valid && "opacity-75",
                           )}
                         >
@@ -835,7 +835,7 @@ export default function TeamworkComposerControl({
                                 {tWf(`picker.sources.${wf.sourceKind}`)}
                               </span>
                               {!wf.valid && (
-                                <span className="inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full border border-rose-500/35 bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-semibold leading-none shrink-0">
+                                <span className="inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full border border-danger/45 bg-danger/12 text-danger text-[10px] font-semibold leading-none shrink-0">
                                   <AlertTriangle className="h-2.5 w-2.5" />
                                   {tWf("picker.meta.invalidBadge")}
                                 </span>
@@ -851,7 +851,7 @@ export default function TeamworkComposerControl({
                                 <span
                                   data-testid={`workflow-pipeline-${wf.slug}`}
                                   title={pipelineSummary}
-                                  className="inline-block max-w-full truncate font-mono text-[10px] leading-snug text-slate-700 dark:text-sky-200/85 bg-background/85 dark:bg-slate-950/75 border border-border/80 px-1.5 py-0.5 rounded-md"
+                                  className="inline-block max-w-full truncate font-mono text-[10px] leading-snug text-foreground/85 bg-background/85 border border-border/80 px-1.5 py-0.5 rounded-md"
                                 >
                                   {pipelineSummary}
                                 </span>
@@ -864,7 +864,7 @@ export default function TeamworkComposerControl({
                               <span
                                 data-testid="workflow-selected-check"
                                 aria-hidden="true"
-                                className="h-[18px] w-[18px] rounded-full bg-emerald-500 text-emerald-950 dark:text-slate-950 inline-flex items-center justify-center shrink-0"
+                                className="h-[18px] w-[18px] rounded-full bg-success text-success-foreground inline-flex items-center justify-center shrink-0"
                               >
                                 <Check className="h-2.5 w-2.5 stroke-[3]" />
                               </span>
@@ -899,23 +899,23 @@ export default function TeamworkComposerControl({
           <div
             role="menu"
             aria-label={tWf("picker.tabs.autoTeam")}
-            className="rounded-xl border border-violet-500/35 bg-violet-500/10 dark:bg-violet-500/14 p-3 space-y-2.5"
+            className="rounded-xl border border-loop/35 bg-loop/10 p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-200 min-w-0">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-300" />
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-loop min-w-0">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-loop" />
                 <span className="truncate">{tWf("picker.autoPanel.title")}</span>
               </div>
               {isAutoTeamActive && (
                 <span
                   data-testid="orchestration-auto-active-badge"
-                  className="inline-flex items-center h-5 px-2 rounded-full border border-violet-500/40 bg-violet-500/20 text-violet-800 dark:text-violet-200 text-[10px] font-semibold shrink-0"
+                  className="inline-flex items-center h-5 px-2 rounded-full border border-loop/40 bg-loop/18 text-loop text-[10px] font-semibold shrink-0"
                 >
                   {tWf("picker.autoPanel.enabledBadge")}
                 </span>
               )}
             </div>
-            <p className="text-[11.5px] leading-relaxed text-muted-foreground dark:text-slate-300">
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">
               {tWf("picker.autoPanel.description")}
             </p>
             <div className="flex items-center gap-2 pt-0.5">
@@ -932,10 +932,10 @@ export default function TeamworkComposerControl({
                   }
                 }}
                 className={cn(
-                  "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+                  "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isAutoTeamActive
-                    ? "border border-violet-500/40 bg-background/80 text-violet-700 dark:text-violet-200 hover:bg-violet-500/15"
-                    : "bg-violet-600 hover:bg-violet-500 text-white shadow-sm",
+                    ? "border border-loop/40 bg-background/80 text-loop hover:bg-loop/15"
+                    : "bg-loop text-loop-foreground hover:bg-loop/90 shadow-sm",
                 )}
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
@@ -960,7 +960,7 @@ export default function TeamworkComposerControl({
                   onToggleSetup?.();
                 }
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-foreground cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent transition-colors text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>{t("composer.editTeamAndGuardrails")}</span>
@@ -986,7 +986,7 @@ export default function TeamworkComposerControl({
   );
 
   const renderUnifiedFooter = () => (
-    <div className="px-3 py-2 bg-muted/40 dark:bg-slate-950/85 border-t border-border flex items-center justify-between gap-2 text-[11.5px] shrink-0">
+    <div className="px-3 py-2 bg-muted/40 border-t border-border flex items-center justify-between gap-2 text-[11.5px] shrink-0">
       <button
         type="button"
         role="switch"
@@ -994,23 +994,23 @@ export default function TeamworkComposerControl({
         aria-label={tWf("picker.footer.autoTeamToggleAria")}
         data-testid="orchestration-footer-auto-toggle"
         onClick={handleToggleFooterAutoTeam}
-        className="inline-flex items-center gap-2 text-foreground/90 hover:text-foreground font-medium cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 rounded-md py-0.5"
+        className="inline-flex items-center gap-2 rounded-md py-1 pr-1 text-foreground/90 hover:text-foreground font-medium cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
       >
         <span
           aria-hidden="true"
+          data-testid="orchestration-footer-auto-toggle-track"
           className={cn(
-            "relative inline-flex items-center w-7 h-4 rounded-full border transition-colors",
+            "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
             isAutoTeamActive
-              ? "bg-violet-500/30 border-violet-500/55"
+              ? "bg-primary border-primary"
               : "bg-muted border-border",
           )}
         >
           <span
+            data-testid="orchestration-footer-auto-toggle-thumb"
             className={cn(
-              "inline-block h-2.5 w-2.5 rounded-full transition-transform",
-              isAutoTeamActive
-                ? "translate-x-3.5 bg-violet-600 dark:bg-violet-300"
-                : "translate-x-0.5 bg-muted-foreground/70",
+              "inline-block h-3.5 w-3.5 rounded-full bg-background shadow-sm transition-transform",
+              isAutoTeamActive ? "translate-x-4" : "translate-x-0.5",
             )}
           />
         </span>
@@ -1029,7 +1029,7 @@ export default function TeamworkComposerControl({
                 setMenuOpen(false);
                 onBrowseWorkflowLibrary();
               }}
-              className="inline-flex items-center gap-1 font-semibold text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50 rounded"
+              className="inline-flex items-center gap-1 font-semibold text-primary hover:text-primary/80 hover:underline cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
             >
               <span>{tWf("picker.footer.browseLibrary")}</span>
               <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1043,7 +1043,7 @@ export default function TeamworkComposerControl({
                 setMenuOpen(false);
                 onCreateNewWorkflow();
               }}
-              className="inline-flex items-center gap-0.5 font-semibold text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50 rounded"
+              className="inline-flex items-center gap-0.5 font-semibold text-primary hover:text-primary/80 hover:underline cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
             >
               <span>{tWf("picker.footer.newWorkflow")}</span>
             </button>
@@ -1058,7 +1058,7 @@ export default function TeamworkComposerControl({
       role="tablist"
       aria-label={tWf("picker.tabs.ariaLabel")}
       className={cn(
-        "p-0.5 gap-0.5 rounded-lg bg-background/85 dark:bg-slate-950/85 border border-border min-w-0",
+        "p-0.5 gap-0.5 rounded-lg bg-muted/50 border border-border min-w-0",
         compact ? "grid grid-cols-3 w-full" : "inline-flex items-center",
       )}
     >
@@ -1071,10 +1071,10 @@ export default function TeamworkComposerControl({
         data-testid="orchestration-tab-workflows"
         onClick={() => setActiveTab("workflows")}
         className={cn(
-          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-all cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50",
+          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-colors cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           compact ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-[11.5px]",
           activeTab === "workflows"
-            ? "bg-indigo-500/15 dark:bg-indigo-500/22 text-indigo-700 dark:text-indigo-200 ring-1 ring-inset ring-indigo-500/40 dark:ring-indigo-400/40"
+            ? "bg-primary/12 text-primary ring-1 ring-inset ring-primary/40"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -1091,10 +1091,10 @@ export default function TeamworkComposerControl({
         data-testid="orchestration-tab-auto"
         onClick={() => setActiveTab("auto")}
         className={cn(
-          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-all cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-colors cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           compact ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-[11.5px]",
           activeTab === "auto"
-            ? "bg-violet-500/15 dark:bg-violet-500/22 text-violet-700 dark:text-violet-200 ring-1 ring-inset ring-violet-500/40 dark:ring-violet-400/40"
+            ? "bg-primary/12 text-primary ring-1 ring-inset ring-primary/40"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -1113,10 +1113,10 @@ export default function TeamworkComposerControl({
         data-testid="orchestration-tab-presets"
         onClick={() => setActiveTab("presets")}
         className={cn(
-          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-all cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border",
+          "inline-flex items-center justify-center gap-1 rounded-md font-semibold transition-colors cursor-pointer min-w-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           compact ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-[11.5px]",
           activeTab === "presets"
-            ? "bg-accent text-foreground ring-1 ring-inset ring-border"
+            ? "bg-primary/12 text-primary ring-1 ring-inset ring-primary/40"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -1143,17 +1143,17 @@ export default function TeamworkComposerControl({
             aria-label={tWf("picker.popoverAria")}
             data-testid="orchestration-mobile-sheet"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-full rounded-t-2xl border-t border-x border-indigo-500/35 dark:border-indigo-400/35 bg-card text-card-foreground shadow-2xl max-h-[80dvh] flex flex-col overflow-hidden"
+            className="w-full max-w-full rounded-t-2xl border-t border-x border-border bg-card text-card-foreground shadow-2xl max-h-[80dvh] flex flex-col overflow-hidden"
           >
             <div
               aria-hidden="true"
               className="w-9 h-1 rounded-full bg-muted-foreground/30 mx-auto mt-2 mb-1 shrink-0"
             />
-            <div className="px-3 pt-1 pb-2.5 border-b border-border bg-muted/35 dark:bg-slate-900/80 space-y-2 shrink-0">
+            <div className="px-3 pt-1 pb-2.5 border-b border-border bg-muted/35 space-y-2 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold text-foreground min-w-0">
                   <Zap
-                    className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-300"
+                    className="h-3.5 w-3.5 shrink-0 text-primary"
                     aria-hidden="true"
                   />
                   <span className="truncate">{tWf("picker.mobileTitle")}</span>
@@ -1163,7 +1163,7 @@ export default function TeamworkComposerControl({
                   data-testid="orchestration-mobile-close"
                   aria-label={tWf("picker.closeAria")}
                   onClick={() => setMenuOpen(false)}
-                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent shrink-0 cursor-pointer"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1187,16 +1187,16 @@ export default function TeamworkComposerControl({
         data-orchestration-popover="true"
         style={desktopPopoverStyle}
         className={cn(
-          "absolute w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-500/35 dark:border-indigo-400/35 bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col",
+          "absolute w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col",
           !desktopPopoverStyle &&
             "bottom-full left-0 mb-2 max-h-[min(520px,calc(100dvh-6rem))]",
         )}
       >
-        <div className="px-3 py-2.5 bg-muted/40 dark:bg-slate-900/85 border-b border-border flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3 py-2.5 bg-muted/40 border-b border-border flex items-center justify-between gap-2 shrink-0">
           {renderUnifiedTabs(false)}
           <span
             data-testid="orchestration-wf-shortcut"
-            className="font-mono text-[10.5px] font-medium text-muted-foreground px-1.5 py-0.5 rounded-md bg-background/80 dark:bg-slate-950/80 border border-border shrink-0"
+            className="font-mono text-[10.5px] font-medium text-muted-foreground px-1.5 py-0.5 rounded-md bg-background/80 border border-border shrink-0"
           >
             {tWf("picker.shortcutHint")}
           </span>
@@ -1250,21 +1250,16 @@ export default function TeamworkComposerControl({
         className={cn(
           "relative h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2",
           isWorkflowActive
-            ? "border-indigo-500/45 bg-gradient-to-br from-emerald-500/15 to-indigo-500/20 text-indigo-700 dark:text-indigo-300 hover:from-emerald-500/20 hover:to-indigo-500/25 focus-visible:ring-indigo-500/50"
+            ? "border-primary/45 bg-primary/12 text-primary hover:bg-primary/20 focus-visible:ring-ring"
             : enabled
-              ? "border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 hover:bg-violet-500/20 focus-visible:ring-violet-500/50"
-              : "border-transparent text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-violet-500/50",
+              ? "border-loop/40 bg-loop/15 text-loop hover:bg-loop/20 focus-visible:ring-ring"
+              : "border-transparent text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-ring",
           disabled &&
             "opacity-45 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground",
         )}
       >
         {isWorkflowActive || (hasUnifiedPicker && !enabled) ? (
-          <Zap
-            className={cn(
-              "h-3.5 w-3.5 shrink-0",
-              isWorkflowActive && "text-emerald-600 dark:text-emerald-300",
-            )}
-          />
+          <Zap className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <Users className="h-3.5 w-3.5 shrink-0" />
         )}
@@ -1272,14 +1267,14 @@ export default function TeamworkComposerControl({
           <span
             data-testid="workflow-active-dot"
             aria-hidden="true"
-            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 ring-[1.5px] ring-card pointer-events-none"
+            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-success ring-[1.5px] ring-card pointer-events-none"
           />
         ) : (
           enabled && (
             <span
               data-testid="teamwork-active-dot"
               aria-hidden="true"
-              className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-400 ring-[1.5px] ring-card pointer-events-none"
+              className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-loop ring-[1.5px] ring-card pointer-events-none"
             />
           )
         )}
@@ -1316,7 +1311,7 @@ export default function TeamworkComposerControl({
                 )}
               >
                 <span className="min-w-0 flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400 shrink-0" />
+                  <Sparkles className="h-3.5 w-3.5 text-loop shrink-0" />
                   <span className="flex flex-col min-w-0">
                     <span className="truncate">{t("composer.auto")}</span>
                     <span className="text-[10px] font-normal text-muted-foreground truncate">
@@ -1364,12 +1359,12 @@ export default function TeamworkComposerControl({
                         onSelectPreset?.(preset);
                         setMenuOpen(false);
                       }}
-                      className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50 rounded-md"
+                      className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-md"
                     >
                       <span className="min-w-0 flex items-center gap-1.5">
                         <span className="truncate">{preset.name}</span>
                         {isBuiltIn && (
-                          <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[9px] font-medium shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-full border border-info/35 bg-info/12 text-info text-[9.5px] font-semibold leading-none shrink-0">
                             {t("composer.builtIn")}
                           </span>
                         )}
@@ -1400,7 +1395,7 @@ export default function TeamworkComposerControl({
                           if (onDuplicatePreset) onDuplicatePreset(preset);
                           else onEditPreset?.(preset);
                         }}
-                        className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                        className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <Copy className="h-3 w-3" />
                       </button>
@@ -1419,7 +1414,7 @@ export default function TeamworkComposerControl({
                             setMenuOpen(false);
                             onEditPreset(preset);
                           }}
-                          className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                          className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <Pencil className="h-3 w-3" />
                         </button>
@@ -1447,7 +1442,7 @@ export default function TeamworkComposerControl({
                       onToggleSetup?.();
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground"
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span>{t("composer.editTeamAndGuardrails")}</span>
@@ -1466,7 +1461,7 @@ export default function TeamworkComposerControl({
                       onToggleSetup?.();
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("composer.createNewTeam")}</span>

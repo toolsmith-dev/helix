@@ -650,19 +650,19 @@ describe("TeamworkComposerControl", () => {
         "/wf",
       );
 
-      // 3 segmented tabs
-      expect(screen.getByTestId("orchestration-tab-workflows")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      expect(screen.getByTestId("orchestration-tab-auto")).toHaveAttribute(
-        "aria-selected",
-        "false",
-      );
-      expect(screen.getByTestId("orchestration-tab-presets")).toHaveAttribute(
-        "aria-selected",
-        "false",
-      );
+      // 3 segmented tabs share one semantic active/inactive treatment
+      const workflowsTab = screen.getByTestId("orchestration-tab-workflows");
+      const autoTab = screen.getByTestId("orchestration-tab-auto");
+      const presetsTab = screen.getByTestId("orchestration-tab-presets");
+      expect(workflowsTab).toHaveAttribute("aria-selected", "true");
+      expect(workflowsTab).toHaveClass("bg-primary/12", "text-primary");
+      expect(workflowsTab).toHaveTextContent("Workflows");
+      expect(autoTab).toHaveAttribute("aria-selected", "false");
+      expect(autoTab).toHaveClass("text-muted-foreground");
+      expect(autoTab).toHaveTextContent("Auto Team");
+      expect(presetsTab).toHaveAttribute("aria-selected", "false");
+      expect(presetsTab).toHaveClass("text-muted-foreground");
+      expect(presetsTab).toHaveTextContent("Team Presets");
 
       // Grouped source sections, .helix/workflows/ path, source badges, pipeline summaries, and invalid badge
       expect(screen.getByText(".helix/workflows/")).toBeInTheDocument();
@@ -794,6 +794,13 @@ describe("TeamworkComposerControl", () => {
         "aria-selected",
         "true",
       );
+      expect(screen.getByTestId("orchestration-tab-auto")).toHaveClass(
+        "bg-primary/12",
+        "text-primary",
+      );
+      expect(screen.getByTestId("orchestration-tab-workflows")).toHaveClass(
+        "text-muted-foreground",
+      );
       expect(
         screen.getByText(/auto team \(dynamic planner\)/i),
       ).toBeInTheDocument();
@@ -865,6 +872,26 @@ describe("TeamworkComposerControl", () => {
         "orchestration-footer-auto-toggle",
       );
       expect(footerSwitch).toHaveAttribute("aria-checked", "false");
+      expect(footerSwitch).toHaveTextContent("Auto Team");
+      expect(footerSwitch).toHaveAttribute("aria-label", "Toggle Auto Team");
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle-track"),
+      ).toHaveClass("bg-muted");
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle-track"),
+      ).not.toHaveClass("bg-primary");
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle-thumb"),
+      ).toHaveClass("translate-x-0.5");
+
+      const browseButton = screen.getByTestId("orchestration-browse-library");
+      expect(browseButton).toHaveTextContent("Browse Library");
+      expect(browseButton).toHaveClass("text-primary");
+      const newWorkflowButton = screen.getByTestId(
+        "orchestration-new-workflow",
+      );
+      expect(newWorkflowButton).toHaveTextContent("+ New");
+      expect(newWorkflowButton).toHaveClass("text-primary");
 
       fireEvent.click(footerSwitch);
       expect(onClearWorkflow).toHaveBeenCalledTimes(1);
@@ -891,6 +918,12 @@ describe("TeamworkComposerControl", () => {
       expect(
         screen.getByTestId("orchestration-footer-auto-toggle"),
       ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle-track"),
+      ).toHaveClass("bg-primary");
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle-thumb"),
+      ).toHaveClass("translate-x-4");
       fireEvent.click(screen.getByTestId("orchestration-footer-auto-toggle"));
       expect(onToggleEnabled).toHaveBeenCalledWith(false);
 
