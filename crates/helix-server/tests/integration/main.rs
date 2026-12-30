@@ -50,4 +50,5 @@ mod worker_settings_sync_server_tests;
 mod workflows_gate_rpc_tests;
 mod workflows_rpc_tests;
 mod workflows_runtime_rpc_tests;
+mod workflows_webhooks_http_tests;
 mod workspace_media_stream_tests;

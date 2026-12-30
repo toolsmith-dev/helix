@@ -3538,6 +3538,197 @@ pub async fn resolve_workflow_gate(
     .await
 }
 
+// Helix Workflow Webhooks (Inbound & Outbound)
+#[tauri::command]
+pub async fn create_workflow_webhook_endpoint(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::workflows::CreateWorkflowWebhookEndpointInput,
+) -> Result<helix_core::workflows::CreateWorkflowWebhookEndpointResult, String> {
+    helix_core::workflows::create_workflow_webhook_endpoint(
+        &db,
+        &acp_manager.secret_store,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_workflow_webhook_endpoints(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+    workflow_slug: Option<String>,
+) -> Result<Vec<helix_core::workflows::WorkflowWebhookEndpoint>, String> {
+    helix_core::workflows::list_workflow_webhook_endpoints(
+        &db,
+        project_id.as_deref(),
+        workflow_slug.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_workflow_webhook_endpoint(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    input: helix_core::workflows::UpdateWorkflowWebhookEndpointInput,
+) -> Result<helix_core::workflows::WorkflowWebhookEndpoint, String> {
+    helix_core::workflows::update_workflow_webhook_endpoint(
+        &db,
+        &acp_manager.secret_store,
+        &id,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_workflow_webhook_endpoint(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    helix_core::workflows::delete_workflow_webhook_endpoint(&db, &acp_manager.secret_store, &id)
+        .await
+}
+
+#[tauri::command]
+pub async fn rotate_workflow_webhook_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    custom_secret: Option<String>,
+) -> Result<helix_core::workflows::RotateWorkflowWebhookSecretResult, String> {
+    helix_core::workflows::rotate_workflow_webhook_secret(
+        &db,
+        &acp_manager.secret_store,
+        &id,
+        custom_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_workflow_webhook_deliveries(
+    db: State<'_, Db>,
+    endpoint_id: Option<String>,
+    workflow_slug: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<helix_core::workflows::WorkflowWebhookDelivery>, String> {
+    helix_core::workflows::list_workflow_webhook_deliveries(
+        &db,
+        endpoint_id.as_deref(),
+        workflow_slug.as_deref(),
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_workflow_webhook_delivery(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::workflows::WorkflowWebhookDelivery, String> {
+    helix_core::workflows::get_workflow_webhook_delivery(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn replay_workflow_webhook_delivery(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    delivery_id: String,
+) -> Result<helix_core::workflows::InboundWorkflowWebhookOutcome, String> {
+    Box::pin(helix_core::workflows::replay_workflow_webhook_delivery(
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        Some(sink_for(&app)),
+        &delivery_id,
+    ))
+    .await
+}
+
+#[tauri::command]
+pub async fn create_workflow_outbound_webhook(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::workflows::CreateWorkflowOutboundWebhookInput,
+) -> Result<helix_core::workflows::CreateWorkflowOutboundWebhookResult, String> {
+    helix_core::workflows::create_workflow_outbound_webhook(
+        &db,
+        &acp_manager.secret_store,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_workflow_outbound_webhooks(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::workflows::WorkflowOutboundWebhook>, String> {
+    helix_core::workflows::list_workflow_outbound_webhooks(&db, project_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn update_workflow_outbound_webhook(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    input: helix_core::workflows::UpdateWorkflowOutboundWebhookInput,
+) -> Result<helix_core::workflows::WorkflowOutboundWebhook, String> {
+    helix_core::workflows::update_workflow_outbound_webhook(
+        &db,
+        &acp_manager.secret_store,
+        &id,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_workflow_outbound_webhook(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    helix_core::workflows::delete_workflow_outbound_webhook(&db, &acp_manager.secret_store, &id)
+        .await
+}
+
+#[tauri::command]
+pub async fn rotate_workflow_outbound_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    custom_secret: Option<String>,
+) -> Result<helix_core::workflows::RotateWorkflowOutboundSecretResult, String> {
+    helix_core::workflows::rotate_workflow_outbound_secret(
+        &db,
+        &acp_manager.secret_store,
+        &id,
+        custom_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_workflow_outbound_deliveries(
+    db: State<'_, Db>,
+    webhook_id: Option<String>,
+    run_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<helix_core::workflows::WorkflowOutboundDelivery>, String> {
+    helix_core::workflows::list_workflow_outbound_deliveries(
+        &db,
+        webhook_id.as_deref(),
+        run_id.as_deref(),
+        limit,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn generate_team_preset(
     db: State<'_, Db>,
