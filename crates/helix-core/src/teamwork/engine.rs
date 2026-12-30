@@ -727,6 +727,22 @@ async fn set_run_status(
     Ok(run)
 }
 
+/// Transition a run to a terminal status and then attempt best-effort, idempotent cleanup
+/// of its per-run integration worktree (see `cleanup_teamwork_run_integration_worktree`).
+/// Cleanup errors never fail the status transition or run completion.
+async fn set_terminal_run_status(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<&AcpSessionManager>,
+    run_id: &str,
+    status: &str,
+    error: Option<String>,
+) -> Result<TeamworkRun, String> {
+    let run = set_run_status(db, sink, run_id, status, error).await?;
+    cleanup_teamwork_run_integration_worktree(db, sink, acp_manager, &run.id).await;
+    Ok(run)
+}
+
 /// Conditionally transition a non-terminal run to `awaiting_gate` ONLY while at least one
 /// task in that run is still `awaiting_gate`. Prevents a racing `resolve_workflow_gate`
 /// transition back to `running` from being overwritten by a stale `awaiting_gate` update.
@@ -1448,6 +1464,237 @@ pub async fn ensure_teamwork_run_integration_worktree(
     Ok(Some((wt_path, wt_branch)))
 }
 
+fn worktree_paths_match(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Best-effort, idempotent cleanup of a run's per-run integration worktree once the run
+/// reaches a terminal status (`completed`, `cancelled`, or `failed`).
+///
+/// Safety rules mirror session dismissal / auto-cleanup:
+/// - Gated by the `autoCleanupMergedWorktrees` UI preference.
+/// - Skips remote-native runs (`remote_run_id` set), runs without an integration worktree,
+///   and any worktree with an active session (active turn or in-flight workstream) on it.
+/// - Calls `cleanup_worktree_if_safe(..., require_merged = true, delete_merged_branch = true)`:
+///   only clean worktrees whose branch is merged into the repo base with no ahead/unpushed
+///   commits are removed. Dirty or commits-ahead worktrees and their branches are preserved
+///   for inspection / PR.
+/// - On `Removed` / `NotFound`: clears `teamwork_runs.integration_worktree_path` (and
+///   `integration_branch` when the branch was deleted), and clears the host session's
+///   `worktree_path` / `worktree_branch` when they match the removed integration worktree /
+///   branch (releasing its cached ACP client if bound to that worktree). A host session with
+///   a different worktree is never modified.
+/// - Failed runs follow the same safe rule: empty clean worktrees are cleaned; anything with
+///   uncommitted or unmerged work stays for inspection.
+/// - Never returns an error: failures are logged and cleanup is retried on the next terminal
+///   transition / dismissal / manual Worktree Storage GC.
+pub async fn cleanup_teamwork_run_integration_worktree(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<&AcpSessionManager>,
+    run_id: &str,
+) {
+    let run = match get_teamwork_run(db, run_id).await {
+        Ok(run) => run,
+        Err(err) => {
+            eprintln!(
+                "[helix] Warning: failed to load teamwork run {} for integration worktree cleanup: {}",
+                run_id, err
+            );
+            return;
+        }
+    };
+    if run.remote_run_id.is_some() {
+        return;
+    }
+    let Some(wt_path) = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return;
+    };
+    if !crate::ui_preferences::get_ui_settings(db)
+        .await
+        .auto_cleanup_merged_worktrees
+    {
+        return;
+    }
+    if service::has_active_session_in_worktree(db, acp_manager, &wt_path).await {
+        return;
+    }
+
+    let host_session = service::get_session(db, run.session_id.clone()).await.ok();
+    let mut repo_dir: Option<String> = None;
+    if let Some(pid) = host_session
+        .as_ref()
+        .and_then(|s| s.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(proj) = service::get_project(db, pid.to_string()).await {
+            if !proj.working_dir.trim().is_empty()
+                && std::path::Path::new(proj.working_dir.trim()).exists()
+            {
+                repo_dir = Some(proj.working_dir);
+            }
+        }
+    }
+    let repo_dir =
+        repo_dir.or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
+    let branch = run
+        .integration_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let outcome = if let Some(repo) = repo_dir {
+        let wt_clone = wt_path.clone();
+        let br_clone = branch.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::worktree::cleanup_worktree_if_safe(
+                &repo,
+                &wt_clone,
+                br_clone.as_deref(),
+                true,
+                true,
+            )
+        })
+        .await
+        {
+            Ok(Ok(outcome)) => Some(outcome),
+            Ok(Err(err)) => {
+                eprintln!(
+                    "[helix] Warning: failed to clean integration worktree '{}' for teamwork run {}: {}",
+                    wt_path, run.id, err
+                );
+                None
+            }
+            Err(err) => {
+                eprintln!(
+                    "[helix] Warning: integration worktree cleanup task failed for teamwork run {}: {}",
+                    run.id, err
+                );
+                None
+            }
+        }
+    } else if !std::path::Path::new(&wt_path).exists() {
+        // Repo cannot be resolved (e.g., project removed) but the worktree directory is
+        // already gone: treat as not-found so stale metadata is cleared without touching git.
+        Some(crate::worktree::SafeWorktreeCleanupOutcome::NotFound {
+            branch_deleted: false,
+        })
+    } else {
+        eprintln!(
+            "[helix] Warning: could not resolve repository for integration worktree '{}' of teamwork run {}; leaving worktree untouched",
+            wt_path, run.id
+        );
+        None
+    };
+
+    let Some(outcome) = outcome else {
+        return;
+    };
+    let (removed_or_missing, branch_deleted) = match outcome {
+        crate::worktree::SafeWorktreeCleanupOutcome::Removed { branch_deleted }
+        | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { branch_deleted } => {
+            (true, branch_deleted)
+        }
+        _ => (false, false),
+    };
+    if !removed_or_missing {
+        return;
+    }
+
+    let now = Utc::now();
+    let update_run = if branch_deleted {
+        query(
+            "UPDATE teamwork_runs SET integration_worktree_path = NULL, integration_branch = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(&run.id)
+        .execute(db)
+        .await
+    } else {
+        query(
+            "UPDATE teamwork_runs SET integration_worktree_path = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(&run.id)
+        .execute(db)
+        .await
+    };
+    if let Err(err) = update_run {
+        eprintln!(
+            "[helix] Warning: failed to clear integration worktree metadata for teamwork run {}: {}",
+            run.id, err
+        );
+    }
+    if let Ok(updated_run) = get_teamwork_run(db, &run.id).await {
+        emit_run_updated(sink, &updated_run);
+    }
+
+    if let Some(session) = host_session {
+        let session_path_matches = session
+            .worktree_path
+            .as_deref()
+            .is_some_and(|p| worktree_paths_match(p, &wt_path));
+        if !session_path_matches {
+            return;
+        }
+        let session_branch_matches = branch.as_deref().is_some_and(|br| {
+            session
+                .worktree_branch
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|sb| !sb.is_empty() && sb == br)
+        });
+        if let Some(mgr) = acp_manager {
+            if let Some(stale) = mgr.sessions.lock().await.remove(&session.id) {
+                let _ = stale.client.close().await;
+            }
+            mgr.pty_manager.close_for_session(&session.id);
+        }
+        let update_session = if session_branch_matches {
+            query(
+                "UPDATE sessions SET worktree_path = NULL, worktree_branch = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&session.id)
+            .execute(db)
+            .await
+        } else {
+            query(
+                "UPDATE sessions SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&session.id)
+            .execute(db)
+            .await
+        };
+        if let Err(err) = update_session {
+            eprintln!(
+                "[helix] Warning: failed to clear host session worktree metadata for session {} (run {}): {}",
+                session.id, run.id, err
+            );
+        }
+    }
+}
+
 /// Start a Teamwork run routed through this host's `LocalWorkstreamGovernor` when the
 /// run will execute locally (e.g., peer-dispatched remote-native Teamwork runs arriving at
 /// `helix-server`'s `start_teamwork_run` RPC).
@@ -1638,9 +1885,10 @@ pub async fn start_teamwork_run_governed(
                     }
                     if let Ok(cur) = get_teamwork_run(&db_bg, &run_id_bg).await {
                         if !is_terminal_run_status(&cur.status) {
-                            let _ = set_run_status(
+                            let _ = set_terminal_run_status(
                                 &db_bg,
                                 sink_bg.as_ref(),
+                                Some(acp_bg.as_ref()),
                                 &run_id_bg,
                                 "cancelled",
                                 None,
@@ -2094,7 +2342,15 @@ pub async fn record_teamwork_planning_failure(
     session_id: &str,
     message: &str,
 ) {
-    let _ = set_run_status(db, sink, run_id, "failed", Some(message.to_string())).await;
+    let _ = set_terminal_run_status(
+        db,
+        sink,
+        Some(acp_manager.as_ref()),
+        run_id,
+        "failed",
+        Some(message.to_string()),
+    )
+    .await;
     let _ = add_teamwork_note(
         db,
         sink,
@@ -7445,7 +7701,15 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                 .await
                 .is_ok_and(|r| r.status != "cancelled")
             {
-                let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+                let _ = set_terminal_run_status(
+                    &db,
+                    sink.as_ref(),
+                    Some(acp_manager.as_ref()),
+                    &run_id,
+                    "cancelled",
+                    None,
+                )
+                .await;
             }
             break;
         }
@@ -7918,9 +8182,10 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                         check_keys.join(", "),
                         check_details.join("\n\n")
                     );
-                    if let Ok(failed_run) = set_run_status(
+                    if let Ok(failed_run) = set_terminal_run_status(
                         &db,
                         sink.as_ref(),
+                        Some(acp_manager.as_ref()),
                         &run_id,
                         "failed",
                         Some(fail_err.clone()),
@@ -8042,9 +8307,10 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
             } else {
                 let deadlock_err =
                     "No runnable tasks remaining (dependency deadlock).".to_string();
-                if let Ok(failed_run) = set_run_status(
+                if let Ok(failed_run) = set_terminal_run_status(
                     &db,
                     sink.as_ref(),
+                    Some(acp_manager.as_ref()),
                     &run_id,
                     "failed",
                     Some(deadlock_err.clone()),
@@ -8152,7 +8418,15 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                     .await
                     .is_ok_and(|r| r.status != "cancelled")
                 {
-                    let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+                    let _ = set_terminal_run_status(
+                        &db,
+                        sink.as_ref(),
+                        Some(acp_manager.as_ref()),
+                        &run_id,
+                        "cancelled",
+                        None,
+                    )
+                    .await;
                 }
                 break;
             }
@@ -8395,7 +8669,16 @@ Please provide a concise, clear final summary for the user covering what was imp
         .map(|r| r.status == "cancelled")
         .unwrap_or(false);
     if !was_cancelled {
-        if let Ok(completed_run) = set_run_status(db, sink, &run.id, "completed", None).await {
+        if let Ok(completed_run) = set_terminal_run_status(
+            db,
+            sink,
+            Some(acp_manager.as_ref()),
+            &run.id,
+            "completed",
+            None,
+        )
+        .await
+        {
             crate::workflows::webhooks::spawn_workflow_outbound_event(
                 db.clone(),
                 Arc::clone(&acp_manager.secret_store),
@@ -8503,7 +8786,15 @@ pub async fn cancel_teamwork_run(
     }
     acp_manager.task_tokens.revoke_for_run(&run_id).await;
 
-    let run = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await?;
+    let run = set_terminal_run_status(
+        &db,
+        sink.as_ref(),
+        Some(acp_manager.as_ref()),
+        &run_id,
+        "cancelled",
+        None,
+    )
+    .await?;
     let project_id = resolve_session_project_id(&db, &run.session_id).await;
     for gate in &cancelled_gates {
         emit_workflow_gate_resolved(
@@ -8592,7 +8883,7 @@ pub async fn cancel_teamwork_run_db_only(
             }
         }
     }
-    let run = set_run_status(db, sink, run_id, "cancelled", None).await?;
+    let run = set_terminal_run_status(db, sink, None, run_id, "cancelled", None).await?;
     let project_id = resolve_session_project_id(db, &run.session_id).await;
     for gate in &cancelled_gates {
         emit_workflow_gate_resolved(
