@@ -453,12 +453,24 @@ pub fn resolve_binding_layers(
 /// unchanged. A first-class `model` is emitted under `"model"` (the only option id
 /// knowable without a catalog); legacy keys such as `devinVersion` stay untouched
 /// when they are not normalized-model keys.
+///
+/// Local runtime/session/project and agent-connection default layers are ignored:
+/// a remote worker must resolve its own mapped agent/worker defaults when no
+/// workflow, preset, run, or team layer names an agent, never inherit the local
+/// session's agent id.
 pub fn resolve_opaque_binding_layers(
     layers_high_to_low: &[AgentBindingLayer],
 ) -> ResolvedAgentBinding {
+    let has_remote_layer = |layer: &&AgentBindingLayer| {
+        !matches!(
+            layer.source,
+            BindingSource::RuntimeDefaults | BindingSource::AgentDefault
+        )
+    };
+
     let mut agent_connection_id = None;
     let mut agent_source = None;
-    for layer in layers_high_to_low {
+    for layer in layers_high_to_low.iter().filter(has_remote_layer) {
         if let Some(agent) = clean_opt(layer.agent_connection_id.as_deref()) {
             agent_connection_id = Some(agent.to_string());
             agent_source = Some(layer.source.clone());
@@ -471,7 +483,7 @@ pub fn resolve_opaque_binding_layers(
     let mut model_source: Option<BindingSource> = None;
     let mut model_source_config_key: Option<String> = None;
 
-    for layer in layers_high_to_low.iter().rev() {
+    for layer in layers_high_to_low.iter().rev().filter(has_remote_layer) {
         for (k, v) in &layer.config_options {
             let key = k.trim();
             let value = v.trim();

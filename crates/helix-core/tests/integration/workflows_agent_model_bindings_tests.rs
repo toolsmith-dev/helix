@@ -2339,6 +2339,117 @@ async fn validation_db_remote_targets_keep_remote_agent_and_model_refs_opaque() 
 }
 
 #[tokio::test]
+async fn validation_db_evaluator_only_and_optimizer_only_remote_targets_keep_remote_roles_opaque() {
+    let fx = setup_validation_fixture().await;
+    let save_yaml = |yaml: String| {
+        let db = &fx.db;
+        let project_id = fx.project.id.clone();
+        async move {
+            save_workflow(
+                db,
+                SaveWorkflowInput {
+                    target_scope: WorkflowTargetScope::Workspace,
+                    project_id: Some(project_id),
+                    slug: None,
+                    workflow_id: None,
+                    format: Some(WorkflowFormat::Yaml),
+                    raw_content: yaml,
+                },
+            )
+            .await
+        }
+    };
+
+    // Evaluator-only remote target: the loop container inherits the evaluator's
+    // remote-only workflow role `reviewer`, but only the evaluator targets the remote
+    // node. Validation must not resolve roles.reviewer locally through the container.
+    let evaluator_remote_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            None,
+            "",
+            "          role: reviewer\n          targetNodeId: node-remote-1\n",
+            "          role: implementer\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &evaluator_remote_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "evaluator-only remote target must not locally resolve its remote role: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected evaluator-only remote diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_yaml(evaluator_remote_yaml)
+        .await
+        .expect("evaluator-only remote workflow must save");
+
+    // Optimizer-only remote target: evaluator runs locally with `reviewer`, optimizer
+    // targets remote with workflow role `implementer` naming a remote-only agent.
+    let optimizer_remote_yaml = build_workflow_yaml(
+        "",
+        "  implementer:\n    agentConnectionId: remote-gemini\n    model: Remote Gemini\n",
+        &loop_step(
+            None,
+            "",
+            "          role: reviewer\n",
+            "          role: implementer\n          targetNodeId: node-remote-1\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &optimizer_remote_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "optimizer-only remote target must not locally resolve its remote role: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected optimizer-only remote diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_yaml(optimizer_remote_yaml)
+        .await
+        .expect("optimizer-only remote workflow must save");
+}
+
+#[tokio::test]
+async fn validation_db_targetless_remote_role_still_requires_static_remote_target() {
+    let fx = setup_validation_fixture().await;
+
+    // Save-time validation only knows static targets (actor/step `targetNodeId` and
+    // preset role targets), not a future run `workerNodeId` override. A targetless actor
+    // whose workflow role names a remote-only agent therefore still fails save-time
+    // validation instead of silently accepting an unresolvable local binding.
+    let targetless = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &agent_step("review", Some("reviewer"), ""),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &targetless, Some(WorkflowFormat::Yaml), None).await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_AGENT_CONNECTION")
+        .expect("targetless remote-only role must still error at save time");
+    assert_eq!(diag.path, "roles.reviewer.agentConnectionId");
+}
+
+#[tokio::test]
 async fn validation_db_validates_loop_container_parent_binding_not_only_substeps() {
     let fx = setup_validation_fixture().await;
 

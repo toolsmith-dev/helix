@@ -2010,6 +2010,52 @@ pub async fn validate_definition_with_db(
         }
     }
 
+    // Actual role consumers are agent steps and loop evaluator/optimizer substeps only.
+    // Loop containers do not execute and must not make a remote-only role look local.
+    let mut role_has_local_actor: HashSet<String> = HashSet::new();
+    let mut role_has_remote_actor: HashSet<String> = HashSet::new();
+    for stage in &def.stages {
+        for step in &stage.steps {
+            match step.kind {
+                WorkflowStepKind::Agent => {
+                    let role_key = resolve_step_role(step);
+                    let preset_role = find_preset_role(&preset_roles, &role_key);
+                    let target_remote = actor_target_is_remote(
+                        None,
+                        step.target_node_id.as_deref(),
+                        preset_role.and_then(|r| r.target_node_id.as_deref()),
+                    );
+                    if target_remote {
+                        role_has_remote_actor.insert(role_key);
+                    } else {
+                        role_has_local_actor.insert(role_key);
+                    }
+                }
+                WorkflowStepKind::Loop => {
+                    for (spec, default_role) in [
+                        (step.evaluator.as_ref(), DEFAULT_REVIEWER_ROLE),
+                        (step.optimizer.as_ref(), DEFAULT_IMPLEMENTER_ROLE),
+                    ] {
+                        let Some(spec) = spec else { continue };
+                        let role_key = resolve_loop_actor_role(spec, step, default_role);
+                        let preset_role = find_preset_role(&preset_roles, &role_key);
+                        let target_remote = actor_target_is_remote(
+                            spec.target_node_id.as_deref(),
+                            step.target_node_id.as_deref(),
+                            preset_role.and_then(|r| r.target_node_id.as_deref()),
+                        );
+                        if target_remote {
+                            role_has_remote_actor.insert(role_key);
+                        } else {
+                            role_has_local_actor.insert(role_key);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     // 2. Effective per-actor resolution: loop substep > parent step > workflow roles[role]
     //    > preset role > run defaults (none at validation time) > team defaults
     //    > runtime project default > agent connection defaults. Remote-targeted actors are
@@ -2043,7 +2089,11 @@ pub async fn validate_definition_with_db(
                         run_agent_connection_id: None,
                         run_config_options: None,
                         team_defaults: def.team.as_ref(),
-                        runtime_agent_connection_id: project_default_agent_id.as_deref(),
+                        runtime_agent_connection_id: if target_remote {
+                            None
+                        } else {
+                            project_default_agent_id.as_deref()
+                        },
                         runtime_config_options: None,
                         agent_default_config_options: None,
                     });
@@ -2077,26 +2127,74 @@ pub async fn validate_definition_with_db(
                     let workflow_role =
                         find_workflow_role_binding(&def.roles, &container_role);
                     let preset_role = find_preset_role(&preset_roles, &container_role);
-                    let container_target_remote = actor_target_is_remote(
+                    let container_static_remote = actor_target_is_remote(
                         None,
                         step.target_node_id.as_deref(),
                         preset_role.and_then(|r| r.target_node_id.as_deref()),
                     );
-                    if !container_target_remote {
+                    let mut actor_remotes = Vec::new();
+                    for (spec, default_role) in [
+                        (step.evaluator.as_ref(), DEFAULT_REVIEWER_ROLE),
+                        (step.optimizer.as_ref(), DEFAULT_IMPLEMENTER_ROLE),
+                    ] {
+                        let Some(spec) = spec else { continue };
+                        let actor_role =
+                            resolve_loop_actor_role(spec, step, default_role);
+                        let actor_preset_role =
+                            find_preset_role(&preset_roles, &actor_role);
+                        actor_remotes.push(actor_target_is_remote(
+                            spec.target_node_id.as_deref(),
+                            step.target_node_id.as_deref(),
+                            actor_preset_role
+                                .and_then(|r| r.target_node_id.as_deref()),
+                        ));
+                    }
+                    let all_loop_actors_remote = !actor_remotes.is_empty()
+                        && actor_remotes.iter().all(|r| *r);
+                    let container_role_remote_only = role_has_remote_actor
+                        .contains(&container_role)
+                        && !role_has_local_actor.contains(&container_role);
+                    let container_target_remote =
+                        container_static_remote || all_loop_actors_remote;
+                    let container_step_only = !container_target_remote
+                        && container_role_remote_only;
+                    if !container_target_remote && !container_step_only {
                         has_local_actor = true;
                     }
-                    let container_layers = build_binding_layers(&BindingLayerRequest {
-                        loop_spec: None,
-                        step: Some(step),
-                        workflow_role,
-                        preset_role,
-                        run_agent_connection_id: None,
-                        run_config_options: None,
-                        team_defaults: def.team.as_ref(),
-                        runtime_agent_connection_id: project_default_agent_id.as_deref(),
-                        runtime_config_options: None,
-                        agent_default_config_options: None,
-                    });
+                    let container_layers = if container_step_only {
+                        // The container inherits a role consumed only by remote actors:
+                        // resolve only the loop step's explicit parent layer, never the
+                        // remote role/run/team/runtime bindings.
+                        build_binding_layers(&BindingLayerRequest {
+                            loop_spec: None,
+                            step: Some(step),
+                            workflow_role: None,
+                            preset_role: None,
+                            run_agent_connection_id: None,
+                            run_config_options: None,
+                            team_defaults: None,
+                            runtime_agent_connection_id: None,
+                            runtime_config_options: None,
+                            agent_default_config_options: None,
+                        })
+                    } else {
+                        build_binding_layers(&BindingLayerRequest {
+                            loop_spec: None,
+                            step: Some(step),
+                            workflow_role,
+                            preset_role,
+                            run_agent_connection_id: None,
+                            run_config_options: None,
+                            team_defaults: def.team.as_ref(),
+                            runtime_agent_connection_id: if container_target_remote {
+                                None
+                            } else {
+                                project_default_agent_id.as_deref()
+                            },
+                            runtime_config_options: None,
+                            agent_default_config_options: None,
+                        })
+                    };
                     validate_binding_layers_against_catalog(
                         db,
                         container_layers,
@@ -2144,7 +2242,11 @@ pub async fn validate_definition_with_db(
                             run_agent_connection_id: None,
                             run_config_options: None,
                             team_defaults: def.team.as_ref(),
-                            runtime_agent_connection_id: project_default_agent_id.as_deref(),
+                            runtime_agent_connection_id: if target_remote {
+                                None
+                            } else {
+                                project_default_agent_id.as_deref()
+                            },
                             runtime_config_options: None,
                             agent_default_config_options: None,
                         });

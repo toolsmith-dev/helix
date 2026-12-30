@@ -1526,6 +1526,256 @@ stages:
 }
 
 #[tokio::test]
+async fn compiler_remote_targets_never_inherit_local_runtime_default_agent() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: remote-runtime-default
+name: Remote Runtime Default
+version: 1
+mode: strict
+roles:
+  reviewer:
+    configOptions:
+      effort: high
+stages:
+  - id: remote_stage
+    name: Remote
+    steps:
+      - id: remote_review
+        kind: agent
+        title: Remote Review
+        role: reviewer
+        targetNodeId: node-remote-1
+        prompt: "Review on the remote worker"
+  - id: local_stage
+    name: Local
+    steps:
+      - id: local_work
+        kind: agent
+        title: Local Work
+        role: implementer
+        prompt: "Work locally"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile remote and local steps");
+    let cfg = run_team_cfg_from_plan(&plan);
+
+    // Remote-targeted step with no explicit agent/model must not inherit the local
+    // session/project default agent (fx.claude); leaving it unset lets remote dispatch
+    // fall back to the remote node mapping / worker default.
+    let remote_task = &plan.tasks[0];
+    assert_eq!(remote_task.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        remote_task.agent_connection_id, None,
+        "remote target must not inherit local runtime default agent"
+    );
+    let remote_opts = parse_opts(&remote_task.config_options_json);
+    assert_eq!(remote_opts.get("effort").map(String::as_str), Some("high"));
+    assert_eq!(remote_opts.get("model"), None);
+
+    // Remote-only role layer also must not inherit the local runtime default agent.
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(reviewer.agent_connection_id, None);
+    assert_eq!(
+        reviewer.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(reviewer.config_options.get("model"), None);
+
+    // Local-targeted behavior is unchanged: it still resolves the session default agent.
+    let local_task = &plan.tasks[1];
+    assert_eq!(local_task.target_node_id, None);
+    assert_eq!(
+        local_task.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_evaluator_only_remote_target_does_not_resolve_remote_role_locally() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: evaluator-remote-only
+name: Evaluator Remote Only
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: remote-claude
+    model: Remote Opus
+    configOptions:
+      effort: high
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          targetNodeId: node-remote-1
+          prompt: "Evaluate remotely"
+        optimizer:
+          role: implementer
+          prompt: "Fix locally"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("evaluator-only remote target must not resolve the remote role locally");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+    // Container role inherits the remote-only evaluator role, but the container is not
+    // executed; it must not copy the remote role's agent onto the local task row.
+    assert_eq!(task.agent_connection_id, None);
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(evaluator.agent_connection_id.as_deref(), Some("remote-claude"));
+    assert_eq!(evaluator.model.as_deref(), Some("Remote Opus"));
+    assert_eq!(evaluator.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        evaluator.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+    assert_eq!(
+        evaluator.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(
+        optimizer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(optimizer.target_node_id, None);
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some("remote-claude")
+    );
+    assert_eq!(
+        reviewer.config_options.get("model").map(String::as_str),
+        Some("Remote Opus")
+    );
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn compiler_optimizer_only_remote_target_does_not_resolve_remote_role_locally() {
+    let fx = setup_binding_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: optimizer-remote-only
+name: Optimizer Remote Only
+version: 1
+mode: strict
+roles:
+  implementer:
+    agentConnectionId: remote-gemini
+    model: Remote Gemini
+    configOptions:
+      effort: low
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review Fix
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          prompt: "Evaluate locally"
+        optimizer:
+          role: implementer
+          targetNodeId: node-remote-1
+          prompt: "Fix remotely"
+"#;
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("optimizer-only remote target must not resolve the remote role locally");
+    let task = &plan.tasks[0];
+    assert_eq!(task.node_kind, "loop");
+
+    let node_cfg = parse_workflow_node_config(Some(task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    let evaluator = node_cfg.evaluator.expect("evaluator spec");
+    assert_eq!(
+        evaluator.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(evaluator.target_node_id, None);
+    let optimizer = node_cfg.optimizer.expect("optimizer spec");
+    assert_eq!(
+        optimizer.agent_connection_id.as_deref(),
+        Some("remote-gemini")
+    );
+    assert_eq!(optimizer.model.as_deref(), Some("Remote Gemini"));
+    assert_eq!(optimizer.target_node_id.as_deref(), Some("node-remote-1"));
+    assert_eq!(
+        optimizer.config_options.get("model").map(String::as_str),
+        Some("Remote Gemini")
+    );
+    assert_eq!(
+        optimizer.config_options.get("effort").map(String::as_str),
+        Some("low")
+    );
+
+    let cfg = run_team_cfg_from_plan(&plan);
+    let implementer = find_role_config(&cfg.roles, "implementer").expect("implementer role");
+    assert_eq!(
+        implementer.agent_connection_id.as_deref(),
+        Some("remote-gemini")
+    );
+    assert_eq!(
+        implementer.config_options.get("model").map(String::as_str),
+        Some("Remote Gemini")
+    );
+    let reviewer = find_role_config(&cfg.roles, "reviewer").expect("reviewer role");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
 async fn compiler_loop_parent_binding_propagates_to_container_and_remote_actors() {
     let fx = setup_binding_fixture().await;
     let yaml = r#"apiVersion: helix.workflow/v1
