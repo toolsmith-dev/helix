@@ -943,4 +943,121 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("coexists CaptainProjectTargetChip beside CaptainDispatchTargetChip and WorkflowActiveChip with zero nested buttons and independent clear", async () => {
+    vi.mocked(api.listWorkflows).mockResolvedValue(sampleWorkflows);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalled();
+    });
+
+    // 1. Target Helix via /p
+    fireEvent.change(textarea, { target: { value: "/p hel" } });
+    fireEvent.click(
+      await screen.findByTestId("slash-project-option-proj-helix"),
+    );
+
+    // 2. Activate Remote Linux worker
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-remote"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+
+    // 3. Attach Feature Ship workflow
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-feature-ship"));
+
+    // All three chips coexist cleanly in the wrapping strip with zero nested <button> elements
+    const strip = screen.getByTestId("composer-active-modifiers-strip");
+    expect(strip.className).toContain("flex-wrap");
+    expect(strip.className).toContain("max-w-full");
+
+    const projectChip = within(strip).getByTestId("captain-project-target-chip");
+    const dispatchChip = within(strip).getByTestId(
+      "captain-dispatch-target-active-chip",
+    );
+    const workflowChip = within(strip).getByTestId(
+      "composer-workflow-active-chip",
+    );
+
+    expect(projectChip).toHaveTextContent("Helix · Next only");
+    expect(dispatchChip).toHaveTextContent("Linux · Next only");
+    expect(workflowChip).toHaveTextContent("Feature Ship · 6 stages");
+    expect(projectChip.querySelector("button button")).toBeNull();
+
+    // Toggling persistence on project chip syncs to Pinned across chips
+    fireEvent.click(screen.getByTestId("captain-project-target-scope-toggle"));
+    expect(projectChip).toHaveTextContent("Helix · Pinned");
+    expect(dispatchChip).toHaveTextContent("Linux · Pinned");
+
+    // Clearing worker target keeps project chip + workflow chip intact
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-clear"));
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(strip).getByTestId("captain-project-target-chip"),
+    ).toHaveTextContent("Helix · Pinned");
+    expect(
+      within(strip).getByTestId("composer-workflow-active-chip"),
+    ).toBeInTheDocument();
+
+    // Clearing project chip keeps workflow chip intact
+    fireEvent.click(screen.getByTestId("captain-project-target-clear"));
+    expect(
+      screen.queryByTestId("captain-project-target-chip"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(strip).getByTestId("composer-workflow-active-chip"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps mobile compact composer expanded while a target project chip is active", async () => {
+    mockMobileViewport(true);
+    try {
+      render(
+        <SessionView
+          session={captainSession}
+          projects={sampleProjects}
+          settings={DEFAULT_SETTINGS}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const textarea = await screen.findByRole("textbox");
+      const form = textarea.closest("form")!;
+      fireEvent.focus(textarea);
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+
+      fireEvent.change(textarea, { target: { value: "/p hel" } });
+      fireEvent.click(
+        await screen.findByTestId("slash-project-option-proj-helix"),
+      );
+
+      fireEvent.blur(textarea, { relatedTarget: document.body });
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      expect(screen.getByTestId("captain-project-target-chip")).toBeInTheDocument();
+      expect(screen.getByTestId("composer-collapse-btn")).toBeDisabled();
+
+      fireEvent.click(screen.getByTestId("captain-project-target-clear"));
+      expect(
+        screen.queryByTestId("composer-active-modifiers-strip"),
+      ).not.toBeInTheDocument();
+      const collapseBtn = screen.getByTestId("composer-collapse-btn");
+      expect(collapseBtn).toBeEnabled();
+      fireEvent.click(collapseBtn);
+      expect(form).toHaveAttribute("data-composer-compact", "true");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

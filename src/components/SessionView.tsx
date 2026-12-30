@@ -51,6 +51,7 @@ import {
   FileCode2,
   FileDiff,
   FileText,
+  FolderGit2,
   FolderKanban,
   FolderOpen,
   Gauge,
@@ -137,6 +138,7 @@ import TeamworkComposerControl, {
 } from "./teamwork/TeamworkComposerControl";
 import CaptainDispatchTargetControl, {
   CaptainDispatchTargetChip,
+  CaptainProjectTargetChip,
   type CaptainDispatchResolvedContext,
 } from "./captain/CaptainDispatchTargetControl";
 import {
@@ -146,6 +148,7 @@ import {
   isDispatchOverrideActive,
   isDispatchOverrideTeamworkCompatible,
   isDispatchTargetTeamworkCompatible,
+  isDraftDestinationValid,
   type CaptainDispatchTargetDraft,
 } from "../utils/captainDispatchTarget";
 import type {
@@ -486,6 +489,7 @@ import {
   matchConfigChoice,
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
+  parseSlashProjectAutocomplete,
   parseSlashResumeAutocomplete,
   parseSlashWorkflowAutocomplete,
   parseSlashWorkstreamAutocomplete,
@@ -1641,6 +1645,14 @@ export default function SessionView({
       captainWorkstreams.filter((w) => !w.dismissedAt || hasActiveWakeup(w)),
     [captainWorkstreams],
   );
+  const activeWorkstreamCountByProjectId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of activeCaptainWorkstreams) {
+      if (!w.projectId || !isActiveNonMergedWorkstream(w)) continue;
+      counts.set(w.projectId, (counts.get(w.projectId) ?? 0) + 1);
+    }
+    return counts;
+  }, [activeCaptainWorkstreams]);
   const inFlightCaptainWorkstreamCount = useMemo(
     () =>
       activeCaptainWorkstreams.filter((w) => isActiveNonMergedWorkstream(w))
@@ -3668,6 +3680,14 @@ export default function SessionView({
     [workerNodes, effectiveWorkerNodeId],
   );
   const isProjectScopedCaptain = Boolean(isCaptainSession && session.project_id);
+  const isWorkspaceCaptain = Boolean(isCaptainSession && !session.project_id);
+  const targetedProject = useMemo(
+    () =>
+      isWorkspaceCaptain && captainDispatchTarget.projectId
+        ? (projects?.find((p) => p.id === captainDispatchTarget.projectId) ?? null)
+        : null,
+    [isWorkspaceCaptain, captainDispatchTarget.projectId, projects],
+  );
   const activeCaptainDispatchOverride = useMemo(
     () =>
       isCaptainSession
@@ -3885,6 +3905,49 @@ export default function SessionView({
   const readOnlyChildModel = useMemo(
     () => resolveConfigLabel(configOptions, "model"),
     [configOptions],
+  );
+  const readOnlyChildThinking = useMemo(() => {
+    const reasoningOpt = findReasoningConfigOption(configOptions);
+    const currentValue = reasoningOpt?.currentValue?.trim();
+    if (reasoningOpt && currentValue) {
+      const choice = reasoningOpt.options.find(
+        (c) => c.value === reasoningOpt.currentValue,
+      );
+      const label = choice?.name?.trim() || currentValue;
+      if (label) return label;
+    }
+    const persisted =
+      session.resolved_thought_level?.trim() ||
+      session.resolved_effort_level?.trim() ||
+      "";
+    return persisted || null;
+  }, [
+    configOptions,
+    session.resolved_thought_level,
+    session.resolved_effort_level,
+  ]);
+  const readOnlyChildFooterTooltip = useMemo(
+    () =>
+      [
+        "Read-only subtask output — control this run from the parent session",
+        readOnlyChildAgentName
+          ? t("teamwork:readOnlyFooter.agent", { name: readOnlyChildAgentName })
+          : "",
+        readOnlyChildModel
+          ? t("teamwork:readOnlyFooter.model", { name: readOnlyChildModel })
+          : "",
+        readOnlyChildThinking
+          ? t("teamwork:readOnlyFooter.thinking", {
+              level: readOnlyChildThinking,
+            })
+          : "",
+        !readOnlyChildAgentName &&
+        !readOnlyChildModel &&
+        !readOnlyChildThinking
+          ? "."
+          : "",
+      ].join(""),
+    [readOnlyChildAgentName, readOnlyChildModel, readOnlyChildThinking, t],
   );
   const activeBackendIdForMessages = resolveActiveBackendId();
   const isMessagesForCurrentContext =
@@ -4934,19 +4997,42 @@ export default function SessionView({
       diffComments.length > 0,
   );
   const showDockedWorkingBar = isLoading && !isReadOnlyChildSession;
-  const captainDispatchSummary = useMemo(
-    () =>
-      isCaptainSession &&
-      isDispatchOverrideActive(captainDispatchTarget) &&
-      activeCaptainDispatchOverride
-        ? formatDispatchTargetSummary(activeCaptainDispatchOverride, {
-            local: t("captain:dispatchTarget.tabs.local"),
-            remote: t("captain:dispatchTarget.tabs.remote"),
-            cloudAcp: t("captain:dispatchTarget.tabs.cloudAcp"),
-          })
-        : null,
-    [isCaptainSession, captainDispatchTarget, activeCaptainDispatchOverride, t],
+  const isProjectTargetChipVisible = Boolean(
+    isWorkspaceCaptain && targetedProject,
   );
+  const hasWorkerDispatchDestination =
+    isCaptainSession && isDraftDestinationValid(captainDispatchTarget);
+  const captainDispatchSummary = useMemo(() => {
+    if (
+      !isCaptainSession ||
+      !isDispatchOverrideActive(captainDispatchTarget) ||
+      !activeCaptainDispatchOverride
+    ) {
+      return null;
+    }
+    if (isProjectTargetChipVisible && !hasWorkerDispatchDestination) {
+      return null;
+    }
+    const overrideForChip = isProjectTargetChipVisible
+      ? {
+          ...activeCaptainDispatchOverride,
+          projectId: null,
+          projectName: null,
+        }
+      : activeCaptainDispatchOverride;
+    return formatDispatchTargetSummary(overrideForChip, {
+      local: t("captain:dispatchTarget.tabs.local"),
+      remote: t("captain:dispatchTarget.tabs.remote"),
+      cloudAcp: t("captain:dispatchTarget.tabs.cloudAcp"),
+    });
+  }, [
+    isCaptainSession,
+    captainDispatchTarget,
+    activeCaptainDispatchOverride,
+    isProjectTargetChipVisible,
+    hasWorkerDispatchDestination,
+    t,
+  ]);
   const isTeamworkControlVisible = !(
     (!showFullControls && !isCaptainSession) ||
     isPlanningDrawer ||
@@ -4964,7 +5050,8 @@ export default function SessionView({
       !isCaptainDispatchIncompatibleWithTeamwork,
   );
   const hasActiveComposerModifier = Boolean(
-    captainDispatchSummary ||
+    isProjectTargetChipVisible ||
+      captainDispatchSummary ||
       isTeamworkActiveChipVisible ||
       isWorkflowActiveChipVisible,
   );
@@ -7380,6 +7467,53 @@ export default function SessionView({
       }
     }
 
+    const projectCmdMatch = isWorkspaceCaptain
+      ? text.match(/^\/(helix:p|helix:project|p|project)(?:\s+([\s\S]+))?$/i)
+      : null;
+    if (projectCmdMatch) {
+      const cmdName = projectCmdMatch[1].toLowerCase();
+      const baseName = cmdName.replace(/^helix:/, "");
+      const agentHasProjectCmd = availableCommands.some(
+        (c) => c.name.toLowerCase() === baseName,
+      );
+      if (cmdName.startsWith("helix:") || !agentHasProjectCmd) {
+        const arg = (projectCmdMatch[2] ?? "").trim();
+        setError(null);
+        if (!arg) {
+          setInput(`/${cmdName} `);
+          setComposerCursor(cmdName.length + 2);
+          setSlashDismissed(false);
+          setSelectedSlashIndex(0);
+          composerInputRef.current?.focus();
+          return;
+        }
+        const matchedProject = parseSlashProjectAutocomplete(
+          `/${cmdName} ${arg}`,
+          projects ?? [],
+        )?.projects[0];
+        if (matchedProject) {
+          handleCaptainDispatchTargetChange({
+            ...captainDispatchTarget,
+            projectId: matchedProject.id,
+          });
+          if (!usingOverride) {
+            setInput("");
+            setComposerCursor(0);
+            setFileResults([]);
+            setSlashDismissed(true);
+          }
+          composerInputRef.current?.focus();
+        } else {
+          setError(
+            (projects ?? []).length === 0
+              ? t("captain:projectTarget.pickerEmptyNone")
+              : t("captain:projectTarget.pickerEmpty"),
+          );
+        }
+        return;
+      }
+    }
+
     const linkCmdMatch = text.match(/^\/(helix:link|link)(?:\s+([\s\S]+))?$/i);
     if (linkCmdMatch) {
       const cmdName = linkCmdMatch[1].toLowerCase();
@@ -9253,6 +9387,9 @@ export default function SessionView({
     hasWorkflows:
       isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork,
     isCaptain: isCaptainSession,
+    isWorkspaceCaptain,
+    projectCommandDescription: t("captain:projectTarget.slashCommandDesc"),
+    projectAliasDescription: t("captain:projectTarget.slashCommandAliasDesc"),
     agentSkills,
   });
   const matchingSlashCommands = activeSlashToken
@@ -9281,6 +9418,19 @@ export default function SessionView({
     isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork
       ? parseSlashWorkflowAutocomplete(input, availableWorkflows)
       : null;
+  const rawSlashProjectMatch = isWorkspaceCaptain
+    ? parseSlashProjectAutocomplete(input, projects ?? [], composerCursor)
+    : null;
+  const slashProjectMatch =
+    rawSlashProjectMatch &&
+    (rawSlashProjectMatch.commandName.toLowerCase().startsWith("helix:") ||
+      !availableCommands.some(
+        (c) =>
+          c.name.toLowerCase() ===
+          rawSlashProjectMatch.commandName.toLowerCase(),
+      ))
+      ? rawSlashProjectMatch
+      : null;
   const isSlashArgOpen =
     slashArgMatch !== null &&
     !slashDismissed &&
@@ -9297,6 +9447,8 @@ export default function SessionView({
     slashWorkstreamMatch !== null && !slashDismissed;
   const isSlashWorkflowOpen =
     slashWorkflowMatch !== null && !slashDismissed;
+  const isSlashProjectOpen =
+    slashProjectMatch !== null && !slashDismissed;
   const isSlashCommandOpen =
     activeSlashToken !== null &&
     !slashDismissed &&
@@ -9307,7 +9459,8 @@ export default function SessionView({
     isSlashResumeOpen ||
     isSlashLinkOpen ||
     isSlashWorkstreamOpen ||
-    isSlashWorkflowOpen;
+    isSlashWorkflowOpen ||
+    isSlashProjectOpen;
   const activeSlashCount = isSlashArgOpen
     ? slashArgMatch.choices.length
     : isSlashResumeOpen
@@ -9318,7 +9471,9 @@ export default function SessionView({
           ? slashWorkstreamMatch.workstreams.length
           : isSlashWorkflowOpen
             ? slashWorkflowMatch.workflows.length
-            : matchingSlashCommands.length;
+            : isSlashProjectOpen
+              ? slashProjectMatch.projects.length
+              : matchingSlashCommands.length;
 
   useEffect(() => {
     setSelectedSlashIndex(0);
@@ -9336,6 +9491,8 @@ export default function SessionView({
     slashWorkstreamMatch?.workstreams.length,
     slashWorkflowMatch?.query,
     slashWorkflowMatch?.workflows.length,
+    slashProjectMatch?.query,
+    slashProjectMatch?.projects.length,
   ]);
 
   useEffect(() => {
@@ -9807,10 +9964,39 @@ export default function SessionView({
         cmd.localAction !== "resume" &&
         cmd.localAction !== "link" &&
         cmd.localAction !== "workstream" &&
-        cmd.localAction !== "workflow",
+        cmd.localAction !== "workflow" &&
+        cmd.localAction !== "project",
     );
     focusComposerInput(nextCursor);
   };
+
+  const selectSlashProject = useCallback(
+    (project: Project) => {
+      const token = slashProjectMatch?.token ?? activeSlashToken;
+      const stripped = token
+        ? stripActiveSlashToken(input, token)
+        : { nextInput: "", nextCursor: 0 };
+      handleCaptainDispatchTargetChange({
+        ...captainDispatchTarget,
+        projectId: project.id,
+      });
+      setInput(stripped.nextInput);
+      setComposerCursor(stripped.nextCursor);
+      setSelectedSlashIndex(0);
+      setSlashDismissed(true);
+      setError(null);
+      focusComposerInput(stripped.nextCursor);
+    },
+    [
+      slashProjectMatch,
+      activeSlashToken,
+      input,
+      handleCaptainDispatchTargetChange,
+      captainDispatchTarget,
+      setInput,
+      focusComposerInput,
+    ],
+  );
 
   const selectSlashWorkflow = useCallback(
     (wf: WorkflowSummary) => {
@@ -10203,6 +10389,23 @@ export default function SessionView({
           e.preventDefault();
           e.stopPropagation();
           selectSlashWorkflow(target);
+          return;
+        }
+        if (isSlashProjectOpen && slashProjectMatch) {
+          const target =
+            slashProjectMatch.projects[selectedSlashIndex] ??
+            slashProjectMatch.projects[0];
+          if (!target) {
+            if (e.key === "Tab") {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          selectSlashProject(target);
           return;
         }
         const target =
@@ -15750,6 +15953,99 @@ export default function SessionView({
                   )}
                 </div>
               </>
+            ) : isSlashProjectOpen && slashProjectMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1 shrink-0">
+                    <FolderGit2 className="h-3 w-3 text-amber-500" />
+                    {t("captain:projectTarget.pickerTitle")}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground truncate">
+                    {t("captain:projectTarget.pickerHint")} (
+                    {slashProjectMatch.projects.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  data-testid="slash-project-picker"
+                  aria-label={t("captain:projectTarget.pickerAriaLabel")}
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {slashProjectMatch.projects.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                      {(projects ?? []).length === 0
+                        ? t("captain:projectTarget.pickerEmptyNone")
+                        : t("captain:projectTarget.pickerEmpty")}
+                    </div>
+                  ) : (
+                    slashProjectMatch.projects.map((project, idx) => {
+                      const isSelected = idx === selectedSlashIndex;
+                      const accentColor = project.accent_color?.trim() || null;
+                      const activeWsCount =
+                        activeWorkstreamCountByProjectId.get(project.id) ?? 0;
+                      const dirLabel = project.working_dir?.trim() || "";
+                      return (
+                        <button
+                          key={project.id}
+                          ref={(el) => {
+                            slashItemRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={isSelected}
+                          data-testid={`slash-project-option-${project.id}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setSelectedSlashIndex(idx)}
+                          onClick={() => selectSlashProject(project)}
+                          className={cn(
+                            "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors min-w-0",
+                            isSelected
+                              ? "bg-accent text-accent-foreground"
+                              : "hover:bg-accent/60",
+                          )}
+                        >
+                          <div className="min-w-0 flex items-center gap-2 flex-1">
+                            <span
+                              data-testid={`slash-project-accent-${project.id}`}
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full shrink-0 bg-amber-500"
+                              style={
+                                accentColor
+                                  ? { backgroundColor: accentColor }
+                                  : undefined
+                              }
+                            />
+                            <div className="min-w-0 flex flex-col flex-1">
+                              <span className="font-medium truncate">
+                                {project.name}
+                              </span>
+                              {dirLabel && (
+                                <span
+                                  title={dirLabel}
+                                  className="text-[10px] font-mono text-muted-foreground truncate"
+                                >
+                                  {dirLabel}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {activeWsCount > 0 && (
+                            <span
+                              data-testid={`slash-project-active-count-${project.id}`}
+                              className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[10px] font-semibold whitespace-nowrap shrink-0"
+                            >
+                              {t("captain:projectTarget.activeWorkstreams", {
+                                count: activeWsCount,
+                              })}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
@@ -15937,11 +16233,11 @@ export default function SessionView({
         {isReadOnlyChildSession ? (
           <div
             data-testid="readonly-child-session-footer"
-            className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground"
+            className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground min-w-0"
           >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
               <Users className="h-3.5 w-3.5 shrink-0 text-violet-400" />
-              <span className="truncate">
+              <span className="truncate" title={readOnlyChildFooterTooltip}>
                 Read-only subtask output — control this run from the{" "}
                 {onOpenSession && session.parent_session_id ? (
                   <button
@@ -15964,7 +16260,16 @@ export default function SessionView({
                       name: readOnlyChildModel,
                     })
                   : null}
-                {!readOnlyChildAgentName && !readOnlyChildModel ? "." : null}
+                {readOnlyChildThinking
+                  ? t("teamwork:readOnlyFooter.thinking", {
+                      level: readOnlyChildThinking,
+                    })
+                  : null}
+                {!readOnlyChildAgentName &&
+                !readOnlyChildModel &&
+                !readOnlyChildThinking
+                  ? "."
+                  : null}
               </span>
             </span>
           </div>
@@ -16084,6 +16389,10 @@ export default function SessionView({
                     ? attachedWorkstreams.length === 1
                       ? t("composer.placeholderCaptainWorkstreamRef")
                       : t("composer.placeholderCaptainWorkstreamRefs")
+                  : isProjectTargetChipVisible && targetedProject
+                    ? t("composer.placeholderCaptainProjectTarget", {
+                        project: targetedProject.name,
+                      })
                   : isCaptainSession && teamworkEnabled
                     ? t("composer.placeholderCaptainTeamwork")
                   : teamworkEnabled
@@ -16600,6 +16909,28 @@ export default function SessionView({
                     }}
                   />
                 )}
+                {isProjectTargetChipVisible && targetedProject && (
+                  <CaptainProjectTargetChip
+                    project={targetedProject}
+                    persistence={captainDispatchTarget.persistence}
+                    disabled={isSwitchingContext}
+                    onTogglePersistence={() =>
+                      handleCaptainDispatchTargetChange({
+                        ...captainDispatchTarget,
+                        persistence:
+                          captainDispatchTarget.persistence === "pinned"
+                            ? "once"
+                            : "pinned",
+                      })
+                    }
+                    onClear={() => {
+                      handleCaptainDispatchTargetChange({
+                        ...captainDispatchTarget,
+                        projectId: null,
+                      });
+                    }}
+                  />
+                )}
                 {captainDispatchSummary && (
                   <CaptainDispatchTargetChip
                     summary={captainDispatchSummary.summary}
@@ -16614,7 +16945,12 @@ export default function SessionView({
                     }
                     onReset={() => {
                       handleCaptainDispatchTargetChange(
-                        createDefaultDispatchTargetDraft(),
+                        isProjectTargetChipVisible
+                          ? createDefaultDispatchTargetDraft({
+                              projectId: captainDispatchTarget.projectId,
+                              persistence: captainDispatchTarget.persistence,
+                            })
+                          : createDefaultDispatchTargetDraft(),
                       );
                       setOpenMenu((prev) =>
                         prev === "dispatch-target" ? null : prev,
@@ -17295,9 +17631,11 @@ export default function SessionView({
               />
               <span
                 data-testid="captain-composer-workstream-hint"
-                className="text-[11px] text-muted-foreground/75 ml-auto"
+                className="text-[11px] text-muted-foreground/75 ml-auto truncate min-w-0"
               >
-                {t("captain:workstreamRefs.composerHintWorkstreams")}
+                {isWorkspaceCaptain
+                  ? t("captain:projectTarget.composerHintProjectsAndWorkstreams")
+                  : t("captain:workstreamRefs.composerHintWorkstreams")}
               </span>
             </div>
           ) : (
