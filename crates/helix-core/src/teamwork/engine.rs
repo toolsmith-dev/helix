@@ -4017,7 +4017,6 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .filter(|s| !s.is_empty())
             .map(normalize_role_key)
             .unwrap_or_else(|| default_role.to_string());
-        let parent_role = normalize_role_key(&before_task.assigned_role);
         let sub_title = req
             .spec
             .title
