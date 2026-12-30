@@ -464,6 +464,7 @@ export default function AgentConnectionPanel({
   const [agentMemoryStatus, setAgentMemoryStatus] =
     useState<AgentMemoryStatus | null>(null);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
+  const [showCustomBinaryPath, setShowCustomBinaryPath] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AgentConnection | null>(null);
@@ -860,6 +861,7 @@ export default function AgentConnectionPanel({
     setPresetId(selectedId);
     setError(null);
     setDetectWarning(null);
+    setShowCustomBinaryPath(false);
 
     if (selectedId === "custom") {
       setExecutablePath("");
@@ -954,6 +956,17 @@ export default function AgentConnectionPanel({
           };
           setExecutablePath(detected);
           setConfig(JSON.stringify(nextConfig, null, 2));
+          setDetectWarning(null);
+        } else if (!presetUsesNpx(preset.config)) {
+          const defaultArgs = Array.isArray(preset.config.args)
+            ? preset.config.args
+                .filter((a): a is string => typeof a === "string")
+                .join(" ")
+            : "acp";
+          setArgsText(defaultArgs);
+          setDetectWarning(
+            t("agents.presetNotAutoDetected", { label: preset.label }),
+          );
         }
       } catch {
         // keep preset default command if auto-resolve fails
@@ -1112,6 +1125,7 @@ export default function AgentConnectionPanel({
     setMemoryOwner("auto");
     setAgentMemoryStatus(null);
     setDetectWarning(null);
+    setShowCustomBinaryPath(false);
     setShowAdvanced(false);
     setEditing(null);
     setIsFormModalOpen(false);
@@ -1121,6 +1135,31 @@ export default function AgentConnectionPanel({
 
   const openAddModal = () => {
     reset();
+    setIsFormModalOpen(true);
+  };
+
+  const openCustomBinaryModal = (preset?: AcpPreset) => {
+    reset();
+    const targetPreset = preset ?? null;
+    const presetArgs = Array.isArray(targetPreset?.config.args)
+      ? targetPreset.config.args.filter(
+          (a): a is string => typeof a === "string",
+        )
+      : ["acp"];
+    const defaultArgsStr = presetArgs.join(" ");
+    setPresetId(targetPreset ? targetPreset.id : "custom");
+    setName(targetPreset ? targetPreset.label : "");
+    setTransport("stdio");
+    setExecutablePath("");
+    setArgsText(defaultArgsStr);
+    setShowCustomBinaryPath(true);
+    setShowAdvanced(false);
+    setConfig(JSON.stringify({ command: "", args: presetArgs }, null, 2));
+    if (targetPreset) {
+      setDetectWarning(
+        t("agents.presetNotAutoDetected", { label: targetPreset.label }),
+      );
+    }
     setIsFormModalOpen(true);
   };
 
@@ -1324,6 +1363,14 @@ export default function AgentConnectionPanel({
   };
 
   const selectedPreset = ACP_PRESETS.find((p) => p.id === presetId);
+  const detectedPresetIds = new Set(detectedAgents.map((item) => item.presetId));
+  const undetectedLocalPresets = ACP_PRESETS.filter(
+    (preset) =>
+      preset.transport === "stdio" &&
+      !preset.requiresSshTarget &&
+      !presetUsesNpx(preset.config) &&
+      !detectedPresetIds.has(preset.id),
+  );
   const [showRemoteExePicker, setShowRemoteExePicker] = useState(false);
   const canBrowseLocal = isLocalBackend();
   const configSummary = summarizeConfig(transport, config);
@@ -1501,7 +1548,28 @@ export default function AgentConnectionPanel({
                 </div>
               )}
 
-            {selectedPreset?.requiresLocalBinary && (
+            {!selectedPreset?.requiresLocalBinary &&
+              !showCustomBinaryPath &&
+              detectWarning && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 text-xs rounded-md bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span className="leading-snug">{detectWarning}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setShowCustomBinaryPath(true)}
+                    className="h-7 px-2.5 text-[11px] shrink-0 self-start sm:self-center"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    {t("agents.specifyCustomBinaryPath")}
+                  </Button>
+                </div>
+              )}
+
+            {(selectedPreset?.requiresLocalBinary || showCustomBinaryPath) && (
               <div className="space-y-2.5 pt-1 border-t border-border/60">
                 {detectWarning && (
                   <div className="flex items-start gap-2 p-2.5 text-xs rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
@@ -2090,6 +2158,53 @@ export default function AgentConnectionPanel({
         </div>
       )}
 
+      {runtimePrereqs?.runningAsSystem && (
+        <div
+          role="alert"
+          data-testid="system-account-warning"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="font-semibold leading-snug">
+                {t("agents.systemAccountWarningTitle")}
+              </p>
+              <p className="text-[11px] leading-relaxed text-amber-900/90 dark:text-amber-200/90">
+                {t("agents.systemAccountWarningBody")}
+              </p>
+              {(runtimePrereqs.osUser || runtimePrereqs.userProfile) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-amber-900/80 dark:text-amber-200/80">
+                  {runtimePrereqs.osUser && (
+                    <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                      <span className="font-medium shrink-0">
+                        {t("agents.systemAccountUserLabel")}
+                      </span>
+                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 break-all">
+                        {runtimePrereqs.osUser}
+                      </code>
+                    </span>
+                  )}
+                  {runtimePrereqs.userProfile && (
+                    <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                      <span className="font-medium shrink-0">
+                        {t("agents.systemAccountProfileLabel")}
+                      </span>
+                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 break-all">
+                        {runtimePrereqs.userProfile}
+                      </code>
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="text-[11px] leading-relaxed font-medium text-amber-950 dark:text-amber-100">
+                {t("agents.systemAccountWarningRecommendation")}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showUpdatesPanel && (
         <section
           aria-label={t("agents.providerUpdates")}
@@ -2609,6 +2724,55 @@ export default function AgentConnectionPanel({
                   )}
                 </>
               )}
+
+              {!isScanningAgents &&
+                !scanError &&
+                (detectedAgents.length === 0 ||
+                  undetectedLocalPresets.length > 0) && (
+                  <div
+                    data-testid="custom-binary-hint"
+                    className="rounded-lg border border-border/70 bg-background/60 px-3 py-2.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-muted-foreground leading-snug">
+                        {t("agents.customBinaryHint")}
+                      </p>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          openCustomBinaryModal(undetectedLocalPresets[0])
+                        }
+                        className="h-6 px-2 text-[11px] shrink-0"
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        {t("agents.specifyCustomBinaryPath")}
+                      </Button>
+                    </div>
+                    {undetectedLocalPresets.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-muted-foreground">
+                          {t("agents.notDetectedPresetsLabel")}
+                        </span>
+                        {undetectedLocalPresets.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => openCustomBinaryModal(preset)}
+                            className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-card/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:border-primary/40 hover:bg-primary/5 transition-colors cursor-pointer"
+                          >
+                            <AgentIcon
+                              presetId={preset.id}
+                              className="h-2.5 w-2.5 shrink-0"
+                            />
+                            <span>{preset.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
           )}
 

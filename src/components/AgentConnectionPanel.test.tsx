@@ -1396,4 +1396,133 @@ describe("AgentConnectionPanel", () => {
       screen.getByRole("button", { name: /Re-test/i }),
     ).toBeInTheDocument();
   });
+
+  it("renders NT AUTHORITY\\SYSTEM warning banner when runningAsSystem is true and omits it otherwise", async () => {
+    vi.mocked(api.checkAgentRuntimePrereqs).mockResolvedValueOnce({
+      os: "windows",
+      nodeInstalled: true,
+      nodePath: "C:\\Program Files\\nodejs\\node.exe",
+      nodeVersion: "v22.14.0",
+      npxInstalled: true,
+      npxPath: "C:\\Program Files\\nodejs\\npx.cmd",
+      packageManager: "winget",
+      canAutoInstallNode: true,
+      installCommand: "winget install OpenJS.NodeJS.LTS",
+      osUser: "DEVBOX\\alice",
+      userProfile: "C:\\Users\\alice",
+      runningAsSystem: false,
+    });
+
+    const { unmount } = render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByTestId("system-account-warning"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    vi.mocked(api.checkAgentRuntimePrereqs).mockResolvedValueOnce({
+      os: "windows",
+      nodeInstalled: true,
+      nodePath: "C:\\Program Files\\nodejs\\node.exe",
+      nodeVersion: "v22.14.0",
+      npxInstalled: true,
+      npxPath: "C:\\Program Files\\nodejs\\npx.cmd",
+      packageManager: "winget",
+      canAutoInstallNode: true,
+      installCommand: "winget install OpenJS.NodeJS.LTS",
+      osUser: "NT AUTHORITY\\SYSTEM",
+      userProfile: "C:\\Windows\\System32\\config\\systemprofile",
+      runningAsSystem: true,
+    });
+
+    render(<AgentConnectionPanel embedded />);
+
+    const banner = await screen.findByTestId("system-account-warning");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner).toHaveTextContent(/NT AUTHORITY\\SYSTEM/i);
+    expect(banner).toHaveTextContent(/%LOCALAPPDATA%/i);
+    expect(banner).toHaveTextContent(/%USERPROFILE%/i);
+    expect(banner).toHaveTextContent(
+      /C:\\Windows\\System32\\config\\systemprofile/i,
+    );
+  });
+
+  it("opens pre-filled Agent form modal (z-[60]) from inline Specify custom binary path action when preset is not detected", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentConnections).mockResolvedValue([]);
+    vi.mocked(api.detectInstalledAgents).mockResolvedValue([]);
+    vi.mocked(api.createAgentConnection).mockResolvedValue(savedAgent);
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("custom-binary-hint")).toBeInTheDocument();
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /Specify custom binary path/i }),
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Add agent connection",
+    });
+    expect(dialog.parentElement?.className).toContain("z-[60]");
+    expect(within(dialog).getByPlaceholderText("Agent name")).toHaveValue(
+      "Antigravity",
+    );
+    expect(within(dialog).getByLabelText("Arguments")).toHaveValue("acp");
+
+    const exeInput = within(dialog).getByLabelText("Executable path");
+    await user.type(
+      exeInput,
+      "C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add agent" }));
+
+    await waitFor(() => {
+      expect(api.createAgentConnection).toHaveBeenCalledWith(
+        "Antigravity",
+        "stdio",
+        JSON.stringify(
+          {
+            command: "C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe",
+            args: ["acp"],
+          },
+          null,
+          2,
+        ),
+      );
+    });
+  });
+
+  it("shows inline Specify custom binary path action inside Add Agent modal when preset binary is not auto-detected", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(null);
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Add agent connection",
+    });
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "+ Antigravity" }),
+    );
+
+    const specifyBtn = await within(dialog).findByRole("button", {
+      name: /Specify custom binary path/i,
+    });
+    await user.click(specifyBtn);
+
+    expect(within(dialog).getByLabelText("Executable path")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Arguments")).toHaveValue("acp");
+  });
 });

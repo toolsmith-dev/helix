@@ -1073,6 +1073,9 @@ export interface AgentRuntimePrereqs {
   packageManager?: "winget" | "brew" | string | null;
   canAutoInstallNode: boolean;
   installCommand?: string | null;
+  osUser?: string | null;
+  userProfile?: string | null;
+  runningAsSystem?: boolean;
 }
 
 export interface InstallNodejsResult {

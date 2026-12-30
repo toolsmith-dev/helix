@@ -11,9 +11,9 @@ use tokio::process::Command;
 
 #[cfg(not(windows))]
 use crate::acp::transports::default_posix_search_dirs;
-#[cfg(windows)]
-use crate::acp::transports::default_windows_search_dirs;
-use crate::acp::transports::{expand_windows_env_vars, resolve_command_in_dirs};
+use crate::acp::transports::{
+    default_windows_search_dirs, expand_windows_env_vars, resolve_command_in_dirs,
+};
 use crate::models::AgentConnection;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,34 +52,67 @@ const PLATFORM_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 #[cfg(not(windows))]
 const PLATFORM_EXTENSIONS: &[&str] = &[];
 
+/// Pure, cross-platform testable list of extra Windows tool directories commonly missed
+/// by GUI apps or Windows services (including `%LOCALAPPDATA%\agy\bin` and
+/// `%ProgramFiles%\Antigravity\bin`).
+pub fn windows_extra_tool_dirs<F>(env_lookup: F) -> Vec<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |p: PathBuf| {
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        let key = p.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            dirs.push(p);
+        }
+    };
+
+    for d in default_windows_search_dirs(&env_lookup) {
+        push_unique(d);
+    }
+    if let Some(appdata) = env_lookup("APPDATA").filter(|v| !v.trim().is_empty()) {
+        let appdata = PathBuf::from(appdata);
+        push_unique(appdata.join("pnpm"));
+    }
+    if let Some(local_app) = env_lookup("LOCALAPPDATA").filter(|v| !v.trim().is_empty()) {
+        let local_app = PathBuf::from(local_app);
+        push_unique(local_app.join("pnpm"));
+        push_unique(local_app.join("Yarn").join("bin"));
+        push_unique(local_app.join("Programs").join("hermes"));
+        push_unique(local_app.join("Programs").join("Antigravity").join("bin"));
+        push_unique(local_app.join("agy").join("bin"));
+        push_unique(local_app.join("jcode").join("bin"));
+        push_unique(local_app.join("fnm_multishells"));
+    }
+    if let Some(program_files) = env_lookup("ProgramFiles")
+        .or_else(|| env_lookup("PROGRAMFILES"))
+        .filter(|v| !v.trim().is_empty())
+    {
+        let program_files = PathBuf::from(program_files);
+        push_unique(program_files.join("Antigravity").join("bin"));
+    }
+    if let Some(profile) = env_lookup("USERPROFILE").filter(|v| !v.trim().is_empty()) {
+        let home = PathBuf::from(profile);
+        push_unique(home.join(".antigravity").join("bin"));
+    }
+
+    dirs
+}
+
 /// Extra tool directories commonly missed by GUI apps, systemd units, or Windows services.
 pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-
     #[cfg(windows)]
     {
-        dirs.extend(default_windows_search_dirs(|key| std::env::var(key).ok()));
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let appdata = PathBuf::from(appdata);
-            dirs.push(appdata.join("pnpm"));
-        }
-        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
-            let local_app = PathBuf::from(local_app);
-            dirs.push(local_app.join("pnpm"));
-            dirs.push(local_app.join("Yarn").join("bin"));
-            dirs.push(local_app.join("Programs").join("hermes"));
-            dirs.push(local_app.join("Programs").join("Antigravity").join("bin"));
-            dirs.push(local_app.join("jcode").join("bin"));
-            dirs.push(local_app.join("fnm_multishells"));
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            let home = PathBuf::from(profile);
-            dirs.push(home.join(".antigravity").join("bin"));
-        }
+        windows_extra_tool_dirs(|key| std::env::var(key).ok())
     }
 
     #[cfg(not(windows))]
     {
+        let mut dirs = Vec::new();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         dirs.extend(default_posix_search_dirs(home.as_deref()));
         dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
@@ -90,9 +123,8 @@ pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
             dirs.push(h.join(".antigravity").join("bin"));
             dirs.push(h.join(".jcode").join("bin"));
         }
+        dirs
     }
-
-    dirs
 }
 
 /// Pure, cross-platform testable parser that merges Windows User (`HKCU\Environment`) and
@@ -924,6 +956,20 @@ pub async fn detect_installed_agents(existing: &[AgentConnection]) -> Vec<Detect
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeAccountInfo {
+    /// OS username running the backend process (e.g. `"DOMAIN\\alice"` or `"NT AUTHORITY\\SYSTEM"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_user: Option<String>,
+    /// User profile / home directory (`%USERPROFILE%` on Windows, `$HOME` on Unix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_profile: Option<String>,
+    /// True when running under Windows `NT AUTHORITY\SYSTEM` / `systemprofile`.
+    #[serde(default)]
+    pub running_as_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentRuntimePrereqs {
     /// `"windows"` | `"macos"` | `"linux"`
     pub os: String,
@@ -942,6 +988,15 @@ pub struct AgentRuntimePrereqs {
     /// Suggested manual install command for copy-paste UX
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_command: Option<String>,
+    /// OS account running the Helix backend process (e.g. `"MYPC\\alice"` or `"NT AUTHORITY\\SYSTEM"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_user: Option<String>,
+    /// Profile / home directory of the running OS account (`%USERPROFILE%` or `$HOME`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_profile: Option<String>,
+    /// True on Windows when the backend process is running as `NT AUTHORITY\SYSTEM` (`systemprofile`).
+    #[serde(default)]
+    pub running_as_system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1011,13 +1066,114 @@ fn current_os_name() -> &'static str {
     }
 }
 
+fn non_empty_trimmed(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn path_points_to_windows_systemprofile(raw: &str) -> bool {
+    let normalized = raw
+        .trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    normalized.ends_with(r"\config\systemprofile")
+        || normalized.contains(r"\config\systemprofile\")
+}
+
+/// Pure, cross-platform testable detector for Windows `NT AUTHORITY\SYSTEM` / `systemprofile`.
+pub fn detect_windows_system_account(
+    username: Option<&str>,
+    userdomain: Option<&str>,
+    userprofile: Option<&str>,
+    localappdata: Option<&str>,
+) -> bool {
+    if let Some(raw_user) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower_user = raw_user.replace('/', "\\").to_ascii_lowercase();
+        if lower_user == "system"
+            || lower_user == r"nt authority\system"
+            || lower_user.ends_with(r"\system")
+        {
+            return true;
+        }
+        if let Some(domain) = userdomain.map(str::trim).filter(|s| !s.is_empty()) {
+            if domain.eq_ignore_ascii_case("nt authority") && lower_user.ends_with('$') {
+                return true;
+            }
+        }
+    } else if let Some(domain) = userdomain.map(str::trim).filter(|s| !s.is_empty()) {
+        if domain.eq_ignore_ascii_case("nt authority") {
+            return true;
+        }
+    }
+
+    if userprofile.is_some_and(path_points_to_windows_systemprofile)
+        || localappdata.is_some_and(path_points_to_windows_systemprofile)
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Pure, cross-platform testable resolver for runtime OS account and profile diagnostics.
+pub fn resolve_runtime_account_info<F>(os: &str, env_lookup: F) -> RuntimeAccountInfo
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if os.eq_ignore_ascii_case("windows") {
+        let username = non_empty_trimmed(env_lookup("USERNAME"));
+        let userdomain = non_empty_trimmed(env_lookup("USERDOMAIN"));
+        let user_profile = non_empty_trimmed(env_lookup("USERPROFILE"))
+            .or_else(|| non_empty_trimmed(env_lookup("HOME")));
+        let local_appdata = non_empty_trimmed(env_lookup("LOCALAPPDATA"));
+
+        let running_as_system = detect_windows_system_account(
+            username.as_deref(),
+            userdomain.as_deref(),
+            user_profile.as_deref(),
+            local_appdata.as_deref(),
+        );
+
+        let os_user = match (userdomain, username) {
+            (_, Some(user)) if user.contains('\\') || user.contains('/') => {
+                Some(user.replace('/', "\\"))
+            }
+            (Some(domain), Some(user)) => Some(format!("{}\\{}", domain, user)),
+            (None, Some(user)) => Some(user),
+            (_, None) if running_as_system => Some(r"NT AUTHORITY\SYSTEM".to_string()),
+            _ => None,
+        };
+
+        RuntimeAccountInfo {
+            os_user,
+            user_profile,
+            running_as_system,
+        }
+    } else {
+        let os_user = non_empty_trimmed(env_lookup("USER"))
+            .or_else(|| non_empty_trimmed(env_lookup("LOGNAME")));
+        let user_profile = non_empty_trimmed(env_lookup("HOME"));
+        RuntimeAccountInfo {
+            os_user,
+            user_profile,
+            running_as_system: false,
+        }
+    }
+}
+
+/// Inspect the current process environment for OS account / profile / Windows `SYSTEM` diagnostics.
+pub fn detect_runtime_account_info() -> RuntimeAccountInfo {
+    resolve_runtime_account_info(current_os_name(), |key| std::env::var(key).ok())
+}
+
 /// Check whether Node.js / `npx` and a supported system package manager (`winget` / `brew`)
 /// are available on this machine, refreshing OS PATH / registry lookups first.
 pub async fn check_agent_runtime_prereqs() -> AgentRuntimePrereqs {
-    let (os, node_path, npx_path, package_manager, install_command) =
+    let (os, node_path, npx_path, package_manager, install_command, account_info) =
         tokio::task::spawn_blocking(|| {
             invalidate_shell_path_cache();
             let os = current_os_name().to_string();
+            let account_info = detect_runtime_account_info();
             let node_path =
                 resolve_executable_path("node").map(|p| p.to_string_lossy().to_string());
             let npx_path =
@@ -1039,10 +1195,26 @@ pub async fn check_agent_runtime_prereqs() -> AgentRuntimePrereqs {
                 (None, None)
             };
 
-            (os, node_path, npx_path, package_manager, install_command)
+            (
+                os,
+                node_path,
+                npx_path,
+                package_manager,
+                install_command,
+                account_info,
+            )
         })
         .await
-        .unwrap_or_else(|_| (current_os_name().to_string(), None, None, None, None));
+        .unwrap_or_else(|_| {
+            (
+                current_os_name().to_string(),
+                None,
+                None,
+                None,
+                None,
+                detect_runtime_account_info(),
+            )
+        });
 
     let node_version = match node_path.as_deref() {
         Some(path) => probe_cli_version(path).await,
@@ -1061,6 +1233,9 @@ pub async fn check_agent_runtime_prereqs() -> AgentRuntimePrereqs {
         package_manager,
         can_auto_install_node,
         install_command,
+        os_user: account_info.os_user,
+        user_profile: account_info.user_profile,
+        running_as_system: account_info.running_as_system,
     }
 }
 

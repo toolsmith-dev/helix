@@ -432,7 +432,16 @@
     "checking": "Checking…",
     "updatesAvailable_one": "{{count}} update available",
     "updatesAvailable_other": "{{count}} updates available",
-    "allProvidersUpToDate": "All providers up to date"
+    "allProvidersUpToDate": "All providers up to date",
+    "systemAccountWarningTitle": "Running as Windows SYSTEM account (NT AUTHORITY\\SYSTEM)",
+    "systemAccountWarningBody": "Per-user CLI binaries in %LOCALAPPDATA% (such as agy.exe) and per-user OAuth credentials in %USERPROFILE% are not visible under NT AUTHORITY\\SYSTEM, so automatic agent discovery and authentication may fail.",
+    "systemAccountWarningRecommendation": "Recommendation: Run the Helix Windows Scheduled Task or service under your interactive user account instead, or specify a custom binary path manually.",
+    "systemAccountUserLabel": "Account:",
+    "systemAccountProfileLabel": "Profile:",
+    "specifyCustomBinaryPath": "Specify custom binary path",
+    "customBinaryHint": "Installed outside PATH or not auto-detected? Configure an executable path directly.",
+    "notDetectedPresetsLabel": "Not auto-detected:",
+    "presetNotAutoDetected": "Could not find {{label}} automatically in PATH or standard install folders. You can specify its custom executable path or keep the default command."
   },
   "automations": {
     "title": "Automations & Webhooks",

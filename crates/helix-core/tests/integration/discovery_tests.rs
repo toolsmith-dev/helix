@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use helix_core::acp::discovery::{
-    check_agent_runtime_prereqs, detect_missing_runtime_from_error, is_preset_already_configured,
-    parse_and_expand_registry_paths, resolve_executable_in_dirs, BulkAgentSpec,
+    check_agent_runtime_prereqs, detect_missing_runtime_from_error, detect_windows_system_account,
+    is_preset_already_configured, parse_and_expand_registry_paths, resolve_executable_in_dirs,
+    resolve_runtime_account_info, windows_extra_tool_dirs, BulkAgentSpec,
 };
 use helix_core::db::init_db_at;
 use helix_core::models::AgentConnection;
@@ -289,4 +290,180 @@ async fn check_agent_runtime_prereqs_reports_valid_os() {
     if prereqs.npx_installed {
         assert!(prereqs.npx_path.is_some());
     }
+    let json = serde_json::to_value(&prereqs).expect("serialize AgentRuntimePrereqs");
+    assert!(json.get("runningAsSystem").and_then(|v| v.as_bool()).is_some());
+}
+
+#[test]
+fn windows_extra_tool_dirs_includes_localappdata_agy_and_program_files_antigravity_and_resolves_agy()
+{
+    let root = make_temp_dir("helix_win_agy_disc");
+    let local_app = root.join("LocalAppData");
+    let agy_bin = local_app.join("agy").join("bin");
+    let pf = root.join("ProgramFiles");
+    let pf_antigravity_bin = pf.join("Antigravity").join("bin");
+    let user_profile = root.join("UserProfile");
+
+    fs::create_dir_all(&agy_bin).expect("create localappdata agy bin");
+    fs::create_dir_all(&pf_antigravity_bin).expect("create programfiles antigravity bin");
+
+    let agy_local_exe = agy_bin.join("agy.exe");
+    fs::write(&agy_local_exe, "binary").expect("write agy.exe");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&agy_local_exe).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&agy_local_exe, perms).unwrap();
+    }
+
+    let local_str = local_app.to_string_lossy().to_string();
+    let pf_str = pf.to_string_lossy().to_string();
+    let profile_str = user_profile.to_string_lossy().to_string();
+
+    let dirs = windows_extra_tool_dirs(|key| match key {
+        "LOCALAPPDATA" => Some(local_str.clone()),
+        "ProgramFiles" => Some(pf_str.clone()),
+        "USERPROFILE" => Some(profile_str.clone()),
+        _ => None,
+    });
+
+    assert!(
+        dirs.contains(&agy_bin),
+        "expected %LOCALAPPDATA%\\agy\\bin in {:?}",
+        dirs
+    );
+    assert!(
+        dirs.contains(&local_app.join("Programs").join("Antigravity").join("bin")),
+        "expected %LOCALAPPDATA%\\Programs\\Antigravity\\bin in {:?}",
+        dirs
+    );
+    assert!(
+        dirs.contains(&pf_antigravity_bin),
+        "expected %ProgramFiles%\\Antigravity\\bin in {:?}",
+        dirs
+    );
+    assert!(
+        dirs.contains(&user_profile.join(".antigravity").join("bin")),
+        "expected %USERPROFILE%\\.antigravity\\bin in {:?}",
+        dirs
+    );
+
+    let exts = &[".exe", ".cmd", ".bat", ".com"];
+    // Resolves agy.exe in %LOCALAPPDATA%\agy\bin even when absent from PATH
+    assert_eq!(
+        resolve_executable_in_dirs("agy", &dirs, exts),
+        Some(agy_local_exe.clone())
+    );
+
+    // Removing the per-user binary falls back to %ProgramFiles%\Antigravity\bin\agy.exe
+    fs::remove_file(&agy_local_exe).expect("remove per-user agy.exe");
+    let agy_pf_exe = pf_antigravity_bin.join("agy.exe");
+    fs::write(&agy_pf_exe, "binary").expect("write programfiles agy.exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&agy_pf_exe).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&agy_pf_exe, perms).unwrap();
+    }
+    assert_eq!(
+        resolve_executable_in_dirs("agy", &dirs, exts),
+        Some(agy_pf_exe)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn detect_windows_system_account_identifies_system_and_systemprofile_without_false_positives() {
+    // Direct NT AUTHORITY\SYSTEM identity
+    assert!(detect_windows_system_account(
+        Some("SYSTEM"),
+        Some("NT AUTHORITY"),
+        Some(r"C:\Windows\System32\config\systemprofile"),
+        Some(r"C:\Windows\System32\config\systemprofile\AppData\Local"),
+    ));
+    assert!(detect_windows_system_account(Some("system"), None, None, None));
+    assert!(detect_windows_system_account(
+        Some(r"NT AUTHORITY\SYSTEM"),
+        None,
+        None,
+        None,
+    ));
+
+    // Windows service running with machine account name ($ suffix) + systemprofile path
+    assert!(detect_windows_system_account(
+        Some("WIN-SERVER01$"),
+        Some("WORKGROUP"),
+        Some(r"C:\Windows\System32\config\systemprofile"),
+        None,
+    ));
+    assert!(detect_windows_system_account(
+        Some("WIN-SERVER01$"),
+        Some("NT AUTHORITY"),
+        None,
+        None,
+    ));
+    assert!(detect_windows_system_account(
+        None,
+        None,
+        None,
+        Some(r"C:\Windows\SysWOW64\config\systemprofile\AppData\Local"),
+    ));
+
+    // Interactive regular user accounts must not trigger SYSTEM detection
+    assert!(!detect_windows_system_account(
+        Some("alice"),
+        Some("WORKSTATION"),
+        Some(r"C:\Users\alice"),
+        Some(r"C:\Users\alice\AppData\Local"),
+    ));
+    // Username containing "system" substring must not false-positive
+    assert!(!detect_windows_system_account(
+        Some("systemadmin"),
+        Some("CORP"),
+        Some(r"C:\Users\systemadmin"),
+        Some(r"C:\Users\systemadmin\AppData\Local"),
+    ));
+}
+
+#[test]
+fn resolve_runtime_account_info_reports_user_profile_and_system_flag_across_platforms() {
+    let win_system = resolve_runtime_account_info("windows", |k| match k {
+        "USERNAME" => Some("SYSTEM".to_string()),
+        "USERDOMAIN" => Some("NT AUTHORITY".to_string()),
+        "USERPROFILE" => Some(r"C:\Windows\System32\config\systemprofile".to_string()),
+        "LOCALAPPDATA" => {
+            Some(r"C:\Windows\System32\config\systemprofile\AppData\Local".to_string())
+        }
+        _ => None,
+    });
+    assert_eq!(win_system.os_user.as_deref(), Some(r"NT AUTHORITY\SYSTEM"));
+    assert_eq!(
+        win_system.user_profile.as_deref(),
+        Some(r"C:\Windows\System32\config\systemprofile")
+    );
+    assert!(win_system.running_as_system);
+
+    let win_user = resolve_runtime_account_info("windows", |k| match k {
+        "USERNAME" => Some("justin".to_string()),
+        "USERDOMAIN" => Some("DEVBOX".to_string()),
+        "USERPROFILE" => Some(r"C:\Users\justin".to_string()),
+        "LOCALAPPDATA" => Some(r"C:\Users\justin\AppData\Local".to_string()),
+        _ => None,
+    });
+    assert_eq!(win_user.os_user.as_deref(), Some(r"DEVBOX\justin"));
+    assert_eq!(win_user.user_profile.as_deref(), Some(r"C:\Users\justin"));
+    assert!(!win_user.running_as_system);
+
+    let linux_user = resolve_runtime_account_info("linux", |k| match k {
+        "USER" => Some("alice".to_string()),
+        "HOME" => Some("/home/alice".to_string()),
+        _ => None,
+    });
+    assert_eq!(linux_user.os_user.as_deref(), Some("alice"));
+    assert_eq!(linux_user.user_profile.as_deref(), Some("/home/alice"));
+    assert!(!linux_user.running_as_system);
 }

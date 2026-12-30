@@ -432,7 +432,16 @@
     "checking": "Vérification…",
     "updatesAvailable_one": "{{count}} mise à jour disponible",
     "updatesAvailable_other": "{{count}} mises à jour disponibles",
-    "allProvidersUpToDate": "Tous les fournisseurs sont à jour"
+    "allProvidersUpToDate": "Tous les fournisseurs sont à jour",
+    "systemAccountWarningTitle": "Exécution sous le compte Windows SYSTEM (NT AUTHORITY\\SYSTEM)",
+    "systemAccountWarningBody": "Les binaires CLI par utilisateur dans %LOCALAPPDATA% (comme agy.exe) et les identifiants OAuth dans %USERPROFILE% ne sont pas visibles sous NT AUTHORITY\\SYSTEM ; la détection automatique et l'authentification peuvent donc échouer.",
+    "systemAccountWarningRecommendation": "Recommandation : exécutez la tâche planifiée ou le service Windows Helix sous votre compte utilisateur interactif, ou indiquez manuellement un chemin d'exécutable personnalisé.",
+    "systemAccountUserLabel": "Compte :",
+    "systemAccountProfileLabel": "Profil :",
+    "specifyCustomBinaryPath": "Indiquer un chemin d'exécutable personnalisé",
+    "customBinaryHint": "Installé hors du PATH ou non détecté automatiquement ? Configurez directement le chemin de l'exécutable.",
+    "notDetectedPresetsLabel": "Non détectés automatiquement :",
+    "presetNotAutoDetected": "Impossible de trouver {{label}} automatiquement dans le PATH ou les dossiers d'installation standard. Vous pouvez indiquer un chemin d'exécutable personnalisé ou conserver la commande par défaut."
   },
   "automations": {
     "title": "Automatisations et Webhooks",

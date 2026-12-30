@@ -3589,6 +3589,27 @@ function handleRpc(cmd, args) {
       return agents;
     case "detect_installed_agents":
       return detectedAgents;
+    case "check_agent_runtime_prereqs": {
+      const asSystem =
+        process.env.QA_RUNNING_AS_SYSTEM === "1" ||
+        process.env.QA_RUNNING_AS_SYSTEM === "true";
+      return {
+        os: "windows",
+        nodeInstalled: true,
+        nodePath: "C:\\Program Files\\nodejs\\node.exe",
+        nodeVersion: "v22.14.0",
+        npxInstalled: true,
+        npxPath: "C:\\Program Files\\nodejs\\npx.cmd",
+        packageManager: "winget",
+        canAutoInstallNode: true,
+        installCommand: "winget install OpenJS.NodeJS.LTS",
+        osUser: asSystem ? "NT AUTHORITY\\SYSTEM" : "DEVBOX\\justin",
+        userProfile: asSystem
+          ? "C:\\Windows\\System32\\config\\systemprofile"
+          : "C:\\Users\\justin",
+        runningAsSystem: asSystem,
+      };
+    }
     case "bulk_create_agent_connections": {
       const created = [];
       for (const a of args?.agents ?? []) {

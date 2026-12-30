@@ -127,8 +127,11 @@ fn default_windows_search_dirs_includes_common_node_and_runtime_locations() {
     });
 
     assert!(dirs.contains(&PathBuf::from(r"C:\Program Files\nodejs")));
+    assert!(dirs.contains(&PathBuf::from(r"C:\Program Files").join("Antigravity").join("bin")));
     assert!(dirs.contains(&PathBuf::from(r"C:\Program Files (x86)").join("nodejs")));
     assert!(dirs.contains(&PathBuf::from(r"C:\Users\alice\AppData\Local").join("Programs").join("nodejs")));
+    assert!(dirs.contains(&PathBuf::from(r"C:\Users\alice\AppData\Local").join("agy").join("bin")));
+    assert!(dirs.contains(&PathBuf::from(r"C:\Users\alice\AppData\Local").join("Programs").join("Antigravity").join("bin")));
     assert!(dirs.contains(&PathBuf::from(r"C:\Users\alice\AppData\Roaming").join("npm")));
     assert!(dirs.contains(&PathBuf::from(r"C:\nvm4w\nodejs")));
     assert!(dirs.contains(&PathBuf::from(r"C:\Users\alice").join(".volta").join("bin")));
