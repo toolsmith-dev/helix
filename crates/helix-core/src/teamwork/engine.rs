@@ -3781,9 +3781,162 @@ fn build_check_failure_details(
     lines.join("\n")
 }
 
+fn effective_check_on_fail_action(task: &TeamworkTask) -> Option<String> {
+    let cfg = parse_workflow_node_config(task.node_config_json.as_deref())?;
+    let on_fail = cfg.on_fail?;
+    if on_fail
+        .route_to
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        // `routeTo` takes precedence over `action` in the check runner; once rework
+        // iterations are exhausted, the run keeps the legacy Retry/Skip pause behavior.
+        return None;
+    }
+    on_fail
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn build_check_failed_gate_payload(
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    node_cfg: &WorkflowNodeConfig,
+    outputs_json: &str,
+    failure_details: &str,
+    failure_summary: &str,
+    created_at: chrono::DateTime<Utc>,
+) -> Value {
+    let workflow_name = node_cfg
+        .workflow_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            run.workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(humanize_workflow_slug)
+        })
+        .or_else(|| {
+            let trimmed = run.goal_prompt.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(80).collect())
+            }
+        });
+    let stage_id = (!node_cfg.stage_id.trim().is_empty()).then(|| node_cfg.stage_id.clone());
+    let stage_name = (!node_cfg.stage_name.trim().is_empty()).then(|| node_cfg.stage_name.clone());
+
+    let parsed_outputs: Value = serde_json::from_str(outputs_json).unwrap_or_else(|_| json!({}));
+    let exit_code = parsed_outputs
+        .get("exit_code")
+        .or_else(|| parsed_outputs.get("exitCode"))
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
+    let mut upstream_outputs = serde_json::Map::new();
+    upstream_outputs.insert(
+        task.task_key.clone(),
+        bound_json_value_for_gate(&parsed_outputs),
+    );
+    let summary_pills = vec![json!({
+        "stepId": task.task_key,
+        "kind": "check",
+        "label": format!("{} · Check Failed", task.title.trim()),
+        "tone": "failed",
+        "detail": truncate_chars_with_ellipsis(failure_summary, MAX_GATE_SUMMARY_CHARS),
+        "exitCode": exit_code,
+        "passed": false,
+    })];
+    let reason = format!(
+        "Shell Check '{}' ({}) failed and escalated to Human Gate (onFail.action=human_gate).",
+        task.task_key, task.title
+    );
+    let prompt = format!(
+        "Shell Check '{}' ({}) failed. Inspect the check output, then choose Approve & Continue to proceed with downstream stages or Abort to stop this workflow run.\n\n{}",
+        task.task_key, task.title, failure_details
+    );
+    let summary = format!("Shell Check failed on {}: {}", task.task_key, failure_summary);
+
+    json!({
+        // #368 / WorkflowGatePayload contract fields (camelCase)
+        "runId": run.id,
+        "taskId": task.id,
+        "taskKey": task.task_key,
+        "sessionId": run.session_id,
+        "workflowId": run.workflow_id,
+        "workflowSlug": run.workflow_slug,
+        "workflowName": workflow_name,
+        "stageId": stage_id,
+        "stageName": stage_name,
+        "title": format!("Human Gate: {} (Shell Check Failed)", task.title),
+        "prompt": prompt,
+        "summary": summary,
+        "previewArtifacts": [],
+        "upstreamOutputs": Value::Object(upstream_outputs),
+        "summaryPills": summary_pills,
+        "availableActions": {
+            "approve": {
+                "enabled": true,
+                "label": "Approve & Continue"
+            },
+            "requestChanges": {
+                "enabled": false,
+                "label": "Request Changes"
+            },
+            "abort": {
+                "enabled": true,
+                "label": "Abort"
+            }
+        },
+        "createdAt": created_at.to_rfc3339(),
+        // Additive check-specific metadata
+        "kind": "check_failed",
+        "stepId": task.task_key,
+        "reason": reason,
+        "failureDetails": failure_details,
+        "options": [
+            {
+                "id": "approve",
+                "label": "Approve & Continue",
+                "next": "continue",
+                "description": "Accept the failed check output and unblock downstream stages."
+            },
+            {
+                "id": "abort",
+                "label": "Abort",
+                "next": "cancel",
+                "description": "Stop this workflow run without continuing downstream stages."
+            }
+        ],
+        "actions": {
+            "approve": {
+                "label": "Approve & Continue",
+                "next": "continue"
+            },
+            "reject": {
+                "label": "Abort",
+                "next": "cancel"
+            },
+            "abort": {
+                "label": "Abort",
+                "next": "cancel"
+            }
+        }
+    })
+}
+
 async fn run_single_check_task(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
+    acp_manager: Arc<AcpSessionManager>,
     run: TeamworkRun,
     initial_task: TeamworkTask,
 ) -> String {
@@ -3982,6 +4135,12 @@ async fn run_single_check_task(
     let failure_details =
         build_check_failure_details(&task, &interpolated_cmd, expect, &detail, &exec);
     let summary = format!("Shell Check failed ({}, {}ms)", detail, exec.duration_ms);
+    let on_fail_action = node_cfg
+        .on_fail
+        .as_ref()
+        .and_then(|f| f.action.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     if let Some(ref on_fail) = node_cfg.on_fail {
         if let Some(target_key) = on_fail
@@ -4070,7 +4229,7 @@ async fn run_single_check_task(
                 .await;
                 return task_id;
             }
-        } else if on_fail.action.as_deref() == Some("continue") {
+        } else if on_fail_action == Some("continue") {
             let cont_summary = format!(
                 "Shell Check did not pass ({}, {}ms; continuing per onFail.action=continue)",
                 detail, exec.duration_ms
@@ -4101,15 +4260,96 @@ async fn run_single_check_task(
             )
             .await;
             return task_id;
+        } else if on_fail_action == Some("human_gate") {
+            let gate_payload = build_check_failed_gate_payload(
+                &run,
+                &task,
+                &node_cfg,
+                &outputs_json,
+                &failure_details,
+                &summary,
+                now,
+            );
+            let gate_payload_json = serde_json::to_string(&gate_payload).ok();
+            let gate_summary = format!(
+                "Human Gate required: Shell Check failed ({}, {}ms)",
+                detail, exec.duration_ms
+            );
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'awaiting_gate', outputs_json = ?, gate_payload_json = ?, result_summary = ?, rework_feedback = NULL, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&outputs_json)
+            .bind(&gate_payload_json)
+            .bind(&gate_summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(&db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "check".to_string(),
+                format!("Shell Check ({})", task.task_key),
+                "status".to_string(),
+                format!(
+                    "{}\n\nEscalated to Human Gate per onFail.action=human_gate.",
+                    failure_details
+                ),
+            )
+            .await;
+            let project_id = resolve_session_project_id(&db, &run.session_id).await;
+            if let Ok(typed_payload) =
+                serde_json::from_value::<WorkflowGatePayload>(gate_payload)
+            {
+                emit_workflow_gate_awaiting(sink.as_ref(), &typed_payload, project_id.as_deref());
+                crate::workflows::webhooks::spawn_workflow_outbound_event(
+                    db.clone(),
+                    Arc::clone(&acp_manager.secret_store),
+                    crate::workflows::webhooks::WORKFLOW_EVENT_GATE_AWAITING,
+                    run.clone(),
+                    Some(task_id.clone()),
+                    serde_json::to_value(&typed_payload).unwrap_or_else(|_| json!({})),
+                );
+            }
+            crate::notifications::emit_inbox_updated(
+                sink.as_ref(),
+                "workflow_gate_awaiting",
+                project_id.as_deref(),
+                Some(&run.session_id),
+            );
+            emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id)
+                .await;
+            return task_id;
         }
     }
+
+    let (final_summary, final_failure_feedback) = if on_fail_action == Some("fail") {
+        (
+            format!(
+                "Shell Check failed ({}, {}ms; onFail.action=fail)",
+                detail, exec.duration_ms
+            ),
+            format!(
+                "{}\n\nFailing workflow run per onFail.action=fail.",
+                failure_details
+            ),
+        )
+    } else {
+        (summary, failure_details)
+    };
 
     let _ = query(
         "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&outputs_json)
-    .bind(&summary)
-    .bind(&failure_details)
+    .bind(&final_summary)
+    .bind(&final_failure_feedback)
     .bind(&now)
     .bind(&now)
     .bind(&now)
@@ -4127,7 +4367,7 @@ async fn run_single_check_task(
         "check".to_string(),
         format!("Shell Check ({})", task.task_key),
         "status".to_string(),
-        failure_details,
+        final_failure_feedback,
     )
     .await;
 
@@ -7503,8 +7743,9 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
             let d = db.clone();
             let r = run.clone();
             let handle = if task.node_kind == "check" {
+                let m = acp_manager.clone();
                 join_set.spawn(async move {
-                    let id = run_single_check_task(s, d, r, task).await;
+                    let id = run_single_check_task(s, d, m, r, task).await;
                     (id, seq)
                 })
             } else if task.node_kind == "loop" {
@@ -7619,80 +7860,157 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                 .iter()
                 .any(|t| t.status == "blocked" || t.status == "failed")
             {
-                let conflict_keys: Vec<String> = tasks_after
+                let explicit_failed_checks: Vec<&TeamworkTask> = tasks_after
                     .iter()
                     .filter(|t| {
-                        t.worktree_merge_error
-                            .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty())
+                        t.status == "failed"
+                            && t.node_kind == "check"
+                            && effective_check_on_fail_action(t).as_deref() == Some("fail")
                     })
-                    .map(|t| t.task_key.clone())
                     .collect();
-                let pause_err = if conflict_keys.is_empty() {
-                    let failed_checks: Vec<String> = tasks_after
+                if !explicit_failed_checks.is_empty() {
+                    let check_keys: Vec<String> = explicit_failed_checks
                         .iter()
-                        .filter(|t| t.status == "failed" && t.node_kind == "check")
                         .map(|t| t.task_key.clone())
                         .collect();
-                    let failed_loops: Vec<String> = tasks_after
+                    let check_details: Vec<String> = explicit_failed_checks
                         .iter()
-                        .filter(|t| t.status == "failed" && t.node_kind == "loop")
-                        .map(|t| t.task_key.clone())
+                        .map(|t| {
+                            t.rework_feedback
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .or(t.result_summary.as_deref())
+                                .unwrap_or("Shell Check failed")
+                                .trim()
+                                .to_string()
+                        })
                         .collect();
-                    if !failed_checks.is_empty() {
-                        Some(format!(
-                            "Paused: Shell Check failed on {}. Inspect check output and click Retry or Skip.",
-                            failed_checks.join(", ")
-                        ))
-                    } else if !failed_loops.is_empty() {
-                        Some(format!(
-                            "Paused: Review ⇄ Fix Loop exhausted or failed on {}. Inspect iteration history and click Retry or Skip.",
-                            failed_loops.join(", ")
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(format!(
-                        "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
-                        conflict_keys.join(", ")
-                    ))
-                };
-                let paused_run =
-                    set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone())
-                        .await
-                        .ok();
-                let failed_task_keys: Vec<String> = tasks_after
-                    .iter()
-                    .filter(|t| t.status == "failed")
-                    .map(|t| t.task_key.clone())
-                    .collect();
-                if !failed_task_keys.is_empty() {
-                    if let Some(ref halted_run) = paused_run {
+                    let fail_err = format!(
+                        "Shell Check failed on {} (onFail.action=fail).\n\n{}",
+                        check_keys.join(", "),
+                        check_details.join("\n\n")
+                    );
+                    if let Ok(failed_run) = set_run_status(
+                        &db,
+                        sink.as_ref(),
+                        &run_id,
+                        "failed",
+                        Some(fail_err.clone()),
+                    )
+                    .await
+                    {
+                        let failed_task_keys: Vec<String> = tasks_after
+                            .iter()
+                            .filter(|t| t.status == "failed")
+                            .map(|t| t.task_key.clone())
+                            .collect();
                         crate::workflows::webhooks::spawn_workflow_outbound_event(
                             db.clone(),
                             Arc::clone(&acp_manager.secret_store),
                             crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
-                            halted_run.clone(),
+                            failed_run,
                             None,
                             json!({
-                                "status": halted_run.status,
-                                "error": pause_err,
+                                "status": "failed",
+                                "error": fail_err,
                                 "failedTaskKeys": failed_task_keys,
+                                "failedCheckKeys": check_keys,
                             }),
                         );
                     }
+                    crate::captain::notify_captain_teamwork_run_event(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &run.session_id,
+                        &run_id,
+                        "failed",
+                        Some(fail_err),
+                    )
+                    .await;
+                    emit_project_activity_for_session(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &run.session_id,
+                    )
+                    .await;
+                } else {
+                    let conflict_keys: Vec<String> = tasks_after
+                        .iter()
+                        .filter(|t| {
+                            t.worktree_merge_error
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                        })
+                        .map(|t| t.task_key.clone())
+                        .collect();
+                    let pause_err = if conflict_keys.is_empty() {
+                        let failed_checks: Vec<String> = tasks_after
+                            .iter()
+                            .filter(|t| t.status == "failed" && t.node_kind == "check")
+                            .map(|t| t.task_key.clone())
+                            .collect();
+                        let failed_loops: Vec<String> = tasks_after
+                            .iter()
+                            .filter(|t| t.status == "failed" && t.node_kind == "loop")
+                            .map(|t| t.task_key.clone())
+                            .collect();
+                        if !failed_checks.is_empty() {
+                            Some(format!(
+                                "Paused: Shell Check failed on {}. Inspect check output and click Retry or Skip.",
+                                failed_checks.join(", ")
+                            ))
+                        } else if !failed_loops.is_empty() {
+                            Some(format!(
+                                "Paused: Review ⇄ Fix Loop exhausted or failed on {}. Inspect iteration history and click Retry or Skip.",
+                                failed_loops.join(", ")
+                            ))
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(format!(
+                            "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
+                            conflict_keys.join(", ")
+                        ))
+                    };
+                    let paused_run =
+                        set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone())
+                            .await
+                            .ok();
+                    let failed_task_keys: Vec<String> = tasks_after
+                        .iter()
+                        .filter(|t| t.status == "failed")
+                        .map(|t| t.task_key.clone())
+                        .collect();
+                    if !failed_task_keys.is_empty() {
+                        if let Some(halted_run) = paused_run.as_ref() {
+                            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                                db.clone(),
+                                Arc::clone(&acp_manager.secret_store),
+                                crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
+                                halted_run.clone(),
+                                None,
+                                json!({
+                                    "status": halted_run.status,
+                                    "error": pause_err,
+                                    "failedTaskKeys": failed_task_keys,
+                                }),
+                            );
+                        }
+                    }
+                    crate::captain::notify_captain_teamwork_run_event(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &run.session_id,
+                        &run_id,
+                        "paused",
+                        pause_err,
+                    )
+                    .await;
                 }
-                crate::captain::notify_captain_teamwork_run_event(
-                    &db,
-                    &acp_manager,
-                    sink.as_ref(),
-                    &run.session_id,
-                    &run_id,
-                    "paused",
-                    pause_err,
-                )
-                .await;
             } else {
                 let deadlock_err =
                     "No runnable tasks remaining (dependency deadlock).".to_string();
@@ -9546,9 +9864,9 @@ pub async fn resolve_workflow_gate(
             task.id, run.id
         ));
     }
-    if !matches!(task.node_kind.as_str(), "human_gate" | "loop") {
+    if !matches!(task.node_kind.as_str(), "human_gate" | "loop" | "check") {
         return Err(format!(
-            "Task '{}' ({}) is not a human_gate or loop step (node_kind='{}')",
+            "Task '{}' ({}) is not a human_gate, loop, or check step (node_kind='{}')",
             task.task_key, task.id, task.node_kind
         ));
     }
@@ -9585,7 +9903,7 @@ pub async fn resolve_workflow_gate(
 
     match decision {
         "approve" => {
-            let mut merged_outputs = if task.node_kind == "loop" {
+            let mut merged_outputs = if matches!(task.node_kind.as_str(), "loop" | "check") {
                 task.outputs_json
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -9600,7 +9918,7 @@ pub async fn resolve_workflow_gate(
                 note.clone().map(Value::String).unwrap_or(Value::Null),
             );
             merged_outputs.insert("resolvedAt".to_string(), json!(now.to_rfc3339()));
-            if task.node_kind == "loop" {
+            if matches!(task.node_kind.as_str(), "loop" | "check") {
                 merged_outputs.insert("approvedByHuman".to_string(), json!(true));
             }
             let outputs_json = Value::Object(merged_outputs).to_string();
@@ -9766,6 +10084,17 @@ pub async fn resolve_workflow_gate(
             {
                 return Err(format!(
                     "Cannot request changes at exhausted loop gate '{}': choose 'approve' or 'abort'.",
+                    task.task_key
+                ));
+            }
+            if task.node_kind == "check"
+                && route_to_override.is_none()
+                && persisted_payload
+                    .as_ref()
+                    .is_some_and(|p| !p.available_actions.request_changes.enabled)
+            {
+                return Err(format!(
+                    "Cannot request changes at failed shell check gate '{}': choose 'approve' or 'abort'.",
                     task.task_key
                 ));
             }
@@ -10077,7 +10406,7 @@ pub async fn resolve_workflow_gate(
         }
 
         "abort" => {
-            let mut merged_outputs = if task.node_kind == "loop" {
+            let mut merged_outputs = if matches!(task.node_kind.as_str(), "loop" | "check") {
                 task.outputs_json
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Value>(raw).ok())

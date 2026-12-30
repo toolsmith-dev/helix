@@ -1268,15 +1268,31 @@ stages:
     )
     .await;
     let fail_run_id = fail_run["id"].as_str().expect("fail_run_id").to_string();
-    wait_for_rpc_run_status(
+    let fail_snap = wait_for_rpc_run_status(
         &client,
         &base_url,
         &token,
         &fail_run_id,
-        &["paused", "failed"],
+        &["failed"],
         15,
     )
     .await;
+    assert_eq!(fail_snap["run"]["status"], "failed");
+    assert!(
+        fail_snap["run"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Shell Check failed on always_fail_check"),
+        "expected terminal run error naming failed check, got: {}",
+        fail_snap["run"]["error"]
+    );
+    let failed_check = fail_snap["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .find(|t| t["task_key"] == "always_fail_check")
+        .expect("always_fail_check task");
+    assert_eq!(failed_check["status"], "failed");
 
     // Wait until all 5 lifecycle events arrive on /events
     let expected_events: HashSet<&str> = [

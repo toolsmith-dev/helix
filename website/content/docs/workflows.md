@@ -552,7 +552,11 @@ Shell checks execute directly in the shell without invoking an LLM, giving your 
 | `exit_nonzero` | Command exits with a non-zero code | Inverted TDD check proving a bug reproduction test fails before coding the fix |
 | `output_matches` | Command output matches `pattern` | Verifying specific CLI output, migration status, or version strings |
 
-- **Automatic Failure Routing (`onFail`)**: Route a failing check directly back to an upstream implementation step (`routeTo`, `maxIterations` between `1` and `10`), or set `action` to `fail`, `human_gate`, or `continue`.
+- **Automatic Failure Handling (`onFail`)**: Route a failing check directly back to an upstream implementation step (`routeTo`, `maxIterations` between `1` and `10`); when the rework cap is exhausted the run pauses for Retry/Skip. Otherwise `action` selects the failure policy:
+  - `fail`: marks the check failed and terminates the run with status `failed` (persisting the check output error and emitting `workflow.run.failed`; no Retry/Skip pause).
+  - `human_gate`: marks the check `awaiting_gate` and pauses the run for a durable Human Approval Gate decision (Approve & Continue or Abort).
+  - `continue`: records the failed check output and continues executing downstream stages.
+  - Omitted `onFail`: pauses the run with the failed check output so it can be Retried or Skipped.
 - **Built-in Check Outputs**: Downstream steps can read `${{ steps.<id>.outputs.exit_code }}`, `stdout_tail`, `stderr_tail`, `duration_ms`, and `passed`.
 
 ### 3. Bounded `Review ⇄ Fix` Loops (`kind: loop`)

@@ -1286,7 +1286,36 @@ stages:
     .await
     .expect("start fail workflow run");
 
-    wait_for_run_status(&db, &run_2.id, &["paused", "failed"], 20).await;
+    let fail_snap = wait_for_run_status(&db, &run_2.id, &["failed"], 20).await;
+    assert_eq!(fail_snap.run.status, "failed");
+    assert!(
+        fail_snap
+            .run
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Shell Check failed on fail_check"),
+        "expected failed run error naming check, got: {:?}",
+        fail_snap.run.error
+    );
+    assert!(
+        fail_snap
+            .run
+            .completed_at
+            .is_some(),
+        "terminal failed run must persist completed_at"
+    );
+    let failed_check_task = fail_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "fail_check")
+        .expect("fail_check task");
+    assert_eq!(failed_check_task.status, "failed");
+    assert!(failed_check_task
+        .rework_feedback
+        .as_deref()
+        .unwrap_or("")
+        .contains("onFail.action=fail"));
 
     // Wait for async fire-and-forget outbound HTTP deliveries to land for all 5 lifecycle events
     let expected_events = [
@@ -1318,6 +1347,21 @@ stages:
     }
 
     let reqs = receiver_all.snapshot();
+    let failed_req = reqs
+        .iter()
+        .find(|r| {
+            r.headers.get("x-helix-event").map(String::as_str)
+                == Some(WORKFLOW_EVENT_RUN_FAILED)
+        })
+        .expect("workflow.run.failed outbound request");
+    let failed_payload: Value =
+        serde_json::from_slice(&failed_req.raw_body).expect("parse failed event payload");
+    assert_eq!(failed_payload["run"]["status"], "failed");
+    assert_eq!(failed_payload["data"]["status"], "failed");
+    assert_eq!(
+        failed_payload["data"]["failedCheckKeys"],
+        json!(["fail_check"])
+    );
     for req in &reqs {
         assert_eq!(req.method, "POST");
         assert_eq!(req.path, "/hook");
