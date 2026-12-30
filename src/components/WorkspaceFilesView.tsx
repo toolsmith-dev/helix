@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Check,
@@ -27,10 +29,13 @@ import {
   Music,
   Quote,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Table2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   listSessionRemoteDirectory,
@@ -44,6 +49,7 @@ import {
 import { buildWorkspaceMediaStreamUrl, isLocalBackend } from "../backend";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
+import { detectDesktopOs } from "../utils/platform";
 import type {
   SessionRemoteDirectoryEntry,
   WorkspaceDirectoryEntry,
@@ -61,6 +67,33 @@ import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 import { getWorkerKindStyle } from "./SessionWorkerPill";
 
 type PreviewKind = "markdown" | "svg" | "html" | "json" | "csv" | null;
+
+const IMAGE_ZOOM_MIN = 0.25;
+const IMAGE_ZOOM_MAX = 4.0;
+const IMAGE_ZOOM_STEP = 0.25;
+
+function clampImageZoom(scale: number): number {
+  return Math.min(
+    IMAGE_ZOOM_MAX,
+    Math.max(IMAGE_ZOOM_MIN, Math.round(scale * 100) / 100),
+  );
+}
+
+function clampContextMenuPosition(
+  clientX: number,
+  clientY: number,
+  menuWidth = 216,
+  menuHeight = 200,
+): { x: number; y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+  const maxX = Math.max(8, vw - menuWidth - 8);
+  const maxY = Math.max(8, vh - menuHeight - 8);
+  return {
+    x: Math.max(8, Math.min(clientX, maxX)),
+    y: Math.max(8, Math.min(clientY, maxY)),
+  };
+}
 
 function getPreviewKind(path: string, language?: string): PreviewKind {
   const lower = path.toLowerCase();
@@ -379,6 +412,30 @@ export default function WorkspaceFilesView({
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
   const [activeTab, setActiveTab] = useState<string>("__files__");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [copiedImage, setCopiedImage] = useState(false);
+  const [viewerToast, setViewerToast] = useState<{
+    id: number;
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [imageZoomMode, setImageZoomMode] = useState<"fit" | "custom">("fit");
+  const [imageZoom, setImageZoom] = useState(1);
+  const [imagePan, setImagePan] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
+  const [isImagePanning, setIsImagePanning] = useState(false);
+  const imageStageRef = useRef<HTMLDivElement | null>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedImageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [justUpdatedKey, setJustUpdatedKey] = useState<string | null>(null);
   const [fileTabContextMenu, setFileTabContextMenu] = useState<{
     key: string;
@@ -387,6 +444,7 @@ export default function WorkspaceFilesView({
   } | null>(null);
   const [fileContextMenu, setFileContextMenu] = useState<{
     path: string;
+    copyPath?: string;
     isDir: boolean;
     inViewer: boolean;
     isBinary?: boolean;
@@ -546,6 +604,57 @@ export default function WorkspaceFilesView({
     }
   }, [effectiveRemoteMode, loadFiles, loadRemoteDirectory, workspaceDir, remoteWorkerName]);
 
+  const resetImageView = useCallback(() => {
+    setImageZoomMode("fit");
+    setImageZoom(1);
+    setImagePan({ x: 0, y: 0 });
+    setIsImagePanning(false);
+    panDragRef.current = null;
+  }, []);
+
+  const setActualSizeImageView = useCallback(() => {
+    setImageZoomMode("custom");
+    setImageZoom(1);
+    setImagePan({ x: 0, y: 0 });
+    setIsImagePanning(false);
+    panDragRef.current = null;
+  }, []);
+
+  const stepImageZoom = useCallback((delta: number) => {
+    setImageZoomMode("custom");
+    setImageZoom((prev) => {
+      const next = clampImageZoom(prev + delta);
+      if (next < 1) {
+        setImagePan({ x: 0, y: 0 });
+      }
+      return next;
+    });
+  }, []);
+
+  const showViewerToast = useCallback(
+    (kind: "success" | "error", message: string) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setViewerToast({ id: Date.now(), kind, message });
+      toastTimerRef.current = setTimeout(() => {
+        setViewerToast(null);
+      }, 2800);
+    },
+    [],
+  );
+
+  const getRevealInOsLabel = useCallback(() => {
+    switch (detectDesktopOs()) {
+      case "macos":
+        return t("files.contextMenu.revealInFinder");
+      case "windows":
+        return t("files.contextMenu.revealInExplorer");
+      default:
+        return t("files.contextMenu.revealInFileManager");
+    }
+  }, [t]);
+
   const openFile = useCallback(
     async (
       rawPath: string,
@@ -575,6 +684,7 @@ export default function WorkspaceFilesView({
 
       if (!opts?.background) {
         setActiveTab(key);
+        resetImageView();
         setOpenTabs((prev) => {
           const exists = prev.some((t) => t.key === key);
           if (exists) {
@@ -633,7 +743,7 @@ export default function WorkspaceFilesView({
         }
       }
     },
-    [sessionId, workspaceDir],
+    [sessionId, workspaceDir, resetImageView],
   );
 
   useEffect(() => {
@@ -719,6 +829,10 @@ export default function WorkspaceFilesView({
   useEffect(() => {
     return () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (copiedImageTimerRef.current) {
+        clearTimeout(copiedImageTimerRef.current);
+      }
     };
   }, []);
 
@@ -738,11 +852,41 @@ export default function WorkspaceFilesView({
     closeTabs([key]);
   };
 
-  const handleCopyPath = useCallback((path: string) => {
-    void navigator.clipboard?.writeText(path);
-    setCopiedPath(path);
-    setTimeout(() => setCopiedPath(null), 1500);
-  }, []);
+  const handleCopyPath = useCallback(
+    async (path: string) => {
+      try {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error("Clipboard API unavailable");
+        }
+        await navigator.clipboard.writeText(path);
+        setCopiedPath(path);
+        setTimeout(() => setCopiedPath(null), 1500);
+        showViewerToast("success", t("files.viewer.copyPathSuccess"));
+      } catch {
+        showViewerToast("error", t("files.viewer.copyPathFailed"));
+      }
+    },
+    [showViewerToast, t],
+  );
+
+  const handleCopyImage = useCallback(
+    async (src: string) => {
+      try {
+        await copyImageToClipboard(src);
+        setCopiedImage(true);
+        if (copiedImageTimerRef.current) {
+          clearTimeout(copiedImageTimerRef.current);
+        }
+        copiedImageTimerRef.current = setTimeout(() => {
+          setCopiedImage(false);
+        }, 1500);
+        showViewerToast("success", t("files.viewer.copyImageSuccess"));
+      } catch {
+        showViewerToast("error", t("files.viewer.copyImageFailed"));
+      }
+    },
+    [showViewerToast, t],
+  );
 
   const handleCopyContent = useCallback(
     async (path: string, cachedContent?: string) => {
@@ -836,6 +980,129 @@ export default function WorkspaceFilesView({
     activeTab !== "__files__"
       ? openTabs.find((t) => t.key === activeTab) ?? null
       : null;
+
+  const activeImageSrc = activeFileTab?.data?.imageDataUrl ?? null;
+  const isImageViewerActive = Boolean(activeImageSrc);
+  const canPanImage = imageZoomMode === "custom" && imageZoom >= 1;
+
+  useEffect(() => {
+    resetImageView();
+  }, [activeTab, sessionId, activeImageSrc, resetImageView]);
+
+  useEffect(() => {
+    if (!isImageViewerActive) return;
+    const stageEl = imageStageRef.current;
+    if (!stageEl) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      if (e.deltaY === 0) return;
+      stepImageZoom(e.deltaY < 0 ? IMAGE_ZOOM_STEP : -IMAGE_ZOOM_STEP);
+    };
+    stageEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => stageEl.removeEventListener("wheel", onWheel);
+  }, [isImageViewerActive, activeFileTab?.key, stepImageZoom]);
+
+  useEffect(() => {
+    if (!isVisible || !isImageViewerActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        stepImageZoom(IMAGE_ZOOM_STEP);
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        stepImageZoom(-IMAGE_ZOOM_STEP);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        resetImageView();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isVisible, isImageViewerActive, stepImageZoom, resetImageView]);
+
+  useEffect(() => {
+    if (!isImagePanning) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const drag = panDragRef.current;
+      if (!drag) return;
+      setImagePan({
+        x: drag.originX + (e.clientX - drag.startX),
+        y: drag.originY + (e.clientY - drag.startY),
+      });
+    };
+    const onMouseUp = () => {
+      panDragRef.current = null;
+      setIsImagePanning(false);
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("blur", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onMouseUp);
+    };
+  }, [isImagePanning]);
+
+  const handleImageMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!canPanImage || e.button !== 0) return;
+      e.preventDefault();
+      panDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: imagePan.x,
+        originY: imagePan.y,
+      };
+      setIsImagePanning(true);
+    },
+    [canPanImage, imagePan.x, imagePan.y],
+  );
+
+  const handleImageTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!canPanImage || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      panDragRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        originX: imagePan.x,
+        originY: imagePan.y,
+      };
+      setIsImagePanning(true);
+    },
+    [canPanImage, imagePan.x, imagePan.y],
+  );
+
+  const handleImageTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const drag = panDragRef.current;
+      if (!drag || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      setImagePan({
+        x: drag.originX + (touch.clientX - drag.startX),
+        y: drag.originY + (touch.clientY - drag.startY),
+      });
+    },
+    [],
+  );
+
+  const handleImageTouchEnd = useCallback(() => {
+    panDragRef.current = null;
+    setIsImagePanning(false);
+  }, []);
 
   const clearFileSelection = useCallback(() => {
     setFileSelectionAction(null);
@@ -1831,6 +2098,24 @@ export default function WorkspaceFilesView({
                   </button>
                 </>
               )}
+              {activeImageSrc && (
+                <button
+                  type="button"
+                  aria-label={t("files.viewer.copyImageAria")}
+                  title={t("files.viewer.copyImageTitle")}
+                  onClick={() => void handleCopyImage(activeImageSrc)}
+                  className="h-8 w-8 sm:h-6 sm:w-auto sm:px-2 inline-flex items-center justify-center gap-1 rounded border border-transparent sm:border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors"
+                >
+                  {copiedImage ? (
+                    <Check className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-emerald-500 shrink-0" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 sm:h-3 sm:w-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    {t("files.viewer.copyImageTitle")}
+                  </span>
+                </button>
+              )}
               <div ref={headerActionsMenuRef} className="relative">
                 <button
                   type="button"
@@ -1846,7 +2131,7 @@ export default function WorkspaceFilesView({
                   <div
                     role="menu"
                     aria-label={t("files.viewer.fileActionsMenuAria")}
-                    className="absolute right-0 top-full mt-1 z-50 min-w-[190px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
+                    className="absolute right-0 top-full mt-1 z-[60] min-w-[190px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
                   >
                     {activeFileTab.data && !activeFileTab.data.isBinary && (
                       <button
@@ -1863,6 +2148,20 @@ export default function WorkspaceFilesView({
                       >
                         <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                         <span>{t("files.contextMenu.copyContent")}</span>
+                      </button>
+                    )}
+                    {activeImageSrc && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowHeaderActionsMenu(false);
+                          void handleCopyImage(activeImageSrc);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{t("files.contextMenu.copyImage")}</span>
                       </button>
                     )}
                     <button
@@ -1882,7 +2181,7 @@ export default function WorkspaceFilesView({
                       role="menuitem"
                       onClick={() => {
                         setShowHeaderActionsMenu(false);
-                        handleCopyPath(
+                        void handleCopyPath(
                           activeFileTab.data?.path ?? activeFileTab.key,
                         );
                       }}
@@ -1905,18 +2204,24 @@ export default function WorkspaceFilesView({
                         <span>{t("files.contextMenu.search")}</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowHeaderActionsMenu(false);
-                        handleRevealInExplorer(activeFileTab.key);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                      <span>{t("files.contextMenu.showInFileExplorer")}</span>
-                    </button>
+                    {(!activeImageSrc || isLocalBackend()) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowHeaderActionsMenu(false);
+                          handleRevealInExplorer(activeFileTab.key);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                        <span>
+                          {activeImageSrc
+                            ? getRevealInOsLabel()
+                            : t("files.contextMenu.showInFileExplorer")}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1995,8 +2300,10 @@ export default function WorkspaceFilesView({
             onScroll={() => setFileSelectionAction(null)}
             onContextMenu={(e) => {
               e.preventDefault();
+              const pos = clampContextMenuPosition(e.clientX, e.clientY, 216, 230);
               setFileContextMenu({
                 path: activeFileTab.key,
+                copyPath: activeFileTab.data?.path ?? activeFileTab.key,
                 isDir: false,
                 inViewer: true,
                 isBinary: activeFileTab.data?.isBinary ?? false,
@@ -2004,8 +2311,8 @@ export default function WorkspaceFilesView({
                   ? undefined
                   : activeFileTab.data?.content,
                 imageDataUrl: activeFileTab.data?.imageDataUrl ?? undefined,
-                x: Math.min(e.clientX, window.innerWidth - 210),
-                y: Math.min(e.clientY, window.innerHeight - 230),
+                x: pos.x,
+                y: pos.y,
               });
             }}
             className="flex-1 overflow-auto p-3"
@@ -2020,16 +2327,162 @@ export default function WorkspaceFilesView({
                 {activeFileTab.error}
               </div>
             ) : activeFileTab.data?.imageDataUrl ? (
-              <div className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl border border-border/70 bg-card/40">
-                <img
-                  src={activeFileTab.data.imageDataUrl}
-                  alt={activeFileTab.label}
-                  className="max-w-full max-h-[75vh] object-contain rounded-lg border border-border/60"
-                />
-                <span className="text-[11px] text-muted-foreground font-mono">
-                  {activeFileTab.data.relativePath} ·{" "}
-                  {(activeFileTab.data.sizeBytes / 1024).toFixed(1)} KB
-                </span>
+              <div
+                data-testid="workspace-image-viewer"
+                className="flex flex-col gap-2.5 min-h-full"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-border/70 bg-card/60 text-xs">
+                  <div
+                    role="toolbar"
+                    aria-label={t("files.viewer.zoomToolbarAria")}
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    <button
+                      type="button"
+                      aria-label={t("files.viewer.zoomOutAria")}
+                      title={t("files.viewer.zoomOutTitle")}
+                      disabled={
+                        imageZoomMode === "custom" && imageZoom <= IMAGE_ZOOM_MIN
+                      }
+                      onClick={() => stepImageZoom(-IMAGE_ZOOM_STEP)}
+                      className="h-7 w-7 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md border border-border/70 bg-background/70 hover:bg-accent text-foreground/85 hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <span
+                      data-testid="image-zoom-readout"
+                      aria-live="polite"
+                      className="min-w-[3rem] px-1 text-center font-mono text-[11px] tabular-nums text-foreground/90 select-none"
+                    >
+                      {Math.round(imageZoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t("files.viewer.zoomInAria")}
+                      title={t("files.viewer.zoomInTitle")}
+                      disabled={
+                        imageZoomMode === "custom" && imageZoom >= IMAGE_ZOOM_MAX
+                      }
+                      onClick={() => stepImageZoom(IMAGE_ZOOM_STEP)}
+                      className="h-7 w-7 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md border border-border/70 bg-background/70 hover:bg-accent text-foreground/85 hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                    <div className="inline-flex rounded-md border border-border/80 bg-background/70 overflow-hidden ml-0.5">
+                      <button
+                        type="button"
+                        aria-pressed={imageZoomMode === "fit"}
+                        title={t("files.viewer.zoomFitTitle")}
+                        onClick={resetImageView}
+                        className={cn(
+                          "px-2 py-1 sm:py-0.5 text-[11px] sm:text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                          imageZoomMode === "fit"
+                            ? "bg-primary/15 text-primary"
+                            : "text-muted-foreground hover:text-foreground hover:bg-accent/50",
+                        )}
+                      >
+                        {t("files.viewer.zoomFit")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={
+                          imageZoomMode === "custom" && imageZoom === 1
+                        }
+                        title={t("files.viewer.zoomActualSizeTitle")}
+                        onClick={setActualSizeImageView}
+                        className={cn(
+                          "px-2 py-1 sm:py-0.5 text-[11px] sm:text-[10px] font-medium border-l border-border/80 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                          imageZoomMode === "custom" && imageZoom === 1
+                            ? "bg-primary/15 text-primary"
+                            : "text-muted-foreground hover:text-foreground hover:bg-accent/50",
+                        )}
+                      >
+                        {t("files.viewer.zoomActualSize")}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      title={t("files.viewer.zoomResetTitle")}
+                      disabled={
+                        imageZoomMode === "fit" &&
+                        imageZoom === 1 &&
+                        imagePan.x === 0 &&
+                        imagePan.y === 0
+                      }
+                      onClick={resetImageView}
+                      className="h-7 sm:h-6 inline-flex items-center gap-1 px-2 rounded-md border border-border/70 bg-background/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none text-[11px] sm:text-[10px] font-medium transition-colors"
+                    >
+                      <RotateCcw className="h-3 w-3 shrink-0" />
+                      <span>{t("files.viewer.zoomReset")}</span>
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-muted-foreground font-mono truncate max-w-full">
+                    {activeFileTab.data.relativePath} ·{" "}
+                    {(activeFileTab.data.sizeBytes / 1024).toFixed(1)} KB
+                  </span>
+                </div>
+
+                <div
+                  ref={imageStageRef}
+                  data-testid="workspace-image-stage"
+                  data-zoom-mode={imageZoomMode}
+                  data-zoom-scale={imageZoom}
+                  data-pan-x={imagePan.x}
+                  data-pan-y={imagePan.y}
+                  onMouseDown={handleImageMouseDown}
+                  onTouchStart={handleImageTouchStart}
+                  onTouchMove={handleImageTouchMove}
+                  onTouchEnd={handleImageTouchEnd}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pos = clampContextMenuPosition(
+                      e.clientX,
+                      e.clientY,
+                      220,
+                      190,
+                    );
+                    setFileContextMenu({
+                      path: activeFileTab.key,
+                      copyPath: activeFileTab.data?.path ?? activeFileTab.key,
+                      isDir: false,
+                      inViewer: true,
+                      isBinary: true,
+                      imageDataUrl: activeFileTab.data?.imageDataUrl ?? undefined,
+                      x: pos.x,
+                      y: pos.y,
+                    });
+                  }}
+                  className={cn(
+                    "relative flex-1 min-h-[240px] max-h-[75vh] w-full overflow-hidden flex items-center justify-center p-4 rounded-xl border border-border/70 bg-card/40 select-none",
+                    canPanImage
+                      ? isImagePanning
+                        ? "cursor-grabbing touch-none"
+                        : "cursor-grab touch-none"
+                      : "cursor-default",
+                  )}
+                >
+                  <img
+                    src={activeFileTab.data.imageDataUrl}
+                    alt={activeFileTab.label}
+                    draggable={false}
+                    style={
+                      imageZoomMode === "custom"
+                        ? {
+                            transform: `translate3d(${imagePan.x}px, ${imagePan.y}px, 0) scale(${imageZoom})`,
+                            transformOrigin: "center center",
+                          }
+                        : undefined
+                    }
+                    className={cn(
+                      "rounded-lg border border-border/60 select-none",
+                      imageZoomMode === "fit"
+                        ? "max-w-full max-h-[70vh] object-contain"
+                        : "max-w-none max-h-none",
+                      !isImagePanning && "transition-transform duration-100",
+                    )}
+                  />
+                </div>
               </div>
             ) : activeFileTab.data?.mediaKind === "video" ||
               activeFileTab.data?.mediaKind === "audio" ? (
@@ -2282,117 +2735,157 @@ export default function WorkspaceFilesView({
           );
         })()}
 
-      {fileContextMenu && (
-        <div
-          ref={fileContextMenuRef}
-          role="menu"
-          aria-label={t("files.contextMenu.workspaceFileActionsAria")}
-          style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
-          className="fixed z-50 min-w-[195px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
-        >
-          {!fileContextMenu.isDir && !fileContextMenu.inViewer && (
+      {fileContextMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={fileContextMenuRef}
+            role="menu"
+            aria-label={
+              fileContextMenu.imageDataUrl
+                ? t("files.contextMenu.imageActionsAria")
+                : t("files.contextMenu.workspaceFileActionsAria")
+            }
+            style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
+            className="fixed z-[70] min-w-[200px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs select-none"
+          >
+            {!fileContextMenu.isDir && !fileContextMenu.inViewer && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileContextMenu.path;
+                  setFileContextMenu(null);
+                  void openFile(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{t("files.contextMenu.open")}</span>
+              </button>
+            )}
+            {!fileContextMenu.isDir && !fileContextMenu.isBinary && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileContextMenu.path;
+                  const cached = fileContextMenu.cachedContent;
+                  setFileContextMenu(null);
+                  void handleCopyContent(target, cached);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{t("files.contextMenu.copyContent")}</span>
+              </button>
+            )}
+            {fileContextMenu.imageDataUrl && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const src = fileContextMenu.imageDataUrl!;
+                  setFileContextMenu(null);
+                  void handleCopyImage(src);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{t("files.contextMenu.copyImage")}</span>
+              </button>
+            )}
+            {!fileContextMenu.isDir && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileContextMenu.path;
+                  setFileContextMenu(null);
+                  void handleDownloadFile(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{t("files.contextMenu.downloadFile")}</span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
               onClick={() => {
-                const target = fileContextMenu.path;
+                const target = fileContextMenu.copyPath ?? fileContextMenu.path;
                 setFileContextMenu(null);
-                void openFile(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-            >
-              <Eye className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("files.contextMenu.open")}</span>
-            </button>
-          )}
-          {!fileContextMenu.isDir && !fileContextMenu.isBinary && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = fileContextMenu.path;
-                const cached = fileContextMenu.cachedContent;
-                setFileContextMenu(null);
-                void handleCopyContent(target, cached);
+                void handleCopyPath(target);
               }}
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("files.contextMenu.copyContent")}</span>
+              <span>{t("files.contextMenu.copyPath")}</span>
             </button>
-          )}
-          {fileContextMenu.imageDataUrl && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const src = fileContextMenu.imageDataUrl!;
-                setFileContextMenu(null);
-                void copyImageToClipboard(src).catch(() => {});
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            {fileContextMenu.inViewer && !fileContextMenu.isBinary && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileContextMenu(null);
+                  openInFileSearch();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Search className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{t("files.contextMenu.search")}</span>
+              </button>
+            )}
+            {(!fileContextMenu.imageDataUrl || isLocalBackend()) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileContextMenu.path;
+                  setFileContextMenu(null);
+                  handleRevealInExplorer(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                <span>
+                  {fileContextMenu.imageDataUrl
+                    ? getRevealInOsLabel()
+                    : t("files.contextMenu.showInFileExplorer")}
+                </span>
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {viewerToast &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] pointer-events-none max-w-[calc(100vw-2rem)]">
+            <div
+              key={viewerToast.id}
+              data-testid="workspace-viewer-toast"
+              role={viewerToast.kind === "error" ? "alert" : "status"}
+              aria-live={viewerToast.kind === "error" ? "assertive" : "polite"}
+              className={cn(
+                "pointer-events-auto inline-flex items-center gap-2 px-3 py-2 rounded-xl border bg-card/95 backdrop-blur-sm shadow-xl text-xs font-medium",
+                viewerToast.kind === "error"
+                  ? "border-destructive/40 text-destructive"
+                  : "border-emerald-500/40 text-foreground",
+              )}
             >
-              <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("files.contextMenu.copyImage")}</span>
-            </button>
-          )}
-          {!fileContextMenu.isDir && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = fileContextMenu.path;
-                setFileContextMenu(null);
-                void handleDownloadFile(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-            >
-              <Download className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("files.contextMenu.downloadFile")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const target = fileContextMenu.path;
-              setFileContextMenu(null);
-              handleCopyPath(target);
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-          >
-            <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>{t("files.contextMenu.copyPath")}</span>
-          </button>
-          {fileContextMenu.inViewer && !fileContextMenu.isBinary && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setFileContextMenu(null);
-                openInFileSearch();
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-            >
-              <Search className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("files.contextMenu.search")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const target = fileContextMenu.path;
-              setFileContextMenu(null);
-              handleRevealInExplorer(target);
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-            <span>{t("files.contextMenu.showInFileExplorer")}</span>
-          </button>
-        </div>
-      )}
+              {viewerToast.kind === "error" ? (
+                <AlertCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
+              ) : (
+                <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+              )}
+              <span className="truncate">{viewerToast.message}</span>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {fileSelectionAction && onQuoteSelection && (
         <div

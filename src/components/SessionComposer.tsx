@@ -46,8 +46,17 @@ import {
   WorkflowActiveChip,
   type WorkflowActiveChipProps,
 } from "./workflows/WorkflowActiveChip";
+import {
+  CaptainProjectTargetChip,
+  type CaptainProjectTargetChipProps,
+} from "./captain/CaptainDispatchTargetControl";
 
-export { WorkflowActiveChip, type WorkflowActiveChipProps };
+export {
+  WorkflowActiveChip,
+  type WorkflowActiveChipProps,
+  CaptainProjectTargetChip,
+  type CaptainProjectTargetChipProps,
+};
 
 export interface SessionComposerProps {
   /** Ref for the outer composer menu container (used for click-outside closing). */
@@ -608,7 +617,7 @@ export default function SessionComposer({
             <div
               data-testid="composer-active-modifiers-strip"
               aria-label={t("composer.activeModifiersAria")}
-              className="flex flex-wrap items-center gap-1.5 px-2.5 sm:px-3 pt-2 pb-1.5 border-b border-border/60 min-w-0"
+              className="flex flex-wrap items-center gap-1.5 px-2.5 sm:px-3 pt-2 pb-1.5 border-b border-border/60 min-w-0 max-w-full overflow-hidden"
             >
               {activeModifiersSlot}
             </div>

@@ -5,6 +5,8 @@ import FileDownloadsTray from "./FileDownloadsTray";
 import { clearFileDownloadsForTest } from "../utils/fileDownloads";
 import * as api from "../api";
 import * as backend from "../backend";
+import * as clipboardImage from "../utils/clipboardImage";
+import * as platform from "../utils/platform";
 
 vi.mock("../utils/mermaidRenderer", () => ({
   getUnclosedMermaidSource: () => null,
@@ -17,6 +19,10 @@ vi.mock("../utils/katexRenderer", () => ({
   getCachedLatexHtml: () => null,
   renderLatexToHtml: vi.fn().mockResolvedValue("<span>math</span>"),
   clearKatexCacheForTest: vi.fn(),
+}));
+
+vi.mock("../utils/clipboardImage", () => ({
+  copyImageToClipboard: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../backend", async (importOriginal) => {
@@ -143,6 +149,9 @@ describe("WorkspaceFilesView", () => {
     vi.mocked(backend.isLocalBackend).mockReturnValue(false);
     vi.mocked(backend.isTauriEnv).mockReturnValue(false);
     vi.mocked(api.openExternalBrowserUrl).mockClear();
+    vi.mocked(api.revealSessionWorkspaceFile).mockClear();
+    vi.mocked(clipboardImage.copyImageToClipboard).mockReset();
+    vi.mocked(clipboardImage.copyImageToClipboard).mockResolvedValue(undefined);
   });
 
   it("renders folder tree, modified badges, filters files, opens files, and supports Raw/Preview toggles", async () => {
@@ -1253,5 +1262,421 @@ describe("WorkspaceFilesView", () => {
     // Expand empty folder -> shows Empty folder indicator
     fireEvent.click(emptyBtn);
     await screen.findByText("Empty folder");
+  });
+
+  it("supports image zoom toolbar bounds (25%-400%), Fit/100%/Reset, and has zero native select or nested buttons", async () => {
+    const imgUrl = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([
+      { name: "shot.png", path: "shot.png", isDir: false, isSymlink: false, isIgnored: false },
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:\\dev\\proj\\shot.png",
+      relativePath: "shot.png",
+      content: "",
+      sizeBytes: 2048,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: imgUrl,
+    });
+
+    const { container } = render(
+      <WorkspaceFilesView
+        sessionId="s-img-zoom"
+        workspaceDir="C:\\dev\\proj"
+        requestedFile={{ path: "shot.png", nonce: 1 }}
+      />,
+    );
+
+    await screen.findByRole("img", { name: "shot.png" });
+
+    const toolbar = screen.getByRole("toolbar", { name: "Image zoom controls" });
+    expect(toolbar).toBeInTheDocument();
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector("button button")).toBeNull();
+
+    const readout = screen.getByTestId("image-zoom-readout");
+    const zoomOutBtn = screen.getByRole("button", { name: "Zoom out" });
+    const zoomInBtn = screen.getByRole("button", { name: "Zoom in" });
+    const fitBtn = screen.getByRole("button", { name: "Fit" });
+    const actualBtn = screen.getByRole("button", { name: "100%" });
+    const resetBtn = screen.getByRole("button", { name: "Reset" });
+    const stage = screen.getByTestId("workspace-image-stage");
+
+    expect(readout).toHaveTextContent("100%");
+    expect(fitBtn).toHaveAttribute("aria-pressed", "true");
+    expect(actualBtn).toHaveAttribute("aria-pressed", "false");
+    expect(resetBtn).toBeDisabled();
+    expect(stage).toHaveAttribute("data-zoom-mode", "fit");
+    expect(stage).not.toHaveClass("cursor-grab");
+    expect(stage).not.toHaveClass("touch-none");
+
+    // Step zoom in up to 400% upper bound
+    for (let i = 0; i < 15; i += 1) {
+      fireEvent.click(zoomInBtn);
+    }
+    expect(readout).toHaveTextContent("400%");
+    expect(stage).toHaveAttribute("data-zoom-mode", "custom");
+    expect(stage).toHaveAttribute("data-zoom-scale", "4");
+    expect(stage).toHaveClass("cursor-grab");
+    expect(stage).toHaveClass("touch-none");
+    expect(zoomInBtn).toBeDisabled();
+    expect(resetBtn).not.toBeDisabled();
+
+    // Toggle to 100% actual size
+    fireEvent.click(actualBtn);
+    expect(readout).toHaveTextContent("100%");
+    expect(actualBtn).toHaveAttribute("aria-pressed", "true");
+    expect(fitBtn).toHaveAttribute("aria-pressed", "false");
+    expect(stage).toHaveAttribute("data-zoom-mode", "custom");
+    expect(stage).toHaveClass("cursor-grab");
+    expect(stage).toHaveClass("touch-none");
+
+    // Step zoom out down to 25% lower bound
+    for (let i = 0; i < 6; i += 1) {
+      fireEvent.click(zoomOutBtn);
+    }
+    expect(readout).toHaveTextContent("25%");
+    expect(stage).toHaveAttribute("data-zoom-scale", "0.25");
+    expect(zoomOutBtn).toBeDisabled();
+    expect(stage).not.toHaveClass("cursor-grab");
+    expect(stage).not.toHaveClass("touch-none");
+
+    // Reset restores Fit mode
+    fireEvent.click(resetBtn);
+    expect(readout).toHaveTextContent("100%");
+    expect(fitBtn).toHaveAttribute("aria-pressed", "true");
+    expect(stage).toHaveAttribute("data-zoom-mode", "fit");
+    expect(resetBtn).toBeDisabled();
+  });
+
+  it("supports Ctrl/Cmd+Wheel zoom with preventDefault, drag-to-pan, and + / - / 0 keyboard shortcuts without hijacking inputs", async () => {
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([
+      { name: "diagram.png", path: "diagram.png", isDir: false, isSymlink: false, isIgnored: false },
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:\\dev\\proj\\diagram.png",
+      relativePath: "diagram.png",
+      content: "",
+      sizeBytes: 3072,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    render(
+      <div>
+        <input aria-label="External input" />
+        <WorkspaceFilesView
+          sessionId="s-img-interact"
+          workspaceDir="C:\\dev\\proj"
+          requestedFile={{ path: "diagram.png", nonce: 1 }}
+          isVisible={true}
+        />
+      </div>,
+    );
+
+    const img = await screen.findByRole("img", { name: "diagram.png" });
+    const stage = screen.getByTestId("workspace-image-stage");
+    const readout = screen.getByTestId("image-zoom-readout");
+
+    // Plain wheel without Ctrl/Meta does not prevent default or zoom
+    const plainWheel = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -100,
+    });
+    stage.dispatchEvent(plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(false);
+    expect(readout).toHaveTextContent("100%");
+
+    // Ctrl+Wheel zooms in and calls preventDefault()
+    const ctrlWheelUp = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -100,
+    });
+    stage.dispatchEvent(ctrlWheelUp);
+    expect(ctrlWheelUp.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(readout).toHaveTextContent("125%");
+    });
+
+    // Cmd+Wheel zooms out and calls preventDefault()
+    const metaWheelDown = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      deltaY: 100,
+    });
+    stage.dispatchEvent(metaWheelDown);
+    expect(metaWheelDown.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(readout).toHaveTextContent("100%");
+    });
+
+    // Keyboard shortcuts + and = zoom in
+    fireEvent.keyDown(window, { key: "+" });
+    expect(readout).toHaveTextContent("125%");
+    fireEvent.keyDown(window, { key: "=" });
+    expect(readout).toHaveTextContent("150%");
+
+    // Drag-to-pan updates transform and cursor-grabbing state
+    expect(stage).toHaveClass("cursor-grab");
+    fireEvent.mouseDown(stage, { button: 0, clientX: 100, clientY: 100 });
+    expect(stage).toHaveClass("cursor-grabbing");
+    fireEvent.mouseMove(window, { clientX: 145, clientY: 70 });
+    expect(stage).toHaveAttribute("data-pan-x", "45");
+    expect(stage).toHaveAttribute("data-pan-y", "-30");
+    expect(img).toHaveStyle({
+      transform: "translate3d(45px, -30px, 0) scale(1.5)",
+    });
+    fireEvent.mouseUp(window);
+    expect(stage).toHaveClass("cursor-grab");
+
+    // Typing +/-/0 inside an input does NOT hijack image zoom
+    const extInput = screen.getByLabelText("External input");
+    fireEvent.keyDown(extInput, { key: "0" });
+    fireEvent.keyDown(extInput, { key: "-" });
+    expect(readout).toHaveTextContent("150%");
+    expect(stage).toHaveAttribute("data-pan-x", "45");
+
+    // Keyboard - zooms out and 0 resets zoom & pan to Fit
+    fireEvent.keyDown(window, { key: "-" });
+    expect(readout).toHaveTextContent("125%");
+    fireEvent.keyDown(window, { key: "0" });
+    expect(readout).toHaveTextContent("100%");
+    expect(stage).toHaveAttribute("data-zoom-mode", "fit");
+    expect(stage).toHaveAttribute("data-pan-x", "0");
+    expect(stage).toHaveAttribute("data-pan-y", "0");
+  });
+
+  it("auto-resets zoom and pan state when switching active image tabs or closing and reopening an image", async () => {
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValue([
+      { name: "first.png", path: "first.png", isDir: false, isSymlink: false, isIgnored: false },
+      { name: "second.png", path: "second.png", isDir: false, isSymlink: false, isIgnored: false },
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
+      async (_sid: string, path: string) => ({
+        path: `C:\\dev\\proj\\${path}`,
+        relativePath: path,
+        content: "",
+        sizeBytes: 1024,
+        truncated: false,
+        isBinary: true,
+        language: "plaintext",
+        imageDataUrl: path.includes("first")
+          ? "data:image/png;base64,AAAA"
+          : "data:image/png;base64,BBBB",
+      }),
+    );
+
+    render(<WorkspaceFilesView sessionId="s-img-tabs" workspaceDir="C:\\dev\\proj" />);
+
+    fireEvent.click(await screen.findByText("first.png"));
+    await screen.findByRole("img", { name: "first.png" });
+
+    // Zoom and pan first.png
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const stage1 = screen.getByTestId("workspace-image-stage");
+    fireEvent.mouseDown(stage1, { button: 0, clientX: 50, clientY: 50 });
+    fireEvent.mouseMove(window, { clientX: 80, clientY: 75 });
+    fireEvent.mouseUp(window);
+    expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("150%");
+    expect(stage1).toHaveAttribute("data-pan-x", "30");
+
+    // Open second.png -> starts reset at Fit 100%
+    fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
+    fireEvent.click(screen.getByText("second.png"));
+    await screen.findByRole("img", { name: "second.png" });
+    expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
+    expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
+
+    // Switch back to first.png tab -> zoom & pan were reset
+    fireEvent.click(screen.getByRole("button", { name: "first.png" }));
+    await screen.findByRole("img", { name: "first.png" });
+    expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
+    expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
+    expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-pan-x", "0");
+
+    // Zoom again, close tab, and reopen -> starts cleanly in Fit mode
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("125%");
+    fireEvent.click(screen.getByRole("button", { name: "Close first.png" }));
+    fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
+    fireEvent.click(screen.getByText("first.png"));
+    await screen.findByRole("img", { name: "first.png" });
+    expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
+    expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
+  });
+
+  it("shows Copy Image & Copy Path feedback toasts from context menu (Fit and zoomed states) and header/overflow actions", async () => {
+    const imgUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([
+      { name: "preview.png", path: "preview.png", isDir: false, isSymlink: false, isIgnored: false },
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:\\dev\\proj\\preview.png",
+      relativePath: "preview.png",
+      content: "",
+      sizeBytes: 4096,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: imgUrl,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s-img-copy"
+        workspaceDir="C:\\dev\\proj"
+        requestedFile={{ path: "preview.png", nonce: 1 }}
+      />,
+    );
+
+    const img = await screen.findByRole("img", { name: "preview.png" });
+
+    // 1) Right-click in Fit state near far corner -> portaled z-[70] clamped menu -> Copy Image success toast
+    fireEvent.contextMenu(img, { clientX: 5000, clientY: 5000 });
+    const fitMenu = screen.getByRole("menu", { name: "Image actions" });
+    expect(fitMenu.parentElement).toBe(document.body);
+    expect(fitMenu).toHaveClass("z-[70]");
+    expect(parseFloat(fitMenu.style.left)).toBeLessThan(window.innerWidth);
+    expect(parseFloat(fitMenu.style.top)).toBeLessThan(window.innerHeight);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Image" }));
+    await waitFor(() => {
+      expect(clipboardImage.copyImageToClipboard).toHaveBeenCalledWith(imgUrl);
+      expect(screen.getByRole("status")).toHaveTextContent("Image copied to clipboard");
+    });
+
+    // 2) Zoom + pan, then right-click in zoomed state -> Copy Image error toast when clipboard fails
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const stage = screen.getByTestId("workspace-image-stage");
+    fireEvent.mouseDown(stage, { button: 0, clientX: 40, clientY: 40 });
+    fireEvent.mouseMove(window, { clientX: 65, clientY: 55 });
+    fireEvent.mouseUp(window);
+
+    vi.mocked(clipboardImage.copyImageToClipboard).mockRejectedValueOnce(
+      new Error("Clipboard denied"),
+    );
+    fireEvent.contextMenu(img, { clientX: 120, clientY: 120 });
+    expect(screen.getByRole("menu", { name: "Image actions" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Image" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Couldn't copy image to clipboard",
+      );
+    });
+
+    // 3) Copy Path success & failure toasts from image context menu
+    fireEvent.contextMenu(img, { clientX: 120, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("C:\\dev\\proj\\preview.png");
+      expect(screen.getByRole("status")).toHaveTextContent("Path copied to clipboard");
+    });
+
+    writeText.mockRejectedValueOnce(new Error("Denied"));
+    fireEvent.contextMenu(img, { clientX: 120, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't copy path");
+    });
+
+    // 4) Header Copy Image button and Overflow menu Copy Image action
+    vi.mocked(clipboardImage.copyImageToClipboard).mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Copy image to clipboard" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Image copied to clipboard");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "File actions" }));
+    const overflowMenu = screen.getByRole("menu", { name: "File actions menu" });
+    expect(overflowMenu).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Image" }));
+    await waitFor(() => {
+      expect(clipboardImage.copyImageToClipboard).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  it("gates image Reveal action on isLocalBackend() and renders OS-aware labels for Windows, macOS, and Linux", async () => {
+    const imgFile = {
+      path: "C:\\dev\\proj\\shot.png",
+      relativePath: "shot.png",
+      content: "",
+      sizeBytes: 1024,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValue([]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue(imgFile);
+
+    const osSpy = vi.spyOn(platform, "detectDesktopOs");
+    try {
+      // Remote backend: Reveal is hidden in both image context menu and header overflow menu
+      vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+      osSpy.mockReturnValue("windows");
+      const { unmount } = render(
+        <WorkspaceFilesView
+          sessionId="s-os-remote"
+          workspaceDir="C:\\dev\\proj"
+          requestedFile={{ path: "shot.png", nonce: 1 }}
+        />,
+      );
+      const remoteImg = await screen.findByRole("img", { name: "shot.png" });
+      fireEvent.contextMenu(remoteImg, { clientX: 80, clientY: 80 });
+      expect(screen.getByRole("menu", { name: "Image actions" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /reveal|explorer|finder|file manager/i })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "File actions" }));
+      expect(screen.queryByRole("menuitem", { name: /reveal|explorer|finder|file manager/i })).not.toBeInTheDocument();
+      unmount();
+
+      // Local backend across Windows / macOS / Linux
+      vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+      const cases: Array<{ os: platform.DesktopOs; expectedLabel: string }> = [
+        { os: "windows", expectedLabel: "Reveal in Explorer" },
+        { os: "macos", expectedLabel: "Reveal in Finder" },
+        { os: "linux", expectedLabel: "Reveal in File Manager" },
+      ];
+
+      for (const { os, expectedLabel } of cases) {
+        osSpy.mockReturnValue(os);
+        const view = render(
+          <WorkspaceFilesView
+            sessionId={`s-os-${os}`}
+            workspaceDir="C:\\dev\\proj"
+            requestedFile={{ path: "shot.png", nonce: 1 }}
+          />,
+        );
+        const img = await screen.findByRole("img", { name: "shot.png" });
+        fireEvent.contextMenu(img, { clientX: 80, clientY: 80 });
+        const revealItem = screen.getByRole("menuitem", { name: expectedLabel });
+        expect(revealItem).toBeInTheDocument();
+        fireEvent.click(revealItem);
+        expect(api.revealSessionWorkspaceFile).toHaveBeenCalledWith(
+          `s-os-${os}`,
+          "shot.png",
+        );
+
+        // Also check header overflow menu shows the same OS-aware label
+        fireEvent.click(screen.getByRole("button", { name: "File actions" }));
+        expect(
+          screen.getByRole("menuitem", { name: expectedLabel }),
+        ).toBeInTheDocument();
+        view.unmount();
+      }
+    } finally {
+      osSpy.mockRestore();
+    }
   });
 });

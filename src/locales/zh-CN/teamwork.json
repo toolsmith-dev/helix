@@ -210,6 +210,15 @@
   },
   "readOnlyFooter": {
     "agent": " · 智能体：{{name}}",
-    "model": " · 模型：{{name}}"
+    "model": " · 模型：{{name}}",
+    "thinking": " · 思考深度：{{level}}"
+  },
+  "dag": {
+    "merged": "已合并",
+    "mergedTooltipAria": "合并详情：{{source}} 合并至 {{target}}",
+    "mergedInto": "已合并 {{source}} → {{target}}",
+    "targetWorkspaceFallback": "目标工作区",
+    "mergeCommitLabel": "提交 {{sha}}",
+    "mergedAtLabel": "合并于 {{time}}"
   }
 }

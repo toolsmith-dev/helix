@@ -1,11 +1,14 @@
 import {
   type CSSProperties,
   useCallback,
+  useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -356,6 +359,374 @@ function computeDagEdges(tasks: TeamworkTask[]): DagEdge[] {
     }
   }
   return edges;
+}
+
+type TaskWithOptionalMergeMeta = TeamworkTask & {
+  worktree_merge_commit_sha?: string | null;
+  merge_commit_sha?: string | null;
+  worktree_merged_at?: string | null;
+  merged_at?: string | null;
+};
+
+interface ResolvedWorktreeMergeMeta {
+  sourceBranch: string;
+  targetBranch: string | null;
+  shortSha: string | null;
+  mergedAtFormatted: string | null;
+}
+
+function formatMergeTimestamp(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function extractShaFromTaskOutputs(outputsJson?: string | null): string | null {
+  if (!outputsJson) return null;
+  try {
+    const parsed = JSON.parse(outputsJson) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate =
+      parsed.worktree_merge_commit_sha ?? parsed.merge_commit_sha ?? null;
+    return typeof candidate === "string" && candidate.trim()
+      ? candidate.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveWorktreeMergeMeta(
+  task: TeamworkTask,
+  run: TeamworkRun,
+  notes: TeamworkNote[],
+): ResolvedWorktreeMergeMeta {
+  const sourceBranch = task.worktree_branch?.trim() ?? "";
+  const targetBranch = run.integration_branch?.trim() || null;
+  const taskMeta = task as TaskWithOptionalMergeMeta;
+
+  let matchingMergeNote: TeamworkNote | null = null;
+  for (let i = notes.length - 1; i >= 0; i -= 1) {
+    const note = notes[i];
+    if (!/merged\s+worktree\s+branch|was\s+already\s+merged/i.test(note.content)) {
+      continue;
+    }
+    const matchesTask =
+      note.task_id === task.id ||
+      (!note.task_id &&
+        Boolean(
+          (sourceBranch && note.content.includes(sourceBranch)) ||
+            note.content.includes(`for ${task.task_key}`),
+        ));
+    if (matchesTask) {
+      matchingMergeNote = note;
+      break;
+    }
+  }
+
+  const noteShaMatch = matchingMergeNote?.content.match(
+    /\b(?:commit|sha)[:\s]+`?([0-9a-f]{7,40})`?\b/i,
+  );
+  const rawSha =
+    taskMeta.worktree_merge_commit_sha?.trim() ||
+    taskMeta.merge_commit_sha?.trim() ||
+    extractShaFromTaskOutputs(task.outputs_json) ||
+    noteShaMatch?.[1]?.trim() ||
+    null;
+  const shortSha = rawSha ? rawSha.slice(0, 7) : null;
+
+  const rawMergedAt =
+    taskMeta.worktree_merged_at?.trim() ||
+    taskMeta.merged_at?.trim() ||
+    matchingMergeNote?.created_at?.trim() ||
+    null;
+
+  return {
+    sourceBranch,
+    targetBranch,
+    shortSha,
+    mergedAtFormatted: formatMergeTimestamp(rawMergedAt),
+  };
+}
+
+function renderMergedIntoText(
+  localizedText: string,
+  sourceBranch: string,
+  targetLabel: string,
+  hasIntegrationBranch: boolean,
+) {
+  const srcIdx = localizedText.indexOf(sourceBranch);
+  if (srcIdx === -1) return localizedText;
+  const afterSrcIdx = srcIdx + sourceBranch.length;
+  const tgtIdx = localizedText.indexOf(targetLabel, afterSrcIdx);
+  if (tgtIdx === -1) return localizedText;
+
+  const before = localizedText.slice(0, srcIdx);
+  const between = localizedText.slice(afterSrcIdx, tgtIdx);
+  const after = localizedText.slice(tgtIdx + targetLabel.length);
+
+  return (
+    <>
+      {before}
+      <code className="rounded bg-emerald-500/12 px-1 py-0.5 font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300 break-all">
+        {sourceBranch}
+      </code>
+      {between}
+      <code
+        className={cn(
+          "rounded px-1 py-0.5 text-[10.5px] break-all",
+          hasIntegrationBranch
+            ? "bg-sky-500/12 font-mono text-sky-700 dark:text-sky-300"
+            : "bg-muted font-medium text-foreground",
+        )}
+      >
+        {targetLabel}
+      </code>
+      {after}
+    </>
+  );
+}
+
+interface WorktreeMergedBadgeProps {
+  task: TeamworkTask;
+  run: TeamworkRun;
+  notes: TeamworkNote[];
+}
+
+function WorktreeMergedBadge({ task, run, notes }: WorktreeMergedBadgeProps) {
+  const { t } = useTranslation("teamwork");
+  const tooltipId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [dismissedByEscape, setDismissedByEscape] = useState(false);
+  const [position, setPosition] = useState<{ top: number; left: number }>({
+    top: 8,
+    left: 8,
+  });
+
+  const meta = useMemo(
+    () => resolveWorktreeMergeMeta(task, run, notes),
+    [task, run, notes],
+  );
+  const targetLabel = meta.targetBranch || t("dag.targetWorkspaceFallback");
+  const mergedIntoText = t("dag.mergedInto", {
+    source: meta.sourceBranch,
+    target: targetLabel,
+  });
+  const ariaLabel = t("dag.mergedTooltipAria", {
+    source: meta.sourceBranch,
+    target: targetLabel,
+  });
+
+  const isOpen = !dismissedByEscape && (pinned || hovered || focused);
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const margin = 8;
+    const gap = 8;
+
+    const hasRealRect = triggerRect.width > 0 || triggerRect.height > 0;
+    if (hasRealRect && (triggerRect.bottom < 0 || triggerRect.top > vh)) {
+      setPinned(false);
+      setHovered(false);
+      setFocused(false);
+      return;
+    }
+
+    const tipRect = tooltipRef.current?.getBoundingClientRect();
+    const tipWidth =
+      tipRect && tipRect.width > 0
+        ? tipRect.width
+        : Math.min(280, Math.max(160, vw - margin * 2));
+    const tipHeight = tipRect && tipRect.height > 0 ? tipRect.height : 56;
+
+    const idealLeft = triggerRect.left + triggerRect.width / 2 - tipWidth / 2;
+    const maxLeft = Math.max(margin, vw - margin - tipWidth);
+    const left = Math.round(Math.min(Math.max(margin, idealLeft), maxLeft));
+
+    const aboveTop = triggerRect.top - gap - tipHeight;
+    const belowTop = Math.min(
+      triggerRect.bottom + gap,
+      Math.max(margin, vh - margin - tipHeight),
+    );
+    const top = Math.round(aboveTop >= margin ? aboveTop : belowTop);
+
+    setPosition({ top, left });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [isOpen, updatePosition, mergedIntoText, meta.shortSha, meta.mergedAtFormatted]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPinned(false);
+        setHovered(false);
+        setDismissedByEscape(true);
+      }
+    };
+    const handleOutside = (e: Event) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        triggerRef.current?.contains(target) ||
+        tooltipRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setPinned(false);
+      setHovered(false);
+      setFocused(false);
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside, { passive: true });
+    document.addEventListener("click", handleOutside);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+      document.removeEventListener("click", handleOutside);
+    };
+  }, [isOpen]);
+
+  const tooltipNode =
+    isOpen && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            data-testid="worktree-merged-tooltip"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: position.top,
+              left: position.left,
+            }}
+            className="z-[70] w-max max-w-[calc(100vw-16px)] sm:max-w-[360px] rounded-lg border border-border bg-popover px-3 py-2 text-[11px] leading-snug text-popover-foreground shadow-xl space-y-1"
+          >
+            <div
+              data-testid="worktree-merged-tooltip-branches"
+              className="flex items-start gap-1.5 text-foreground"
+            >
+              <GitMerge
+                className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 leading-relaxed break-words">
+                {renderMergedIntoText(
+                  mergedIntoText,
+                  meta.sourceBranch,
+                  targetLabel,
+                  Boolean(meta.targetBranch),
+                )}
+              </span>
+            </div>
+            {(meta.shortSha || meta.mergedAtFormatted) && (
+              <div
+                data-testid="worktree-merged-tooltip-meta"
+                className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-5 text-[10px] text-muted-foreground"
+              >
+                {meta.shortSha && (
+                  <span
+                    data-testid="worktree-merged-tooltip-sha"
+                    className="font-mono text-foreground/85"
+                  >
+                    {t("dag.mergeCommitLabel", { sha: meta.shortSha })}
+                  </span>
+                )}
+                {meta.shortSha && meta.mergedAtFormatted && (
+                  <span aria-hidden="true">·</span>
+                )}
+                {meta.mergedAtFormatted && (
+                  <span data-testid="worktree-merged-tooltip-time">
+                    {t("dag.mergedAtLabel", { time: meta.mergedAtFormatted })}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="worktree-merged-badge"
+        aria-label={ariaLabel}
+        aria-expanded={isOpen}
+        aria-describedby={isOpen ? tooltipId : undefined}
+        onMouseEnter={() => {
+          setDismissedByEscape(false);
+          setHovered(true);
+        }}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => {
+          setDismissedByEscape(false);
+          setFocused(true);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          setDismissedByEscape(false);
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (pinned) {
+            setPinned(false);
+            setHovered(false);
+            setFocused(false);
+          } else {
+            setDismissedByEscape(false);
+            setPinned(true);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setPinned(false);
+            setHovered(false);
+            setDismissedByEscape(true);
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.stopPropagation();
+          }
+        }}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/45 font-medium shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50"
+      >
+        <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+        <span>{t("dag.merged")}</span>
+      </button>
+      {tooltipNode}
+    </>
+  );
 }
 
 export default function TeamworkDagGraph({
@@ -1459,13 +1830,11 @@ export default function TeamworkDagGraph({
                                 </span>
                               </span>
                               {task.worktree_merged ? (
-                                <span
-                                  data-testid="worktree-merged-badge"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-500 font-medium shrink-0"
-                                >
-                                  <CheckCircle2 className="h-2.5 w-2.5" />
-                                  Merged
-                                </span>
+                                <WorktreeMergedBadge
+                                  task={task}
+                                  run={run}
+                                  notes={notes}
+                                />
                               ) : hasMergeConflict ? (
                                 <Button
                                   type="button"

@@ -1238,4 +1238,113 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       ).toHaveTextContent("Feature Ship Pipeline");
     });
   });
+
+  it("reloads project-scoped .helix/workflows via listWorkflows(effectiveProjectId) after /p selection so /p <repo> -> /wf <workflow> works seamlessly", async () => {
+    const workspaceCaptainSession: Session = {
+      ...projectSession,
+      id: "cap-ws-wf-chain",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+    };
+    const multiProjects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "proj-skyward",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/skyward-salvage",
+        default_agent_connection_id: "agent-claude",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#10b981",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const skywardRepoWorkflow: WorkflowSummary = {
+      ...featureShipWorkflow,
+      workflowId: "repo:skyward-release",
+      slug: "skyward-release",
+      name: "Skyward Release Pipeline",
+      sourceKind: "repo",
+      inputs: {
+        goal: {
+          type: "text",
+          label: "Release Notes",
+          placeholder: "Describe the Skyward release...",
+          required: true,
+          primary: true,
+        },
+      },
+    };
+
+    vi.mocked(api.listWorkflows).mockImplementation(async (projectId) => {
+      if (projectId === "proj-skyward") {
+        return [skywardRepoWorkflow];
+      }
+      return [releaseCutWorkflow];
+    });
+
+    render(
+      <SessionView
+        session={workspaceCaptainSession}
+        projects={multiProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith(null);
+    });
+
+    // Step 1: Type /p sky and select Skyward Salvage
+    fireEvent.change(textarea, { target: { value: "/p sky" } });
+    const skyOption = await screen.findByTestId(
+      "slash-project-option-proj-skyward",
+    );
+    fireEvent.click(skyOption);
+
+    expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
+      "Skyward Salvage · Next only",
+    );
+    // Project-scoped workflows immediately reload with effectiveProjectId = "proj-skyward"
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-skyward");
+    });
+
+    // Step 2: Type /wf sky and pick the newly loaded repo workflow
+    fireEvent.change(textarea, { target: { value: "/wf sky" } });
+    const wfOption = await screen.findByTestId(
+      "slash-workflow-option-skyward-release",
+    );
+    fireEvent.click(wfOption);
+
+    // Both chips coexist cleanly in activeModifiersSlot
+    const strip = screen.getByTestId("composer-active-modifiers-strip");
+    expect(
+      within(strip).getByTestId("captain-project-target-chip"),
+    ).toHaveTextContent("Skyward Salvage");
+    expect(
+      within(strip).getByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("Skyward Release Pipeline");
+
+    // Step 3: Launch workflow -> deterministically passes projectId: "proj-skyward"
+    fireEvent.change(textarea, { target: { value: "Cut v1.4 build" } });
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "cap-ws-wf-chain",
+          workflowId: "repo:skyward-release",
+          projectId: "proj-skyward",
+          inputs: { goal: "Cut v1.4 build" },
+        }),
+      );
+    });
+  });
 });

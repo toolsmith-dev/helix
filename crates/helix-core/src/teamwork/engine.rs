@@ -6605,7 +6605,7 @@ Shared Run Artifacts Dir: {artifacts_dir}
 (Save screenshots, HTML captures, or intermediate reports here and cite their paths in your handoff note so downstream tasks can inspect them directly without re-running captures.)
 
 Coordination Instructions:
-- Worker sessions are non-interactive and do NOT receive automatic wakeups after you end your turn. Never background a long-running command/build/test and end your turn waiting for it — run commands synchronously or poll until they finish before responding.
+- Never busy-poll long-running background builds, test suites, or external checks in repeated turns. When waiting on a long-running command or external condition, schedule a wakeup with `app_schedule_wakeup` (passing a local `checkCommand`, `wakeOn`, `intervalSeconds`, and `validate: true`) — and inspect or clear wakeups with `app_list_wakeups` / `app_cancel_wakeup` — then end your turn cleanly. Helix will evaluate the check locally, keep your session alive, and resume you automatically when the condition is met so you can verify results and call `teamwork_report_task_result`.
 - Do NOT write long-term memory from worker sessions (memory tools are read-only for workers; the planner records run-level memory).
 - Use `teamwork_post_note` to share important handoffs or findings.
 {report_instruction}"#,
@@ -7633,6 +7633,19 @@ pub async fn cancel_teamwork_run(
 
     let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(&db, &run_id).await?;
+    let worker_session_ids: Vec<String> = tasks
+        .iter()
+        .filter_map(|t| t.worker_session_id.clone())
+        .collect();
+    let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+        &db,
+        sink.as_ref(),
+        &worker_session_ids,
+    )
+    .await;
+    for wsid in &worker_session_ids {
+        acp_manager.notify_session_wakeup(wsid);
+    }
     for t in &tasks {
         if t.status == "in_progress" {
             let _ = cancel_worker_task(&db, &acp_manager, &t.id).await;
@@ -7716,6 +7729,16 @@ pub async fn cancel_teamwork_run_db_only(
     }
     let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(db, run_id).await?;
+    let worker_session_ids: Vec<String> = tasks
+        .iter()
+        .filter_map(|t| t.worker_session_id.clone())
+        .collect();
+    let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+        db,
+        sink,
+        &worker_session_ids,
+    )
+    .await;
     let now = Utc::now();
     for t in &tasks {
         if t.status == "in_progress" {
@@ -8067,9 +8090,17 @@ pub async fn orchestrator_retry_teamwork_task(
                     handle.abort();
                 }
                 if let Some(wsid) = dt.worker_session_id.clone() {
+                    let cancel_db = db.clone();
                     let cancel_sink = sink.clone();
                     let cancel_mgr = acp_manager.clone();
                     tokio::spawn(async move {
+                        let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+                            &cancel_db,
+                            cancel_sink.as_ref(),
+                            std::slice::from_ref(&wsid),
+                        )
+                        .await;
+                        cancel_mgr.notify_session_wakeup(&wsid);
                         let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
                         cancel_mgr.browser_pool.close_session(&wsid).await;
                     });
