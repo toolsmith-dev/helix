@@ -939,12 +939,12 @@ describe("TeamworkDagGraph", () => {
     fireEvent.click(within(t1Card).getByRole("button", { name: /^merge$/i }));
     expect(onMerge).toHaveBeenCalledWith("1");
 
-    // T2: merged -> subtle Merged badge, no Merge button
+    // T2: merged -> subtle Merged badge, no actionable Merge button
     expect(within(t2Card).getByTestId("worktree-merged-badge")).toHaveTextContent(
       "Merged",
     );
     expect(
-      within(t2Card).queryByRole("button", { name: /merge/i }),
+      within(t2Card).queryByRole("button", { name: /^(resolve \/ )?merge$/i }),
     ).toBeNull();
 
     // T3: conflicted -> alert message + actionable Resolve / Merge button
@@ -1962,5 +1962,260 @@ describe("TeamworkDagGraph", () => {
     expect(within(heroB).getByTestId("gate-approve-btn")).toBeEnabled();
 
     resolveSpy.mockRestore();
+  });
+
+  it("shows portaled Merged branch tooltip on hover, keyboard focus + Escape, and mobile tap without opening parent task modal", () => {
+    const mergedRun: TeamworkRun = {
+      ...run,
+      integration_branch: "helix/tw-ce373d27",
+    };
+    const mergedTask: TeamworkTask = {
+      ...makeTask("t-merged", "T2", "implementer", [], "completed"),
+      title: "Add merge tooltip",
+      use_worktree: true,
+      worktree_branch: "helix/tw-ce373d27-t2",
+      worktree_merged: true,
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={mergedRun}
+        tasks={[mergedTask]}
+        notes={[]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const badge = screen.getByTestId("worktree-merged-badge");
+    // Accessible <button type="button"> with zero nested <button> elements
+    expect(badge.tagName).toBe("BUTTON");
+    expect(badge).toHaveAttribute("type", "button");
+    expect(badge.parentElement?.closest("button")).toBeNull();
+    expect(badge.querySelector("button")).toBeNull();
+    expect(badge).toHaveTextContent("Merged");
+    expect(badge).toHaveAttribute(
+      "aria-label",
+      "Merge details: helix/tw-ce373d27-t2 into helix/tw-ce373d27",
+    );
+    expect(badge).toHaveAttribute("aria-expanded", "false");
+    expect(badge).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+
+    // 1. Desktop hover opens portaled tooltip in document.body above DAG cards
+    fireEvent.mouseEnter(badge);
+    const hoverTooltip = screen.getByTestId("worktree-merged-tooltip");
+    expect(hoverTooltip).toHaveAttribute("role", "tooltip");
+    expect(hoverTooltip.parentElement).toBe(document.body);
+    expect(hoverTooltip.className).toContain("z-[70]");
+    expect(hoverTooltip.className).toContain("max-w-[calc(100vw-16px)]");
+    expect(badge).toHaveAttribute("aria-expanded", "true");
+    expect(badge).toHaveAttribute("aria-describedby", hoverTooltip.id);
+    expect(hoverTooltip).toHaveTextContent(
+      "Merged helix/tw-ce373d27-t2 → helix/tw-ce373d27",
+    );
+    // Optional metadata row omitted cleanly when no SHA or timestamp exists
+    expect(
+      within(hoverTooltip).queryByTestId("worktree-merged-tooltip-meta"),
+    ).toBeNull();
+
+    fireEvent.mouseLeave(badge);
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+    expect(badge).toHaveAttribute("aria-expanded", "false");
+
+    // 2. Keyboard focus opens tooltip, Enter/Space stops propagation, Escape dismisses
+    fireEvent.focus(badge);
+    expect(screen.getByTestId("worktree-merged-tooltip")).toBeInTheDocument();
+
+    fireEvent.keyDown(badge, { key: "Enter" });
+    fireEvent.keyDown(badge, { key: " " });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.keyDown(badge, { key: "Escape" });
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+    expect(badge).toHaveAttribute("aria-expanded", "false");
+
+    // Blur + re-focus re-opens tooltip cleanly
+    fireEvent.blur(badge);
+    fireEvent.focus(badge);
+    expect(screen.getByTestId("worktree-merged-tooltip")).toBeInTheDocument();
+    fireEvent.blur(badge);
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+
+    // 3. Mobile tap toggles tooltip and stops propagation so task modal does NOT open
+    fireEvent.click(badge);
+    expect(screen.getByTestId("worktree-merged-tooltip")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Tapping outside closes the tooltip
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+
+    // Tap open again, then tap badge again to toggle closed
+    fireEvent.click(badge);
+    expect(screen.getByTestId("worktree-merged-tooltip")).toBeInTheDocument();
+    fireEvent.click(badge);
+    expect(screen.queryByTestId("worktree-merged-tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows fallback target workspace label and clamps Merged tooltip within 375px mobile viewport", () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 375,
+    });
+
+    try {
+      const mergedTask: TeamworkTask = {
+        ...makeTask("t-fallback", "T3", "implementer", [], "completed"),
+        title: "Fallback target merge",
+        use_worktree: true,
+        worktree_branch: "helix-tw-run1-t3",
+        worktree_merged: true,
+      };
+
+      render(
+        <TeamworkDagGraph
+          run={{ ...run, integration_branch: null }}
+          tasks={[mergedTask]}
+          notes={[]}
+          agents={[]}
+          onApprove={vi.fn()}
+          onInspectWorker={vi.fn()}
+          onRetryTask={vi.fn()}
+          onSkipTask={vi.fn()}
+          onMergeWorktree={vi.fn()}
+        />,
+      );
+
+      const badge = screen.getByTestId("worktree-merged-badge");
+      vi.spyOn(badge, "getBoundingClientRect").mockReturnValue({
+        x: 310,
+        y: 120,
+        top: 120,
+        bottom: 140,
+        left: 310,
+        right: 365,
+        width: 55,
+        height: 20,
+        toJSON: () => ({}),
+      });
+
+      expect(badge).toHaveAttribute(
+        "aria-label",
+        "Merge details: helix-tw-run1-t3 into target workspace",
+      );
+
+      fireEvent.click(badge);
+      const tooltip = screen.getByTestId("worktree-merged-tooltip");
+      expect(tooltip).toHaveTextContent(
+        "Merged helix-tw-run1-t3 → target workspace",
+      );
+      const leftPx = Number.parseFloat(tooltip.style.left);
+      expect(leftPx).toBeGreaterThanOrEqual(8);
+      expect(leftPx).toBeLessThanOrEqual(375 - 8);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
+  });
+
+  it("displays short 7-char merge commit SHA and formatted merge timestamp when available on task or status notes", () => {
+    const mergedRun: TeamworkRun = {
+      ...run,
+      integration_branch: "helix/tw-99aa11bb",
+    };
+    const taskWithExplicitMeta = {
+      ...makeTask("t-sha", "T1", "implementer", [], "completed"),
+      title: "Explicit merge metadata",
+      use_worktree: true,
+      worktree_branch: "helix/tw-99aa11bb-t1",
+      worktree_merged: true,
+      worktree_merge_commit_sha: "a1b2c3d4e5f6789012345678901234567890abcd",
+      worktree_merged_at: "2026-12-30T01:15:00Z",
+    } as TeamworkTask;
+
+    const taskWithNoteTimestamp: TeamworkTask = {
+      ...makeTask("t-note", "T2", "tester", ["T1"], "completed"),
+      title: "Note-derived merge timestamp",
+      use_worktree: true,
+      worktree_branch: "helix/tw-99aa11bb-t2",
+      worktree_merged: true,
+    };
+
+    const mergeNotes: TeamworkNote[] = [
+      {
+        id: "note-merge-t2",
+        run_id: "run-1",
+        task_id: "t-note",
+        author_role: "orchestrator",
+        author_label: "Orchestrator",
+        kind: "status",
+        content:
+          "Auto-merged worktree branch `helix/tw-99aa11bb-t2` for T2 into target workspace (commit deadbeef1234567).",
+        created_at: "2026-12-30T01:20:00Z",
+      },
+    ];
+
+    render(
+      <TeamworkDagGraph
+        run={mergedRun}
+        tasks={[taskWithExplicitMeta, taskWithNoteTimestamp]}
+        notes={mergeNotes}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const card1 = screen
+      .getByText("Explicit merge metadata")
+      .closest("[data-task-key]") as HTMLElement;
+    const badge1 = within(card1).getByTestId("worktree-merged-badge");
+    fireEvent.mouseEnter(badge1);
+
+    const tooltip1 = screen.getByTestId("worktree-merged-tooltip");
+    expect(tooltip1).toHaveTextContent(
+      "Merged helix/tw-99aa11bb-t1 → helix/tw-99aa11bb",
+    );
+    expect(
+      within(tooltip1).getByTestId("worktree-merged-tooltip-sha"),
+    ).toHaveTextContent("Commit a1b2c3d");
+    expect(
+      within(tooltip1).getByTestId("worktree-merged-tooltip-sha"),
+    ).not.toHaveTextContent("a1b2c3d4");
+    expect(
+      within(tooltip1).getByTestId("worktree-merged-tooltip-time"),
+    ).toHaveTextContent(/^Merged .+/);
+    fireEvent.mouseLeave(badge1);
+
+    const card2 = screen
+      .getByText("Note-derived merge timestamp")
+      .closest("[data-task-key]") as HTMLElement;
+    const badge2 = within(card2).getByTestId("worktree-merged-badge");
+    fireEvent.mouseEnter(badge2);
+
+    const tooltip2 = screen.getByTestId("worktree-merged-tooltip");
+    expect(tooltip2).toHaveTextContent(
+      "Merged helix/tw-99aa11bb-t2 → helix/tw-99aa11bb",
+    );
+    expect(
+      within(tooltip2).getByTestId("worktree-merged-tooltip-sha"),
+    ).toHaveTextContent("Commit deadbee");
+    expect(
+      within(tooltip2).getByTestId("worktree-merged-tooltip-time"),
+    ).toHaveTextContent(/^Merged .+/);
   });
 });
