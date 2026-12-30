@@ -187,6 +187,8 @@ export function WorkflowEditorYamlPane({
                 key={`${diag.code}-${diag.path}-${diag.line ?? idx}-${idx}`}
                 type="button"
                 data-testid={`workflow-diagnostic-item-${idx}`}
+                data-severity={diag.severity}
+                data-code={diag.code}
                 onClick={() => jumpToLine(diag.line)}
                 className={cn(
                   "w-full text-left flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",

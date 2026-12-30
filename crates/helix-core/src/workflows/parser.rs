@@ -4,12 +4,13 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_yaml::Value as YamlValue;
 
+use super::bindings::normalize_role_key;
 use super::schema::{
-    CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
-    LoopExhaustedPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
-    WorkflowInputSpec, WorkflowMode, WorkflowOutputField, WorkflowStage, WorkflowStep,
-    WorkflowStepKind, WorkflowTeamDefaults, WorkflowTriggers, WorkflowValidationDiagnostic,
-    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    is_valid_identifier, CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec,
+    LoopCheckSpec, LoopExhaustedPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity,
+    WorkflowFormat, WorkflowInputSpec, WorkflowMode, WorkflowOutputField, WorkflowRoleBinding,
+    WorkflowStage, WorkflowStep, WorkflowStepKind, WorkflowTeamDefaults, WorkflowTriggers,
+    WorkflowValidationDiagnostic, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 
 #[derive(Debug, Clone)]
@@ -199,6 +200,164 @@ fn inspect_raw_yaml_schema(
         }
     }
 
+    if let Some(team_val) = yaml_get(root, "team") {
+        if let Some(v) = yaml_get(team_val, "defaultAgentConnectionId") {
+            if !v.is_string() {
+                diags.push(WorkflowValidationDiagnostic {
+                    path: "team.defaultAgentConnectionId".to_string(),
+                    line: line_map
+                        .get("team.defaultAgentConnectionId")
+                        .or_else(|| line_map.get("team"))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_AGENT_CONNECTION_ID".to_string(),
+                    message: "team.defaultAgentConnectionId must be a string".to_string(),
+                });
+            }
+        }
+        if let Some(v) = yaml_get(team_val, "defaultModel") {
+            if !v.is_string() {
+                diags.push(WorkflowValidationDiagnostic {
+                    path: "team.defaultModel".to_string(),
+                    line: line_map
+                        .get("team.defaultModel")
+                        .or_else(|| line_map.get("team"))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_MODEL".to_string(),
+                    message: "team.defaultModel must be a string".to_string(),
+                });
+            }
+        }
+    }
+
+    if let Some(roles_val) = yaml_get(root, "roles") {
+        if let Some(roles_map) = roles_val.as_mapping() {
+            let mut seen_normalized: HashMap<String, String> = HashMap::new();
+            for (k, v) in roles_map {
+                let Some(role_key) = k.as_str() else {
+                    diags.push(WorkflowValidationDiagnostic {
+                        path: "roles".to_string(),
+                        line: line_map.get("roles").copied(),
+                        severity: WorkflowDiagnosticSeverity::Error,
+                        code: "INVALID_ROLE_KEY".to_string(),
+                        message: "Role keys under 'roles' must be strings".to_string(),
+                    });
+                    continue;
+                };
+                let role_path = format!("roles.{}", role_key);
+                let role_line = line_map
+                    .get(&role_path)
+                    .or_else(|| line_map.get("roles"))
+                    .copied();
+                if !is_valid_identifier(role_key) {
+                    diags.push(WorkflowValidationDiagnostic {
+                        path: role_path.clone(),
+                        line: role_line,
+                        severity: WorkflowDiagnosticSeverity::Error,
+                        code: "INVALID_ROLE_KEY".to_string(),
+                        message: format!(
+                            "Role key '{}' must start with a letter or '_' and contain only letters, digits, '_', or '-'",
+                            role_key
+                        ),
+                    });
+                } else {
+                    let normalized = normalize_role_key(role_key);
+                    if let Some(previous) = seen_normalized.get(&normalized) {
+                        diags.push(WorkflowValidationDiagnostic {
+                            path: role_path.clone(),
+                            line: role_line,
+                            severity: WorkflowDiagnosticSeverity::Error,
+                            code: "DUPLICATE_ROLE_KEY".to_string(),
+                            message: format!(
+                                "Role key '{}' conflicts with '{}' after normalization ('{}')",
+                                role_key, previous, normalized
+                            ),
+                        });
+                    } else {
+                        seen_normalized.insert(normalized, role_key.to_string());
+                    }
+                }
+
+                if !v.is_mapping() {
+                    diags.push(WorkflowValidationDiagnostic {
+                        path: role_path,
+                        line: role_line,
+                        severity: WorkflowDiagnosticSeverity::Error,
+                        code: "INVALID_ROLE_BINDING".to_string(),
+                        message: format!(
+                            "Role binding for '{}' must be a mapping with agentConnectionId, model, and/or configOptions",
+                            role_key
+                        ),
+                    });
+                    continue;
+                }
+                if let Some(agent_val) = yaml_get(v, "agentConnectionId") {
+                    if !agent_val.is_string() {
+                        let path = format!("{}.agentConnectionId", role_path);
+                        diags.push(WorkflowValidationDiagnostic {
+                            path: path.clone(),
+                            line: line_map
+                                .get(&path)
+                                .or_else(|| line_map.get(&role_path))
+                                .copied(),
+                            severity: WorkflowDiagnosticSeverity::Error,
+                            code: "INVALID_AGENT_CONNECTION_ID".to_string(),
+                            message: format!(
+                                "roles.{}.agentConnectionId must be a string",
+                                role_key
+                            ),
+                        });
+                    }
+                }
+                if let Some(model_val) = yaml_get(v, "model") {
+                    if !model_val.is_string() {
+                        let path = format!("{}.model", role_path);
+                        diags.push(WorkflowValidationDiagnostic {
+                            path: path.clone(),
+                            line: line_map
+                                .get(&path)
+                                .or_else(|| line_map.get(&role_path))
+                                .copied(),
+                            severity: WorkflowDiagnosticSeverity::Error,
+                            code: "INVALID_MODEL".to_string(),
+                            message: format!("roles.{}.model must be a string", role_key),
+                        });
+                    }
+                }
+                if let Some(config_val) = yaml_get(v, "configOptions") {
+                    let valid_mapping = config_val.as_mapping().is_some_and(|map| {
+                        map.iter().all(|(ck, cv)| ck.as_str().is_some() && cv.is_string())
+                    });
+                    if !valid_mapping {
+                        let path = format!("{}.configOptions", role_path);
+                        diags.push(WorkflowValidationDiagnostic {
+                            path: path.clone(),
+                            line: line_map
+                                .get(&path)
+                                .or_else(|| line_map.get(&role_path))
+                                .copied(),
+                            severity: WorkflowDiagnosticSeverity::Error,
+                            code: "INVALID_CONFIG_OPTIONS".to_string(),
+                            message: format!(
+                                "roles.{}.configOptions must be a mapping of option ids to string values",
+                                role_key
+                            ),
+                        });
+                    }
+                }
+            }
+        } else if !roles_val.is_null() {
+            diags.push(WorkflowValidationDiagnostic {
+                path: "roles".to_string(),
+                line: line_map.get("roles").copied(),
+                severity: WorkflowDiagnosticSeverity::Error,
+                code: "INVALID_ROLE_BINDING".to_string(),
+                message: "'roles' must be a mapping of role keys to role bindings".to_string(),
+            });
+        }
+    }
+
     if let Some(inputs_map) = yaml_get(root, "inputs").and_then(|v| v.as_mapping()) {
         for (k, v) in inputs_map {
             let Some(name) = k.as_str() else { continue };
@@ -311,6 +470,85 @@ fn inspect_raw_yaml_schema(
                         }
                     }
 
+                    if let Some(model_val) = yaml_get(step_val, "model") {
+                        if !model_val.is_string() {
+                            diags.push(WorkflowValidationDiagnostic {
+                                path: format!("{}.model", step_path),
+                                line: line_map
+                                    .get(&format!("{}.model", step_path))
+                                    .or_else(|| line_map.get(&step_path))
+                                    .copied(),
+                                severity: WorkflowDiagnosticSeverity::Error,
+                                code: "INVALID_MODEL".to_string(),
+                                message: "Step 'model' must be a string".to_string(),
+                            });
+                        }
+                    }
+                    if let Some(agent_val) = yaml_get(step_val, "agentConnectionId") {
+                        if !agent_val.is_string() {
+                            diags.push(WorkflowValidationDiagnostic {
+                                path: format!("{}.agentConnectionId", step_path),
+                                line: line_map
+                                    .get(&format!("{}.agentConnectionId", step_path))
+                                    .or_else(|| line_map.get(&step_path))
+                                    .copied(),
+                                severity: WorkflowDiagnosticSeverity::Error,
+                                code: "INVALID_AGENT_CONNECTION_ID".to_string(),
+                                message: "Step 'agentConnectionId' must be a string".to_string(),
+                            });
+                        }
+                    }
+                    for (sub_name, sub_val) in [
+                        ("evaluator", yaml_get(step_val, "evaluator")),
+                        (
+                            "optimizer",
+                            yaml_get(step_val, "optimizer").or_else(|| yaml_get(step_val, "fixer")),
+                        ),
+                    ] {
+                        let Some(sub_val) = sub_val else { continue };
+                        if !sub_val.is_mapping() {
+                            continue;
+                        }
+                        if let Some(model_val) = yaml_get(sub_val, "model") {
+                            if !model_val.is_string() {
+                                let path = format!("{}.{}.model", step_path, sub_name);
+                                diags.push(WorkflowValidationDiagnostic {
+                                    path: path.clone(),
+                                    line: line_map
+                                        .get(&path)
+                                        .or_else(|| line_map.get(&format!("{}.{}", step_path, sub_name)))
+                                        .or_else(|| line_map.get(&step_path))
+                                        .copied(),
+                                    severity: WorkflowDiagnosticSeverity::Error,
+                                    code: "INVALID_MODEL".to_string(),
+                                    message: format!(
+                                        "{} 'model' must be a string",
+                                        match sub_name {
+                                            "evaluator" => "Loop evaluator",
+                                            _ => "Loop optimizer/fixer",
+                                        }
+                                    ),
+                                });
+                            }
+                        }
+                        if let Some(agent_val) = yaml_get(sub_val, "agentConnectionId") {
+                            if !agent_val.is_string() {
+                                let path = format!("{}.{}.agentConnectionId", step_path, sub_name);
+                                diags.push(WorkflowValidationDiagnostic {
+                                    path: path.clone(),
+                                    line: line_map
+                                        .get(&path)
+                                        .or_else(|| line_map.get(&format!("{}.{}", step_path, sub_name)))
+                                        .or_else(|| line_map.get(&step_path))
+                                        .copied(),
+                                    severity: WorkflowDiagnosticSeverity::Error,
+                                    code: "INVALID_AGENT_CONNECTION_ID".to_string(),
+                                    message: "Loop substep 'agentConnectionId' must be a string"
+                                        .to_string(),
+                                });
+                            }
+                        }
+                    }
                     if let Some(max_iter_val) = yaml_get(step_val, "maxIterations") {
                         if let Some(n) = max_iter_val.as_i64() {
                             if n < 0 {
@@ -524,6 +762,9 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
         Inputs,
         InputField(String),
         Team,
+        Roles,
+        RoleBinding(String),
+        ConfigOptions(String),
         Triggers,
         TriggersWebhook,
         TriggersWebhookChild(String),
@@ -621,6 +862,7 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
                 match key {
                     "inputs" => stack.push((indent, Ctx::Inputs)),
                     "team" => stack.push((indent, Ctx::Team)),
+                    "roles" => stack.push((indent, Ctx::Roles)),
                     "triggers" => stack.push((indent, Ctx::Triggers)),
                     "stages" => stack.push((indent, Ctx::Stages)),
                     _ => {}
@@ -628,6 +870,23 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
             }
             Ctx::Team => {
                 map.entry(format!("team.{}", key)).or_insert(line_no);
+            }
+            Ctx::Roles => {
+                map.entry(format!("roles.{}", key)).or_insert(line_no);
+                stack.push((indent, Ctx::RoleBinding(key.to_string())));
+            }
+            Ctx::RoleBinding(role_key) => {
+                map.entry(format!("roles.{}.{}", role_key, key))
+                    .or_insert(line_no);
+                if key == "configOptions" {
+                    stack.push((
+                        indent,
+                        Ctx::ConfigOptions(format!("roles.{}.configOptions", role_key)),
+                    ));
+                }
+            }
+            Ctx::ConfigOptions(prefix) => {
+                map.entry(format!("{}.{}", prefix, key)).or_insert(line_no);
             }
             Ctx::Triggers => {
                 map.entry(format!("triggers.{}", key)).or_insert(line_no);
@@ -681,6 +940,15 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
                     map.entry(format!("stages[{}].steps[{}].passWhen", si, ti))
                         .or_insert(line_no);
                 }
+                if key == "configOptions" {
+                    stack.push((
+                        indent,
+                        Ctx::ConfigOptions(format!(
+                            "stages[{}].steps[{}].configOptions",
+                            si, ti
+                        )),
+                    ));
+                }
                 if matches!(
                     key,
                     "onFail"
@@ -698,7 +966,15 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
             Ctx::StepChild(si, ti, ref child) => {
                 let p = format!("stages[{}].steps[{}].{}.{}", si, ti, child, key);
                 map.entry(p).or_insert(line_no);
-                if matches!(key, "approve" | "rework" | "reject" | "outputs") {
+                if key == "configOptions" {
+                    stack.push((
+                        indent,
+                        Ctx::ConfigOptions(format!(
+                            "stages[{}].steps[{}].{}.configOptions",
+                            si, ti, child
+                        )),
+                    ));
+                } else if matches!(key, "approve" | "rework" | "reject" | "outputs") {
                     stack.push((
                         indent,
                         Ctx::StepSubChild(si, ti, child.clone(), key.to_string()),
@@ -749,6 +1025,8 @@ struct MarkdownFrontmatter {
     pub mode: WorkflowMode,
     #[serde(default)]
     pub team: Option<WorkflowTeamDefaults>,
+    #[serde(default)]
+    pub roles: BTreeMap<String, WorkflowRoleBinding>,
     #[serde(default)]
     pub inputs: BTreeMap<String, WorkflowInputSpec>,
     #[serde(default)]
@@ -962,6 +1240,7 @@ pub fn parse_workflow_markdown(raw: &str) -> Result<ParsedWorkflow, ParseWorkflo
             category: fm.category,
             mode: fm.mode,
             team: fm.team,
+            roles: fm.roles,
             inputs: fm.inputs,
             triggers: fm.triggers,
             stages,
@@ -1202,6 +1481,7 @@ fn parse_markdown_step(
     let mut skills: Vec<String> = Vec::new();
     let mut use_worktree: Option<bool> = None;
     let mut agent_connection_id: Option<String> = None;
+    let mut model: Option<String> = None;
     let mut target_node_id: Option<String> = None;
     let mut config_options: BTreeMap<String, String> = BTreeMap::new();
     let mut acceptance_criteria: Option<String> = None;
@@ -1308,6 +1588,25 @@ fn parse_markdown_step(
         }
         if let Some(v) = yaml_get(&val, "agentConnectionId") {
             agent_connection_id = v.as_str().map(str::to_string);
+        }
+        if let Some(v) = yaml_get(&val, "model") {
+            match v.as_str() {
+                Some(s) => {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        model = Some(trimmed.to_string());
+                    }
+                }
+                None => {
+                    return Err(vec![WorkflowValidationDiagnostic {
+                        path: format!("{}.model", step_path),
+                        line: line_map.get(&format!("{}.model", step_path)).copied(),
+                        severity: WorkflowDiagnosticSeverity::Error,
+                        code: "INVALID_MODEL".to_string(),
+                        message: "Step 'model' must be a string".to_string(),
+                    }]);
+                }
+            }
         }
         if let Some(v) = yaml_get(&val, "targetNodeId") {
             target_node_id = v.as_str().map(str::to_string);
@@ -1505,6 +1804,7 @@ fn parse_markdown_step(
         skills,
         use_worktree,
         agent_connection_id,
+        model,
         target_node_id,
         config_options,
         prompt,
@@ -1538,6 +1838,7 @@ fn is_known_step_meta_key(key: &str) -> bool {
             | "skills"
             | "useWorktree"
             | "agentConnectionId"
+            | "model"
             | "targetNodeId"
             | "configOptions"
             | "prompt"

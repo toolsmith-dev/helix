@@ -3939,12 +3939,20 @@ export type CheckExpectation = "exit_0" | "exit_nonzero" | "output_matches";
 export type LoopExhaustedPolicy = "human_gate" | "fail";
 export type WorkflowDiagnosticSeverity = "error" | "warning";
 
+export interface WorkflowRoleBinding {
+  agentConnectionId?: string | null;
+  model?: string | null;
+  configOptions?: Record<string, string>;
+}
+
 export interface WorkflowTeamDefaults {
   preset?: string | null;
   maxParallelWorkers?: number | null;
   autoMergeWorktrees?: boolean | null;
   autoApproveWorkers?: boolean | null;
   maxRetries?: number | null;
+  defaultAgentConnectionId?: string | null;
+  defaultModel?: string | null;
 }
 
 export interface WorkflowInputSpec {
@@ -4011,6 +4019,7 @@ export interface LoopAgentSpec {
   skills?: string[];
   useWorktree?: boolean | null;
   agentConnectionId?: string | null;
+  model?: string | null;
   targetNodeId?: string | null;
   configOptions?: Record<string, string>;
   prompt: string;
@@ -4037,6 +4046,7 @@ export interface WorkflowStep {
   skills?: string[];
   useWorktree?: boolean | null;
   agentConnectionId?: string | null;
+  model?: string | null;
   targetNodeId?: string | null;
   configOptions?: Record<string, string>;
   prompt?: string | null;
@@ -4074,6 +4084,7 @@ export interface WorkflowDefinition {
   category: string;
   mode: WorkflowMode;
   team?: WorkflowTeamDefaults | null;
+  roles?: Record<string, WorkflowRoleBinding>;
   inputs?: Record<string, WorkflowInputSpec>;
   triggers?: WorkflowTrigger[] | WorkflowTriggersConfig;
   stages: WorkflowStage[];
