@@ -1,0 +1,1273 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Code2,
+  Columns2,
+  Info,
+  LayoutGrid,
+  Loader2,
+  Minus,
+  Play,
+  Plus,
+  Save,
+  SlidersHorizontal,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
+import type {
+  TeamPreset,
+  WorkflowDefinition,
+  WorkflowMode,
+  WorkflowRecord,
+  WorkflowStep,
+  WorkflowTargetScope,
+  WorkflowValidationDiagnostic,
+  WorkerNode,
+} from "../../types";
+import {
+  deleteWorkflow,
+  saveWorkflow,
+  validateWorkflow,
+} from "../../api";
+import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
+import {
+  serializeWorkflowDefinitionToYaml,
+  slugifyWorkflowId,
+} from "../../utils/extractWorkflowFromRun";
+import { cn } from "../../lib/utils";
+import SearchableConfigSelect, {
+  type SelectChoice,
+} from "../SearchableConfigSelect";
+import WorkflowEditorDagCanvas from "./WorkflowEditorDagCanvas";
+import WorkflowStepInspector from "./WorkflowStepInspector";
+import WorkflowEditorYamlPane from "./WorkflowEditorYamlPane";
+import {
+  addParallelStepToStage,
+  addStageToDefinition,
+  createStarterWorkflowDefinition,
+  findStepById,
+  getFirstStepId,
+  moveStageInDefinition,
+  removeStageFromDefinition,
+  removeStepFromDefinition,
+  updateStageNameInDefinition,
+  updateStepInDefinition,
+  updateWorkflowMeta,
+} from "./WorkflowEditorHelpers";
+
+export interface WorkflowEditorModalProps {
+  open: boolean;
+  onClose: () => void;
+  initialRecord?: WorkflowRecord | null;
+  initialYaml?: string | null;
+  initialSlug?: string | null;
+  initialTitle?: string | null;
+  projectId?: string | null;
+  hasGitProject?: boolean;
+  teamPresets?: TeamPreset[];
+  workerNodes?: WorkerNode[];
+  onSaved?: (record: WorkflowRecord) => void;
+  onDeleted?: (workflowId: string) => void;
+}
+
+type DesktopViewMode = "visual" | "yaml" | "split";
+type MobilePaneTab = "visual" | "inspector" | "yaml";
+
+const VALIDATE_DEBOUNCE_MS = 300;
+
+export function WorkflowEditorModal({
+  open,
+  onClose,
+  initialRecord = null,
+  initialYaml = null,
+  initialSlug = null,
+  initialTitle = null,
+  projectId = null,
+  hasGitProject = false,
+  teamPresets = [],
+  workerNodes = [],
+  onSaved,
+  onDeleted,
+}: WorkflowEditorModalProps) {
+  const { t } = useTranslation("workflows");
+
+  const isReadOnlyBlueprint = Boolean(
+    initialRecord?.summary.isReadOnly ||
+      initialRecord?.summary.sourceKind === "builtin",
+  );
+  const canDeleteExisting = Boolean(initialRecord && !isReadOnlyBlueprint);
+
+  const [viewMode, setViewMode] = useState<DesktopViewMode>("visual");
+  const [mobileTab, setMobileTab] = useState<MobilePaneTab>("visual");
+  const [showMetaBar, setShowMetaBar] = useState(false);
+
+  const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
+  const [rawYaml, setRawYaml] = useState("");
+  const [slug, setSlug] = useState("new-workflow");
+  const [targetScope, setTargetScope] = useState<WorkflowTargetScope>(
+    hasGitProject ? "repo" : "workspace",
+  );
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+
+  const [diagnostics, setDiagnostics] = useState<
+    WorkflowValidationDiagnostic[]
+  >([]);
+  const [isValidating, setIsValidating] = useState(false);
+  const [hasValidatedOnce, setHasValidatedOnce] = useState(false);
+  const [validationStatusNote, setValidationStatusNote] = useState<
+    string | null
+  >(null);
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const validationSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (isSaving || isDeleting) return;
+    onClose();
+  }, [isSaving, isDeleting, onClose]);
+
+  useHistoryOverlay("workflow-editor", open, handleClose);
+
+  // Escape key closes modal unless a SearchableConfigSelect popover is open.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[data-searchable-select-popover="true"]')) {
+        return;
+      }
+      e.preventDefault();
+      handleClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, handleClose]);
+
+  const runValidation = useCallback(
+    async (
+      yamlText: string,
+      options?: { syncDefinitionFromYaml?: boolean; showToastNote?: boolean },
+    ) => {
+      const seq = ++validationSeqRef.current;
+      if (!yamlText.trim()) {
+        setDiagnostics([
+          {
+            path: "root",
+            line: 1,
+            severity: "error",
+            code: "EMPTY_CONTENT",
+            message: t("editor.validation.emptyDraft"),
+          },
+        ]);
+        setIsValidating(false);
+        setHasValidatedOnce(true);
+        if (options?.syncDefinitionFromYaml) {
+          setDefinition(null);
+        }
+        return false;
+      }
+
+      setIsValidating(true);
+      try {
+        const result = await validateWorkflow(yamlText, "yaml");
+        if (!mountedRef.current || seq !== validationSeqRef.current) {
+          return false;
+        }
+        const diags = Array.isArray(result?.diagnostics)
+          ? result.diagnostics
+          : [];
+        setDiagnostics(diags);
+        setHasValidatedOnce(true);
+        setIsValidating(false);
+
+        if (options?.syncDefinitionFromYaml && result?.definition) {
+          setDefinition(result.definition);
+          if (result.definition.id) {
+            setSlug(slugifyWorkflowId(result.definition.id, "workflow"));
+          }
+          setSelectedStepId((prev) =>
+            prev && findStepById(result.definition!, prev)
+              ? prev
+              : getFirstStepId(result.definition!),
+          );
+        }
+
+        if (options?.showToastNote) {
+          const errs = diags.filter((d) => d.severity === "error").length;
+          const stageCount =
+            result?.definition?.stages?.length ??
+            definition?.stages?.length ??
+            0;
+          if (errs === 0) {
+            setValidationStatusNote(
+              `${t("editor.validation.validBadge")} · ${t("editor.toolbar.stageCount", { count: stageCount })}`,
+            );
+          } else {
+            setValidationStatusNote(
+              t("editor.validation.errorsBadge", { count: errs }),
+            );
+          }
+        }
+        return result?.valid ?? diags.every((d) => d.severity !== "error");
+      } catch (err) {
+        if (!mountedRef.current || seq !== validationSeqRef.current) {
+          return false;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        setDiagnostics([
+          {
+            path: "root",
+            line: 1,
+            severity: "error",
+            code: "VALIDATION_CALL_FAILED",
+            message: msg,
+          },
+        ]);
+        setHasValidatedOnce(true);
+        setIsValidating(false);
+        return false;
+      }
+    },
+    [definition?.stages?.length, t],
+  );
+
+  const scheduleValidation = useCallback(
+    (yamlText: string, syncDefinitionFromYaml: boolean) => {
+      if (validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+      }
+      validationTimerRef.current = setTimeout(() => {
+        validationTimerRef.current = null;
+        void runValidation(yamlText, { syncDefinitionFromYaml });
+      }, VALIDATE_DEBOUNCE_MS);
+    },
+    [runValidation],
+  );
+
+  // Initialize editor state whenever the modal opens or initial input changes.
+  useEffect(() => {
+    if (!open) return;
+
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+      validationTimerRef.current = null;
+    }
+
+    setSaveError(null);
+    setValidationStatusNote(null);
+    setConfirmingDelete(false);
+    setShowMetaBar(false);
+    setViewMode("visual");
+    setMobileTab("visual");
+
+    const nextScope: WorkflowTargetScope = (() => {
+      if (initialRecord?.summary.sourceKind === "repo" && hasGitProject) {
+        return "repo";
+      }
+      if (initialRecord?.summary.sourceKind === "workspace") {
+        return "workspace";
+      }
+      return hasGitProject ? "repo" : "workspace";
+    })();
+    setTargetScope(nextScope);
+
+    if (initialRecord) {
+      const def = initialRecord.definition ?? null;
+      const yaml =
+        initialRecord.rawContent?.trim().length > 0
+          ? initialRecord.rawContent
+          : def
+            ? serializeWorkflowDefinitionToYaml(def)
+            : "";
+      const initSlug = slugifyWorkflowId(
+        initialSlug || initialRecord.summary.slug || def?.id || "workflow",
+        "workflow",
+      );
+      setDefinition(def);
+      setRawYaml(yaml);
+      setSlug(initSlug);
+      setSelectedStepId(getFirstStepId(def));
+      setDiagnostics(initialRecord.summary.diagnostics ?? []);
+      setHasValidatedOnce(true);
+      if (yaml.trim()) {
+        void runValidation(yaml, { syncDefinitionFromYaml: !def });
+      }
+      return;
+    }
+
+    if (initialYaml && initialYaml.trim().length > 0) {
+      setDefinition(null);
+      setRawYaml(initialYaml);
+      setSlug(
+        slugifyWorkflowId(
+          initialSlug || initialTitle || "imported-workflow",
+          "imported-workflow",
+        ),
+      );
+      setSelectedStepId(null);
+      setDiagnostics([]);
+      setHasValidatedOnce(false);
+      void runValidation(initialYaml, { syncDefinitionFromYaml: true });
+      return;
+    }
+
+    const starter = createStarterWorkflowDefinition({
+      slug: initialSlug,
+      title: initialTitle,
+    });
+    const starterYaml = serializeWorkflowDefinitionToYaml(starter);
+    setDefinition(starter);
+    setRawYaml(starterYaml);
+    setSlug(starter.id);
+    setSelectedStepId(getFirstStepId(starter));
+    setDiagnostics([]);
+    setHasValidatedOnce(false);
+    void runValidation(starterYaml, { syncDefinitionFromYaml: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialRecord, initialYaml, initialSlug, initialTitle, hasGitProject]);
+
+  // Apply a visual mutation: update definition + serialize YAML + schedule validation.
+  const applyVisualDefinition = useCallback(
+    (nextDef: WorkflowDefinition, nextSelectedStepId?: string | null) => {
+      const serialized = serializeWorkflowDefinitionToYaml(nextDef);
+      setDefinition(nextDef);
+      setRawYaml(serialized);
+      setSlug(slugifyWorkflowId(nextDef.id || slug, "workflow"));
+      setSaveError(null);
+      setValidationStatusNote(null);
+      if (nextSelectedStepId !== undefined) {
+        setSelectedStepId(nextSelectedStepId);
+      } else {
+        setSelectedStepId((prev) =>
+          prev && findStepById(nextDef, prev) ? prev : getFirstStepId(nextDef),
+        );
+      }
+      scheduleValidation(serialized, false);
+    },
+    [scheduleValidation, slug],
+  );
+
+  const handleYamlChange = useCallback(
+    (nextYaml: string) => {
+      setRawYaml(nextYaml);
+      setSaveError(null);
+      setValidationStatusNote(null);
+      scheduleValidation(nextYaml, true);
+    },
+    [scheduleValidation],
+  );
+
+  const handleSwitchViewMode = useCallback(
+    (nextMode: DesktopViewMode) => {
+      setViewMode(nextMode);
+      if (nextMode === "visual" && validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+        validationTimerRef.current = null;
+        void runValidation(rawYaml, { syncDefinitionFromYaml: true });
+      }
+    },
+    [rawYaml, runValidation],
+  );
+
+  const handleFormatYaml = useCallback(() => {
+    if (!definition) return;
+    const formatted = serializeWorkflowDefinitionToYaml(definition);
+    setRawYaml(formatted);
+    void runValidation(formatted, { syncDefinitionFromYaml: false });
+  }, [definition, runValidation]);
+
+  const handleAddStage = useCallback(() => {
+    const base =
+      definition ??
+      createStarterWorkflowDefinition({ slug, title: initialTitle });
+    const { definition: nextDef, createdStepId } = addStageToDefinition(
+      base,
+      "agent",
+    );
+    applyVisualDefinition(nextDef, createdStepId);
+  }, [applyVisualDefinition, definition, initialTitle, slug]);
+
+  const handleAddParallelStep = useCallback(
+    (stageIndex: number) => {
+      if (!definition) return;
+      const res = addParallelStepToStage(definition, stageIndex, "agent");
+      if (!res) return;
+      applyVisualDefinition(res.definition, res.createdStepId);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleUpdateStep = useCallback(
+    (
+      stageIndex: number,
+      stepIndex: number,
+      updater: (step: WorkflowStep) => WorkflowStep,
+    ) => {
+      if (!definition) return;
+      const nextDef = updateStepInDefinition(
+        definition,
+        stageIndex,
+        stepIndex,
+        updater,
+      );
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleUpdateStageName = useCallback(
+    (stageIndex: number, name: string) => {
+      if (!definition) return;
+      const nextDef = updateStageNameInDefinition(definition, stageIndex, name);
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleRemoveStep = useCallback(
+    (stageIndex: number, stepIndex: number) => {
+      if (!definition) return;
+      const nextDef = removeStepFromDefinition(
+        definition,
+        stageIndex,
+        stepIndex,
+      );
+      applyVisualDefinition(nextDef, getFirstStepId(nextDef));
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleRemoveStage = useCallback(
+    (stageIndex: number) => {
+      if (!definition) return;
+      const nextDef = removeStageFromDefinition(definition, stageIndex);
+      applyVisualDefinition(nextDef, getFirstStepId(nextDef));
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleMoveStage = useCallback(
+    (stageIndex: number, direction: -1 | 1) => {
+      if (!definition) return;
+      const nextDef = moveStageInDefinition(definition, stageIndex, direction);
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleNameChange = useCallback(
+    (nextName: string) => {
+      if (!definition) return;
+      const nextDef = updateWorkflowMeta(definition, { name: nextName });
+      applyVisualDefinition(nextDef);
+    },
+    [applyVisualDefinition, definition],
+  );
+
+  const handleSlugChange = useCallback(
+    (rawSlug: string) => {
+      const cleaned = rawSlug
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+/, "");
+      setSlug(cleaned);
+      if (definition && cleaned.replace(/-+$/, "").length > 0) {
+        const nextDef = updateWorkflowMeta(definition, {
+          id: slugifyWorkflowId(cleaned, definition.id || "workflow"),
+        });
+        const serialized = serializeWorkflowDefinitionToYaml(nextDef);
+        setDefinition(nextDef);
+        setRawYaml(serialized);
+        scheduleValidation(serialized, false);
+      }
+    },
+    [definition, scheduleValidation],
+  );
+
+  const handleToggleMode = useCallback(() => {
+    if (!definition) return;
+    const nextMode: WorkflowMode =
+      definition.mode === "guided" ? "strict" : "guided";
+    applyVisualDefinition(updateWorkflowMeta(definition, { mode: nextMode }));
+  }, [applyVisualDefinition, definition]);
+
+  const errorCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === "error").length,
+    [diagnostics],
+  );
+  const warningCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === "warning").length,
+    [diagnostics],
+  );
+  const hasValidationErrors = errorCount > 0;
+
+  const handleSave = useCallback(async () => {
+    if (isSaving || isDeleting) return;
+    setSaveError(null);
+
+    if (!rawYaml.trim()) {
+      setSaveError(t("editor.validation.emptyDraft"));
+      return;
+    }
+
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+      validationTimerRef.current = null;
+    }
+
+    const isValidNow = await runValidation(rawYaml, {
+      syncDefinitionFromYaml: viewMode === "yaml" || !definition,
+    });
+    if (!isValidNow) {
+      setSaveError(t("editor.validation.fixErrorsBeforeSave"));
+      return;
+    }
+
+    const normalizedSlug = slugifyWorkflowId(
+      slug || definition?.id || "workflow",
+      "workflow",
+    );
+
+    // Only pass existing workflowId when overwriting the same non-readonly scope.
+    const sameScopeExistingId =
+      initialRecord &&
+      !isReadOnlyBlueprint &&
+      initialRecord.summary.sourceKind === targetScope
+        ? initialRecord.summary.workflowId
+        : undefined;
+
+    setIsSaving(true);
+    try {
+      const saved = await saveWorkflow({
+        targetScope,
+        projectId: projectId ?? null,
+        slug: normalizedSlug,
+        workflowId: sameScopeExistingId ?? null,
+        format: "yaml",
+        rawContent: rawYaml,
+      });
+      if (!mountedRef.current) return;
+      onSaved?.(saved);
+      onClose();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setSaveError(t("editor.destination.saveFailed", { error: message }));
+    } finally {
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  }, [
+    definition,
+    initialRecord,
+    isDeleting,
+    isReadOnlyBlueprint,
+    isSaving,
+    onClose,
+    onSaved,
+    projectId,
+    rawYaml,
+    runValidation,
+    slug,
+    t,
+    targetScope,
+    viewMode,
+  ]);
+
+  const handleDelete = useCallback(async () => {
+    if (!initialRecord || isReadOnlyBlueprint || isDeleting) return;
+    setIsDeleting(true);
+    setSaveError(null);
+    try {
+      await deleteWorkflow(initialRecord.summary.workflowId, projectId ?? null);
+      if (!mountedRef.current) return;
+      onDeleted?.(initialRecord.summary.workflowId);
+      onClose();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setSaveError(message);
+      setConfirmingDelete(false);
+    } finally {
+      if (mountedRef.current) {
+        setIsDeleting(false);
+      }
+    }
+  }, [initialRecord, isDeleting, isReadOnlyBlueprint, onClose, onDeleted, projectId]);
+
+  const destinationChoices: SelectChoice[] = useMemo(
+    () => [
+      {
+        value: "repo",
+        name: t("editor.destination.repo"),
+        description: hasGitProject
+          ? t("editor.subtitleRepo")
+          : "Requires a Git project workspace",
+        disabled: !hasGitProject,
+      },
+      {
+        value: "workspace",
+        name: t("editor.destination.workspace"),
+        description: t("editor.subtitleWorkspace"),
+      },
+    ],
+    [hasGitProject, t],
+  );
+
+  const presetChoices: SelectChoice[] = useMemo(
+    () =>
+      teamPresets.map((p) => ({
+        value: p.id,
+        name: p.name,
+        description: p.description,
+      })),
+    [teamPresets],
+  );
+
+  if (!open) return null;
+
+  const displayName =
+    definition?.name ||
+    initialRecord?.summary.name ||
+    initialTitle ||
+    t("editor.titleNew");
+  const normalizedSlugPreview = slugifyWorkflowId(
+    slug || definition?.id || "workflow",
+    "workflow",
+  );
+  const pathChipText =
+    targetScope === "repo"
+      ? `.helix/workflows/${normalizedSlugPreview}.yaml`
+      : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
+  const modeLabel =
+    definition?.mode === "guided"
+      ? t("editor.toolbar.guidedDag")
+      : t("editor.toolbar.strictDag");
+
+  const primarySaveLabel = isSaving
+    ? t("editor.destination.saving")
+    : targetScope === "repo"
+      ? t("editor.destination.saveToRepo")
+      : t("editor.destination.saveToWorkspace");
+
+  const modalContent = (
+    <div
+      data-testid="workflow-editor-backdrop"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-3 md:p-5 overflow-hidden"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          handleClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          initialRecord ? t("editor.titleEdit") : t("editor.titleNew")
+        }
+        data-testid="workflow-editor-modal"
+        className="relative flex flex-col w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a] bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0"
+      >
+        {/* TOP BUILDER HEADER BAR (Screen 2) */}
+        <header className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
+          {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
+          <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
+            <button
+              type="button"
+              data-testid="workflow-editor-back-btn"
+              onClick={handleClose}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border dark:border-[#243858] bg-muted/50 dark:bg-[#111c33] hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {t("editor.backToLibrary")}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <Zap
+                className="h-4 w-4 text-emerald-500 dark:text-emerald-300 shrink-0"
+                aria-hidden="true"
+              />
+              {definition ? (
+                <input
+                  type="text"
+                  data-testid="workflow-editor-name-input"
+                  aria-label="Workflow name"
+                  value={definition.name}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 min-w-[110px] max-w-[180px] sm:max-w-[230px] truncate"
+                />
+              ) : (
+                <h2 className="text-sm font-bold tracking-tight truncate max-w-[180px] sm:max-w-[230px]">
+                  {displayName}
+                </h2>
+              )}
+
+              <button
+                type="button"
+                data-testid="workflow-editor-path-chip"
+                onClick={() => setShowMetaBar((v) => !v)}
+                title="Edit workflow slug & team defaults"
+                className={cn(
+                  "hidden md:inline-flex items-center gap-1 h-6 px-2 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[240px] truncate",
+                  targetScope === "repo"
+                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20"
+                    : "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-500/20",
+                )}
+              >
+                <span className="truncate">{pathChipText}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="workflow-editor-mode-chip"
+                onClick={handleToggleMode}
+                disabled={!definition}
+                className="hidden lg:inline-flex items-center h-6 px-2 rounded-full border border-border dark:border-[#2a3f62] bg-muted/60 dark:bg-[#132038] hover:bg-accent text-[11px] font-semibold text-foreground/85 transition-colors shrink-0 disabled:opacity-50"
+              >
+                {modeLabel}
+              </button>
+            </div>
+          </div>
+
+          {/* Center Cluster: Segmented Visual | YAML (| Split on xl) Toggle */}
+          <div
+            role="tablist"
+            aria-label={t("editor.modeToggle.ariaLabel")}
+            className="hidden lg:inline-flex items-center p-0.5 rounded-lg border border-border dark:border-[#243858] bg-muted/60 dark:bg-[#091020] shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "visual"}
+              data-testid="workflow-mode-visual-btn"
+              onClick={() => handleSwitchViewMode("visual")}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                viewMode === "visual"
+                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              {t("editor.modeToggle.visual")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "yaml"}
+              data-testid="workflow-mode-yaml-btn"
+              onClick={() => handleSwitchViewMode("yaml")}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                viewMode === "yaml"
+                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              {t("editor.modeToggle.yaml")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "split"}
+              data-testid="workflow-mode-split-btn"
+              onClick={() => handleSwitchViewMode("split")}
+              className={cn(
+                "hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                viewMode === "split"
+                  ? "bg-card dark:bg-[#182745] text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              {t("editor.modeToggle.split")}
+            </button>
+          </div>
+
+          {/* Right Cluster: Settings, Validate, Destination Split-Control, Save, Delete, Close */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="workflow-editor-settings-toggle"
+              onClick={() => setShowMetaBar((v) => !v)}
+              aria-label="Workflow metadata and slug"
+              title="Workflow metadata and slug"
+              className={cn(
+                "inline-flex items-center justify-center h-8 w-8 rounded-lg border border-border bg-background dark:bg-[#111c33] hover:bg-accent text-muted-foreground hover:text-foreground transition-colors",
+                showMetaBar && "border-primary text-primary",
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="workflow-validate-btn"
+              disabled={isValidating}
+              onClick={() => {
+                if (validationTimerRef.current) {
+                  clearTimeout(validationTimerRef.current);
+                  validationTimerRef.current = null;
+                }
+                void runValidation(rawYaml, {
+                  syncDefinitionFromYaml: viewMode === "yaml" || !definition,
+                  showToastNote: true,
+                });
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] hover:bg-accent text-xs font-semibold text-foreground transition-colors disabled:opacity-50"
+            >
+              {isValidating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
+              <span className="hidden sm:inline">
+                {isValidating
+                  ? t("editor.toolbar.validating")
+                  : t("editor.toolbar.validate")}
+              </span>
+            </button>
+
+            {/* Save Destination Split-Control */}
+            <div className="inline-flex items-center gap-1 min-w-0">
+              <div className="w-[104px] sm:w-[136px]">
+                <SearchableConfigSelect
+                  dataTestId="workflow-destination-select"
+                  ariaLabel={t("editor.destination.label")}
+                  optionName={t("editor.destination.label")}
+                  choices={destinationChoices}
+                  value={targetScope}
+                  variant="compact"
+                  triggerClassName="h-8 rounded-lg border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] text-xs font-semibold"
+                  onChange={(val) => {
+                    const nextScope = val as WorkflowTargetScope;
+                    if (nextScope === "repo" && !hasGitProject) return;
+                    setTargetScope(nextScope);
+                  }}
+                />
+              </div>
+
+              <button
+                type="button"
+                data-testid="workflow-save-btn"
+                disabled={isSaving || hasValidationErrors || !rawYaml.trim()}
+                onClick={() => void handleSave()}
+                title={
+                  hasValidationErrors
+                    ? t("editor.validation.fixErrorsBeforeSave")
+                    : primarySaveLabel
+                }
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-400 dark:from-cyan-400 dark:to-sky-400 text-slate-950 font-bold text-xs shadow-sm hover:brightness-105 transition-all disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                {isSaving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="hidden sm:inline">{primarySaveLabel}</span>
+                <span className="sm:hidden">Save</span>
+              </button>
+            </div>
+
+            {/* Delete Button (existing non-readonly workflows only) */}
+            {canDeleteExisting && !confirmingDelete && (
+              <button
+                type="button"
+                data-testid="workflow-delete-btn"
+                disabled={isDeleting || isSaving}
+                onClick={() => setConfirmingDelete(true)}
+                aria-label={t("editor.destination.delete")}
+                title={t("editor.destination.delete")}
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 transition-colors disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {canDeleteExisting && confirmingDelete && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="workflow-confirm-delete-btn"
+                  disabled={isDeleting}
+                  onClick={() => void handleDelete()}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3 w-3" />
+                  )}
+                  {t("editor.destination.confirmDelete")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="workflow-cancel-delete-btn"
+                  disabled={isDeleting}
+                  onClick={() => setConfirmingDelete(false)}
+                  className="inline-flex items-center h-8 px-2 rounded-lg border border-border bg-background text-xs font-semibold text-muted-foreground hover:text-foreground"
+                >
+                  {t("editor.destination.cancel")}
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="workflow-editor-close-btn"
+              aria-label={t("editor.closeAria")}
+              onClick={handleClose}
+              className="inline-flex items-center justify-center h-8 w-8 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* READ-ONLY BLUEPRINT BANNER */}
+        {isReadOnlyBlueprint && (
+          <div
+            data-testid="workflow-editor-readonly-notice"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs shrink-0"
+          >
+            <div className="inline-flex items-center gap-2 min-w-0">
+              <Info className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{t("editor.destination.forkNotice")}</span>
+            </div>
+            <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">
+              {pathChipText}
+            </span>
+          </div>
+        )}
+
+        {/* COLLAPSIBLE METADATA & SLUG BAR */}
+        {showMetaBar && (
+          <div
+            data-testid="workflow-editor-meta-bar"
+            className="flex flex-wrap items-end gap-3 px-4 py-2.5 border-b border-border dark:border-[#1e2e4a] bg-muted/40 dark:bg-[#0b1324] text-xs shrink-0"
+          >
+            <label className="flex flex-col gap-1 min-w-[160px] flex-1 max-w-[260px]">
+              <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                {t("editor.toolbar.slugLabel" as never, {
+                  defaultValue: "Workflow Slug",
+                })}
+              </span>
+              <input
+                type="text"
+                data-testid="workflow-editor-slug-input"
+                aria-label="Workflow slug"
+                value={slug}
+                onChange={(e) => handleSlugChange(e.target.value)}
+                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] font-mono text-xs"
+              />
+            </label>
+
+            {presetChoices.length > 0 && definition && (
+              <div className="flex flex-col gap-1 min-w-[170px] max-w-[240px]">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.toolbar.teamPresetLabel" as never, {
+                    defaultValue: "Team Preset",
+                  })}
+                </span>
+                <SearchableConfigSelect
+                  dataTestId="workflow-meta-preset-select"
+                  ariaLabel="Team preset"
+                  optionName="Team Preset"
+                  choices={presetChoices}
+                  emptyOptionLabel={t("editor.inspector.noneOption")}
+                  value={definition.team?.preset ?? ""}
+                  variant="compact"
+                  triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                  onChange={(val) =>
+                    applyVisualDefinition(
+                      updateWorkflowMeta(definition, { preset: val || null }),
+                    )
+                  }
+                />
+              </div>
+            )}
+
+            {definition && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                  {t("editor.canvas.maxParallelLabel", {
+                    count: definition.team?.maxParallelWorkers ?? 2,
+                  })}
+                </span>
+                <div className="inline-flex items-center gap-2 h-8 px-2 rounded-lg border border-input bg-background dark:bg-[#111c33] font-mono font-bold">
+                  <button
+                    type="button"
+                    aria-label="Decrease max parallel workers"
+                    disabled={(definition.team?.maxParallelWorkers ?? 2) <= 1}
+                    onClick={() =>
+                      applyVisualDefinition(
+                        updateWorkflowMeta(definition, {
+                          maxParallelWorkers:
+                            (definition.team?.maxParallelWorkers ?? 2) - 1,
+                        }),
+                      )
+                    }
+                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <span>{definition.team?.maxParallelWorkers ?? 2}</span>
+                  <button
+                    type="button"
+                    aria-label="Increase max parallel workers"
+                    disabled={(definition.team?.maxParallelWorkers ?? 2) >= 8}
+                    onClick={() =>
+                      applyVisualDefinition(
+                        updateWorkflowMeta(definition, {
+                          maxParallelWorkers:
+                            (definition.team?.maxParallelWorkers ?? 2) + 1,
+                        }),
+                      )
+                    }
+                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MOBILE TAB BAR (< lg, 0px horizontal overflow at 375px) */}
+        <div
+          role="tablist"
+          aria-label="Mobile editor panels"
+          className="flex lg:hidden items-center gap-1 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-muted/40 dark:bg-[#0a1222] shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "visual"}
+            data-testid="workflow-mobile-tab-visual"
+            onClick={() => {
+              setMobileTab("visual");
+              if (validationTimerRef.current) {
+                clearTimeout(validationTimerRef.current);
+                validationTimerRef.current = null;
+                void runValidation(rawYaml, { syncDefinitionFromYaml: true });
+              }
+            }}
+            className={cn(
+              "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
+              mobileTab === "visual"
+                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                : "text-muted-foreground",
+            )}
+          >
+            {t("editor.modeToggle.visual")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "inspector"}
+            data-testid="workflow-mobile-tab-inspector"
+            onClick={() => setMobileTab("inspector")}
+            className={cn(
+              "flex-1 h-7 rounded-md text-xs font-semibold transition-colors",
+              mobileTab === "inspector"
+                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                : "text-muted-foreground",
+            )}
+          >
+            {t("editor.inspector.title")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "yaml"}
+            data-testid="workflow-mobile-tab-yaml"
+            onClick={() => setMobileTab("yaml")}
+            className={cn(
+              "flex-1 h-7 rounded-md text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1",
+              mobileTab === "yaml"
+                ? "bg-card dark:bg-[#182745] text-foreground shadow-sm border border-border"
+                : "text-muted-foreground",
+            )}
+          >
+            <span>{t("editor.modeToggle.yaml")}</span>
+            {errorCount > 0 && (
+              <span className="inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                {errorCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* MAIN SPLIT BODY */}
+        <div
+          className={cn(
+            "flex-1 min-h-0 overflow-hidden flex flex-col",
+            viewMode === "split"
+              ? "lg:grid lg:grid-cols-[minmax(0,1fr)_372px] xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.85fr)_356px]"
+              : "lg:grid lg:grid-cols-[minmax(0,1fr)_372px]",
+          )}
+        >
+          {/* VISUAL DAG CANVAS PANE */}
+          <div
+            className={cn(
+              "h-full min-h-0 min-w-0 overflow-hidden",
+              mobileTab === "visual" ? "flex-1 block" : "hidden",
+              viewMode === "yaml" ? "lg:hidden" : "lg:block",
+            )}
+          >
+            <WorkflowEditorDagCanvas
+              definition={definition}
+              selectedStepId={selectedStepId}
+              onSelectStep={(stepId) => {
+                setSelectedStepId(stepId);
+              }}
+              onAddStage={handleAddStage}
+              onAddParallelStep={handleAddParallelStep}
+              teamPresets={teamPresets}
+              workerNodes={workerNodes}
+            />
+          </div>
+
+          {/* YAML EDITOR PANE */}
+          <div
+            className={cn(
+              "h-full min-h-0 min-w-0 overflow-hidden",
+              mobileTab === "yaml" ? "flex-1 block" : "hidden",
+              viewMode === "yaml" && "lg:block",
+              viewMode === "visual" && "lg:hidden",
+              viewMode === "split" &&
+                "lg:hidden xl:block xl:border-l xl:border-border dark:xl:border-[#1e2e4a]",
+            )}
+          >
+            <WorkflowEditorYamlPane
+              rawYaml={rawYaml}
+              onChangeYaml={handleYamlChange}
+              diagnostics={diagnostics}
+              isValidating={isValidating}
+              canFormat={Boolean(definition)}
+              onFormatYaml={handleFormatYaml}
+            />
+          </div>
+
+          {/* RIGHT-SIDE STEP INSPECTOR */}
+          <div
+            className={cn(
+              "h-full min-h-0 min-w-0 overflow-hidden",
+              mobileTab === "inspector" ? "flex-1 block" : "hidden",
+              "lg:block",
+            )}
+          >
+            <WorkflowStepInspector
+              definition={definition}
+              selectedStepId={selectedStepId}
+              hasValidationErrors={hasValidationErrors}
+              teamPresets={teamPresets}
+              workerNodes={workerNodes}
+              onUpdateStep={handleUpdateStep}
+              onUpdateStageName={handleUpdateStageName}
+              onRemoveStep={handleRemoveStep}
+              onRemoveStage={handleRemoveStage}
+              onMoveStage={handleMoveStage}
+              onSelectStepId={setSelectedStepId}
+            />
+          </div>
+        </div>
+
+        {/* BOTTOM STATUS & DIAGNOSTICS SUMMARY BAR */}
+        <footer
+          data-testid="workflow-editor-status-bar"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] text-xs shrink-0"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {saveError ? (
+              <span
+                role="alert"
+                data-testid="workflow-editor-save-error"
+                className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-medium"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="break-words">{saveError}</span>
+              </span>
+            ) : hasValidationErrors ? (
+              <button
+                type="button"
+                data-testid="workflow-editor-errors-summary"
+                onClick={() => {
+                  setViewMode("yaml");
+                  setMobileTab("yaml");
+                }}
+                className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-semibold hover:underline text-left"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("editor.validation.errorsBadge", { count: errorCount })} —{" "}
+                  {diagnostics.find((d) => d.severity === "error")?.message ??
+                    t("editor.validation.fixErrorsBeforeSave")}
+                </span>
+              </button>
+            ) : hasValidatedOnce ? (
+              <span
+                data-testid="workflow-editor-valid-summary"
+                className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {validationStatusNote || t("editor.validation.validBadge")}
+                  {warningCount > 0
+                    ? ` · ${t("editor.validation.warningsBadge", { count: warningCount })}`
+                    : ""}
+                </span>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">
+                {t("editor.canvas.selectStepHint")}
+              </span>
+            )}
+          </div>
+
+          <div className="hidden sm:flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
+            {definition && (
+              <span className="inline-flex items-center rounded-full border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-semibold text-violet-700 dark:text-violet-300">
+                {t("editor.toolbar.stageCount", {
+                  count: definition.stages.length,
+                })}{" "}
+                · {t("editor.toolbar.losslessYaml")}
+              </span>
+            )}
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+
+  return createPortal(modalContent, document.body);
+}
+
+export default WorkflowEditorModal;

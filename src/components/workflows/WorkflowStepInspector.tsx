@@ -1,0 +1,1307 @@
+import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Minus,
+  Plus,
+  RefreshCw,
+  Server,
+  Shield,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import type {
+  CheckExpectation,
+  LoopExhaustedPolicy,
+  TeamPreset,
+  WorkflowDefinition,
+  WorkflowOutputField,
+  WorkflowStep,
+  WorkflowStepKind,
+  WorkerNode,
+} from "../../types";
+import { cn } from "../../lib/utils";
+import SearchableConfigSelect, {
+  type SelectChoice,
+} from "../SearchableConfigSelect";
+import {
+  buildStepContractRows,
+  collectStepIds,
+  convertStepKind,
+  extractRoleChoices,
+  findStepById,
+  resolveWorkerLabel,
+} from "./WorkflowEditorHelpers";
+
+export interface WorkflowStepInspectorProps {
+  definition: WorkflowDefinition | null;
+  selectedStepId: string | null;
+  hasValidationErrors: boolean;
+  teamPresets?: TeamPreset[];
+  workerNodes?: WorkerNode[];
+  isReadOnly?: boolean;
+  onUpdateStep: (
+    stageIndex: number,
+    stepIndex: number,
+    updater: (step: WorkflowStep) => WorkflowStep,
+  ) => void;
+  onUpdateStageName: (stageIndex: number, name: string) => void;
+  onRemoveStep: (stageIndex: number, stepIndex: number) => void;
+  onRemoveStage: (stageIndex: number) => void;
+  onMoveStage: (stageIndex: number, direction: -1 | 1) => void;
+  onSelectStepId?: (stepId: string) => void;
+}
+
+const STEP_KIND_CHOICES: Array<{ value: WorkflowStepKind; labelKey: string }> = [
+  { value: "agent", labelKey: "editor.stepKinds.agent" },
+  { value: "human_gate", labelKey: "editor.stepKinds.human_gate" },
+  { value: "check", labelKey: "editor.stepKinds.check" },
+  { value: "loop", labelKey: "editor.stepKinds.loop" },
+];
+
+export function WorkflowStepInspector({
+  definition,
+  selectedStepId,
+  hasValidationErrors,
+  teamPresets,
+  workerNodes,
+  isReadOnly = false,
+  onUpdateStep,
+  onUpdateStageName,
+  onRemoveStep,
+  onRemoveStage,
+  onMoveStage,
+  onSelectStepId,
+}: WorkflowStepInspectorProps) {
+  const { t } = useTranslation("workflows");
+  const [skillDraft, setSkillDraft] = useState("");
+  const [showAddSkill, setShowAddSkill] = useState(false);
+  const [loopAgentTab, setLoopAgentTab] = useState<"evaluator" | "optimizer">(
+    "evaluator",
+  );
+  const [newOutputName, setNewOutputName] = useState("");
+  const [showAddOutput, setShowAddOutput] = useState(false);
+
+  const location = useMemo(
+    () => findStepById(definition, selectedStepId),
+    [definition, selectedStepId],
+  );
+
+  const allStepIds = useMemo(() => collectStepIds(definition), [definition]);
+
+  const roleChoices: SelectChoice[] = useMemo(() => {
+    const activeRole =
+      location?.step.kind === "loop"
+        ? loopAgentTab === "evaluator"
+          ? location.step.evaluator?.role
+          : location.step.optimizer?.role
+        : location?.step.role;
+    return extractRoleChoices(teamPresets, activeRole);
+  }, [location, loopAgentTab, teamPresets]);
+
+  const workerChoices: SelectChoice[] = useMemo(() => {
+    const list: SelectChoice[] = [
+      {
+        value: "",
+        name: t("editor.inspector.workerLocal"),
+        description: "Run on local host machine",
+      },
+    ];
+    for (const node of workerNodes ?? []) {
+      list.push({
+        value: node.id,
+        name: `Remote · ${node.name}`,
+        description: [node.os, node.arch].filter(Boolean).join(" / ") || node.url,
+        group: "Remote Worker Nodes",
+      });
+    }
+    return list;
+  }, [t, workerNodes]);
+
+  const routeTargetChoices: SelectChoice[] = useMemo(() => {
+    return allStepIds
+      .filter((id) => id !== location?.step.id)
+      .map((id) => ({
+        value: id,
+        name: id,
+      }));
+  }, [allStepIds, location?.step.id]);
+
+  const expectChoices: SelectChoice[] = useMemo(
+    () => [
+      { value: "exit_0", name: t("editor.inspector.expectExit0") },
+      { value: "exit_nonzero", name: t("editor.inspector.expectExitNonzero") },
+      {
+        value: "output_matches",
+        name: t("editor.inspector.expectOutputMatches"),
+      },
+    ],
+    [t],
+  );
+
+  const exhaustedChoices: SelectChoice[] = useMemo(
+    () => [
+      {
+        value: "human_gate",
+        name: t("editor.inspector.onExhaustedHumanGate"),
+      },
+      {
+        value: "fail",
+        name: t("editor.inspector.onExhaustedFail"),
+      },
+    ],
+    [t],
+  );
+
+  const stepKindChoices: SelectChoice[] = useMemo(
+    () =>
+      STEP_KIND_CHOICES.map((item) => ({
+        value: item.value,
+        name: t(item.labelKey as never),
+      })),
+    [t],
+  );
+
+  if (!definition || !location) {
+    return (
+      <aside
+        data-testid="workflow-step-inspector"
+        className="flex flex-col items-center justify-center text-center p-6 h-full bg-card dark:bg-[#0c1426] text-muted-foreground"
+      >
+        <p className="text-sm font-semibold text-foreground">
+          {t("editor.inspector.emptyTitle")}
+        </p>
+        <p className="text-xs mt-1 max-w-[260px]">
+          {t("editor.inspector.emptyDescription")}
+        </p>
+      </aside>
+    );
+  }
+
+  const { stageIndex, stepIndex, stage, step } = location;
+  const contractRows = buildStepContractRows(step);
+
+  const commit = (updater: (prev: WorkflowStep) => WorkflowStep) => {
+    if (isReadOnly) return;
+    onUpdateStep(stageIndex, stepIndex, updater);
+  };
+
+  const activeWorkerId =
+    step.kind === "loop"
+      ? (loopAgentTab === "evaluator"
+          ? step.evaluator?.targetNodeId
+          : step.optimizer?.targetNodeId) ?? ""
+      : step.targetNodeId ?? "";
+  const workerResolved = resolveWorkerLabel(
+    activeWorkerId || null,
+    workerNodes,
+    t("editor.inspector.workerLocal"),
+  );
+
+  const activeSkills =
+    step.kind === "loop"
+      ? (loopAgentTab === "evaluator"
+          ? step.evaluator?.skills
+          : step.optimizer?.skills) ?? []
+      : step.skills ?? [];
+
+  const handleAddSkill = () => {
+    const cleaned = skillDraft.trim();
+    if (!cleaned) return;
+    const normalized = cleaned.startsWith("@") ? cleaned : `@${cleaned}`;
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const key = loopAgentTab;
+        const target = prev[key] ?? {
+          kind: "agent",
+          role: key === "evaluator" ? "reviewer" : "implementer",
+          prompt: "",
+        };
+        const current = target.skills ?? [];
+        if (current.includes(normalized)) return prev;
+        return {
+          ...prev,
+          [key]: { ...target, skills: [...current, normalized] },
+        };
+      });
+    } else {
+      commit((prev) => {
+        const current = prev.skills ?? [];
+        if (current.includes(normalized)) return prev;
+        return { ...prev, skills: [...current, normalized] };
+      });
+    }
+    setSkillDraft("");
+    setShowAddSkill(false);
+  };
+
+  const handleRemoveSkill = (skill: string) => {
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const key = loopAgentTab;
+        const target = prev[key];
+        if (!target) return prev;
+        return {
+          ...prev,
+          [key]: {
+            ...target,
+            skills: (target.skills ?? []).filter((s) => s !== skill),
+          },
+        };
+      });
+    } else {
+      commit((prev) => ({
+        ...prev,
+        skills: (prev.skills ?? []).filter((s) => s !== skill),
+      }));
+    }
+  };
+
+  const handleAddOutput = () => {
+    const cleaned = newOutputName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "_");
+    if (!cleaned) return;
+    const newField: WorkflowOutputField = {
+      type: "string",
+      required: false,
+    };
+    if (step.kind === "agent") {
+      commit((prev) => ({
+        ...prev,
+        outputs: { ...(prev.outputs ?? {}), [cleaned]: newField },
+      }));
+    } else if (step.kind === "loop") {
+      commit((prev) => ({
+        ...prev,
+        evaluator: {
+          ...(prev.evaluator ?? {
+            kind: "agent",
+            role: "reviewer",
+            prompt: "",
+          }),
+          outputs: {
+            ...(prev.evaluator?.outputs ?? {}),
+            [cleaned]: newField,
+          },
+        },
+      }));
+    }
+    setNewOutputName("");
+    setShowAddOutput(false);
+  };
+
+  const kindBadgeClass =
+    step.kind === "human_gate"
+      ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+      : step.kind === "check"
+        ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+        : step.kind === "loop"
+          ? "border-violet-500/40 bg-violet-500/12 text-violet-800 dark:text-violet-300"
+          : "border-indigo-500/40 bg-indigo-500/12 text-indigo-800 dark:text-indigo-300";
+
+  const canDeleteStage = definition.stages.length > 1;
+  const canDeleteStep = stage.steps.length > 1 || definition.stages.length > 1;
+
+  return (
+    <aside
+      data-testid="workflow-step-inspector"
+      aria-label={t("editor.inspector.title")}
+      className="flex flex-col gap-3 p-4 h-full min-h-0 overflow-y-auto overflow-x-hidden bg-card dark:bg-[#0c1426] border-t lg:border-t-0 lg:border-l border-border dark:border-[#1e2e4a]"
+    >
+      {/* Inspector Header */}
+      <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-border/80 dark:border-[#1e2e4a]">
+        <div className="min-w-0 flex-1">
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold",
+              kindBadgeClass,
+            )}
+          >
+            {step.kind === "human_gate" && (
+              <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+            {step.kind === "check" && (
+              <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+            {step.kind === "loop" && (
+              <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+            {t("editor.inspector.stageHeader", {
+              kind: t(`editor.stepKinds.${step.kind}`),
+              index: stageIndex + 1,
+            })}
+          </span>
+          <h3 className="mt-1.5 text-sm font-bold text-foreground truncate">
+            {step.title || step.id}
+          </h3>
+        </div>
+        <span
+          data-testid="inspector-step-id-badge"
+          className="inline-flex items-center rounded-md border border-border bg-muted/60 dark:border-[#2a3f62] dark:bg-[#131f38] px-2 py-0.5 text-[10.5px] font-mono font-semibold text-foreground/85 shrink-0"
+        >
+          {step.id}
+        </span>
+      </div>
+
+      {/* Title & Step Kind */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1 min-w-0">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.stepTitle")}
+          </span>
+          <input
+            type="text"
+            data-testid="inspector-step-title-input"
+            aria-label={t("editor.inspector.stepTitle")}
+            value={step.title}
+            disabled={isReadOnly}
+            onChange={(e) => {
+              const value = e.target.value;
+              commit((prev) => ({ ...prev, title: value }));
+            }}
+            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+          />
+        </label>
+
+        <div className="flex flex-col gap-1 min-w-0">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.stepKind")}
+          </span>
+          <SearchableConfigSelect
+            dataTestId="inspector-step-kind-select"
+            ariaLabel={t("editor.inspector.stepKind")}
+            optionName={t("editor.inspector.stepKind")}
+            choices={stepKindChoices}
+            value={step.kind}
+            disabled={isReadOnly}
+            variant="form"
+            triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+            onChange={(val) => {
+              const nextKind = val as WorkflowStepKind;
+              commit((prev) => convertStepKind(prev, nextKind));
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Stage Name & Step ID */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1 min-w-0">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.stageName")}
+          </span>
+          <input
+            type="text"
+            data-testid="inspector-stage-name-input"
+            aria-label={t("editor.inspector.stageName")}
+            value={stage.name}
+            disabled={isReadOnly}
+            onChange={(e) => onUpdateStageName(stageIndex, e.target.value)}
+            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1 min-w-0">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.stepId")}
+          </span>
+          <input
+            type="text"
+            data-testid="inspector-step-id-input"
+            aria-label={t("editor.inspector.stepId")}
+            value={step.id}
+            disabled={isReadOnly}
+            onChange={(e) => {
+              const nextId = e.target.value.replace(/\s+/g, "_");
+              commit((prev) => ({ ...prev, id: nextId }));
+              onSelectStepId?.(nextId);
+            }}
+            className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+          />
+        </label>
+      </div>
+
+      {/* AGENT & LOOP ROLE / WORKER / SKILLS / PROMPT */}
+      {(step.kind === "agent" || step.kind === "loop") && (
+        <>
+          {step.kind === "loop" && (
+            <div className="inline-flex items-center p-0.5 rounded-lg border border-border bg-muted/50 dark:bg-[#091020] self-start">
+              <button
+                type="button"
+                data-testid="inspector-loop-tab-evaluator"
+                onClick={() => setLoopAgentTab("evaluator")}
+                className={cn(
+                  "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors",
+                  loopAgentTab === "evaluator"
+                    ? "bg-card dark:bg-[#172540] text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("editor.inspector.evaluator")}
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-loop-tab-optimizer"
+                onClick={() => setLoopAgentTab("optimizer")}
+                className={cn(
+                  "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors",
+                  loopAgentTab === "optimizer"
+                    ? "bg-card dark:bg-[#172540] text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("editor.inspector.optimizer")}
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.role")}
+              </span>
+              <SearchableConfigSelect
+                dataTestId="inspector-role-select"
+                ariaLabel={t("editor.inspector.role")}
+                optionName={t("editor.inspector.role")}
+                choices={roleChoices}
+                value={
+                  step.kind === "loop"
+                    ? (loopAgentTab === "evaluator"
+                        ? step.evaluator?.role
+                        : step.optimizer?.role) ?? ""
+                    : step.role ?? ""
+                }
+                disabled={isReadOnly}
+                variant="form"
+                triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                onChange={(val) => {
+                  if (step.kind === "loop") {
+                    commit((prev) => {
+                      const target = prev[loopAgentTab] ?? {
+                        kind: "agent",
+                        prompt: "",
+                      };
+                      return {
+                        ...prev,
+                        [loopAgentTab]: { ...target, role: val },
+                      };
+                    });
+                  } else {
+                    commit((prev) => ({ ...prev, role: val }));
+                  }
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground inline-flex items-center gap-1">
+                <Server className="h-2.5 w-2.5" aria-hidden="true" />
+                {t("editor.inspector.workerTarget")}
+              </span>
+              <SearchableConfigSelect
+                dataTestId="inspector-worker-select"
+                ariaLabel={t("editor.inspector.workerTarget")}
+                optionName={t("editor.inspector.workerTarget")}
+                choices={workerChoices}
+                value={activeWorkerId}
+                disabled={isReadOnly}
+                variant="form"
+                triggerClassName={cn(
+                  "h-8 rounded-lg",
+                  workerResolved.isRemote
+                    ? "border-cyan-500/45 bg-cyan-500/12 text-cyan-800 dark:text-cyan-200"
+                    : "dark:bg-[#111c33]",
+                )}
+                onChange={(val) => {
+                  const nextNode = val || undefined;
+                  if (step.kind === "loop") {
+                    commit((prev) => {
+                      const target = prev[loopAgentTab] ?? {
+                        kind: "agent",
+                        prompt: "",
+                      };
+                      return {
+                        ...prev,
+                        [loopAgentTab]: { ...target, targetNodeId: nextNode },
+                      };
+                    });
+                  } else {
+                    commit((prev) => ({ ...prev, targetNodeId: nextNode }));
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Isolated Git Worktree Toggle */}
+          <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+            <input
+              type="checkbox"
+              data-testid="inspector-worktree-checkbox"
+              disabled={isReadOnly}
+              checked={Boolean(
+                step.kind === "loop"
+                  ? loopAgentTab === "evaluator"
+                    ? step.evaluator?.useWorktree
+                    : step.optimizer?.useWorktree
+                  : step.useWorktree,
+              )}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                if (step.kind === "loop") {
+                  commit((prev) => {
+                    const target = prev[loopAgentTab] ?? {
+                      kind: "agent",
+                      prompt: "",
+                    };
+                    return {
+                      ...prev,
+                      [loopAgentTab]: { ...target, useWorktree: checked },
+                    };
+                  });
+                } else {
+                  commit((prev) => ({ ...prev, useWorktree: checked }));
+                }
+              }}
+              className="rounded border-input accent-primary"
+            />
+            <span>{t("editor.inspector.useWorktree")}</span>
+          </label>
+
+          {/* Prompt & Linked Skills */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.prompt")} &amp; {t("editor.inspector.skills")}
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {activeSkills.map((skill) => (
+                  <span
+                    key={skill}
+                    className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-indigo-800 dark:text-indigo-200"
+                  >
+                    {skill}
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${skill}`}
+                        onClick={() => handleRemoveSkill(skill)}
+                        className="hover:text-foreground"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+                {!isReadOnly && !showAddSkill && (
+                  <button
+                    type="button"
+                    data-testid="inspector-add-skill-btn"
+                    onClick={() => setShowAddSkill(true)}
+                    className="inline-flex items-center gap-0.5 rounded-md border border-border bg-muted/60 hover:bg-accent px-1.5 py-0.5 text-[10px] font-mono font-semibold text-muted-foreground hover:text-foreground"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    {t("editor.inspector.addSkill" as never, {
+                      defaultValue: "Skill",
+                    })}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showAddSkill && !isReadOnly && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={skillDraft}
+                  onChange={(e) => setSkillDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddSkill();
+                    } else if (e.key === "Escape") {
+                      setShowAddSkill(false);
+                    }
+                  }}
+                  placeholder="@code-review"
+                  className="flex-1 h-7 px-2 rounded-md border border-input bg-background text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddSkill}
+                  className="h-7 px-2 rounded-md bg-primary text-primary-foreground text-xs font-semibold"
+                >
+                  Add
+                </button>
+              </div>
+            )}
+
+            <textarea
+              data-testid="inspector-prompt-textarea"
+              aria-label={t("editor.inspector.prompt")}
+              rows={4}
+              disabled={isReadOnly}
+              value={
+                step.kind === "loop"
+                  ? (loopAgentTab === "evaluator"
+                      ? step.evaluator?.prompt
+                      : step.optimizer?.prompt) ?? ""
+                  : step.prompt ?? ""
+              }
+              onChange={(e) => {
+                const value = e.target.value;
+                if (step.kind === "loop") {
+                  commit((prev) => {
+                    const target = prev[loopAgentTab] ?? {
+                      kind: "agent",
+                      role:
+                        loopAgentTab === "evaluator" ? "reviewer" : "implementer",
+                      prompt: "",
+                    };
+                    return {
+                      ...prev,
+                      [loopAgentTab]: { ...target, prompt: value },
+                    };
+                  });
+                } else {
+                  commit((prev) => ({ ...prev, prompt: value }));
+                }
+              }}
+              className="w-full rounded-lg border border-input bg-background dark:bg-[#091020] p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+            />
+          </div>
+        </>
+      )}
+
+      {/* SHELL CHECK INSPECTOR FIELDS */}
+      {step.kind === "check" && (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.command")}
+            </span>
+            <textarea
+              data-testid="inspector-check-command-input"
+              aria-label={t("editor.inspector.command")}
+              rows={2}
+              disabled={isReadOnly}
+              value={step.command ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                commit((prev) => ({ ...prev, command: value }));
+              }}
+              className="w-full rounded-lg border border-emerald-500/35 bg-background dark:bg-[#091020] p-2 text-xs font-mono text-emerald-800 dark:text-emerald-300 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.expect")}
+              </span>
+              <SearchableConfigSelect
+                dataTestId="inspector-check-expect-select"
+                ariaLabel={t("editor.inspector.expect")}
+                optionName={t("editor.inspector.expect")}
+                choices={expectChoices}
+                value={step.expect ?? "exit_0"}
+                disabled={isReadOnly}
+                variant="form"
+                triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+                onChange={(val) => {
+                  const expectVal = val as CheckExpectation;
+                  commit((prev) => ({
+                    ...prev,
+                    expect: expectVal,
+                    ...(expectVal === "output_matches" && !prev.pattern
+                      ? { pattern: "PASS" }
+                      : {}),
+                  }));
+                }}
+              />
+            </div>
+
+            <label className="flex flex-col gap-1 min-w-0">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.timeoutSeconds")}
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={3600}
+                disabled={isReadOnly}
+                value={step.timeoutSeconds ?? 300}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  commit((prev) => ({
+                    ...prev,
+                    timeoutSeconds: Number.isFinite(n) && n > 0 ? n : 300,
+                  }));
+                }}
+                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+              />
+            </label>
+          </div>
+
+          {step.expect === "output_matches" && (
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                {t("editor.inspector.pattern")}
+              </span>
+              <input
+                type="text"
+                data-testid="inspector-check-pattern-input"
+                aria-label={t("editor.inspector.pattern")}
+                disabled={isReadOnly}
+                value={step.pattern ?? ""}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  commit((prev) => ({ ...prev, pattern: value }));
+                }}
+                className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+              />
+            </label>
+          )}
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.workerTarget")}
+            </span>
+            <SearchableConfigSelect
+              dataTestId="inspector-check-worker-select"
+              ariaLabel={t("editor.inspector.workerTarget")}
+              optionName={t("editor.inspector.workerTarget")}
+              choices={workerChoices}
+              value={step.targetNodeId ?? ""}
+              disabled={isReadOnly}
+              variant="form"
+              triggerClassName="h-8 rounded-lg dark:bg-[#111c33]"
+              onChange={(val) =>
+                commit((prev) => ({ ...prev, targetNodeId: val || undefined }))
+              }
+            />
+          </div>
+
+          {/* Check Failure Routing Rule Card */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.failureEscalation")}
+            </span>
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-2.5 flex flex-col gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-foreground/85">
+                  {t("editor.inspector.onFailRouteTo")}
+                </span>
+                <SearchableConfigSelect
+                  dataTestId="inspector-check-route-select"
+                  ariaLabel={t("editor.inspector.onFailRouteTo")}
+                  optionName={t("editor.inspector.onFailRouteTo")}
+                  choices={routeTargetChoices}
+                  emptyOptionLabel={t("editor.inspector.noneOption")}
+                  value={step.onFail?.routeTo ?? ""}
+                  disabled={isReadOnly}
+                  variant="compact"
+                  triggerClassName="h-7 rounded-md dark:bg-[#0b1324]"
+                  onChange={(val) =>
+                    commit((prev) => ({
+                      ...prev,
+                      onFail: val
+                        ? {
+                            ...(prev.onFail ?? {}),
+                            routeTo: val,
+                            maxIterations: prev.onFail?.maxIterations ?? 2,
+                          }
+                        : undefined,
+                    }))
+                  }
+                />
+              </div>
+              {step.onFail?.routeTo && (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-foreground/85">
+                    {t("editor.inspector.onFailMaxIterations")}
+                  </span>
+                  <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card dark:bg-[#0b1324] px-1.5 py-0.5 font-mono font-bold text-violet-700 dark:text-violet-300">
+                    <button
+                      type="button"
+                      disabled={
+                        isReadOnly || (step.onFail?.maxIterations ?? 2) <= 1
+                      }
+                      onClick={() =>
+                        commit((prev) => ({
+                          ...prev,
+                          onFail: {
+                            ...(prev.onFail ?? {}),
+                            maxIterations: Math.max(
+                              1,
+                              (prev.onFail?.maxIterations ?? 2) - 1,
+                            ),
+                          },
+                        }))
+                      }
+                      className="p-0.5 hover:text-foreground disabled:opacity-40"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span>{step.onFail?.maxIterations ?? 2}</span>
+                    <button
+                      type="button"
+                      disabled={
+                        isReadOnly || (step.onFail?.maxIterations ?? 2) >= 10
+                      }
+                      onClick={() =>
+                        commit((prev) => ({
+                          ...prev,
+                          onFail: {
+                            ...(prev.onFail ?? {}),
+                            maxIterations: Math.min(
+                              10,
+                              (prev.onFail?.maxIterations ?? 2) + 1,
+                            ),
+                          },
+                        }))
+                      }
+                      className="p-0.5 hover:text-foreground disabled:opacity-40"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* HUMAN GATE INSPECTOR FIELDS */}
+      {step.kind === "human_gate" && (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.prompt")}
+            </span>
+            <textarea
+              data-testid="inspector-gate-prompt-textarea"
+              aria-label={t("editor.inspector.prompt")}
+              rows={3}
+              disabled={isReadOnly}
+              value={step.prompt ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                commit((prev) => ({ ...prev, prompt: value }));
+              }}
+              className="w-full rounded-lg border border-amber-500/35 bg-background dark:bg-[#091020] p-2.5 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 resize-y"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.previewArtifacts")}
+            </span>
+            <input
+              type="text"
+              disabled={isReadOnly}
+              placeholder="${{ steps.spec.outputs.plan_path }}"
+              value={(step.previewArtifacts ?? []).join(", ")}
+              onChange={(e) => {
+                const items = e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                commit((prev) => ({
+                  ...prev,
+                  previewArtifacts: items.length > 0 ? items : undefined,
+                }));
+              }}
+              className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            />
+          </label>
+
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-2.5 flex flex-col gap-2">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-amber-800 dark:text-amber-300">
+              {t("editor.inspector.gateActions")}
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className="text-[11px] text-foreground/80">
+                  {t("editor.inspector.approveLabel")}
+                </span>
+                <input
+                  type="text"
+                  disabled={isReadOnly}
+                  value={step.actions?.approve?.label ?? "Approve & Continue"}
+                  onChange={(e) => {
+                    const label = e.target.value;
+                    commit((prev) => ({
+                      ...prev,
+                      actions: {
+                        ...(prev.actions ?? {}),
+                        approve: {
+                          ...(prev.actions?.approve ?? { next: "continue" }),
+                          label,
+                        },
+                      },
+                    }));
+                  }}
+                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className="text-[11px] text-foreground/80">
+                  {t("editor.inspector.rejectLabel")}
+                </span>
+                <input
+                  type="text"
+                  disabled={isReadOnly}
+                  value={step.actions?.reject?.label ?? "Abort Run"}
+                  onChange={(e) => {
+                    const label = e.target.value;
+                    commit((prev) => ({
+                      ...prev,
+                      actions: {
+                        ...(prev.actions ?? {}),
+                        reject: {
+                          ...(prev.actions?.reject ?? { next: "cancel" }),
+                          label,
+                        },
+                      },
+                    }));
+                  }}
+                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="text-[11px] text-foreground/80">
+                  {t("editor.inspector.reworkRouteTo")}
+                </span>
+                <SearchableConfigSelect
+                  dataTestId="inspector-gate-rework-select"
+                  ariaLabel={t("editor.inspector.reworkRouteTo")}
+                  optionName={t("editor.inspector.reworkRouteTo")}
+                  choices={routeTargetChoices}
+                  emptyOptionLabel={t("editor.inspector.noneOption")}
+                  value={step.actions?.rework?.routeTo ?? ""}
+                  disabled={isReadOnly}
+                  variant="compact"
+                  triggerClassName="h-7 rounded-md dark:bg-[#0b1324]"
+                  onChange={(val) =>
+                    commit((prev) => ({
+                      ...prev,
+                      actions: {
+                        ...(prev.actions ?? {}),
+                        rework: val
+                          ? {
+                              label:
+                                prev.actions?.rework?.label ??
+                                "Request Changes",
+                              routeTo: val,
+                            }
+                          : undefined,
+                      },
+                    }))
+                  }
+                />
+              </div>
+
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className="text-[11px] text-foreground/80">
+                  {t("editor.inspector.timeoutHours")}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={720}
+                  disabled={isReadOnly}
+                  value={step.timeoutHours ?? 48}
+                  onChange={(e) => {
+                    const h = Number(e.target.value);
+                    commit((prev) => ({
+                      ...prev,
+                      timeoutHours: Number.isFinite(h) && h > 0 ? h : 48,
+                    }));
+                  }}
+                  className="h-7 px-2 rounded-md border border-input bg-background dark:bg-[#0b1324] text-xs font-mono"
+                />
+              </label>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* LOOP POST-FIX CHECK & BOUNDED ESCALATION RULE */}
+      {step.kind === "loop" && (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.postFixCheck")}
+            </span>
+            <input
+              type="text"
+              data-testid="inspector-loop-postfix-input"
+              aria-label={t("editor.inspector.postFixCheck")}
+              placeholder="pnpm test"
+              disabled={isReadOnly}
+              value={step.postFixCheck?.command ?? ""}
+              onChange={(e) => {
+                const cmd = e.target.value;
+                commit((prev) => ({
+                  ...prev,
+                  postFixCheck: cmd.trim()
+                    ? {
+                        kind: "check",
+                        title: prev.postFixCheck?.title || "Post-Fix Check",
+                        command: cmd,
+                        expect: prev.postFixCheck?.expect || "exit_0",
+                        timeoutSeconds: prev.postFixCheck?.timeoutSeconds ?? 300,
+                      }
+                    : undefined,
+                }));
+              }}
+              className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            />
+          </label>
+
+          {/* Failure & Escalation Rule Card (matching Screen 2!) */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.failureEscalation")}
+            </span>
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.08] p-2.5 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground/90">
+                  {t("editor.inspector.maxIterations")}
+                </span>
+                <div className="inline-flex items-center gap-2 rounded-md border border-border bg-card dark:bg-[#0b1324] px-2 py-0.5 font-mono font-bold text-violet-700 dark:text-violet-300">
+                  <button
+                    type="button"
+                    data-testid="inspector-loop-max-dec"
+                    aria-label="Decrease max passes"
+                    disabled={isReadOnly || (step.maxIterations ?? 3) <= 1}
+                    onClick={() =>
+                      commit((prev) => ({
+                        ...prev,
+                        maxIterations: Math.max(
+                          1,
+                          (prev.maxIterations ?? 3) - 1,
+                        ),
+                      }))
+                    }
+                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <span data-testid="inspector-loop-max-value">
+                    {step.maxIterations ?? 3}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="inspector-loop-max-inc"
+                    aria-label="Increase max passes"
+                    disabled={isReadOnly || (step.maxIterations ?? 3) >= 10}
+                    onClick={() =>
+                      commit((prev) => ({
+                        ...prev,
+                        maxIterations: Math.min(
+                          10,
+                          (prev.maxIterations ?? 3) + 1,
+                        ),
+                      }))
+                    }
+                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground/90 shrink-0">
+                  {t("editor.inspector.onExhausted")}
+                </span>
+                <div className="w-[180px] max-w-full">
+                  <SearchableConfigSelect
+                    dataTestId="inspector-loop-exhausted-select"
+                    ariaLabel={t("editor.inspector.onExhausted")}
+                    optionName={t("editor.inspector.onExhausted")}
+                    choices={exhaustedChoices}
+                    value={step.onExhausted ?? "human_gate"}
+                    disabled={isReadOnly}
+                    variant="compact"
+                    triggerClassName="h-7 rounded-md border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200 font-semibold"
+                    onChange={(val) =>
+                      commit((prev) => ({
+                        ...prev,
+                        onExhausted: val as LoopExhaustedPolicy,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Optional Condition (when:) */}
+      <label className="flex flex-col gap-1">
+        <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+          {t("editor.inspector.when")}
+        </span>
+        <input
+          type="text"
+          data-testid="inspector-when-input"
+          aria-label={t("editor.inspector.when")}
+          disabled={isReadOnly}
+          placeholder="inputs.include_ui == true"
+          value={step.when ?? ""}
+          onChange={(e) => {
+            const val = e.target.value;
+            commit((prev) => ({
+              ...prev,
+              when: val.trim() ? val : undefined,
+            }));
+          }}
+          className="h-8 px-2.5 rounded-lg border border-input bg-background dark:bg-[#111c33] text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+        />
+      </label>
+
+      {/* Inputs / Outputs Contract Preview */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+            {t("editor.inspector.inputsOutputs")}
+          </span>
+          <div className="inline-flex items-center gap-1.5">
+            {!hasValidationErrors && (
+              <span className="text-[10.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+                {t("editor.inspector.schemaValidated")}
+              </span>
+            )}
+            {!isReadOnly && (step.kind === "agent" || step.kind === "loop") && (
+              <button
+                type="button"
+                onClick={() => setShowAddOutput((v) => !v)}
+                className="inline-flex items-center gap-0.5 rounded border border-border bg-muted/60 hover:bg-accent px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground hover:text-foreground"
+              >
+                <Plus className="h-2.5 w-2.5" />
+                out
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showAddOutput && !isReadOnly && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newOutputName}
+              onChange={(e) => setNewOutputName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleAddOutput();
+                }
+              }}
+              placeholder="plan_path"
+              className="flex-1 h-7 px-2 rounded-md border border-input bg-background text-xs font-mono"
+            />
+            <button
+              type="button"
+              onClick={handleAddOutput}
+              className="h-7 px-2 rounded-md bg-primary text-primary-foreground text-xs font-semibold"
+            >
+              Add
+            </button>
+          </div>
+        )}
+
+        {contractRows.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border px-2.5 py-2 text-[11px] text-muted-foreground">
+            {t("editor.inspector.noOutputs")}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {contractRows.map((row, idx) => (
+              <div
+                key={`${row.direction}-${row.name}-${idx}`}
+                className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 dark:border-[#243858]/70 dark:bg-[#131d33]/75 px-2 py-1 text-[11px] min-w-0"
+              >
+                <code className="font-mono text-[10.5px] text-foreground shrink-0">
+                  {row.direction} · {row.name}
+                </code>
+                <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 truncate">
+                  {row.detail}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Stage & Step Structural Actions */}
+      {!isReadOnly && (
+        <div className="mt-auto pt-2.5 border-t border-border/80 dark:border-[#1e2e4a] flex flex-wrap items-center justify-between gap-1.5">
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="inspector-move-stage-left"
+              title={t("editor.inspector.moveStageLeft")}
+              aria-label={t("editor.inspector.moveStageLeft")}
+              disabled={stageIndex === 0}
+              onClick={() => onMoveStage(stageIndex, -1)}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="inspector-move-stage-right"
+              title={t("editor.inspector.moveStageRight")}
+              aria-label={t("editor.inspector.moveStageRight")}
+              disabled={stageIndex >= definition.stages.length - 1}
+              onClick={() => onMoveStage(stageIndex, 1)}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5">
+            {canDeleteStep && (
+              <button
+                type="button"
+                data-testid="inspector-remove-step-btn"
+                onClick={() => onRemoveStep(stageIndex, stepIndex)}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[11px] font-semibold transition-colors"
+              >
+                <Trash2 className="h-3 w-3" />
+                {t("editor.inspector.removeStep")}
+              </button>
+            )}
+            {canDeleteStage && stage.steps.length > 1 && (
+              <button
+                type="button"
+                data-testid="inspector-remove-stage-btn"
+                onClick={() => onRemoveStage(stageIndex)}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-border hover:border-rose-500/40 hover:text-rose-600 dark:hover:text-rose-300 text-[11px] font-semibold text-muted-foreground transition-colors"
+              >
+                {t("editor.inspector.removeStage")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+}
+
+export default WorkflowStepInspector;
