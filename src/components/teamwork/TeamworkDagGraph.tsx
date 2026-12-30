@@ -729,6 +729,9 @@ function WorktreeMergedBadge({ task, run, notes }: WorktreeMergedBadgeProps) {
   );
 }
 
+const DAG_FOOTER_ACTION_PILL_CLASS =
+  "inline-flex items-center gap-1 h-5 px-2 py-0.5 rounded-full border text-[10px] leading-none font-medium whitespace-nowrap shrink-0 transition-colors";
+
 export default function TeamworkDagGraph({
   run,
   tasks,
@@ -1936,10 +1939,10 @@ export default function TeamworkDagGraph({
                           task.worker_session_id ||
                           nodeKind === "check" ||
                           canConfigureOrRestart) && (
-                          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-border/40 text-[10px]">
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40 text-[10px]">
                             {(tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
                             taskDuration ? (
-                              <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground/85 font-mono tabular-nums">
+                              <span className="min-w-0 inline-flex flex-wrap items-center gap-1 text-muted-foreground/85 font-mono tabular-nums">
                                 {tStats && tStats.totalTokens > 0 && (
                                   <span>
                                     {formatCompactTokens(tStats.totalTokens)} tok
@@ -1987,7 +1990,10 @@ export default function TeamworkDagGraph({
                             ) : (
                               <span aria-hidden="true" />
                             )}
-                            <div className="flex items-center gap-1.5">
+                            <div
+                              data-testid="dag-card-footer-actions"
+                              className="flex items-center gap-1.5 shrink-0"
+                            >
                               {nodeKind === "check" && (
                                 <button
                                   type="button"
@@ -1995,9 +2001,12 @@ export default function TeamworkDagGraph({
                                     e.stopPropagation();
                                     setInspectedTaskId(task.id);
                                   }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 font-medium transition-colors"
+                                  className={cn(
+                                    DAG_FOOTER_ACTION_PILL_CLASS,
+                                    "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20",
+                                  )}
                                 >
-                                  <Terminal className="h-2.5 w-2.5" />
+                                  <Terminal className="h-2.5 w-2.5 shrink-0" />
                                   <span>
                                     {t("workflows:liveRun.check.inspectOutput")}
                                   </span>
@@ -2011,7 +2020,10 @@ export default function TeamworkDagGraph({
                                     e.stopPropagation();
                                     openTaskConfigurator(task);
                                   }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                                  className={cn(
+                                    DAG_FOOTER_ACTION_PILL_CLASS,
+                                    "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                                  )}
                                   title={
                                     isTaskRunning(task.status)
                                       ? "Change agent/model & restart task"
@@ -2022,8 +2034,8 @@ export default function TeamworkDagGraph({
                                           : "Change agent/model & retry task"
                                   }
                                 >
-                                  <SlidersHorizontal className="h-2.5 w-2.5" />
-                                  <span>Switch</span>
+                                  <SlidersHorizontal className="h-2.5 w-2.5 shrink-0" />
+                                  <span>{t("teamwork:dag.switch")}</span>
                                 </button>
                               )}
                               {task.worker_session_id && (
@@ -2034,17 +2046,17 @@ export default function TeamworkDagGraph({
                                     onInspectWorker(task.id);
                                   }}
                                   className={cn(
-                                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
+                                    DAG_FOOTER_ACTION_PILL_CLASS,
                                     isTaskRunning(task.status)
-                                      ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
+                                      ? "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
                                       : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
                                   )}
                                 >
-                                  <Eye className="h-2.5 w-2.5" />
+                                  <Eye className="h-2.5 w-2.5 shrink-0" />
                                   <span>
                                     {isTaskRunning(task.status)
-                                      ? "Watch Live"
-                                      : "View Output"}
+                                      ? t("teamwork:dag.watchLive")
+                                      : t("teamwork:dag.output")}
                                   </span>
                                 </button>
                               )}

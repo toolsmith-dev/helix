@@ -219,6 +219,9 @@
     "mergedInto": "已合并 {{source}} → {{target}}",
     "targetWorkspaceFallback": "目标工作区",
     "mergeCommitLabel": "提交 {{sha}}",
-    "mergedAtLabel": "合并于 {{time}}"
+    "mergedAtLabel": "合并于 {{time}}",
+    "output": "输出",
+    "switch": "切换",
+    "watchLive": "实时查看"
   }
 }

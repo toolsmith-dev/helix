@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as api from "../../api";
+import { setLanguagePreference } from "../../i18n";
 import TeamworkDagGraph, { computeDagStages } from "./TeamworkDagGraph";
 import type {
   ResolveWorkflowGateResult,
@@ -60,8 +61,9 @@ const makeTask = (
 });
 
 describe("TeamworkDagGraph", () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    await setLanguagePreference("en");
   });
 
   it("groups parallel tasks into topological stages and allows inspecting workers", () => {
@@ -163,11 +165,11 @@ describe("TeamworkDagGraph", () => {
     expect(screen.queryByRole("button", { name: /^details$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^less$/i })).not.toBeInTheDocument();
 
-    // View Output button on card calls onInspectWorker without opening modal
-    const viewOutputBtns = screen.getAllByRole("button", {
-      name: "View Output",
+    // Output button on card calls onInspectWorker without opening modal
+    const outputBtns = screen.getAllByRole("button", {
+      name: "Output",
     });
-    fireEvent.click(viewOutputBtns[0]);
+    fireEvent.click(outputBtns[0]);
     expect(onInspectWorker).toHaveBeenCalledWith("1");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
@@ -248,7 +250,7 @@ describe("TeamworkDagGraph", () => {
     ).toBeInTheDocument();
   });
 
-  it("places Watch Live / View Output in the telemetry footer, even without stats", () => {
+  it("places Watch Live / Output in the telemetry footer, even without stats", () => {
     const onInspectWorker = vi.fn();
     const stats: TeamworkRunStats = {
       runId: "run-1",
@@ -290,7 +292,7 @@ describe("TeamworkDagGraph", () => {
       />,
     );
 
-    const viewBtn = screen.getByRole("button", { name: "View Output" });
+    const viewBtn = screen.getByRole("button", { name: "Output" });
     const footer = viewBtn.closest("div.justify-between")!;
     // Action sits in the telemetry footer, opposite the tok/duration readout...
     expect(footer.querySelector("span.tabular-nums")).toHaveTextContent(/tok/);
@@ -2217,5 +2219,170 @@ describe("TeamworkDagGraph", () => {
     expect(
       within(tooltip2).getByTestId("worktree-merged-tooltip-time"),
     ).toHaveTextContent(/^Merged .+/);
+  });
+
+  it("renders single-line compact Output, Switch, Watch Live, and Inspect output footer pills with whitespace-nowrap and shrink-0", () => {
+    const completedTask = makeTask("1", "T1", "implementer", [], "completed");
+    const runningTask = makeTask("2", "T2", "implementer", ["T1"], "in_progress");
+    const checkTask: TeamworkTask = {
+      ...makeTask("3", "T3", "check", ["T1"], "completed"),
+      worker_session_id: null,
+      node_kind: "check",
+      node_config_json: JSON.stringify({
+        command: "pnpm test",
+        expect: "exit_0",
+      }),
+      outputs_json: JSON.stringify({
+        exit_code: 0,
+        passed: true,
+        duration_ms: 1200,
+      }),
+    };
+
+    const stats: TeamworkRunStats = {
+      runId: "run-1",
+      totalTurns: 3,
+      totalSteps: 5,
+      inputTokens: 120_000,
+      outputTokens: 24_000,
+      cachedReadTokens: 0,
+      totalTokens: 144_000,
+      totalLlmMs: 42_000,
+      totalToolMs: 8_000,
+      plannerTokens: 0,
+      byTask: {
+        "1": {
+          taskId: "1",
+          turns: 2,
+          steps: 3,
+          inputTokens: 80_000,
+          outputTokens: 16_000,
+          cachedReadTokens: 0,
+          totalTokens: 96_000,
+          llmMs: 28_000,
+          toolMs: 5_000,
+        },
+        "2": {
+          taskId: "2",
+          turns: 1,
+          steps: 2,
+          inputTokens: 40_000,
+          outputTokens: 8_000,
+          cachedReadTokens: 0,
+          totalTokens: 48_000,
+          llmMs: 14_000,
+          toolMs: 3_000,
+        },
+      },
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[completedTask, runningTask, checkTask]}
+        stats={stats}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    // Completed task uses concise "Output" label instead of wrapping "View Output"
+    expect(screen.queryByRole("button", { name: "View Output" })).toBeNull();
+
+    const t1Card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
+    const t2Card = container.querySelector('[data-task-key="T2"]') as HTMLElement;
+    const t3Card = container.querySelector('[data-task-key="T3"]') as HTMLElement;
+
+    const outputBtn = within(t1Card).getByRole("button", { name: "Output" });
+    const switchBtn = within(t1Card).getByRole("button", {
+      name: "Configure T1",
+    });
+    const watchLiveBtn = within(t2Card).getByRole("button", {
+      name: "Watch Live",
+    });
+    const inspectOutputBtn = within(t3Card).getByRole("button", {
+      name: "Inspect output",
+    });
+
+    expect(switchBtn).toHaveTextContent("Switch");
+    expect(outputBtn).toHaveTextContent("Output");
+    expect(watchLiveBtn).toHaveTextContent("Watch Live");
+    expect(inspectOutputBtn).toHaveTextContent("Inspect output");
+
+    for (const pill of [outputBtn, switchBtn, watchLiveBtn, inspectOutputBtn]) {
+      expect(pill.className).toContain("whitespace-nowrap");
+      expect(pill.className).toContain("shrink-0");
+      expect(pill.className).toContain("h-5");
+      expect(pill.className).toContain("leading-none");
+      expect(pill.className).toContain("rounded-full");
+      const icon = pill.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon?.getAttribute("class")).toContain("shrink-0");
+    }
+
+    // Footer action group resists compression while telemetry readout can shrink/wrap
+    const t1Actions = within(t1Card).getByTestId("dag-card-footer-actions");
+    expect(t1Actions.className).toContain("shrink-0");
+    const t1Telemetry = t1Card.querySelector("span.tabular-nums") as HTMLElement;
+    expect(t1Telemetry.className).toContain("min-w-0");
+  });
+
+  it("localizes Output, Switch, and Watch Live DAG card footer pills across non-English locales", async () => {
+    const completedTask = makeTask("1", "T1", "implementer", [], "completed");
+    const runningTask = makeTask("2", "T2", "implementer", ["T1"], "in_progress");
+
+    const cases = [
+      { locale: "zh-CN" as const, output: "输出", sw: "切换", watch: "实时查看" },
+      { locale: "es" as const, output: "Salida", sw: "Cambiar", watch: "Ver en vivo" },
+      { locale: "de" as const, output: "Ausgabe", sw: "Wechseln", watch: "Live ansehen" },
+      { locale: "fr" as const, output: "Sortie", sw: "Basculer", watch: "Voir en direct" },
+    ];
+
+    const { rerender } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[completedTask, runningTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    for (const c of cases) {
+      await act(async () => {
+        await setLanguagePreference(c.locale);
+      });
+      rerender(
+        <TeamworkDagGraph
+          run={run}
+          tasks={[completedTask, runningTask]}
+          agents={[]}
+          onApprove={vi.fn()}
+          onInspectWorker={vi.fn()}
+          onRetryTask={vi.fn()}
+          onSkipTask={vi.fn()}
+          onMergeWorktree={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", { name: c.output })).toHaveClass(
+        "whitespace-nowrap",
+        "shrink-0",
+      );
+      expect(screen.getByRole("button", { name: c.watch })).toHaveClass(
+        "whitespace-nowrap",
+        "shrink-0",
+      );
+      expect(
+        screen.getByRole("button", { name: "Configure T1" }),
+      ).toHaveTextContent(c.sw);
+    }
   });
 });
