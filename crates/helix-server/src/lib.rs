@@ -5426,11 +5426,20 @@ async fn dispatch_command_extended(
                 Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
             };
             let project_id = opt_str_arg(args, "projectId");
-            let res = helix_core::workflows::validate_workflow_with_db(
+            let target_scope: Option<helix_core::workflows::WorkflowTargetScope> =
+                match args.get("targetScope") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?)
+                    }
+                };
+            let res = helix_core::workflows::validate_workflow_with_db_scoped(
                 db,
                 &raw_content,
                 format,
                 project_id.as_deref(),
+                target_scope,
+                None,
             )
             .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

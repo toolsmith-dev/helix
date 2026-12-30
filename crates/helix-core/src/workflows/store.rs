@@ -18,8 +18,10 @@ use super::schema::{
     WorkflowFormat, WorkflowRecord, WorkflowSourceKind, WorkflowSummary, WorkflowTargetScope,
     WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
 };
+use super::validator::validate_definition_with_db_scoped;
 use super::validator::validate_workflow as run_validate_workflow;
 use super::validator::validate_workflow_with_db;
+use super::validator::validate_workflow_with_db_scoped;
 
 /// Pure/static workflow validation (no database context). Used by discovery, generation,
 /// and callers that do not have a DB handle.
@@ -39,6 +41,18 @@ pub async fn validate_workflow_with_context(
     project_id: Option<&str>,
 ) -> WorkflowValidationResult {
     validate_workflow_with_db(db, raw_content, format, project_id).await
+}
+
+/// Scoped DB-aware validation used by the editor/save/list paths so repo-scope
+/// `NON_PORTABLE_*` warnings are emitted.
+pub async fn validate_workflow_with_context_scoped(
+    db: &Db,
+    raw_content: &str,
+    format: Option<WorkflowFormat>,
+    project_id: Option<&str>,
+    target_scope: Option<WorkflowTargetScope>,
+) -> WorkflowValidationResult {
+    validate_workflow_with_db_scoped(db, raw_content, format, project_id, target_scope, None).await
 }
 
 async fn resolve_project_working_dir(
@@ -76,7 +90,34 @@ pub async fn list_workflows_with_dirs(
     working_dir: Option<&Path>,
     home_dir: Option<&Path>,
 ) -> Result<Vec<WorkflowSummary>, String> {
-    let records = discover_workflows(db, project_id, working_dir, home_dir).await?;
+    let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut records = discover_workflows(db, project_id, working_dir, home_dir).await?;
+    // Repo workflows are shared across machines: refresh their validity with DB-aware,
+    // repo-scope validation so UUID-bearing/preset-dependent workflows are not listed as
+    // valid with a misleading green status.
+    for rec in &mut records {
+        if rec.summary.source_kind != WorkflowSourceKind::Repo {
+            continue;
+        }
+        let Some(def) = rec.definition.as_ref() else {
+            continue;
+        };
+        let line_map = std::collections::HashMap::new();
+        let diagnostics = validate_definition_with_db_scoped(
+            db,
+            def,
+            &line_map,
+            pid,
+            Some(WorkflowTargetScope::Repo),
+            Some(WorkflowSourceKind::Repo),
+        )
+        .await;
+        let valid = !diagnostics
+            .iter()
+            .any(|d| d.severity == WorkflowDiagnosticSeverity::Error);
+        rec.summary.diagnostics = diagnostics;
+        rec.summary.valid = valid;
+    }
     Ok(records.into_iter().map(|r| r.summary).collect())
 }
 
@@ -279,7 +320,18 @@ pub async fn save_workflow_with_dirs(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let validation = validate_workflow_with_db(db, &input.raw_content, Some(format), pid).await;
+    let validation = validate_workflow_with_db_scoped(
+        db,
+        &input.raw_content,
+        Some(format),
+        pid,
+        Some(input.target_scope),
+        Some(match input.target_scope {
+            WorkflowTargetScope::Repo => WorkflowSourceKind::Repo,
+            WorkflowTargetScope::Workspace => WorkflowSourceKind::Workspace,
+        }),
+    )
+    .await;
     if !validation.valid {
         let error_summary = validation
             .diagnostics

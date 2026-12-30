@@ -7180,6 +7180,19 @@ fn parse_optional_workflow_format(
     Ok(Some(parsed))
 }
 
+fn parse_optional_workflow_target_scope(
+    args: &Map<String, Value>,
+) -> Result<Option<crate::workflows::WorkflowTargetScope>, AppControlError> {
+    let Some(raw) = opt_str(args, "targetScope") else {
+        return Ok(None);
+    };
+    serde_json::from_value(Value::String(raw.to_string()))
+        .map(Some)
+        .map_err(|e| {
+            AppControlError::invalid_params(format!("Invalid targetScope '{}': {}", raw, e))
+        })
+}
+
 fn parse_required_workflow_target_scope(
     args: &Map<String, Value>,
 ) -> Result<crate::workflows::WorkflowTargetScope, AppControlError> {
@@ -7249,11 +7262,14 @@ pub async fn handle_validate_workflow(
         .ok_or_else(|| AppControlError::invalid_params("Missing required 'rawContent'."))?;
     let format = parse_optional_workflow_format(args)?;
     let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
-    let result = crate::workflows::validate_workflow_with_db(
+    let target_scope = parse_optional_workflow_target_scope(args)?;
+    let result = crate::workflows::validate_workflow_with_db_scoped(
         ctx.db,
         raw_content,
         format,
         project_id.as_deref(),
+        target_scope,
+        None,
     )
     .await;
     serde_json::to_value(result).map_err(|e| AppControlError::internal(e.to_string()))

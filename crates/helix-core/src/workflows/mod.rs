@@ -1,3 +1,4 @@
+pub mod binding_policy;
 pub mod bindings;
 pub mod blueprints;
 pub mod compiler;
@@ -24,11 +25,23 @@ pub use bindings::{
     SkippedBindingLayer, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
     WORKFLOW_AGENT_BINDING_OVERRIDES_KEY,
 };
+pub use binding_policy::{
+    collect_portability_issues, ActorBindingIssue, ActorBindingInput, ActorBindingOutcome,
+    ActorResolution, BindingFailure, BindingPolicyResolver, DeclaredAgentBinding,
+    LocalResolvedActorBinding, PortabilityIssue, ResolutionMode, WorkflowBindingPreview,
+    WorkflowLaunchError, WorkflowLaunchErrorDetail, CODE_BINDING_UNRESOLVED,
+    CODE_BINDING_WOULD_FALLBACK, CODE_MODEL_FALLBACK, CODE_MODEL_UNVERIFIED,
+    CODE_NO_LOCAL_AGENT, CODE_NON_PORTABLE_AGENT_ID, CODE_NON_PORTABLE_TARGET_NODE,
+    CODE_NON_PORTABLE_TEAM_PRESET, CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND,
+    CODE_UNRESOLVED_TEAM_PRESET,
+};
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
-    clamp_loop_max_iterations, compile_and_persist_workflow_run, compile_workflow_plan,
-    parse_workflow_node_config, persist_compiled_workflow_plan, start_workflow_run,
-    CompiledWorkflowPlan, CompiledWorkflowTask, WorkflowNodeConfig,
+    clamp_loop_max_iterations, compile_and_persist_workflow_run,
+    compile_and_persist_workflow_run_detailed, compile_workflow_plan,
+    compile_workflow_plan_detailed, parse_workflow_node_config, persist_compiled_workflow_plan,
+    preview_workflow_run, start_workflow_run, start_workflow_run_detailed, CompiledWorkflowPlan,
+    CompiledWorkflowTask, StartedWorkflowRun, WorkflowNodeConfig,
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 pub use discovery::{
@@ -63,7 +76,8 @@ pub use schema::{
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
     get_workflow, get_workflow_with_dirs, list_workflows, list_workflows_with_dirs,
-    save_workflow, save_workflow_with_dirs, validate_workflow, validate_workflow_with_context,
+    save_workflow, save_workflow_with_dirs, validate_workflow,
+    validate_workflow_with_context, validate_workflow_with_context_scoped,
 };
 pub use template::{
     evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
@@ -71,8 +85,8 @@ pub use template::{
     TemplateRunContext,
 };
 pub use validator::{
-    validate_definition, validate_definition_with_db, validate_definition_with_lines,
-    validate_workflow_with_db,
+    validate_definition, validate_definition_with_db, validate_definition_with_db_scoped,
+    validate_definition_with_lines, validate_workflow_with_db, validate_workflow_with_db_scoped,
 };
 pub use webhooks::{
     create_workflow_outbound_webhook, create_workflow_webhook_endpoint,

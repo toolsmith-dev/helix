@@ -814,6 +814,8 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .unwrap_or(true),
         auto_roles: input.auto_roles,
         inherited_config_options,
+        binding_report: Vec::new(),
+        binding_warnings: Vec::new(),
     })
 }
 

@@ -11,9 +11,9 @@ use crate::skills::resolve_home_dir;
 use super::blueprints::BUILTIN_BLUEPRINTS;
 use super::parser::detect_workflow_format;
 use super::schema::{
-    validate_workflow_slug, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
-    WorkflowMode, WorkflowRecord, WorkflowSourceKind, WorkflowSummary,
-    WorkflowValidationDiagnostic, MAX_WORKFLOW_FILE_BYTES,
+    validate_workflow_slug, WorkflowBindingPolicy, WorkflowDefinition,
+    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowMode, WorkflowRecord, WorkflowSourceKind,
+    WorkflowSummary, WorkflowValidationDiagnostic, MAX_WORKFLOW_FILE_BYTES,
 };
 use super::validator::validate_workflow;
 
@@ -262,6 +262,7 @@ fn build_summary_from_parts(
             category: def.category.clone(),
             version: def.version,
             mode: def.mode,
+            binding_policy: def.binding_policy,
             source_kind,
             format,
             is_read_only,
@@ -292,6 +293,7 @@ fn build_summary_from_parts(
             category: "general".to_string(),
             version: 1,
             mode: WorkflowMode::Strict,
+            binding_policy: WorkflowBindingPolicy::Strict,
             source_kind,
             format,
             is_read_only,

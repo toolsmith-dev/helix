@@ -197,6 +197,43 @@ async fn create_dummy_agent(db: &helix_core::db::Db, name: &str) -> String {
     agent.id
 }
 
+async fn seed_model_catalog(db: &helix_core::db::Db, agent_id: &str, choices: &[(&str, &str)]) {
+    let options = vec![helix_core::acp::protocol::SessionConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        kind: "select".to_string(),
+        current_value: choices
+            .first()
+            .map(|(value, _)| value.to_string())
+            .unwrap_or_default(),
+        options: choices
+            .iter()
+            .map(|(value, name)| helix_core::acp::protocol::ConfigOptionChoice {
+                value: value.to_string(),
+                name: name.to_string(),
+                description: None,
+                group: None,
+            })
+            .collect(),
+    }];
+    let options_json = serde_json::to_string(&options).expect("serialize catalog");
+    sqlx::query(
+        "INSERT INTO agent_config_catalogs \
+         (agent_connection_id, options_json, available_commands_json, supports_images, supports_mcp_http, probe_cwd, fingerprint, fetched_at_ms) \
+         VALUES (?, ?, '[]', 0, 0, '', 'test-fingerprint', 1) \
+         ON CONFLICT(agent_connection_id) DO UPDATE SET \
+         options_json = excluded.options_json, available_commands_json = excluded.available_commands_json, \
+         supports_images = excluded.supports_images, supports_mcp_http = excluded.supports_mcp_http, \
+         probe_cwd = excluded.probe_cwd, fingerprint = excluded.fingerprint, fetched_at_ms = excluded.fetched_at_ms",
+    )
+    .bind(agent_id)
+    .bind(&options_json)
+    .execute(db)
+    .await
+    .expect("seed model catalog");
+}
+
 // ---------------------------------------------------------------------------
 // 1. Stage-DAG Compilation (YAML, Markdown, Starter Blueprints)
 // ---------------------------------------------------------------------------
@@ -561,6 +598,12 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
     let agent_default = create_dummy_agent(&db, "Default Agent").await;
     let agent_reviewer = create_dummy_agent(&db, "Reviewer Agent").await;
     let agent_step_override = create_dummy_agent(&db, "Step Override Agent").await;
+    seed_model_catalog(
+        &db,
+        &agent_step_override,
+        &[("step-specific-model", "Step Specific Model")],
+    )
+    .await;
 
     let remote_node = create_worker_node(
         &db,
@@ -754,14 +797,18 @@ stages:
     );
     let rev_opts: HashMap<String, String> =
         serde_json::from_str(&a_by_key["review_step"].config_options_json).unwrap();
-    assert_eq!(
-        rev_opts.get("model").map(String::as_str),
-        Some("preset-review-model")
-    );
+    // review_step targets a remote worker via the preset role: logical refs/model are
+    // preserved in node_config and NOT resolved/canonicalized against the coordinator catalog.
+    assert_eq!(rev_opts.get("model"), None);
     assert_eq!(
         rev_opts.get("thought_level").map(String::as_str),
         Some("high")
     );
+    let rev_node_cfg =
+        parse_workflow_node_config(a_by_key["review_step"].node_config_json.as_deref())
+            .expect("review node config");
+    assert_eq!(rev_node_cfg.model.as_deref(), Some("preset-review-model"));
+    assert_eq!(rev_node_cfg.binding_policy.as_deref(), Some("strict"));
 
     // Step override wins for agent, model, and local targetNodeId
     assert_eq!(
@@ -820,11 +867,12 @@ stages:
     assert_eq!(b_by_key["custom_step"].target_node_id, None);
     let rev_b_opts: HashMap<String, String> =
         serde_json::from_str(&b_by_key["review_step"].config_options_json).unwrap();
-    assert_eq!(
-        rev_b_opts.get("model").map(String::as_str),
-        Some("override-preset-model")
-    );
+    assert_eq!(rev_b_opts.get("model"), None);
     assert_eq!(rev_b_opts.get("mode").map(String::as_str), Some("architect"));
+    let rev_b_node_cfg =
+        parse_workflow_node_config(b_by_key["review_step"].node_config_json.as_deref())
+            .expect("review node config");
+    assert_eq!(rev_b_node_cfg.model.as_deref(), Some("override-preset-model"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2811,6 +2859,7 @@ id: bounded-loop-compile
 name: Bounded Loop Compile
 version: 1
 mode: strict
+bindingPolicy: fallback
 team:
   preset: loop-squad
 stages:
@@ -2903,9 +2952,12 @@ stages:
     let ev = cfg.evaluator.expect("resolved evaluator");
     assert_eq!(ev.role.as_deref(), Some("reviewer"));
     assert_eq!(ev.use_worktree, Some(false));
+    // Preset role target is remote: explicit pin + logical model preserved raw, no local
+    // canonicalization; non-model options still merge (thought_level/effort).
     assert_eq!(ev.agent_connection_id.as_deref(), Some(agent_reviewer.as_str()));
     assert_eq!(ev.target_node_id.as_deref(), Some(remote_node.id.as_str()));
-    assert_eq!(ev.config_options.get("model").map(String::as_str), Some("reviewer-model"));
+    assert_eq!(ev.model.as_deref(), Some("reviewer-model"));
+    assert_eq!(ev.config_options.get("model"), None);
     assert_eq!(ev.config_options.get("thought_level").map(String::as_str), Some("high"));
     assert_eq!(ev.config_options.get("effort").map(String::as_str), Some("medium"));
 

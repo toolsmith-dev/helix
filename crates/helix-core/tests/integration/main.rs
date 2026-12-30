@@ -145,6 +145,7 @@ mod worker_settings_sync_and_skills_tests;
 mod worker_sync_and_tokens_tests;
 mod workflows_agent_model_bindings_tests;
 mod workflows_agent_model_dispatch_tests;
+mod workflows_binding_policy_tests;
 mod workflows_binding_resolver_tests;
 mod workflows_generator_tests;
 mod workflows_human_gate_tests;
