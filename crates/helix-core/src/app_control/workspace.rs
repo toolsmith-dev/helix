@@ -5827,7 +5827,12 @@ pub async fn handle_get_teamwork_status(
         .iter()
         .find(|(_, st)| {
             st.iter()
-                .any(|t| t.status == "in_progress" || t.status == "pending")
+                .any(|t| t.status == "in_progress" || t.status == "awaiting_gate")
+        })
+        .or_else(|| {
+            stages_raw
+                .iter()
+                .find(|(_, st)| st.iter().any(|t| t.status == "pending"))
         })
         .map(|(idx, _)| *idx);
 
@@ -5842,12 +5847,21 @@ pub async fn handle_get_teamwork_status(
                     let target_node_name = effective_node
                         .as_deref()
                         .and_then(|id| node_names.get(id).cloned());
+                    let outputs: Option<Value> = t
+                        .outputs_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                    let gate_payload: Option<Value> = t
+                        .gate_payload_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
                     json!({
                         "id": t.id,
                         "taskKey": t.task_key,
                         "title": t.title,
                         "assignedRole": t.assigned_role,
                         "status": t.status,
+                        "nodeKind": t.node_kind,
                         "dependsOn": deps,
                         "targetNodeId": effective_node,
                         "targetNodeName": target_node_name,
@@ -5855,6 +5869,10 @@ pub async fn handle_get_teamwork_status(
                         "worktreeBranch": t.worktree_branch,
                         "workerSessionId": t.worker_session_id,
                         "retryCount": t.retry_count,
+                        "loopIteration": t.loop_iteration,
+                        "loopMaxIterations": t.loop_max_iterations,
+                        "outputs": outputs,
+                        "gatePayload": gate_payload,
                         "resultSummary": t.result_summary.as_deref().map(|s| truncate_chars(s, 400)),
                         "reworkFeedback": t.rework_feedback.as_deref().map(|s| truncate_chars(s, 300)),
                     })
@@ -5865,6 +5883,7 @@ pub async fn handle_get_teamwork_status(
 
     let completed = tasks.iter().filter(|t| t.status == "completed").count();
     let in_progress = tasks.iter().filter(|t| t.status == "in_progress").count();
+    let awaiting_gate = tasks.iter().filter(|t| t.status == "awaiting_gate").count();
     let pending = tasks.iter().filter(|t| t.status == "pending").count();
     let failed = tasks.iter().filter(|t| t.status == "failed").count();
     let blocked = tasks.iter().filter(|t| t.status == "blocked").count();
@@ -5907,6 +5926,11 @@ pub async fn handle_get_teamwork_status(
         None
     };
 
+    let workflow_inputs: Option<Value> = run
+        .workflow_inputs_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+
     Ok(json!({
         "run": {
             "id": run.id,
@@ -5915,6 +5939,11 @@ pub async fn handle_get_teamwork_status(
             "goalPrompt": run.goal_prompt,
             "error": run.error,
             "workerNodeId": run.worker_node_id,
+            "executionMode": run.execution_mode,
+            "workflowId": run.workflow_id,
+            "workflowSlug": run.workflow_slug,
+            "workflowVersion": run.workflow_version,
+            "workflowInputs": workflow_inputs,
             "autoTeam": cfg.auto_roles,
             "autoRunPlan": cfg.auto_run_plan,
             "maxParallelWorkers": cfg.max_parallel_workers,
@@ -5926,6 +5955,7 @@ pub async fn handle_get_teamwork_status(
             "totalTasks": tasks.len(),
             "completed": completed,
             "inProgress": in_progress,
+            "awaitingGate": awaiting_gate,
             "pending": pending,
             "failed": failed,
             "blocked": blocked,
