@@ -384,6 +384,12 @@ pub struct AcpSessionManager {
     /// one-shot target-agent handoff summariser keyed by agent connection id.
     #[doc(hidden)]
     pub target_summary_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
+    /// Test seam allowing integration tests to supply a mock transport for
+    /// normal session connections keyed by agent connection id (used to exercise
+    /// the backend-initiated handoff replay path without spawning real agent
+    /// binaries).
+    #[doc(hidden)]
+    pub session_test_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
     pub session_config_override_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
@@ -483,6 +489,7 @@ impl Default for AcpSessionManager {
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
             target_summary_timeouts: TargetSummaryTimeouts::default(),
             target_summary_transports: Arc::new(TokioMutex::new(HashMap::new())),
+            session_test_transports: Arc::new(TokioMutex::new(HashMap::new())),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
             session_config_override_locks: Arc::new(TokioMutex::new(HashMap::new())),
@@ -8089,19 +8096,30 @@ async fn ensure_acp_session_attempt(
         .session_kind
         .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
 
-    let client = Arc::new(
-        match build_acp_client_with_options(
-            db,
-            &acp_manager.secret_store,
-            &agent,
-            Some(cwd.clone()),
-            on_stderr,
-            project_devin_cfg,
-            extra_env,
-            is_captain_session,
-        )
+    // Test seam: integration tests can inject a mock transport for a specific agent
+    // connection so backend-initiated replay/session paths do not spawn real binaries.
+    let test_transport = acp_manager
+        .session_test_transports
+        .lock()
         .await
-        {
+        .get(&agent.id)
+        .cloned();
+    let client = Arc::new(
+        match if let Some(transport) = test_transport {
+            Ok(AcpClient::from_transport(transport))
+        } else {
+            build_acp_client_with_options(
+                db,
+                &acp_manager.secret_store,
+                &agent,
+                Some(cwd.clone()),
+                on_stderr,
+                project_devin_cfg,
+                extra_env,
+                is_captain_session,
+            )
+            .await
+        } {
             Ok(c) => c,
             Err(e) => {
                 let formatted = record_acp_lifecycle_error(
@@ -10999,6 +11017,19 @@ pub struct SwitchSessionContextResult {
     /// Sanitized reason why the summary was degraded (no raw error/banner content).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_degraded_reason: Option<String>,
+    /// True when the last user message has no following successful assistant reply
+    /// (for example the prior turn ended with a credits-exhausted error banner).
+    #[serde(default)]
+    pub pending_request_detected: bool,
+    /// Id of the unanswered user message that was detected as the pending request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request_message_id: Option<String>,
+    /// True when this switch dispatched the pending user request to the new agent.
+    #[serde(default)]
+    pub pending_request_replayed: bool,
+    /// Explanation of the pending-request replay decision/status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request_replay_reason: Option<String>,
 }
 
 fn extract_latest_active_plan(messages: &[Message]) -> Option<String> {
@@ -11316,6 +11347,344 @@ fn find_pending_user_message(messages: &[Message]) -> Option<&Message> {
     None
 }
 
+const PENDING_USER_REQUEST_HEADER: &str = "[Pending User Request]";
+
+fn pending_request_section(content: &str) -> String {
+    format!(
+        "{}\n{}",
+        PENDING_USER_REQUEST_HEADER,
+        truncate_degraded_message(content, DEGRADED_MESSAGE_MAX_CHARS)
+    )
+}
+
+/// Append a `[Pending User Request]` section unless the summary already carries one.
+fn ensure_pending_request_section(summary: String, pending: Option<&PendingUserRequest>) -> String {
+    let Some(pending) = pending else {
+        return summary;
+    };
+    if summary.contains(PENDING_USER_REQUEST_HEADER) {
+        return summary;
+    }
+    format!(
+        "{}\n\n{}",
+        summary.trim_end(),
+        pending_request_section(&pending.content)
+    )
+}
+
+/// Unanswered user request detected at switch time, keyed by the original user
+/// message id. `already_replayed` comes from durable message metadata so the same
+/// request is auto-replayed at most once.
+#[derive(Debug, Clone)]
+struct PendingUserRequest {
+    message_id: String,
+    content: String,
+    attachments: String,
+    already_replayed: bool,
+}
+
+fn message_was_handoff_replayed(msg: &Message) -> bool {
+    msg.metadata_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value.get("handoffReplay").cloned())
+        .is_some_and(|value| !value.is_null())
+}
+
+async fn mark_message_handoff_replayed(
+    db: &Db,
+    message_id: &str,
+    handoff_message_id: &str,
+    target_agent_connection_id: Option<&str>,
+) -> Result<(), String> {
+    let existing: Option<Option<String>> =
+        sqlx::query_scalar("SELECT metadata_json FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(existing) = existing else {
+        return Ok(());
+    };
+    let mut obj = existing
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert(
+        "handoffReplay".to_string(),
+        serde_json::json!({
+            "handoffMessageId": handoff_message_id,
+            "replayedAt": Utc::now().to_rfc3339(),
+            "targetAgentConnectionId": target_agent_connection_id,
+        }),
+    );
+    let encoded = serde_json::Value::Object(obj).to_string();
+    query("UPDATE messages SET metadata_json = ? WHERE id = ?")
+        .bind(encoded)
+        .bind(message_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn completion_state_failed(session: &Session, acp_manager: &AcpSessionManager) -> bool {
+    if let Some(record) = acp_manager.get_completion_state(&session.id) {
+        return completion_state_failure_detail(
+            &record.state,
+            record.failure_category.as_deref(),
+            record.error.as_deref(),
+        )
+        .is_some();
+    }
+    session.completion_state.as_deref().is_some_and(|state| {
+        completion_state_failure_detail(
+            state,
+            session.failure_category.as_deref(),
+            session.completion_error.as_deref(),
+        )
+        .is_some()
+    })
+}
+
+fn completion_state_cancelled(session: &Session, acp_manager: &AcpSessionManager) -> bool {
+    let state = acp_manager
+        .get_completion_state(&session.id)
+        .map(|record| record.state)
+        .or_else(|| session.completion_state.clone())
+        .unwrap_or_default();
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "cancelled" | "canceled"
+    )
+}
+
+/// Find the last unanswered user message at switch time. Combines message roles
+/// (no assistant reply after the last user message), the recorded completion state
+/// (credits_exceeded/quota_exceeded/failed...), and failure-banner classification of
+/// the trailing assistant content (for example the exact credits-exhausted banner).
+fn find_pending_user_request(
+    session: &Session,
+    acp_manager: &AcpSessionManager,
+    messages: &[Message],
+) -> Option<PendingUserRequest> {
+    let last_user_idx = messages
+        .iter()
+        .rposition(|m| is_chat_message(m) && m.role == "user")?;
+    let pending_msg = &messages[last_user_idx];
+    let trailing_assistants: Vec<&Message> = messages[last_user_idx + 1..]
+        .iter()
+        .filter(|m| is_chat_message(m) && m.role == "assistant")
+        .collect();
+
+    let pending = if trailing_assistants.is_empty() {
+        // No assistant reply was persisted for this turn: pending unless the user
+        // explicitly cancelled the turn.
+        !completion_state_cancelled(session, acp_manager)
+    } else {
+        let last_assistant = trailing_assistants
+            .last()
+            .expect("trailing_assistants is non-empty");
+        terminal_failure_category_for_assistant_content(&last_assistant.content).is_some()
+            || completion_state_failed(session, acp_manager)
+    };
+
+    if !pending {
+        return None;
+    }
+    Some(PendingUserRequest {
+        message_id: pending_msg.id.clone(),
+        content: pending_msg.content.clone(),
+        attachments: pending_msg.attachments.clone(),
+        already_replayed: message_was_handoff_replayed(pending_msg),
+    })
+}
+
+fn pending_message_matches_request(
+    item: &crate::pending_messages::PendingMessage,
+    request_content: &str,
+) -> bool {
+    let target = request_content.trim();
+    if target.is_empty() {
+        return false;
+    }
+    [
+        Some(item.text.as_str()),
+        item.persisted_user_content.as_deref(),
+        item.prompt_text.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|candidate| candidate.trim() == target)
+}
+
+/// Remove queued copies of the request being replayed so it is not delivered twice.
+/// Unrelated queue items and the paused state are preserved.
+fn consume_matching_pending_queue_items(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    request_content: &str,
+) -> usize {
+    let state = acp_manager.pending_messages.get(session_id);
+    let mut removed = 0usize;
+    for item in state.items {
+        if !pending_message_matches_request(&item, request_content) {
+            continue;
+        }
+        let (did_remove, next_state) = acp_manager.pending_messages.remove(session_id, &item.id);
+        if did_remove {
+            removed += 1;
+            emit_pending_messages_updated(sink, session_id, next_state, false, None);
+        }
+    }
+    removed
+}
+
+fn parse_message_attachments(raw: &str) -> Option<Vec<PromptAttachment>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: Vec<PromptAttachment> = serde_json::from_str(trimmed).ok()?;
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+/// Prefix identifying a backend-issued continuation prompt that replays the pending
+/// unanswered user request to the newly selected agent.
+pub const HANDOFF_REPLAY_PROMPT_PREFIX: &str = "[Handoff continuation] The previous agent turn failed before it could respond to the user's last message. Please address this pending user request now:\n\n";
+
+fn build_handoff_replay_prompt(pending_content: &str) -> String {
+    format!("{}{}", HANDOFF_REPLAY_PROMPT_PREFIX, pending_content)
+}
+
+async fn run_pending_request_replay(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    prompt_text: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) {
+    let outcome = send_prompt_with_captain_policy(
+        sink.clone(),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        prompt_text,
+        attachments,
+        true,
+        crate::captain::CaptainTurnKind::UserInitiated,
+        None,
+    )
+    .await;
+    if let Err(err) = outcome {
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            &session_id,
+            "stderr",
+            None,
+            format!("Handoff pending request replay failed: {}", err),
+        );
+    }
+}
+
+struct PendingReplayDispatch {
+    replayed: bool,
+    reason: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn maybe_dispatch_pending_request_replay(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    pending: Option<&PendingUserRequest>,
+    replay_requested: bool,
+    handoff_message_id: &str,
+    target_agent_connection_id: Option<&str>,
+) -> PendingReplayDispatch {
+    let Some(pending) = pending else {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: None,
+        };
+    };
+    if pending.already_replayed {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("pending request was already replayed for this message".to_string()),
+        };
+    }
+    if !replay_requested {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("pending request replay was disabled".to_string()),
+        };
+    }
+    if target_agent_connection_id.is_none() {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("no target agent connection is selected".to_string()),
+        };
+    }
+
+    // Durable replay-once state must be recorded before dispatching so a second
+    // switch/replay for the same message is a no-op.
+    if let Err(err) = mark_message_handoff_replayed(
+        db,
+        &pending.message_id,
+        handoff_message_id,
+        target_agent_connection_id,
+    )
+    .await
+    {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some(format!(
+                "could not record pending request replay state: {}",
+                err
+            )),
+        };
+    }
+
+    // Consume queued copies of the same request; leave unrelated queued items and
+    // their paused state untouched so nothing is auto-drained by the replay.
+    consume_matching_pending_queue_items(sink, acp_manager, session_id, &pending.content);
+
+    let prompt_text = build_handoff_replay_prompt(&pending.content);
+    let attachments = parse_message_attachments(&pending.attachments);
+    let sink_owned = sink.cloned();
+    let db_owned = db.clone();
+    let manager_owned = Arc::clone(acp_manager);
+    let session_id_owned = session_id.to_string();
+    // The replay runs after this switch returns (the spawned prompt waits on the
+    // session prompt lock), using the same prompt/turn path as a normal user send.
+    tokio::spawn(async move {
+        run_pending_request_replay(
+            sink_owned,
+            db_owned,
+            manager_owned,
+            session_id_owned,
+            prompt_text,
+            attachments,
+        )
+        .await;
+    });
+
+    PendingReplayDispatch {
+        replayed: true,
+        reason: Some("pending request dispatched to the new agent".to_string()),
+    }
+}
+
 /// Deterministic fallback summary built from the recent transcript when the outgoing
 /// agent does not return a usable summary. Always includes the pending unanswered user
 /// request (when present) and excludes assistant failure banners.
@@ -11412,6 +11781,29 @@ pub fn build_transfer_context(
     mode: ContextTransferMode,
     custom_summary: Option<&str>,
 ) -> String {
+    let pending_request = find_pending_user_message(messages);
+    build_transfer_context_with_pending(
+        messages,
+        current_user_prompt,
+        mode,
+        custom_summary,
+        pending_request,
+    )
+}
+
+/// Build the transfer context with an explicitly supplied pending unanswered user
+/// message (switch-time detection can use completion state in addition to the
+/// transcript). The pending request is always represented in the output unless the
+/// current message itself is that request: compacted/degraded summaries append a
+/// `[Pending User Request]` section when missing, and recent/full append one only when
+/// the emitted raw slice does not already include that message.
+pub fn build_transfer_context_with_pending(
+    messages: &[Message],
+    current_user_prompt: &str,
+    mode: ContextTransferMode,
+    custom_summary: Option<&str>,
+    pending_request: Option<&Message>,
+) -> String {
     if mode == ContextTransferMode::Fresh {
         return String::new();
     }
@@ -11419,6 +11811,9 @@ pub fn build_transfer_context(
     let active_plan = extract_latest_active_plan(messages);
     let modified_files = extract_modified_files(messages);
     let anchor = find_latest_summary_anchor(messages);
+    let current_trimmed = current_user_prompt.trim();
+    let mut pending_is_current_prompt =
+        pending_request.is_some_and(|p| p.content.trim() == current_trimmed);
 
     if mode == ContextTransferMode::Compacted {
         let supplied_summary = custom_summary.map(str::trim).filter(|s| !s.is_empty());
@@ -11436,7 +11831,9 @@ pub fn build_transfer_context(
         };
 
         let mut sections: Vec<String> = Vec::new();
+        let mut pending_covered = false;
         if let Some(summary) = effective_summary.as_deref() {
+            pending_covered = summary.contains(PENDING_USER_REQUEST_HEADER);
             sections.push(format!("[Session Handoff Summary]\n{}", summary));
             if let Some(ref plan) = active_plan {
                 if !summary.contains("[Active Plan]") {
@@ -11457,6 +11854,12 @@ pub fn build_transfer_context(
             }
         }
 
+        if let Some(pending) = pending_request.filter(|_| !pending_is_current_prompt)
+            && !pending_covered
+        {
+            sections.push(pending_request_section(&pending.content));
+        }
+
         if sections.is_empty() {
             return String::new();
         }
@@ -11475,16 +11878,20 @@ pub fn build_transfer_context(
 
     if let Some(last) = chat_msgs.last() {
         let last_trimmed = last.content.trim();
-        let current_trimmed = current_user_prompt.trim();
         let is_teamwork_planner_echo = current_trimmed
             .starts_with("[Helix Agent Teamwork — Planning Phase")
             && !last_trimmed.is_empty()
             && current_trimmed.contains(&format!("Goal:\n{}", last_trimmed));
         if last.role == "user" && (last_trimmed == current_trimmed || is_teamwork_planner_echo) {
+            if pending_request.is_some_and(|p| p.id == last.id) {
+                pending_is_current_prompt = true;
+            }
             chat_msgs.pop();
         }
     }
+    let pending_for_context = pending_request.filter(|_| !pending_is_current_prompt);
 
+    let mut pending_in_raw_history = false;
     let lines: Vec<String> = match mode {
         ContextTransferMode::Recent => {
             const MAX_MESSAGES: usize = 30;
@@ -11504,34 +11911,52 @@ pub fn build_transfer_context(
                 if total_chars + entry.len() > MAX_CHARS && !collected.is_empty() {
                     break;
                 }
+                if pending_for_context.is_some_and(|p| p.id == msg.id) {
+                    pending_in_raw_history = true;
+                }
                 total_chars += entry.len();
                 collected.push(entry);
             }
             collected.reverse();
             collected
         }
-        ContextTransferMode::Full => chat_msgs
-            .iter()
-            .map(|msg| {
-                let speaker = if msg.role == "user" {
-                    "User"
-                } else {
-                    "Assistant"
-                };
-                format!("{}: {}", speaker, msg.content.trim())
-            })
-            .collect(),
+        ContextTransferMode::Full => {
+            if pending_for_context.is_some_and(|p| chat_msgs.iter().any(|m| m.id == p.id)) {
+                pending_in_raw_history = true;
+            }
+            chat_msgs
+                .iter()
+                .map(|msg| {
+                    let speaker = if msg.role == "user" {
+                        "User"
+                    } else {
+                        "Assistant"
+                    };
+                    format!("{}: {}", speaker, msg.content.trim())
+                })
+                .collect()
+        }
         ContextTransferMode::Fresh | ContextTransferMode::Compacted => unreachable!(),
     };
 
+    let anchor_valid = anchor
+        .as_ref()
+        .filter(|(_, s)| validate_handoff_summary(s, None, None).is_ok());
+    let anchor_summary_has_pending = anchor_valid
+        .is_some_and(|(_, s)| s.contains(PENDING_USER_REQUEST_HEADER));
+
     let mut sections: Vec<String> = Vec::new();
-    if let Some((_, anchor_summary)) = anchor.as_ref()
-        && validate_handoff_summary(anchor_summary, None, None).is_ok()
-    {
+    if let Some((_, anchor_summary)) = anchor_valid {
         sections.push(format!("[Prior Context Summary]\n{}", anchor_summary));
     }
     if !lines.is_empty() {
         sections.push(format!("[Conversation History]\n{}", lines.join("\n\n")));
+    }
+    if let Some(pending) = pending_for_context
+        && !pending_in_raw_history
+        && !anchor_summary_has_pending
+    {
+        sections.push(pending_request_section(&pending.content));
     }
     if let Some(plan) = active_plan {
         sections.push(format!("[Active Plan]\n{}", plan));
@@ -12120,13 +12545,47 @@ async fn session_supports_native_compact(
 pub async fn switch_session_context(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: String,
     target_agent_connection_id: Option<String>,
     target_model_config_id: Option<String>,
     target_model_value: Option<String>,
     mode: ContextTransferMode,
     summary_override: Option<String>,
+) -> Result<SwitchSessionContextResult, String> {
+    // Default: detect and replay an unanswered pending user request to the new agent.
+    switch_session_context_with_replay(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        target_agent_connection_id,
+        target_model_config_id,
+        target_model_value,
+        mode,
+        summary_override,
+        None,
+    )
+    .await
+}
+
+/// Switch a session's agent/model with context transfer.
+///
+/// `replay_pending_request`: `None`/`Some(true)` (default) dispatches the last unanswered
+/// user request to the newly selected agent after the switch completes; `Some(false)`
+/// still includes `[Pending User Request]` in the transferred context but does not send.
+#[allow(clippy::too_many_arguments)]
+pub async fn switch_session_context_with_replay(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    target_agent_connection_id: Option<String>,
+    target_model_config_id: Option<String>,
+    target_model_value: Option<String>,
+    mode: ContextTransferMode,
+    summary_override: Option<String>,
+    replay_pending_request: Option<bool>,
 ) -> Result<SwitchSessionContextResult, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
@@ -12148,6 +12607,8 @@ pub async fn switch_session_context(
         .await
         .unwrap_or_default();
     let (message_count, estimated_tokens) = estimate_conversation_stats(&prior_msgs);
+    let pending_request = find_pending_user_request(&session, acp_manager, &prior_msgs);
+    let replay_requested = replay_pending_request.unwrap_or(true);
 
     let from_agent_name = match session.agent_connection_id.as_deref() {
         Some(id) => fetch_agent_connection(db, id).await.ok().map(|a| a.name),
@@ -12286,11 +12747,18 @@ pub async fn switch_session_context(
                         prompt_res.stop_reason.as_deref(),
                         compaction_error.as_deref(),
                     ) {
-                        Ok(valid) => (Some(valid), false, None),
+                        Ok(valid) => (
+                            Some(ensure_pending_request_section(
+                                valid,
+                                pending_request.as_ref(),
+                            )),
+                            false,
+                            None,
+                        ),
                         Err(rejection) => (
-                            Some(build_degraded_handoff_summary(
-                                &prior_msgs,
-                                &rejection.reason,
+                            Some(ensure_pending_request_section(
+                                build_degraded_handoff_summary(&prior_msgs, &rejection.reason),
+                                pending_request.as_ref(),
                             )),
                             true,
                             Some(rejection.reason),
@@ -12336,6 +12804,18 @@ pub async fn switch_session_context(
                 let updated_session = fetch_session(db, &session_id).await?;
                 emit_event(sink.as_ref(), "session-updated", updated_session.clone());
 
+                let replay = maybe_dispatch_pending_request_replay(
+                    sink.as_ref(),
+                    db,
+                    acp_manager,
+                    &session_id,
+                    pending_request.as_ref(),
+                    replay_requested,
+                    &handoff_message.id,
+                    effective_target_agent_id.as_deref(),
+                )
+                .await;
+
                 return Ok(SwitchSessionContextResult {
                     session: updated_session,
                     config_options,
@@ -12343,6 +12823,12 @@ pub async fn switch_session_context(
                     used_native_compact: true,
                     summary_degraded: native_summary_degraded,
                     summary_degraded_reason: native_summary_degraded_reason,
+                    pending_request_detected: pending_request.is_some(),
+                    pending_request_message_id: pending_request
+                        .as_ref()
+                        .map(|p| p.message_id.clone()),
+                    pending_request_replayed: replay.replayed,
+                    pending_request_replay_reason: replay.reason,
                 });
             }
         }
@@ -12425,6 +12911,10 @@ pub async fn switch_session_context(
     } else {
         None
     };
+    // The pending unanswered user request must appear in the compacted handoff payload
+    // even when the agent-generated summary omitted it.
+    let compacted_summary = compacted_summary
+        .map(|summary| ensure_pending_request_section(summary, pending_request.as_ref()));
 
     // Tear down old AcpClient and reset per-session runtime state
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
@@ -12524,6 +13014,18 @@ pub async fn switch_session_context(
 
     emit_event(sink.as_ref(), "session-updated", updated_session.clone());
 
+    let replay = maybe_dispatch_pending_request_replay(
+        sink.as_ref(),
+        db,
+        acp_manager,
+        &session_id,
+        pending_request.as_ref(),
+        replay_requested,
+        &handoff_message.id,
+        effective_target_agent_id.as_deref(),
+    )
+    .await;
+
     Ok(SwitchSessionContextResult {
         session: updated_session,
         config_options,
@@ -12531,6 +13033,12 @@ pub async fn switch_session_context(
         used_native_compact: false,
         summary_degraded,
         summary_degraded_reason,
+        pending_request_detected: pending_request.is_some(),
+        pending_request_message_id: pending_request
+            .as_ref()
+            .map(|p| p.message_id.clone()),
+        pending_request_replayed: replay.replayed,
+        pending_request_replay_reason: replay.reason,
     })
 }
 
@@ -14048,11 +14556,15 @@ async fn send_prompt_inner(
                         .as_deref()
                         .and_then(ContextTransferMode::from_str_opt)
                         .unwrap_or(ContextTransferMode::Recent);
-                    build_transfer_context(
+                    let pending_msg =
+                        find_pending_user_request(&session, acp_manager, &prior_msgs)
+                            .and_then(|p| prior_msgs.iter().find(|m| m.id == p.message_id));
+                    build_transfer_context_with_pending(
                         &prior_msgs,
                         &original_content,
                         transfer_mode,
                         session.pending_context_payload.as_deref(),
+                        pending_msg,
                     )
                 } else {
                     String::new()
@@ -14110,11 +14622,15 @@ async fn send_prompt_inner(
                 .as_deref()
                 .and_then(ContextTransferMode::from_str_opt)
                 .unwrap_or(ContextTransferMode::Recent);
-            build_transfer_context(
+            let pending_msg =
+                find_pending_user_request(&session, acp_manager, &prior_msgs)
+                    .and_then(|p| prior_msgs.iter().find(|m| m.id == p.message_id));
+            build_transfer_context_with_pending(
                 &prior_msgs,
                 &original_content,
                 transfer_mode,
                 session.pending_context_payload.as_deref(),
+                pending_msg,
             )
         } else {
             String::new()
