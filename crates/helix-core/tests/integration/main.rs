@@ -66,6 +66,7 @@ mod issue_filter_preferences_and_aggregation_tests;
 mod mcp_oauth_tests;
 mod mcp_proxy_tests;
 mod memory_tests;
+mod model_fallback_schema_tests;
 mod model_fallback_tests;
 mod mission_control_inbox_edge_cases_tests;
 mod mission_control_workstreams_board_tests;

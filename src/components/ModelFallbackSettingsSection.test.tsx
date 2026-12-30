@@ -110,7 +110,9 @@ describe("ModelFallbackSettingsSection", () => {
 
     expect(onUpdateSettings).toHaveBeenCalledWith({
       agentFallbackModels: {
-        "agent-1": ["claude-sonnet-4-6"],
+        "agent-1": [
+          { agentConnectionId: "agent-1", modelId: "claude-sonnet-4-6" },
+        ],
       },
     });
   });
@@ -123,7 +125,10 @@ describe("ModelFallbackSettingsSection", () => {
           ...DEFAULT_SETTINGS,
           autoFallbackEnabled: true,
           agentFallbackModels: {
-            "agent-1": ["model-b", "model-c"],
+            "agent-1": [
+              { agentConnectionId: "agent-1", modelId: "model-b" },
+              { agentConnectionId: "agent-1", modelId: "model-c" },
+            ],
           },
         }}
         onUpdateSettings={onUpdateSettings}
@@ -138,7 +143,10 @@ describe("ModelFallbackSettingsSection", () => {
     fireEvent.click(moveDownBtns[0]);
     expect(onUpdateSettings).toHaveBeenCalledWith({
       agentFallbackModels: {
-        "agent-1": ["model-c", "model-b"],
+        "agent-1": [
+          { agentConnectionId: "agent-1", modelId: "model-c" },
+          { agentConnectionId: "agent-1", modelId: "model-b" },
+        ],
       },
     });
 
@@ -148,7 +156,9 @@ describe("ModelFallbackSettingsSection", () => {
     fireEvent.click(removeBtns[0]);
     expect(onUpdateSettings).toHaveBeenCalledWith({
       agentFallbackModels: {
-        "agent-1": ["model-c"],
+        "agent-1": [
+          { agentConnectionId: "agent-1", modelId: "model-c" },
+        ],
       },
     });
   });

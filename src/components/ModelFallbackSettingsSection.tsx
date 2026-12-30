@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import * as api from "../api";
-import type { AppSettings } from "../settings";
+import type { AppSettings, FallbackTarget } from "../settings";
 import type { AgentConnection, SessionConfigOption } from "../types";
 import { Button } from "./ui/button";
 import SearchableConfigSelect, {
@@ -134,14 +134,17 @@ export default function ModelFallbackSettingsSection({
     );
   }, [settings.agentFallbackModels]);
 
-  const updateChain = (agentId: string, nextModels: string[]) => {
-    const nextMap: Record<string, string[]> = {
+  const updateChain = (
+    agentId: string,
+    nextTargets: FallbackTarget[],
+  ) => {
+    const nextMap: Record<string, FallbackTarget[]> = {
       ...settings.agentFallbackModels,
     };
-    if (nextModels.length === 0) {
+    if (nextTargets.length === 0) {
       delete nextMap[agentId];
     } else {
-      nextMap[agentId] = nextModels;
+      nextMap[agentId] = nextTargets;
     }
     onUpdateSettings({ agentFallbackModels: nextMap });
   };
@@ -151,8 +154,16 @@ export default function ModelFallbackSettingsSection({
     const cleanModel = selectedModelId.trim();
     if (!cleanAgent || !cleanModel) return;
     const existing = settings.agentFallbackModels[cleanAgent] ?? [];
-    if (!existing.includes(cleanModel)) {
-      updateChain(cleanAgent, [...existing, cleanModel]);
+    const alreadyConfigured = existing.some(
+      (target) =>
+        target.agentConnectionId === cleanAgent &&
+        target.modelId === cleanModel,
+    );
+    if (!alreadyConfigured) {
+      updateChain(cleanAgent, [
+        ...existing,
+        { agentConnectionId: cleanAgent, modelId: cleanModel },
+      ]);
     }
     closeModal();
   };
@@ -167,16 +178,25 @@ export default function ModelFallbackSettingsSection({
     updateChain(agentId, next);
   };
 
-  const handleRemove = (agentId: string, modelId: string) => {
+  const handleRemove = (agentId: string, target: FallbackTarget) => {
     const existing = settings.agentFallbackModels[agentId] ?? [];
     updateChain(
       agentId,
-      existing.filter((m) => m !== modelId),
+      existing.filter(
+        (entry) =>
+          entry.agentConnectionId !== target.agentConnectionId ||
+          entry.modelId !== target.modelId,
+      ),
     );
   };
 
   const existingForSelectedAgent = useMemo(
-    () => new Set(settings.agentFallbackModels[selectedAgentId] ?? []),
+    () =>
+      new Set(
+        (settings.agentFallbackModels[selectedAgentId] ?? [])
+          .filter((target) => target.agentConnectionId === selectedAgentId)
+          .map((target) => target.modelId),
+      ),
     [settings.agentFallbackModels, selectedAgentId],
   );
 
@@ -362,9 +382,9 @@ export default function ModelFallbackSettingsSection({
                     </Button>
                   </div>
                   <ol className="space-y-1">
-                    {models.map((modelId, index) => (
+                    {models.map((target, index) => (
                       <li
-                        key={modelId}
+                        key={`${target.agentConnectionId}::${target.modelId}`}
                         className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5 text-xs"
                       >
                         <div className="flex items-center gap-2 min-w-0">
@@ -372,7 +392,9 @@ export default function ModelFallbackSettingsSection({
                             {index + 1}
                           </span>
                           <span className="font-mono text-[11px] text-foreground truncate">
-                            {modelId}
+                            {target.agentConnectionId === agentId
+                              ? target.modelId
+                              : `${target.agentConnectionId} / ${target.modelId}`}
                           </span>
                         </div>
                         <div className="flex items-center gap-0.5 shrink-0">
@@ -397,7 +419,7 @@ export default function ModelFallbackSettingsSection({
                           <button
                             type="button"
                             aria-label={t("settings:chat.modelFallback.removeAria")}
-                            onClick={() => handleRemove(agentId, modelId)}
+                            onClick={() => handleRemove(agentId, target)}
                             className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
