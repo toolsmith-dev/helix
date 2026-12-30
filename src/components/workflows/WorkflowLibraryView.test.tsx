@@ -1,0 +1,594 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { Project, WorkflowRecord, WorkflowSummary } from "../../types";
+import WorkflowLibraryView from "./WorkflowLibraryView";
+
+const mockApi = vi.hoisted(() => ({
+  listWorkflows: vi.fn(),
+  getWorkflow: vi.fn(),
+  forkWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
+}));
+
+vi.mock("../../api", () => ({
+  listWorkflows: mockApi.listWorkflows,
+  getWorkflow: mockApi.getWorkflow,
+  forkWorkflow: mockApi.forkWorkflow,
+  deleteWorkflow: mockApi.deleteWorkflow,
+}));
+
+const sampleWorkflows: WorkflowSummary[] = [
+  {
+    workflowId: "repo:feature-ship",
+    slug: "feature-ship",
+    name: "Feature Ship Pipeline",
+    description:
+      "Spec approval, parallel FE/BE worktrees, deterministic shell suite, bounded review-fix loop & PR.",
+    category: "shipping",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    filePath: "C:\\dev\\helix-acp\\.helix\\workflows\\feature-ship.yaml",
+    relativePath: ".helix/workflows/feature-ship.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: true,
+    stageCount: 6,
+    stepCount: 8,
+    agentCount: 4,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    stages: [
+      { id: "design", name: "Spec", stepCount: 1, stepKinds: ["agent"] },
+      { id: "spec_gate", name: "Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      {
+        id: "implement",
+        name: "Parallel Impl",
+        stepCount: 2,
+        stepKinds: ["agent", "agent"],
+      },
+      { id: "verify", name: "Check", stepCount: 1, stepKinds: ["check"] },
+      { id: "quality_loop", name: "Loop(3)", stepCount: 1, stepKinds: ["loop"] },
+      { id: "ship", name: "PR", stepCount: 1, stepKinds: ["agent"] },
+    ],
+  },
+  {
+    workflowId: "repo:pr-review-fix",
+    slug: "pr-review-fix",
+    name: "PR Review & Fix Loop",
+    description:
+      "Runs parallel security, correctness & test lenses, patches blocking findings, and re-checks build.",
+    category: "review",
+    version: 2,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    relativePath: ".helix/workflows/pr-review-fix.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 4,
+    stepCount: 6,
+    agentCount: 4,
+    checkCount: 1,
+    gateCount: 0,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    stages: [
+      { id: "diff", name: "Diff", stepCount: 1, stepKinds: ["check"] },
+      {
+        id: "review",
+        name: "Parallel Review",
+        stepCount: 3,
+        stepKinds: ["agent", "agent", "agent"],
+      },
+      { id: "fix", name: "Fix(3)", stepCount: 1, stepKinds: ["loop"] },
+      { id: "push", name: "Push", stepCount: 1, stepKinds: ["agent"] },
+    ],
+  },
+  {
+    workflowId: "workspace:ci-auto-healer",
+    slug: "ci-auto-healer",
+    name: "CI Failure Auto-Healer",
+    description:
+      "Pulls failing CI logs via shell check, separates flakes from regressions, patches & requests push approval.",
+    category: "ops",
+    version: 1,
+    mode: "guided",
+    sourceKind: "workspace",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: null,
+    relativePath: null,
+    shadowedBy: "repo",
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 2,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 0,
+    valid: true,
+    diagnostics: [],
+    stages: [
+      { id: "logs", name: "Logs", stepCount: 1, stepKinds: ["check"] },
+      { id: "classify", name: "Classify", stepCount: 1, stepKinds: ["agent"] },
+      { id: "push_gate", name: "Push", stepCount: 1, stepKinds: ["human_gate"] },
+    ],
+  },
+  {
+    workflowId: "builtin:design-mockup-build",
+    slug: "design-mockup-build",
+    name: "Design Mockup → Approval → Build",
+    description:
+      "Generates dark/light UI mockups, pauses in Inbox for visual sign-off, then builds with screenshot QA loop.",
+    category: "qa",
+    version: 1,
+    mode: "strict",
+    sourceKind: "builtin",
+    format: "yaml",
+    isReadOnly: true,
+    projectId: null,
+    relativePath: null,
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 2,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    stages: [
+      { id: "mockup", name: "Mockup", stepCount: 1, stepKinds: ["agent"] },
+      { id: "design", name: "Design", stepCount: 1, stepKinds: ["human_gate"] },
+      { id: "qa", name: "QA(2)", stepCount: 1, stepKinds: ["loop"] },
+    ],
+  },
+  {
+    workflowId: "repo:broken-pipeline",
+    slug: "broken-pipeline",
+    name: "Broken YAML Pipeline",
+    description: "Invalid draft with syntax diagnostic.",
+    category: "shipping",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    relativePath: ".helix/workflows/broken-pipeline.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 1,
+    stepCount: 1,
+    agentCount: 1,
+    checkCount: 0,
+    gateCount: 0,
+    loopCount: 0,
+    valid: false,
+    diagnostics: [
+      {
+        path: "stages[0].steps[0].command",
+        line: 14,
+        severity: "error",
+        code: "missing_command",
+        message: "Shell check step requires a non-empty command.",
+      },
+    ],
+    stages: [{ id: "s1", name: "Draft", stepCount: 1, stepKinds: ["agent"] }],
+  },
+];
+
+const sampleProjects: Project[] = [
+  {
+    id: "proj-1",
+    name: "helix-acp",
+    description: "Main repo",
+    instructions: "",
+    working_dir: "C:\\dev\\helix-acp",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "proj-2",
+    name: "helix-docs",
+    description: "Docs repo",
+    instructions: "",
+    working_dir: "C:\\dev\\helix-docs",
+    default_agent_connection_id: null,
+    default_config_options: "{}",
+    permission_policy: "ask",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+describe("WorkflowLibraryView", () => {
+  const writeTextMock = vi.fn().mockResolvedValue(undefined);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function renderControlled(
+    overrides: Partial<React.ComponentProps<typeof WorkflowLibraryView>> = {},
+  ) {
+    const props: React.ComponentProps<typeof WorkflowLibraryView> = {
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      hasGitProject: true,
+      workflows: sampleWorkflows,
+      onNewWorkflow: vi.fn(),
+      onEditWorkflow: vi.fn(),
+      onRunWorkflow: vi.fn(),
+      onImportYaml: vi.fn(),
+      onRefresh: vi.fn(),
+      ...overrides,
+    };
+    return {
+      ...render(<WorkflowLibraryView {...props} />),
+      props,
+    };
+  }
+
+  it("renders header, source tabs with live counts, category pills, cards, provenance badges, and mini-pipeline strips", () => {
+    const { container } = renderControlled();
+
+    expect(screen.getByText("Workflow Library · helix-acp")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-library-project-badge")).toHaveTextContent(
+      "helix-acp",
+    );
+
+    // Dynamic source tab counts
+    expect(screen.getByTestId("workflow-tab-count-all")).toHaveTextContent("5");
+    expect(screen.getByTestId("workflow-tab-count-repo")).toHaveTextContent("3");
+    expect(screen.getByTestId("workflow-tab-count-workspace")).toHaveTextContent("1");
+    expect(screen.getByTestId("workflow-tab-count-builtin")).toHaveTextContent("1");
+
+    // Required category pills
+    expect(screen.getByTestId("workflow-category-all")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-category-shipping")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-category-review")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-category-qa")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-category-ops")).toBeInTheDocument();
+
+    // Feature Ship card provenance, badges, and mini-pipeline strip
+    const featureCard = screen.getByTestId("workflow-card-feature-ship");
+    expect(
+      within(featureCard).getByTestId("workflow-source-badge-feature-ship"),
+    ).toHaveTextContent("Repo · git-tracked");
+    expect(
+      within(featureCard).getByTestId("workflow-path-feature-ship"),
+    ).toHaveTextContent(".helix/workflows/feature-ship.yaml");
+    expect(within(featureCard).getByText("Modified")).toBeInTheDocument();
+    expect(within(featureCard).getByText("Spec")).toBeInTheDocument();
+    expect(within(featureCard).getByText("2∥ Impl")).toBeInTheDocument();
+    expect(within(featureCard).getByText("3 Loop")).toBeInTheDocument();
+
+    // Shadowed badge on workspace workflow
+    const ciCard = screen.getByTestId("workflow-card-ci-auto-healer");
+    expect(
+      within(ciCard).getByTestId("workflow-source-badge-ci-auto-healer"),
+    ).toHaveTextContent("Workspace");
+    expect(
+      within(ciCard).getByTestId("workflow-shadowed-badge-ci-auto-healer"),
+    ).toHaveTextContent("Shadowed by repo");
+    expect(
+      within(ciCard).getByTestId("workflow-path-ci-auto-healer"),
+    ).toHaveTextContent("Workspace · Shared across local projects");
+
+    // Blueprint card is read-only (View YAML, no Delete button)
+    const blueprintCard = screen.getByTestId("workflow-card-design-mockup-build");
+    expect(
+      within(blueprintCard).getByTestId("workflow-source-badge-design-mockup-build"),
+    ).toHaveTextContent("Blueprint");
+    expect(
+      within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
+    ).toHaveTextContent("View YAML");
+    expect(
+      within(blueprintCard).queryByTestId("workflow-delete-btn-design-mockup-build"),
+    ).not.toBeInTheDocument();
+
+    // Invalid workflow card shows diagnostic badge and disables Run
+    const brokenCard = screen.getByTestId("workflow-card-broken-pipeline");
+    expect(
+      within(brokenCard).getByTestId("workflow-invalid-badge-broken-pipeline"),
+    ).toHaveTextContent("Invalid");
+    expect(
+      within(brokenCard).getByText(/L14: Shell check step requires/),
+    ).toBeInTheDocument();
+    expect(
+      within(brokenCard).getByTestId("workflow-run-btn-broken-pipeline"),
+    ).toBeDisabled();
+
+    // Zero native <select> elements per AGENTS.md
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+  });
+
+  it("filters workflows accurately by source tab, category pill, and search query, with clear-filters recovery", () => {
+    renderControlled();
+
+    // Source tab: Workspace
+    fireEvent.click(screen.getByTestId("workflow-tab-workspace"));
+    expect(screen.getByTestId("workflow-card-ci-auto-healer")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-card-feature-ship")).not.toBeInTheDocument();
+
+    // Source tab: Blueprints
+    fireEvent.click(screen.getByTestId("workflow-tab-builtin"));
+    expect(screen.getByTestId("workflow-card-design-mockup-build")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-card-ci-auto-healer")).not.toBeInTheDocument();
+
+    // Back to All, filter by Category: PR & Review
+    fireEvent.click(screen.getByTestId("workflow-tab-all"));
+    fireEvent.click(screen.getByTestId("workflow-category-review"));
+    expect(screen.getByTestId("workflow-card-pr-review-fix")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-card-feature-ship")).not.toBeInTheDocument();
+
+    // Category: Ops
+    fireEvent.click(screen.getByTestId("workflow-category-ops"));
+    expect(screen.getByTestId("workflow-card-ci-auto-healer")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-card-pr-review-fix")).not.toBeInTheDocument();
+
+    // Category: QA
+    fireEvent.click(screen.getByTestId("workflow-category-qa"));
+    expect(screen.getByTestId("workflow-card-design-mockup-build")).toBeInTheDocument();
+
+    // Category: All + Search by description / stage / path
+    fireEvent.click(screen.getByTestId("workflow-category-all"));
+    const searchInput = screen.getByTestId("workflow-library-search");
+    fireEvent.change(searchInput, { target: { value: "worktrees" } });
+    expect(screen.getByTestId("workflow-card-feature-ship")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-card-pr-review-fix")).not.toBeInTheDocument();
+
+    // Non-matching search shows empty matches + Clear filters button
+    fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
+    expect(screen.getByTestId("workflow-library-no-matches")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-library-clear-filters-btn"));
+    expect(screen.getByTestId("workflow-card-feature-ship")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-card-design-mockup-build")).toBeInTheDocument();
+  });
+
+  it("wires + New Workflow, Edit / View YAML, and Run callbacks", () => {
+    const { props } = renderControlled();
+
+    fireEvent.click(screen.getByTestId("workflow-library-new-btn"));
+    expect(props.onNewWorkflow).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("workflow-edit-btn-feature-ship"));
+    expect(props.onEditWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
+
+    fireEvent.click(screen.getByTestId("workflow-edit-btn-design-mockup-build"));
+    expect(props.onEditWorkflow).toHaveBeenCalledWith(sampleWorkflows[3]);
+
+    fireEvent.click(screen.getByTestId("workflow-run-btn-feature-ship"));
+    expect(props.onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
+  });
+
+  it("fetches and copies workflow YAML to clipboard via Copy YAML", async () => {
+    mockApi.getWorkflow.mockResolvedValue({
+      summary: sampleWorkflows[0],
+      rawContent: "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+
+    renderControlled();
+
+    fireEvent.click(screen.getByTestId("workflow-copy-btn-feature-ship"));
+
+    await waitFor(() => {
+      expect(mockApi.getWorkflow).toHaveBeenCalledWith("repo:feature-ship", "proj-1");
+      expect(writeTextMock).toHaveBeenCalledWith(
+        "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      );
+    });
+
+    expect(screen.getByTestId("workflow-library-feedback")).toHaveTextContent(
+      /Copied YAML/,
+    );
+  });
+
+  it("supports Fork to Repo, Promote to Repo, and Fork to Workspace actions", async () => {
+    const forkedRecord: WorkflowRecord = {
+      summary: {
+        ...sampleWorkflows[2],
+        workflowId: "repo:ci-auto-healer",
+        sourceKind: "repo",
+        projectId: "proj-1",
+        relativePath: ".helix/workflows/ci-auto-healer.yaml",
+      },
+      rawContent: "apiVersion: helix.workflow/v1\nid: ci-auto-healer\n",
+      definition: null,
+    };
+    mockApi.forkWorkflow.mockResolvedValue(forkedRecord);
+
+    const onWorkflowForked = vi.fn();
+    const onRefresh = vi.fn();
+    renderControlled({ onWorkflowForked, onRefresh });
+
+    // Workspace workflow displays Promote to Repo when hasGitProject is true
+    const promoteBtn = screen.getByTestId("workflow-fork-primary-btn-ci-auto-healer");
+    expect(promoteBtn).toHaveTextContent("Promote to Repo");
+    fireEvent.click(promoteBtn);
+
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledWith({
+        sourceWorkflowId: "workspace:ci-auto-healer",
+        targetScope: "repo",
+        projectId: "proj-1",
+      });
+      expect(onWorkflowForked).toHaveBeenCalledWith(forkedRecord, "repo");
+      expect(onRefresh).toHaveBeenCalled();
+    });
+
+    expect(screen.getByTestId("workflow-library-feedback")).toHaveTextContent(
+      "Forked CI Failure Auto-Healer to .helix/workflows/",
+    );
+
+    // Secondary Fork to Workspace icon button on Blueprint
+    fireEvent.click(
+      screen.getByTestId("workflow-fork-workspace-btn-design-mockup-build"),
+    );
+
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledWith({
+        sourceWorkflowId: "builtin:design-mockup-build",
+        targetScope: "workspace",
+        projectId: null,
+      });
+    });
+  });
+
+  it("falls back to Fork to Workspace as primary fork button when no git project is active", () => {
+    renderControlled({ hasGitProject: false, projectId: null, projectName: null });
+
+    const forkBtn = screen.getByTestId("workflow-fork-primary-btn-design-mockup-build");
+    expect(forkBtn).toHaveTextContent("Fork to Workspace");
+  });
+
+  it("requires inline confirmation before deleting non-readonly workflows", async () => {
+    mockApi.deleteWorkflow.mockResolvedValue(undefined);
+    const onWorkflowDeleted = vi.fn();
+    const onRefresh = vi.fn();
+    renderControlled({ onWorkflowDeleted, onRefresh });
+
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-pr-review-fix"));
+    const confirmBar = screen.getByTestId("workflow-delete-confirm-pr-review-fix");
+    expect(confirmBar).toHaveTextContent('Delete "PR Review & Fix Loop"?');
+
+    // Cancel dismisses without deleting
+    fireEvent.click(within(confirmBar).getByText("Cancel"));
+    expect(mockApi.deleteWorkflow).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId("workflow-delete-confirm-pr-review-fix"),
+    ).not.toBeInTheDocument();
+
+    // Open again and confirm delete
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-pr-review-fix"));
+    fireEvent.click(
+      screen.getByTestId("workflow-delete-confirm-btn-pr-review-fix"),
+    );
+
+    await waitFor(() => {
+      expect(mockApi.deleteWorkflow).toHaveBeenCalledWith(
+        "repo:pr-review-fix",
+        "proj-1",
+      );
+      expect(onWorkflowDeleted).toHaveBeenCalledWith(sampleWorkflows[1]);
+      expect(onRefresh).toHaveBeenCalled();
+    });
+
+    expect(screen.getByTestId("workflow-library-feedback")).toHaveTextContent(
+      "Deleted workflow PR Review & Fix Loop",
+    );
+  });
+
+  it("imports workflow YAML via hidden file input and via the Import YAML paste modal", async () => {
+    const { props } = renderControlled();
+
+    // 1. Direct file input upload
+    const fileInput = screen.getByTestId("workflow-import-file-input");
+    const yamlContent =
+      "apiVersion: helix.workflow/v1\nid: custom-deploy\nname: Custom Deploy\n";
+    const file = new File([yamlContent], "Custom-Deploy.yaml", {
+      type: "text/yaml",
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(props.onImportYaml).toHaveBeenCalledWith(
+        yamlContent,
+        "custom-deploy",
+      );
+    });
+
+    // 2. Import modal paste flow
+    fireEvent.click(screen.getByTestId("workflow-library-import-btn"));
+    expect(screen.getByTestId("workflow-import-modal")).toBeInTheDocument();
+
+    // Empty submit shows inline validation error
+    fireEvent.click(screen.getByTestId("workflow-import-submit-btn"));
+    expect(
+      screen.getByText("Paste or load workflow content before continuing."),
+    ).toBeInTheDocument();
+
+    const pastedYaml =
+      "apiVersion: helix.workflow/v1\nid: nightly-audit\nname: Nightly Audit\n";
+    fireEvent.change(screen.getByTestId("workflow-import-textarea"), {
+      target: { value: pastedYaml },
+    });
+    fireEvent.click(screen.getByTestId("workflow-import-submit-btn"));
+
+    expect(props.onImportYaml).toHaveBeenCalledWith(pastedYaml, "nightly-audit");
+    expect(
+      screen.queryByTestId("workflow-import-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("self-loads via listWorkflows when uncontrolled, handles error + retry, and renders empty state", async () => {
+    mockApi.listWorkflows
+      .mockRejectedValueOnce(new Error("RPC connection lost"))
+      .mockResolvedValueOnce([]);
+
+    render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-library-error")).toHaveTextContent(
+        "RPC connection lost",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("workflow-library-retry-btn"));
+
+    await waitFor(() => {
+      expect(mockApi.listWorkflows).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("workflow-library-empty")).toBeInTheDocument();
+    });
+  });
+
+  it("renders SearchableConfigSelect (no native select) when multiple projects are provided", () => {
+    const onSelectProject = vi.fn();
+    const { container } = renderControlled({
+      projects: sampleProjects,
+      onSelectProject,
+    });
+
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+    const selectTrigger = screen.getByTestId("workflow-library-project-select");
+    expect(selectTrigger).toBeInTheDocument();
+  });
+});
