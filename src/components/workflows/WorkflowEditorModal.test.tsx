@@ -1145,11 +1145,14 @@ describe("WorkflowEditorModal", () => {
       });
     });
 
+    // Populates Visual DAG + YAML + summary banner + stack pills + repair badge
+    expect(
+      await screen.findByTestId("dag-step-card-run_ci"),
+    ).toBeInTheDocument();
+
     // Never auto-saves!
     expect(saveWorkflowMock).not.toHaveBeenCalled();
 
-    // Populates Visual DAG + YAML + summary banner + stack pills + repair badge
-    expect(screen.getByTestId("dag-step-card-run_ci")).toBeInTheDocument();
     expect(
       screen.getByTestId("dag-step-card-approve_release"),
     ).toBeInTheDocument();
