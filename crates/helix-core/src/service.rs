@@ -16,7 +16,7 @@ use crate::acp::protocol::{
     AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
     PromptContentBlock, SessionConfigOption, SessionUpdate, SubagentStateSnapshot,
 };
-use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
+use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger, Transport};
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
@@ -378,6 +378,12 @@ pub struct AcpSessionManager {
     #[doc(hidden)]
     pub idle_eviction_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     pub(crate) catalog_refresh_inflight: Arc<TokioMutex<HashMap<String, Vec<CatalogRefreshWaiter>>>>,
+    /// Timeouts applied to the one-shot target-agent handoff summariser.
+    pub target_summary_timeouts: TargetSummaryTimeouts,
+    /// Test seam allowing integration tests to supply a mock transport for the
+    /// one-shot target-agent handoff summariser keyed by agent connection id.
+    #[doc(hidden)]
+    pub target_summary_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
     pub session_config_override_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
@@ -475,6 +481,8 @@ impl Default for AcpSessionManager {
             session_open_post_insert_gate: Arc::new(TokioMutex::new(None)),
             idle_eviction_gate: Arc::new(TokioMutex::new(None)),
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
+            target_summary_timeouts: TargetSummaryTimeouts::default(),
+            target_summary_transports: Arc::new(TokioMutex::new(HashMap::new())),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
             session_config_override_locks: Arc::new(TokioMutex::new(HashMap::new())),
@@ -11553,6 +11561,412 @@ enum HandoffSummaryFailure {
     Transport(String),
 }
 
+const TARGET_SUMMARY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const TARGET_SUMMARY_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const TARGET_SUMMARY_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const TARGET_SUMMARY_MAX_MESSAGES: usize = 40;
+const TARGET_SUMMARY_MAX_CHARS: usize = 24_000;
+
+/// Bounded timeouts for spawning/probing the target agent for a one-shot handoff summary.
+#[derive(Debug, Clone, Copy)]
+pub struct TargetSummaryTimeouts {
+    pub connect: std::time::Duration,
+    pub open_session: std::time::Duration,
+    pub prompt: std::time::Duration,
+}
+
+impl Default for TargetSummaryTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: TARGET_SUMMARY_CONNECT_TIMEOUT,
+            open_session: TARGET_SUMMARY_OPEN_TIMEOUT,
+            prompt: TARGET_SUMMARY_PROMPT_TIMEOUT,
+        }
+    }
+}
+
+/// Sanitized description of why the outgoing (source) agent cannot summarize its own session.
+#[derive(Debug, Clone)]
+struct SourceTurnFailure {
+    detail: String,
+}
+
+impl SourceTurnFailure {
+    fn reason(&self) -> String {
+        format!("the outgoing agent's last turn failed ({})", self.detail)
+    }
+}
+
+#[derive(Debug)]
+enum TargetSummaryFailure {
+    Validation(SummaryValidationError),
+    Timeout(&'static str),
+    Unavailable {
+        stage: &'static str,
+        category: &'static str,
+    },
+}
+
+impl TargetSummaryFailure {
+    fn reason(&self) -> String {
+        match self {
+            TargetSummaryFailure::Validation(rejection) => format!(
+                "the target agent returned an unusable handoff summary ({})",
+                rejection.category.unwrap_or(rejection.code)
+            ),
+            TargetSummaryFailure::Timeout(stage) => {
+                format!("the target agent timed out while {}", stage)
+            }
+            TargetSummaryFailure::Unavailable { stage, category } => {
+                format!("the target agent failed while {} ({})", stage, category)
+            }
+        }
+    }
+}
+
+fn classify_agent_error_category(error: &str) -> &'static str {
+    classify_summary_failure_text(error)
+        .or_else(|| classify_failure_text(error))
+        .unwrap_or("agent error")
+}
+
+/// Sanitized failure detail for a recorded terminal completion state, or `None` when the
+/// last turn completed/cancelled normally. Raw error/banner text is never embedded.
+fn completion_state_failure_detail(
+    state: &str,
+    category: Option<&str>,
+    error: Option<&str>,
+) -> Option<String> {
+    let normalized = state.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || matches!(
+            normalized.as_str(),
+            "completed" | "running" | "cancelled" | "canceled"
+        )
+    {
+        return None;
+    }
+    let sanitized_category = category
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .and_then(|c| match c.to_ascii_lowercase().as_str() {
+            "credits" => Some("credits"),
+            "quota" => Some("quota"),
+            "rate_limit" => Some("rate_limit"),
+            "provider_unavailable" => Some("provider_unavailable"),
+            "auth" => Some("auth"),
+            "model_error" => Some("model_error"),
+            "provider_error" => Some("provider_error"),
+            "tool_error" => Some("tool_error"),
+            _ => None,
+        })
+        .or_else(|| error.and_then(classify_summary_failure_text))
+        .or_else(|| error.and_then(classify_failure_text))
+        .or(match normalized.as_str() {
+            "credits_exceeded" => Some("credits"),
+            "quota_exceeded" => Some("quota"),
+            _ => None,
+        });
+    let detail = if let Some(cat) = sanitized_category {
+        if normalized.contains(cat) {
+            normalized
+        } else {
+            format!("{}, {}", normalized, cat)
+        }
+    } else {
+        normalized
+    };
+    Some(detail)
+}
+
+/// Classify an assistant message that is itself a terminal error banner (for example the
+/// exact `⚠ Your AI credits balance is too low to continue.` reply). Anchored so ordinary
+/// replies that merely mention failure topics are not misclassified.
+fn terminal_failure_category_for_assistant_content(text: &str) -> Option<&'static str> {
+    if !is_terminal_error_banner(text) {
+        return None;
+    }
+    let trimmed = text.trim();
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let lower = cleaned.to_ascii_lowercase();
+    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
+    let (state, _, _) = classify_turn_completion(false, "end_turn", undecorated, &[]);
+    if state.eq_ignore_ascii_case("completed") {
+        classify_summary_failure_text(trimmed)
+    } else {
+        classify_terminal_content(undecorated)
+            .or_else(|| classify_terminal_content(cleaned))
+            .or_else(|| classify_summary_failure_text(trimmed))
+    }
+}
+
+/// Detect that the outgoing agent's last turn failed so we never ask an exhausted agent
+/// for a handoff summary. Uses the live/persisted completion state plus the last
+/// assistant message content (including the exact credits-exhaustion banner).
+fn detect_failed_source_turn(
+    session: &Session,
+    acp_manager: &AcpSessionManager,
+    prior_msgs: &[Message],
+) -> Option<SourceTurnFailure> {
+    if let Some(record) = acp_manager.get_completion_state(&session.id) {
+        if let Some(detail) = completion_state_failure_detail(
+            &record.state,
+            record.failure_category.as_deref(),
+            record.error.as_deref(),
+        ) {
+            return Some(SourceTurnFailure { detail });
+        }
+    } else if let Some(state) = session.completion_state.as_deref()
+        && let Some(detail) = completion_state_failure_detail(
+            state,
+            session.failure_category.as_deref(),
+            session.completion_error.as_deref(),
+        )
+    {
+        return Some(SourceTurnFailure { detail });
+    }
+
+    if let Some(msg) = prior_msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+        && let Some(category) = terminal_failure_category_for_assistant_content(&msg.content)
+    {
+        return Some(SourceTurnFailure {
+            detail: format!("failure banner ({})", category),
+        });
+    }
+    None
+}
+
+/// Build the one-shot prompt for the target agent. The target has no access to the
+/// outgoing agent's ACP session, so the recent transcript (excluding terminal error
+/// banners) is attached for grounding.
+fn build_target_summary_prompt(messages: &[Message], source_failure: &SourceTurnFailure) -> String {
+    let pending = find_pending_user_message(messages);
+    let mut excerpt: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in messages.iter().rev() {
+        if !is_chat_message(msg) {
+            continue;
+        }
+        if pending.is_some_and(|p| p.id == msg.id) {
+            continue;
+        }
+        if msg.role == "assistant" && is_terminal_error_banner(&msg.content) {
+            continue;
+        }
+        let content = truncate_degraded_message(&msg.content, DEGRADED_MESSAGE_MAX_CHARS);
+        let speaker = if msg.role == "user" { "User" } else { "Assistant" };
+        let entry = format!("{}: {}", speaker, content);
+        let entry_chars = entry.chars().count();
+        if !excerpt.is_empty()
+            && (excerpt.len() >= TARGET_SUMMARY_MAX_MESSAGES
+                || total_chars + entry_chars > TARGET_SUMMARY_MAX_CHARS)
+        {
+            break;
+        }
+        total_chars += entry_chars;
+        excerpt.push(entry);
+        if excerpt.len() >= TARGET_SUMMARY_MAX_MESSAGES {
+            break;
+        }
+    }
+    excerpt.reverse();
+
+    let mut prompt = format!(
+        "{}\n\nThe previous agent's session context is unavailable because its last turn failed ({}). \
+Use only the transcript below as the source of truth for the handoff brief.\n",
+        HANDOFF_SUMMARY_PROMPT, source_failure.detail
+    );
+    if excerpt.is_empty() {
+        prompt.push_str(
+            "\n[Conversation Transcript]\n(No prior conversation messages were available.)\n",
+        );
+    } else {
+        prompt.push_str("\n[Conversation Transcript]\n");
+        prompt.push_str(&excerpt.join("\n\n"));
+        prompt.push('\n');
+    }
+    if let Some(pending_msg) = pending {
+        let pending_text = truncate_degraded_message(&pending_msg.content, DEGRADED_MESSAGE_MAX_CHARS);
+        prompt.push_str("\n[Pending User Request]\n");
+        prompt.push_str(&pending_text);
+        prompt.push('\n');
+    }
+    if let Some(plan) = extract_latest_active_plan(messages) {
+        prompt.push_str("\n[Active Plan]\n");
+        prompt.push_str(&plan);
+        prompt.push('\n');
+    }
+    if let Some(files) = extract_modified_files(messages) {
+        prompt.push_str("\n[Modified Files]\n");
+        prompt.push_str(&files);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+/// Drive initialize -> session/new -> one-shot summary prompt on an isolated client.
+/// Never closes the client (the caller owns teardown).
+async fn run_target_summary_on_client(
+    client: &AcpClient,
+    cwd: &str,
+    prompt: &str,
+    agent_name: &str,
+    timeouts: TargetSummaryTimeouts,
+) -> Result<String, TargetSummaryFailure> {
+    let init_res = match tokio::time::timeout(
+        timeouts.connect,
+        initialize_acp_client_with_cleanup(client),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            return Err(TargetSummaryFailure::Unavailable {
+                stage: "initializing",
+                category: classify_agent_error_category(&e),
+            });
+        }
+        Err(_) => return Err(TargetSummaryFailure::Timeout("initializing")),
+    };
+
+    let opened = open_acp_session_with_cleanup(
+        client,
+        &init_res,
+        None,
+        cwd,
+        Vec::new(),
+        timeouts.open_session,
+        None,
+        None,
+        "target-summary",
+        agent_name,
+    )
+    .await
+    .map_err(|e| {
+        if e.to_ascii_lowercase().contains("timed out") {
+            TargetSummaryFailure::Timeout("opening a summary session")
+        } else {
+            TargetSummaryFailure::Unavailable {
+                stage: "opening a summary session",
+                category: classify_agent_error_category(&e),
+            }
+        }
+    })?;
+
+    let collected = Arc::new(StdMutex::new(String::new()));
+    let collected_cb = collected.clone();
+    let prompt_result = tokio::time::timeout(
+        timeouts.prompt,
+        client.prompt_streaming(
+            opened.session.session_id.clone(),
+            prompt.to_string(),
+            move |update| {
+                if let SessionUpdate::TextDelta { delta } = update
+                    && let Ok(mut buf) = collected_cb.lock()
+                {
+                    buf.push_str(&delta);
+                }
+            },
+        ),
+    )
+    .await;
+    let result = match prompt_result {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => {
+            return Err(TargetSummaryFailure::Unavailable {
+                stage: "generating the handoff summary",
+                category: classify_agent_error_category(&e.to_string()),
+            });
+        }
+        Err(_) => return Err(TargetSummaryFailure::Timeout("generating the handoff summary")),
+    };
+
+    let mut summary = collected.lock().map(|s| s.clone()).unwrap_or_default();
+    if summary.trim().is_empty()
+        && let Some(fallback) = result.content
+    {
+        summary = fallback;
+    }
+    validate_handoff_summary(&summary, result.stop_reason.as_deref(), None)
+        .map_err(TargetSummaryFailure::Validation)
+}
+
+/// Spawn an isolated one-shot ACP client/session on the target agent connection, ask it
+/// for a handoff summary grounded in the prior transcript, validate the result, and always
+/// close the temporary client. The outgoing cached client/session is never touched and no
+/// target client/session is inserted into `AcpSessionManager::sessions`.
+async fn generate_handoff_summary_via_target(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    target_agent_id: &str,
+    source_failure: &SourceTurnFailure,
+    prior_msgs: &[Message],
+) -> Result<String, TargetSummaryFailure> {
+    let timeouts = acp_manager.target_summary_timeouts;
+    let agent = fetch_agent_connection(db, target_agent_id)
+        .await
+        .map_err(|e| TargetSummaryFailure::Unavailable {
+            stage: "loading the target agent connection",
+            category: classify_agent_error_category(&e),
+        })?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => fetch_project(db, pid).await.ok(),
+        None => None,
+    };
+    let cwd = resolve_session_working_dir(session, project.as_ref(), &agent.config);
+    let agent_name = agent.name.clone();
+
+    let override_transport = acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .get(target_agent_id)
+        .cloned();
+    let client = if let Some(transport) = override_transport {
+        AcpClient::from_transport(transport)
+    } else {
+        let project_devin_cfg = if agent.transport == "devin-cloud" {
+            if let Some(pid) = session.project_id.as_deref() {
+                get_project_devin_config(db, pid.to_string()).await.ok().flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let build = build_acp_client_with_options(
+            db,
+            &acp_manager.secret_store,
+            &agent,
+            Some(cwd.clone()),
+            None,
+            project_devin_cfg,
+            None,
+            false,
+        );
+        match tokio::time::timeout(timeouts.connect, build).await {
+            Ok(Ok(client)) => client,
+            Ok(Err(e)) => {
+                return Err(TargetSummaryFailure::Unavailable {
+                    stage: "starting",
+                    category: classify_agent_error_category(&e),
+                });
+            }
+            Err(_) => return Err(TargetSummaryFailure::Timeout("starting")),
+        }
+    };
+
+    let prompt = build_target_summary_prompt(prior_msgs, source_failure);
+    let outcome = run_target_summary_on_client(&client, &cwd, &prompt, &agent_name, timeouts).await;
+    // Always tear down the temporary target client, even on validation/timeout errors.
+    let _ = client.close().await;
+    outcome
+}
+
 async fn generate_handoff_summary_on_cached(
     cached: &CachedAcpSession,
 ) -> Result<String, HandoffSummaryFailure> {
@@ -11609,7 +12023,7 @@ pub async fn generate_session_handoff_summary(
     };
     let _prompt_guard = prompt_lock.lock().await;
 
-    let _session = fetch_session(db, &session_id).await?;
+    let session = fetch_session(db, &session_id).await?;
     let cached = acp_manager
         .sessions
         .lock()
@@ -11619,15 +12033,24 @@ pub async fn generate_session_handoff_summary(
         .ok_or_else(|| {
             "No active agent session to summarize. The outgoing agent is not connected.".to_string()
         })?;
+    let prior_msgs = list_messages_for_session(db, session_id.clone())
+        .await
+        .unwrap_or_default();
+
+    // Never prompt an exhausted/failed outgoing agent for a summary. Without a target
+    // agent in this preview path, return the deterministic transcript excerpt instead.
+    if let Some(source_failure) = detect_failed_source_turn(&session, acp_manager, &prior_msgs) {
+        return Ok(build_degraded_handoff_summary(
+            &prior_msgs,
+            &source_failure.reason(),
+        ));
+    }
 
     match generate_handoff_summary_on_cached(&cached).await {
         Ok(summary) => Ok(summary),
         // Never hand the review modal error text as a summary: return the same deterministic
         // transcript-excerpt summary the switch path would persist.
         Err(HandoffSummaryFailure::Validation(rejection)) => {
-            let prior_msgs = list_messages_for_session(db, session_id.clone())
-                .await
-                .unwrap_or_default();
             Ok(build_degraded_handoff_summary(&prior_msgs, &rejection.reason))
         }
         // Genuine transport/connection failures still throw so the modal can show its
@@ -11935,6 +12358,48 @@ pub async fn switch_session_context(
                 summary_degraded_reason = Some(degraded_reason_from_summary(&override_text));
             }
             Some(override_text)
+        } else if let Some(source_failure) =
+            detect_failed_source_turn(&session, acp_manager, &prior_msgs)
+        {
+            // Never prompt the exhausted outgoing agent. Try an isolated one-shot session on
+            // the target agent instead; any target error/timeout degrades deterministically.
+            let (summary, degraded, reason) = match effective_target_agent_id.as_deref() {
+                Some(target_agent_id) => match generate_handoff_summary_via_target(
+                    db,
+                    acp_manager,
+                    &session,
+                    target_agent_id,
+                    &source_failure,
+                    &prior_msgs,
+                )
+                .await
+                {
+                    Ok(summary) => (summary, false, None),
+                    Err(failure) => {
+                        let reason =
+                            format!("{} and {}", source_failure.reason(), failure.reason());
+                        (
+                            build_degraded_handoff_summary(&prior_msgs, &reason),
+                            true,
+                            Some(reason),
+                        )
+                    }
+                },
+                None => {
+                    let reason = format!(
+                        "{} and no target agent connection is available",
+                        source_failure.reason()
+                    );
+                    (
+                        build_degraded_handoff_summary(&prior_msgs, &reason),
+                        true,
+                        Some(reason),
+                    )
+                }
+            };
+            summary_degraded = degraded;
+            summary_degraded_reason = reason;
+            Some(summary)
         } else if let Some(cached) = &live_cached {
             match generate_handoff_summary_on_cached(cached).await {
                 Ok(summary) => Some(summary),
