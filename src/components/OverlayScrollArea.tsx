@@ -10,6 +10,14 @@ interface OverlayScrollAreaProps {
   onScroll?: React.UIEventHandler<HTMLDivElement>;
   onMouseUp?: React.MouseEventHandler<HTMLDivElement>;
   onKeyUp?: React.KeyboardEventHandler<HTMLDivElement>;
+  onWheel?: React.WheelEventHandler<HTMLDivElement>;
+  onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onTouchStart?: React.TouchEventHandler<HTMLDivElement>;
+  onTouchMove?: React.TouchEventHandler<HTMLDivElement>;
+  /** Fired when the user begins dragging the thumb or clicks the track. */
+  onScrollbarInteractStart?: () => void;
+  /** Fired when a thumb drag interaction finishes. */
+  onScrollbarInteractEnd?: () => void;
 }
 
 interface ScrollMetrics {
@@ -30,6 +38,12 @@ export function OverlayScrollArea({
   onScroll,
   onMouseUp,
   onKeyUp,
+  onWheel,
+  onPointerDown,
+  onTouchStart,
+  onTouchMove,
+  onScrollbarInteractStart,
+  onScrollbarInteractEnd,
 }: OverlayScrollAreaProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const setViewportRef = useCallback(
@@ -151,6 +165,7 @@ export function OverlayScrollArea({
         previousUserSelect,
       };
       setIsDragging(true);
+      onScrollbarInteractStart?.();
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
         const drag = dragStateRef.current;
@@ -175,6 +190,9 @@ export function OverlayScrollArea({
         window.removeEventListener("pointerup", finishDrag);
         window.removeEventListener("pointercancel", finishDrag);
         cleanupDragRef.current = null;
+        if (drag) {
+          onScrollbarInteractEnd?.();
+        }
       };
 
       cleanupDragRef.current = finishDrag;
@@ -182,7 +200,7 @@ export function OverlayScrollArea({
       window.addEventListener("pointerup", finishDrag);
       window.addEventListener("pointercancel", finishDrag);
     },
-    [updateMetrics]
+    [updateMetrics, onScrollbarInteractStart, onScrollbarInteractEnd]
   );
 
   const handleTrackPointerDown = useCallback(
@@ -200,10 +218,12 @@ export function OverlayScrollArea({
       const clickY = e.clientY - rect.top - TRACK_PADDING;
       const trackHeight = Math.max(1, rect.height - TRACK_PADDING * 2);
       const ratio = Math.min(1, Math.max(0, clickY / trackHeight));
+      onScrollbarInteractStart?.();
       viewport.scrollTop = ratio * maxScroll;
       updateMetrics();
+      onScrollbarInteractEnd?.();
     },
-    [updateMetrics]
+    [updateMetrics, onScrollbarInteractStart, onScrollbarInteractEnd]
   );
 
   const isVisible = metrics.hasOverflow && (isHovered || isDragging);
@@ -231,6 +251,10 @@ export function OverlayScrollArea({
         }}
         onMouseUp={onMouseUp}
         onKeyUp={onKeyUp}
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         className={cn("h-full w-full overflow-y-auto overflow-x-hidden no-scrollbar", viewportClassName)}
       >
         <div ref={contentRef} className={contentClassName}>

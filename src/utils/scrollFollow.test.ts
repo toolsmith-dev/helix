@@ -76,6 +76,36 @@ describe("useScrollFollow", () => {
     expect(state.scrollTop).toBe(300);
   });
 
+  it("pauses follow when scrollTop decreases without a scroll event before content updates", () => {
+    const { el, state } = createScrollElement(2000, 500, 0);
+    const containerRef = { current: el };
+
+    const { result, rerender } = renderHook(
+      ({ contentKey }) =>
+        useScrollFollow({
+          containerRef,
+          enabled: true,
+          contentKey,
+          hasContent: true,
+        }),
+      { initialProps: { contentKey: ["a"] } },
+    );
+    expect(state.scrollTop).toBe(2000);
+
+    state.scrollTop = 900;
+    rerender({ contentKey: ["a", "b"] });
+    expect(state.scrollTop).toBe(900);
+    expect(result.current.isNearBottomRef.current).toBe(false);
+    expect(result.current.hasUnreadBelow).toBe(true);
+    expect(result.current.showJumpToLatest).toBe(true);
+
+    state.scrollTop = 2000;
+    act(() => result.current.handleScroll());
+    expect(result.current.isNearBottomRef.current).toBe(true);
+    rerender({ contentKey: ["a", "b", "c"] });
+    expect(state.scrollTop).toBe(2000);
+  });
+
   it("stops following when scrolled up, marks unread, and jump re-enables follow", () => {
     const { el, state } = createScrollElement(2000, 500, 0);
     const containerRef = { current: el };

@@ -10,6 +10,10 @@ import {
   useRef,
   useState,
 } from "react";
+import type {
+  TouchEvent as ReactTouchEvent,
+  WheelEvent as ReactWheelEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -455,7 +459,11 @@ import {
   normalizeConsoleEntries,
   normalizeLiveSubagents,
 } from "../utils/payloadCaps";
-import { hasScrollOverflow, isElementNearBottom } from "../utils/scrollFollow";
+import {
+  distanceFromBottom,
+  hasScrollOverflow,
+  isElementNearBottom,
+} from "../utils/scrollFollow";
 import { AcpConsolePanel, AcpLogPanel } from "./SessionLogPanels";
 import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
 import {
@@ -4802,6 +4810,17 @@ export default function SessionView({
   const isNearBottomRef = useRef(savedScrollOnInit?.isNearBottom ?? true);
   const hasInitialScrolledRef = useRef(false);
   const pendingForceScrollToBottomRef = useRef(false);
+  // Follow is only re-enabled by reaching the true bottom (small epsilon) or
+  // an explicit force-to-bottom action; the 96px "near bottom" threshold is
+  // ignored while userPausedFollowRef is set.
+  const userPausedFollowRef = useRef(false);
+  const pointerInteractingRef = useRef(false);
+  const touchStartYRef = useRef<number | null>(null);
+  const lastKnownScrollTopRef = useRef(0);
+  const autoScrollChatRef = useRef(activeSettings.autoScrollChat);
+  autoScrollChatRef.current = activeSettings.autoScrollChat;
+  const SCROLL_BOTTOM_EPSILON_PX = 8;
+  const SCROLL_UP_DETECT_PX = 2;
   const pendingScrollRestoreRef = useRef<number | null>(
     savedScrollOnInit && !savedScrollOnInit.isNearBottom
       ? savedScrollOnInit.scrollTop
@@ -4827,6 +4846,24 @@ export default function SessionView({
     } else {
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
+    if (el) {
+      lastKnownScrollTopRef.current = el.scrollTop;
+    }
+  }, []);
+
+  const pauseFollowForUser = useCallback(() => {
+    userPausedFollowRef.current = true;
+    isNearBottomRef.current = false;
+    const el = messagesContainerRef.current;
+    if (el && hasScrollOverflow(el)) {
+      setShowJumpToLatest(true);
+    }
+  }, []);
+
+  const clearUserFollowPause = useCallback(() => {
+    userPausedFollowRef.current = false;
+    pointerInteractingRef.current = false;
+    touchStartYRef.current = null;
   }, []);
 
   const openTeamworkDagView = useCallback(() => {
@@ -4842,6 +4879,7 @@ export default function SessionView({
 
   const handleJumpToLatest = useCallback(() => {
     pendingScrollRestoreRef.current = null;
+    clearUserFollowPause();
     isNearBottomRef.current = true;
     setShowJumpToLatest(false);
     setHasUnreadBelow(false);
@@ -4853,20 +4891,37 @@ export default function SessionView({
     });
     if (el && typeof el.scrollTo === "function" && el.scrollHeight > el.clientHeight) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      lastKnownScrollTopRef.current = el.scrollTop;
     } else if (el && el.scrollHeight > el.clientHeight) {
       el.scrollTop = el.scrollHeight;
+      lastKnownScrollTopRef.current = el.scrollTop;
     } else {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      if (el) {
+        lastKnownScrollTopRef.current = el.scrollTop;
+      }
     }
-  }, []);
+  }, [clearUserFollowPause]);
 
   const handleMessagesScroll = useCallback(() => {
     setSelectionAction(null);
     const el = messagesContainerRef.current;
     if (!el) return;
     pendingScrollRestoreRef.current = null;
-    const nearBottom = isElementNearBottom(el);
-    isNearBottomRef.current = nearBottom;
+    lastKnownScrollTopRef.current = el.scrollTop;
+    const atBottom =
+      distanceFromBottom(el) <= SCROLL_BOTTOM_EPSILON_PX;
+    if (userPausedFollowRef.current) {
+      if (atBottom) {
+        userPausedFollowRef.current = false;
+        isNearBottomRef.current = true;
+      } else {
+        isNearBottomRef.current = false;
+      }
+    } else {
+      isNearBottomRef.current = isElementNearBottom(el);
+    }
+    const nearBottom = isNearBottomRef.current;
     const hasOverflow = hasScrollOverflow(el);
     setShowJumpToLatest(!nearBottom && hasOverflow);
     if (nearBottom) {
@@ -4878,6 +4933,114 @@ export default function SessionView({
       visibleMessageCount: visibleMessageCountRef.current,
     });
   }, []);
+
+  const handleTranscriptWheel = useCallback(
+    (e: ReactWheelEvent<HTMLDivElement>) => {
+      if (e.deltaY >= 0) return;
+      const el = messagesContainerRef.current;
+      if (!el || el.scrollTop <= 0) return;
+      pauseFollowForUser();
+    },
+    [pauseFollowForUser],
+  );
+
+  const handleTranscriptPointerDown = useCallback(() => {
+    pointerInteractingRef.current = true;
+  }, []);
+
+  const handleTranscriptTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      pointerInteractingRef.current = true;
+      const touch = e.touches[0];
+      touchStartYRef.current = touch ? touch.clientY : null;
+    },
+    [],
+  );
+
+  const handleTranscriptTouchMove = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      pointerInteractingRef.current = true;
+      const startY = touchStartYRef.current;
+      const touch = e.touches[0];
+      const movedVertically =
+        startY !== null &&
+        touch != null &&
+        Math.abs(touch.clientY - startY) >= SCROLL_UP_DETECT_PX;
+      const el = messagesContainerRef.current;
+      const scrolledUp =
+        el != null &&
+        el.scrollTop < lastKnownScrollTopRef.current - SCROLL_UP_DETECT_PX;
+      if (movedVertically || scrolledUp) {
+        pauseFollowForUser();
+      }
+    },
+    [pauseFollowForUser],
+  );
+
+  const endPointerInteraction = useCallback(() => {
+    if (!pointerInteractingRef.current && touchStartYRef.current === null) {
+      return;
+    }
+    pointerInteractingRef.current = false;
+    touchStartYRef.current = null;
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    lastKnownScrollTopRef.current = el.scrollTop;
+    const atBottom = distanceFromBottom(el) <= SCROLL_BOTTOM_EPSILON_PX;
+    if (userPausedFollowRef.current) {
+      if (atBottom) {
+        userPausedFollowRef.current = false;
+        isNearBottomRef.current = true;
+        setShowJumpToLatest(false);
+        setHasUnreadBelow(false);
+        if (autoScrollChatRef.current) {
+          scrollToBottomInstant();
+        }
+      } else {
+        isNearBottomRef.current = false;
+        setShowJumpToLatest(hasScrollOverflow(el));
+      }
+      return;
+    }
+    const nearBottom = isElementNearBottom(el);
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
+      if (autoScrollChatRef.current) {
+        scrollToBottomInstant();
+      }
+    } else {
+      setShowJumpToLatest(hasScrollOverflow(el));
+    }
+  }, [scrollToBottomInstant]);
+
+  const handleScrollbarInteractStart = useCallback(() => {
+    pointerInteractingRef.current = true;
+    pauseFollowForUser();
+  }, [pauseFollowForUser]);
+
+  const handleScrollbarInteractEnd = useCallback(() => {
+    endPointerInteraction();
+  }, [endPointerInteraction]);
+
+  useEffect(() => {
+    const handlePointerEnd = () => {
+      touchStartYRef.current = null;
+      endPointerInteraction();
+    };
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("touchend", handlePointerEnd);
+    window.addEventListener("touchcancel", handlePointerEnd);
+    return () => {
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("touchend", handlePointerEnd);
+      window.removeEventListener("touchcancel", handlePointerEnd);
+    };
+  }, [endPointerInteraction]);
+
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const [messagesLoadedForSessionId, setMessagesLoadedForSessionId] = useState<
@@ -4993,6 +5156,8 @@ export default function SessionView({
         suppressedAutoScrollForTokenRef.current = null;
         const savedScroll = getSessionScrollState(session.id);
         isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
+        userPausedFollowRef.current = !isNearBottomRef.current;
+        lastKnownScrollTopRef.current = messagesContainerRef.current?.scrollTop ?? 0;
         if (activeSettings.autoScrollChat && isNearBottomRef.current) {
           scrollToBottomInstant();
         }
@@ -5007,6 +5172,9 @@ export default function SessionView({
     // Prevent initial/streaming auto-scroll-to-bottom from overriding the jump.
     hasInitialScrolledRef.current = true;
     isNearBottomRef.current = false;
+    userPausedFollowRef.current = true;
+    pointerInteractingRef.current = false;
+    touchStartYRef.current = null;
     pendingScrollRestoreRef.current = null;
     pendingForceScrollToBottomRef.current = false;
     suppressedAutoScrollForTokenRef.current = null;
@@ -5065,6 +5233,9 @@ export default function SessionView({
 
     hasInitialScrolledRef.current = true;
     isNearBottomRef.current = false;
+    userPausedFollowRef.current = true;
+    pointerInteractingRef.current = false;
+    touchStartYRef.current = null;
     pendingScrollRestoreRef.current = null;
     pendingForceScrollToBottomRef.current = false;
 
@@ -5320,6 +5491,10 @@ export default function SessionView({
     isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
     hasInitialScrolledRef.current = false;
     pendingForceScrollToBottomRef.current = false;
+    userPausedFollowRef.current = false;
+    pointerInteractingRef.current = false;
+    touchStartYRef.current = null;
+    lastKnownScrollTopRef.current = 0;
     pendingScrollRestoreRef.current =
       savedScroll && !savedScroll.isNearBottom ? savedScroll.scrollTop : null;
     setShowJumpToLatest(false);
@@ -6490,8 +6665,12 @@ export default function SessionView({
           const el = messagesContainerRef.current;
           if (!el) return;
           el.scrollTop = restoreTop;
+          lastKnownScrollTopRef.current = el.scrollTop;
+          pointerInteractingRef.current = false;
+          touchStartYRef.current = null;
           const nearBottom = isElementNearBottom(el);
           isNearBottomRef.current = nearBottom;
+          userPausedFollowRef.current = !nearBottom;
           const hasOverflow = hasScrollOverflow(el);
           setShowJumpToLatest(!nearBottom && hasOverflow);
         };
@@ -6505,6 +6684,8 @@ export default function SessionView({
         return;
       }
       if (activeSettings.autoScrollChat) {
+        userPausedFollowRef.current = false;
+        isNearBottomRef.current = true;
         scrollToBottomInstant();
         window.requestAnimationFrame(() => {
           if (isNearBottomRef.current) {
@@ -6515,11 +6696,51 @@ export default function SessionView({
       return;
     }
 
-    if (activeSettings.autoScrollChat && isNearBottomRef.current) {
-      scrollToBottomInstant();
-    } else if (!isNearBottomRef.current) {
+    const el = messagesContainerRef.current;
+    if (
+      el &&
+      el.scrollTop < lastKnownScrollTopRef.current - SCROLL_UP_DETECT_PX &&
+      distanceFromBottom(el) > SCROLL_BOTTOM_EPSILON_PX
+    ) {
+      // User scrolled up (native scrollbar drag, touch, or wheel) without a
+      // scroll event landing before this commit: never yank them back.
+      userPausedFollowRef.current = true;
+      isNearBottomRef.current = false;
+      lastKnownScrollTopRef.current = el.scrollTop;
+    }
+    if (userPausedFollowRef.current) {
+      isNearBottomRef.current = false;
+    }
+    if (!activeSettings.autoScrollChat) {
+      if (!isNearBottomRef.current) {
+        setHasUnreadBelow(true);
+        if (!el || hasScrollOverflow(el)) {
+          setShowJumpToLatest(true);
+        }
+      }
+      return;
+    }
+    if (pointerInteractingRef.current) {
+      // Active text selection / drag / touch / scrollbar drag: never fight it.
+      if (!isNearBottomRef.current) {
+        setHasUnreadBelow(true);
+        if (!el || hasScrollOverflow(el)) {
+          setShowJumpToLatest(true);
+        }
+      }
+      return;
+    }
+    if (userPausedFollowRef.current) {
       setHasUnreadBelow(true);
-      const el = messagesContainerRef.current;
+      if (!el || hasScrollOverflow(el)) {
+        setShowJumpToLatest(true);
+      }
+      return;
+    }
+    if (isNearBottomRef.current) {
+      scrollToBottomInstant();
+    } else {
+      setHasUnreadBelow(true);
       if (!el || hasScrollOverflow(el)) {
         setShowJumpToLatest(true);
       }
@@ -6544,6 +6765,11 @@ export default function SessionView({
       return;
     }
     pendingForceScrollToBottomRef.current = false;
+    pendingScrollRestoreRef.current = null;
+    clearUserFollowPause();
+    isNearBottomRef.current = true;
+    setShowJumpToLatest(false);
+    setHasUnreadBelow(false);
     scrollToBottomInstant();
     const rafId = window.requestAnimationFrame(() => {
       scrollToBottomInstant();
@@ -6555,6 +6781,7 @@ export default function SessionView({
     activeTeamworkRun?.status,
     teamworkCanvasTab,
     scrollToBottomInstant,
+    clearUserFollowPause,
   ]);
 
   useEffect(() => {
@@ -7317,6 +7544,7 @@ export default function SessionView({
         setTeamworkCanvasTab("chat");
       }
       pendingScrollRestoreRef.current = null;
+      clearUserFollowPause();
       isNearBottomRef.current = true;
       pendingForceScrollToBottomRef.current = true;
       setShowJumpToLatest(false);
@@ -8345,6 +8573,7 @@ export default function SessionView({
     const launchTeamworkRun = async (goalPrompt: string) => {
       setTeamPresetModalState(null);
       setTeamworkCanvasTab("chat");
+      clearUserFollowPause();
       isNearBottomRef.current = true;
       pendingScrollRestoreRef.current = null;
       setShowJumpToLatest(false);
@@ -8401,6 +8630,10 @@ export default function SessionView({
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
       void loadMessages();
+      clearUserFollowPause();
+      isNearBottomRef.current = true;
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
       scrollToBottomInstant();
     };
 
@@ -8552,6 +8785,10 @@ export default function SessionView({
     });
     upsertOptimisticMessage(turnSessionId, optimisticEntry);
     if (!fromQueue) {
+      clearUserFollowPause();
+      isNearBottomRef.current = true;
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
       scrollToBottomInstant();
     }
     await executeOptimisticSend(turnSessionId, optimisticEntry);
@@ -8971,6 +9208,7 @@ export default function SessionView({
     setShowThought(false);
     setLiveActivityPhase("working");
     pendingScrollRestoreRef.current = null;
+    clearUserFollowPause();
     isNearBottomRef.current = true;
     pendingForceScrollToBottomRef.current = true;
     setShowJumpToLatest(false);
@@ -13354,6 +13592,12 @@ export default function SessionView({
             onMouseUp={updateSelectionAction}
             onKeyUp={updateSelectionAction}
             onScroll={handleMessagesScroll}
+            onWheel={handleTranscriptWheel}
+            onPointerDown={handleTranscriptPointerDown}
+            onTouchStart={handleTranscriptTouchStart}
+            onTouchMove={handleTranscriptTouchMove}
+            onScrollbarInteractStart={handleScrollbarInteractStart}
+            onScrollbarInteractEnd={handleScrollbarInteractEnd}
             className={isCenteredEmptyChat ? "flex-none mt-auto" : "flex-1 min-h-0"}
             viewportClassName={cn(
               "overscroll-contain",
@@ -13737,6 +13981,7 @@ export default function SessionView({
                 const delta = el.scrollHeight - prevScrollHeight;
                 if (delta > 0) {
                   el.scrollTop = prevScrollTop + delta;
+                  lastKnownScrollTopRef.current = el.scrollTop;
                 }
                 setSessionScrollState(sessionIdRef.current, {
                   scrollTop: el.scrollTop,
@@ -19453,6 +19698,7 @@ export default function SessionView({
                   const goal = pendingTeamworkGoal;
                   setPendingTeamworkGoal(null);
                   setTeamworkCanvasTab("chat");
+                  clearUserFollowPause();
                   isNearBottomRef.current = true;
                   pendingScrollRestoreRef.current = null;
                   setShowJumpToLatest(false);
@@ -19532,6 +19778,10 @@ export default function SessionView({
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
                     void loadMessages();
+                    clearUserFollowPause();
+                    isNearBottomRef.current = true;
+                    setShowJumpToLatest(false);
+                    setHasUnreadBelow(false);
                     scrollToBottomInstant();
                   } catch (e) {
                     setError(String(e));
