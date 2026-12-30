@@ -151,6 +151,41 @@ describe("TitleBar", () => {
     expect(
       screen.getByRole("button", { name: "Install update v0.2.0" }),
     ).toHaveTextContent("Updating… 45%");
+
+    rerender(
+      <TitleBar
+        availableUpdate={updateInfo}
+        isInstallingUpdate={true}
+        updateProgress={100}
+        updateStage="restarting"
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+    const restartingBtn = screen.getByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    expect(restartingBtn).toBeDisabled();
+    expect(restartingBtn).toHaveTextContent("Restarting…");
+    expect(restartingBtn).toHaveAttribute("title", "Restarting Helix…");
+
+    rerender(
+      <TitleBar
+        availableUpdate={updateInfo}
+        updateError="network timeout"
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+    const retryBtn = screen.getByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    expect(retryBtn).toBeEnabled();
+    expect(retryBtn).toHaveTextContent("Update v0.2.0");
+    expect(retryBtn).toHaveAttribute(
+      "title",
+      "Helix v0.2.0 update failed: network timeout — click to retry",
+    );
+    await user.click(retryBtn);
+    expect(onInstallUpdate).toHaveBeenCalledTimes(2);
   });
 
   it("renders the web install button as muted secondary chrome", async () => {

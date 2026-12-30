@@ -74,7 +74,7 @@ describe("App (simple mode, preferences & windows)", () => {
     resetAppMocks({ api, backend, updater, listen });
   });
 
-  it("shows update banner and title bar button when an app update is available, keeping button after banner dismiss", async () => {
+  it("shows the title bar update pill without a full-width banner when an app update is available and installs on click", async () => {
     const user = userEvent.setup();
     const install = vi.fn().mockResolvedValue(undefined);
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue({
@@ -85,24 +85,24 @@ describe("App (simple mode, preferences & windows)", () => {
 
     render(<App />);
 
-    expect(
-      await screen.findByText("Helix v0.2.0 is available"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Install update v0.2.0" }),
-    ).toBeInTheDocument();
-
-    await user.click(
-      screen.getByRole("button", { name: "Dismiss update notification" }),
+    const chromeBtn = await screen.findByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    expect(chromeBtn).toHaveTextContent("Update v0.2.0");
+    expect(chromeBtn).toHaveAttribute(
+      "title",
+      "Helix v0.2.0 is available — click to install and restart",
     );
     expect(
       screen.queryByText("Helix v0.2.0 is available"),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Dismiss update notification" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Update & Restart" }),
+    ).not.toBeInTheDocument();
 
-    const chromeBtn = screen.getByRole("button", {
-      name: "Install update v0.2.0",
-    });
-    expect(chromeBtn).toBeInTheDocument();
     await user.click(chromeBtn);
     expect(install).toHaveBeenCalledTimes(1);
   });

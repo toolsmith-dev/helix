@@ -31,6 +31,7 @@ import {
   FALLBACK_APP_VERSION,
   getAppVersion,
   type UpdateInfo,
+  type UpdateInstallStage,
 } from "../updater";
 import { formatShortcut } from "../utils/platform";
 import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
@@ -62,6 +63,8 @@ interface TitleBarProps {
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
+  updateStage?: UpdateInstallStage | null;
+  updateError?: string | null;
   onInstallUpdate?: () => void;
   onCheckForUpdates?: () => Promise<UpdateInfo | null>;
   onQuitApp?: () => void;
@@ -124,6 +127,8 @@ export default function TitleBar({
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
+  updateStage = null,
+  updateError = null,
   onInstallUpdate,
   onCheckForUpdates,
   onQuitApp,
@@ -232,6 +237,31 @@ export default function TitleBar({
       setUpdateCheckStatus("error");
     }
   };
+
+  const updateTargetName =
+    availableUpdate?.target === "server" ? "Helix Server" : "Helix";
+  const updatePillTitle = availableUpdate
+    ? isInstallingUpdate
+      ? updateStage === "restarting"
+        ? `Restarting ${updateTargetName}…`
+        : `Updating ${updateTargetName} v${availableUpdate.version}…`
+      : updateError
+        ? `${updateTargetName} v${availableUpdate.version} update failed: ${updateError} — click to retry`
+        : `${updateTargetName} v${availableUpdate.version} is available — click to install and restart`
+    : "";
+  const updatePillLabel = availableUpdate
+    ? isInstallingUpdate
+      ? updateStage === "restarting"
+        ? "Restarting…"
+        : updateStage === "installing"
+          ? "Installing…"
+          : updateStage === "verifying"
+            ? "Verifying…"
+            : updateProgress != null
+              ? `Updating… ${updateProgress}%`
+              : "Updating…"
+      : `Update v${availableUpdate.version}`
+    : "";
 
   const hasQuickActions =
     showWorkspaceControls && Boolean(onNewQuickChat || onNewProject);
@@ -620,22 +650,20 @@ export default function TitleBar({
           <button
             type="button"
             aria-label={`Install update v${availableUpdate.version}`}
-            title={`Helix v${availableUpdate.version} is available — click to install and restart`}
+            title={updatePillTitle}
             disabled={isInstallingUpdate}
             onClick={onInstallUpdate}
             className="h-10 md:h-7 px-2 sm:px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
           >
             {!isInstallingUpdate && (
-              <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
+              <span
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                  updateError ? "bg-destructive" : "bg-primary animate-pulse"
+                }`}
+              />
             )}
             <Download className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">
-              {isInstallingUpdate
-                ? updateProgress != null
-                  ? `Updating… ${updateProgress}%`
-                  : "Updating…"
-                : `Update v${availableUpdate.version}`}
-            </span>
+            <span className="hidden sm:inline">{updatePillLabel}</span>
           </button>
         )}
         {showWorkspaceControls &&
