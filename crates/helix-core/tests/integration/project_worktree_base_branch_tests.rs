@@ -783,3 +783,101 @@ async fn session_worktree_fetch_updates_origin_ref_when_clone_fetch_refspec_mism
     assert!(wt_path.join("main2.txt").exists());
     assert!(!wt_path.join("stale.txt").exists());
 }
+
+#[tokio::test]
+async fn session_worktree_failed_base_fetch_emits_console_warning_and_still_creates_worktree() {
+    let (tmp, initial_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Unset origin/HEAD so tier 3 uses cached origin/main, then point origin at a
+    // nonexistent repository so the fetch fails fast and deterministically.
+    git(&local_repo, &["remote", "set-head", "origin", "-d"]);
+    let missing_remote = tmp.path().join("missing-remote.git");
+    let missing_remote_str = missing_remote.to_string_lossy().replace('\\', "/");
+    git(
+        &local_repo,
+        &["remote", "set-url", "origin", &missing_remote_str],
+    );
+
+    // Local checkout is on a stale feature branch; worktree must still use cached origin/main.
+    git(&local_repo, &["checkout", "-b", "feature/stale"]);
+    std::fs::write(local_repo.join("stale.txt"), "stale\n").expect("write stale");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "stale commit"]);
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Failed Base Fetch".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = create_session(&db, Some(project.id.clone()), "Failed Fetch".to_string(), None)
+        .await
+        .expect("create session");
+
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/failed-fetch".to_string()),
+    )
+    .await
+    .expect("worktree creation should succeed from cached ref despite failed fetch");
+
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(git(wt_path, &["rev-parse", "HEAD"]), initial_sha);
+    assert!(wt_path.join("main.txt").exists());
+    assert!(!wt_path.join("stale.txt").exists());
+
+    let logs = acp.session_console_logs.lock().expect("session console logs");
+    let entries = logs.get(&session.id).expect("session console entries");
+    let base_warnings: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.title.as_deref() == Some("worktree:base"))
+        .collect();
+    assert_eq!(
+        base_warnings.len(),
+        1,
+        "expected exactly one worktree:base console warning: {:?}",
+        entries
+    );
+    assert_eq!(base_warnings[0].source, "stderr");
+    assert!(
+        base_warnings[0]
+            .text
+            .contains("Could not fetch origin/main (timed out or failed)"),
+        "warning should name the failed fetch: {}",
+        base_warnings[0].text
+    );
+    assert!(
+        base_warnings[0].text.contains("cached origin/main")
+            && base_warnings[0].text.contains("may be stale"),
+        "warning should describe the cached fallback: {}",
+        base_warnings[0].text
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.text.contains("Could not fetch origin/main"))
+            .count(),
+        1,
+        "console warning should not be duplicated"
+    );
+}
