@@ -54,6 +54,7 @@ import {
   explicitModelFromBinding,
   findModelConfigOption,
   findWorkflowRoleBindingKey,
+  isRemoteTargetRef,
   normalizeConfigOptionKey,
   normalizeRoleKey,
   resolveLoopEffectiveBinding,
@@ -61,20 +62,43 @@ import {
   resolveStepEffectiveBinding,
   withAgentBindingPatch,
   withModelAssignment,
+  workerAgentToConnection,
   type AgentBindingPatch,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
-import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+import type {
+  CatalogProbeRequest,
+  CatalogProbeView,
+  WorkerAgentListView,
+} from "./useWorkflowAgentCatalogs";
 
-const UNAVAILABLE_CATALOG_PROBE = (): CatalogProbeView => ({
+const UNAVAILABLE_CATALOG_PROBE = (_request: CatalogProbeRequest): CatalogProbeView => ({
   key: "unavailable",
   status: "unavailable",
   options: [],
   error: null,
   reason: "agent",
 });
-function ignoreCatalogProbeRetry(): void {
+function ignoreCatalogProbeRetry(_request: CatalogProbeRequest): void {
   // no-op fallback when the inspector is rendered without live catalog probing
+}
+const UNAVAILABLE_WORKER_AGENTS = (
+  _targetNodeId?: string | null,
+  _targetNodeName?: string | null,
+): WorkerAgentListView => ({
+  status: "unavailable",
+  nodeId: null,
+  nodeName: null,
+  agents: [],
+  defaultAgentId: null,
+  error: null,
+  reason: "node",
+});
+function ignoreWorkerAgentsRetry(
+  _targetNodeId?: string | null,
+  _targetNodeName?: string | null,
+): void {
+  // no-op fallback when the inspector is rendered without live worker agent listing
 }
 
 export interface WorkflowStepInspectorProps {
@@ -87,13 +111,15 @@ export interface WorkflowStepInspectorProps {
   defaultAgentConnectionId?: string | null;
   bindingScope?: "repo" | "workspace";
   diagnostics?: WorkflowValidationDiagnostic[];
-  getCatalogProbe?: (
+  getCatalogProbe?: (request: CatalogProbeRequest) => CatalogProbeView;
+  retryCatalogProbe?: (request: CatalogProbeRequest) => void;
+  getWorkerAgents?: (
     targetNodeId?: string | null,
-    agentConnectionId?: string | null,
-  ) => CatalogProbeView;
-  retryCatalogProbe?: (
+    targetNodeName?: string | null,
+  ) => WorkerAgentListView;
+  retryWorkerAgents?: (
     targetNodeId?: string | null,
-    agentConnectionId?: string | null,
+    targetNodeName?: string | null,
   ) => void;
   isReadOnly?: boolean;
   onUpdateStep: (
@@ -131,6 +157,8 @@ export function WorkflowStepInspector({
   diagnostics = [],
   getCatalogProbe = UNAVAILABLE_CATALOG_PROBE,
   retryCatalogProbe = ignoreCatalogProbeRetry,
+  getWorkerAgents = UNAVAILABLE_WORKER_AGENTS,
+  retryWorkerAgents = ignoreWorkerAgentsRetry,
   isReadOnly = false,
   onUpdateStep,
   onUpdateStageName,
@@ -302,39 +330,87 @@ export function WorkflowStepInspector({
       : null;
   const actorPath =
     step.kind === "loop" ? `${stepPath}.${loopAgentTab}` : stepPath;
+  // Workflow roles/team defaults resolve against coordinator-local connections;
+  // remote-target step actors resolve against the worker's agent list instead.
   const effectiveContext = {
     definition,
     teamPresets,
     agentConnections,
     defaultAgentConnectionId,
   };
+  const activeTargetNodeId =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
+      : step.targetNodeId ?? null;
+  const activeTargetNodeName =
+    step.kind === "loop"
+      ? activeLoopSpec?.targetNodeName ?? step.targetNodeName ?? null
+      : step.targetNodeName ?? null;
+  const activeTargetRef = activeTargetNodeId ?? activeTargetNodeName ?? "";
+  const activeIsRemote = isRemoteTargetRef(
+    activeTargetNodeId,
+    activeTargetNodeName,
+  );
+  const activeWorkerAgents = activeIsRemote
+    ? getWorkerAgents(activeTargetNodeId, activeTargetNodeName)
+    : null;
+  const activeRemoteConnections =
+    activeIsRemote && activeWorkerAgents?.status === "ready"
+      ? activeWorkerAgents.agents.map(workerAgentToConnection)
+      : [];
+  const activeRemoteDefaultAgentId =
+    activeIsRemote && activeWorkerAgents?.status === "ready"
+      ? activeWorkerAgents.defaultAgentId
+      : null;
+  const activeBindingContext = activeIsRemote
+    ? {
+        definition,
+        teamPresets,
+        agentConnections: activeRemoteConnections,
+        defaultAgentConnectionId: activeRemoteDefaultAgentId,
+      }
+    : effectiveContext;
   const activeEffectiveBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step)
+      ? resolveStepEffectiveBinding(activeBindingContext, step)
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab)
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+          )
         : null;
   const inheritedAgentBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step, {
+      ? resolveStepEffectiveBinding(activeBindingContext, step, {
           ignoreAgent: true,
           ignoreModel: true,
         })
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
-            ignoreAgent: true,
-            ignoreModel: true,
-          })
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+            {
+              ignoreAgent: true,
+              ignoreModel: true,
+            },
+          )
         : null;
   const inheritedModelBinding: EffectiveAgentModelBinding | null =
     step.kind === "agent"
-      ? resolveStepEffectiveBinding(effectiveContext, step, {
+      ? resolveStepEffectiveBinding(activeBindingContext, step, {
           ignoreModel: true,
         })
       : step.kind === "loop"
-        ? resolveLoopEffectiveBinding(effectiveContext, step, loopAgentTab, {
-            ignoreModel: true,
-          })
+        ? resolveLoopEffectiveBinding(
+            activeBindingContext,
+            step,
+            loopAgentTab,
+            {
+              ignoreModel: true,
+            },
+          )
         : null;
   const explicitAgentConnectionId =
     step.kind === "loop"
@@ -352,21 +428,16 @@ export function WorkflowStepInspector({
     step.kind === "loop"
       ? explicitModelFromBinding(activeLoopSpec)
       : explicitModelFromBinding(step);
-  const activeTargetNodeId =
-    step.kind === "loop"
-      ? activeLoopSpec?.targetNodeId ?? step.targetNodeId ?? null
-      : step.targetNodeId ?? null;
-  const activeTargetNodeName =
-    step.kind === "loop"
-      ? activeLoopSpec?.targetNodeName ?? step.targetNodeName ?? null
-      : step.targetNodeName ?? null;
-  const activeTargetRef = activeTargetNodeId ?? activeTargetNodeName ?? "";
   const fieldDiagnostics = collectActorFieldDiagnostics(
     diagnostics,
     actorPath,
   );
   const activeProbe = activeEffectiveBinding
-    ? getCatalogProbe(activeTargetNodeId, activeEffectiveBinding.agentConnectionId)
+    ? getCatalogProbe({
+        targetNodeId: activeTargetNodeId,
+        targetNodeName: activeTargetNodeName,
+        agentConnectionId: activeEffectiveBinding.agentConnectionId,
+      })
     : null;
   const activeModelOption =
     activeProbe?.status === "ready"
@@ -1056,6 +1127,17 @@ export function WorkflowStepInspector({
               bindingScope={bindingScope}
               explicitModel={explicitModel}
               targetNodeId={activeTargetNodeId}
+              targetNodeName={activeTargetNodeName}
+              workerAgents={activeWorkerAgents}
+              onRetryWorkerAgents={
+                activeIsRemote
+                  ? () =>
+                      retryWorkerAgents(
+                        activeTargetNodeId,
+                        activeTargetNodeName,
+                      )
+                  : undefined
+              }
               effectiveBinding={activeEffectiveBinding}
               inheritedAgentName={
                 inheritedAgentBinding?.agentName ??
@@ -1795,10 +1877,9 @@ export function WorkflowStepInspector({
                     entry.key,
                     { ignoreModel: true },
                   );
-                  const roleProbe = getCatalogProbe(
-                    null,
-                    roleEffective.agentConnectionId,
-                  );
+                  const roleProbe = getCatalogProbe({
+                    agentConnectionId: roleEffective.agentConnectionId,
+                  });
                   const roleModelOption =
                     roleProbe.status === "ready"
                       ? findModelConfigOption(roleProbe.options)

@@ -97,6 +97,29 @@
       "done": "Terminé",
       "clearWorkflow": "Retirer le workflow",
       "resetDefaults": "Réinitialiser"
+    },
+    "preflight": {
+      "title": "Vérification des bindings",
+      "closeAria": "Fermer la vérification des bindings",
+      "policyStrict": "Strict",
+      "policyFallback": "Fallback",
+      "errorsBlockingTitle": "Lancement bloqué par des erreurs de binding",
+      "errorsFallbackTitle": "Les bindings stricts nécessitent un fallback",
+      "fallbackSummaryTitle": "Bindings de fallback qui seront utilisés",
+      "resolvedTitle": "Bindings résolus",
+      "agentLabel": "Agent",
+      "modelLabel": "Modèle",
+      "sourceLabel": "Source",
+      "pinnedLabel": "Épinglé",
+      "agentUnresolved": "Non résolu",
+      "modelDefault": "Par défaut de l'agent",
+      "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
+      "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
+      "fallbackConfirmLabel": "Utiliser mes valeurs par défaut pour les bindings manquants",
+      "fallbackConfirmHint": "Ce workflow est strict. Confirmez pour autoriser explicitement le fallback pour ce lancement.",
+      "confirmFallbackButton": "Lancer avec fallback",
+      "confirmButton": "Lancer",
+      "cancelButton": "Annuler"
     }
   },
   "slash": {
@@ -115,6 +138,7 @@
     "validationMissingFields": "Renseignez les champs requis avant le lancement : {{fields}}",
     "validationMissingPrimary": "Renseignez {{field}} avant de lancer ce workflow.",
     "launchFailed": "Échec du lancement du workflow : {{error}}",
+    "preflightFailed": "Impossible de prévisualiser les bindings du workflow : {{error}}",
     "launchStarted": "Workflow {{name}} lancé"
   },
   "library": {
@@ -392,6 +416,14 @@
       "agentPinLabel": "Épingler à cette machine",
       "agentPinHint": "Épingle locale (non portable)",
       "agentLogicalHint": "Référence logique (portable)",
+      "workerAgentBadge": "Agent du worker",
+      "workerAgentPinLabel": "Épingler à l'agent de ce worker",
+      "workerAgentPinHint": "Épingle worker (non portable)",
+      "workerAgentLogicalHint": "Référence logique (portable)",
+      "workerAgentsLoading": "Chargement des agents du worker…",
+      "workerAgentsError": "Impossible de charger les agents du worker : {{error}}",
+      "workerAgentsRetry": "Réessayer",
+      "workerAgentsEmpty": "Ce worker n'a aucune connexion d'agent.",
       "makePortableAgent": "Rendre portable",
       "makePortableAgentAria": "Convertir l'épingle de {{name}} en agentKind/agentName",
       "makePortableNode": "Utiliser le nom du nœud",

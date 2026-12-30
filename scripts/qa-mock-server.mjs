@@ -837,7 +837,7 @@ function buildDefaultDefinitionForSummary(summary) {
               title: "Backend Impl",
               role: "backend_engineer",
               useWorktree: true,
-              targetNodeId: "worker-linux",
+              targetNodeId: "node-server-linux",
               prompt:
                 "Implement the backend API and Rust integration tests following ${{ steps.spec.outputs.plan_path }}.",
               outputs: {
@@ -891,7 +891,7 @@ function buildDefaultDefinitionForSummary(summary) {
                 kind: "agent",
                 role: "implementer",
                 useWorktree: true,
-                targetNodeId: "worker-linux",
+                targetNodeId: "node-server-linux",
                 prompt:
                   "Patch all review findings in an isolated worktree (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}):\n${{ loop.lastEvaluatorOutputs.findings }}",
               },
@@ -1384,6 +1384,142 @@ function validateWorkflowDraftMock(rawContent, options = {}) {
   return { valid, diagnostics, definition };
 }
 
+function buildWorkflowPreviewFixture(input) {
+  const wf =
+    seededWorkflows.find(
+      (item) =>
+        item.workflowId === input.workflowId || item.slug === input.workflowId,
+    ) ?? null;
+  const workflowPolicy = wf?.bindingPolicy === "fallback" ? "fallback" : "strict";
+  const fallbackOverride = input.bindingPolicyOverride === "fallback";
+  const policy = fallbackOverride ? "fallback" : workflowPolicy;
+  const sourceKind = wf?.sourceKind ?? "workspace";
+  const requiresConfirmation =
+    workflowPolicy === "strict" &&
+    !fallbackOverride &&
+    sourceKind === "repo";
+  const strictError = {
+    code: "UNKNOWN_AGENT_KIND",
+    path: "roles.reviewer.agentKind",
+    actor: "reviewer",
+    message:
+      "no local agent connection has kind 'claude-code' on this host; set bindingPolicy: fallback or confirm launch with local defaults",
+  };
+  const localAgent = agents[0] ?? {
+    id: "agent-claude",
+    name: "Claude Code",
+    agent_kind: "claude-code",
+  };
+  const localPlan = [
+    {
+      actor: "stages[0].steps[0] (role: architect)",
+      role: "architect",
+      agent: {
+        refKind: "kind",
+        ref: "claude-code",
+        resolvedId: localAgent.id ?? "agent-claude",
+        resolvedName: localAgent.name ?? "Claude Code",
+        resolvedKind: localAgent.agent_kind ?? "claude-code",
+        source: "projectDefault",
+        pinned: false,
+        status: "resolved",
+      },
+      model: {
+        ref: "claude-sonnet-4-5",
+        resolvedValue: "claude-sonnet-4-5",
+        displayName: "Claude Sonnet 4.5",
+        source: "projectDefault",
+        status: "canonical",
+      },
+    },
+  ];
+  const fallbackPlan = [
+    {
+      actor: "stages[0].steps[0] (role: architect)",
+      role: "architect",
+      agent: {
+        refKind: "kind",
+        ref: "claude-code",
+        resolvedId: "worker-agent-claude",
+        resolvedName: "Claude Code (Worker)",
+        resolvedKind: "claude-code",
+        source: "workflowRole:architect",
+        pinned: false,
+        status: "resolved",
+      },
+      model: {
+        ref: "claude-opus-4-1",
+        resolvedValue: "claude-opus-4-1",
+        displayName: "Claude Opus 4.1",
+        source: "workflowRole:architect",
+        status: "canonical",
+      },
+      warnings: [
+        {
+          code: "PINNED_AGENT_ID_NOT_FOUND",
+          layer: "workflowRole:architect",
+          reference: "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+          reason: "pinned agent connection id does not exist on this machine",
+        },
+      ],
+    },
+    {
+      actor: "stages[2].steps[1] (role: backend_engineer)",
+      role: "backend_engineer",
+      agent: {
+        refKind: "kind",
+        ref: "omp",
+        resolvedId: "worker-agent-omp",
+        resolvedName: "OMP (Worker)",
+        resolvedKind: "omp",
+        source: "presetRole:backend_engineer",
+        pinned: false,
+        status: "resolved",
+      },
+      model: {
+        ref: "homelab/auto",
+        resolvedValue: "homelab/auto",
+        displayName: "Auto (Homelab)",
+        source: "presetRole:backend_engineer",
+        status: "canonical",
+      },
+    },
+  ];
+  const fallbackWarnings = [
+    {
+      code: "UNRESOLVED_TEAM_PRESET",
+      layer: "team.preset",
+      reference: wf?.team?.preset ?? "full-stack-eng",
+      reason: "team preset is not available on this host",
+    },
+  ];
+  if (policy === "fallback") {
+    return {
+      policy: "fallback",
+      bindingReport: fallbackPlan,
+      bindingWarnings: fallbackWarnings,
+      errors: [],
+      requiresFallbackConfirmation: false,
+    };
+  }
+  if (requiresConfirmation) {
+    return {
+      policy: "strict",
+      bindingReport: fallbackPlan,
+      bindingWarnings: fallbackWarnings,
+      errors: [strictError],
+      requiresFallbackConfirmation: true,
+    };
+  }
+  return {
+    policy: "strict",
+    bindingReport: localPlan,
+    bindingWarnings: [],
+    errors: [],
+    requiresFallbackConfirmation: false,
+  };
+}
+
 function indentLooksLikeTeamPreset(lines, index) {
   for (let i = index; i >= 0; i -= 1) {
     const trimmed = lines[i].trim();
@@ -1455,6 +1591,7 @@ function summarizeDefinition(def, prevMeta = {}) {
 }
 
 let mockWorkflowRuns = [];
+const mockWorkflowRunNotes = new Map();
 
 let mockWorkflowGates = [
   {
@@ -4603,7 +4740,7 @@ function handleRpc(cmd, args) {
           arch: "x86_64",
           version: "0.1.142",
           labels: ["linux", "rust", "ui-qa"],
-          defaultAgentConnectionId: "agent-claude",
+          defaultAgentConnectionId: "worker-agent-omp",
           configJson: "{}",
           enabled: true,
           propagateSkills: true,
@@ -4685,7 +4822,7 @@ function handleRpc(cmd, args) {
         return {
           run: dynamicRun,
           tasks: [],
-          notes: [],
+          notes: mockWorkflowRunNotes.get(dynamicRun.id) ?? [],
         };
       }
       if (IS_CAPTAIN_WORKFLOW && args?.runId === "tw-run-oauth") {
@@ -5133,17 +5270,8 @@ function handleRpc(cmd, args) {
         targetScope: args?.targetScope ?? null,
       });
     }
-    case "preview_workflow_run": {
-      const input = args?.input ?? {};
-      return {
-        policy:
-          input?.bindingPolicyOverride === "fallback" ? "fallback" : "strict",
-        bindingReport: [],
-        bindingWarnings: [],
-        errors: [],
-        requiresFallbackConfirmation: false,
-      };
-    }
+    case "preview_workflow_run":
+      return buildWorkflowPreviewFixture(args?.input ?? {});
     case "generate_workflow_with_ai": {
       const inp =
         args?.input && typeof args.input === "object"
@@ -5626,6 +5754,9 @@ function handleRpc(cmd, args) {
             item.workflowId === inp.workflowId || item.slug === inp.workflowId,
         ) ?? seededWorkflows[0];
       const ts = new Date().toISOString();
+      const bindingPreview = buildWorkflowPreviewFixture(inp);
+      const bindingReport = bindingPreview.bindingReport ?? [];
+      const bindingWarnings = bindingPreview.bindingWarnings ?? [];
       const inputMap = inp.inputs && typeof inp.inputs === "object" ? inp.inputs : {};
       const primaryEntry = wf?.inputs
         ? Object.entries(wf.inputs).find(([, spec]) => spec && spec.primary)
@@ -5643,6 +5774,8 @@ function handleRpc(cmd, args) {
         config_json: JSON.stringify({
           configOptions: inp.configOptions ?? {},
           agentConnectionId: inp.agentConnectionId ?? null,
+          bindingReport,
+          bindingWarnings,
         }),
         error: null,
         worker_node_id: inp.workerNodeId ?? null,
@@ -5658,6 +5791,37 @@ function handleRpc(cmd, args) {
         updated_at: ts,
       };
       mockWorkflowRuns.unshift(run);
+      mockWorkflowRunNotes.set(run.id, [
+        {
+          id: `note-${run.id}-bindings`,
+          run_id: run.id,
+          task_id: null,
+          author_role: "system",
+          author_label: "Workflow compiler",
+          kind: "status",
+          content: `Bindings resolved (${bindingPreview.policy}): ${
+            bindingReport
+              .map(
+                (entry) =>
+                  `${entry.actor} → ${entry.agent?.resolvedName ?? entry.agent?.ref ?? "default"}${
+                    entry.model?.displayName ? ` / ${entry.model.displayName}` : ""
+                  }`,
+              )
+              .join("; ") || "runtime defaults"
+          }`,
+          created_at: ts,
+        },
+        ...bindingWarnings.map((warning, idx) => ({
+          id: `note-${run.id}-binding-warning-${idx}`,
+          run_id: run.id,
+          task_id: null,
+          author_role: "system",
+          author_label: "Bindings",
+          kind: "status",
+          content: `Binding warning ${warning.code} at ${warning.layer} (${warning.reference}): ${warning.reason}`,
+          created_at: ts,
+        })),
+      ]);
       broadcastWsEvent("teamwork:updated", {
         runId: run.id,
         sessionId: run.session_id,

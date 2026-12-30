@@ -20,15 +20,21 @@ import {
   displayModelName,
   findAgentConnectionByRef,
   findModelConfigOption,
+  isRemoteTargetRef,
   normalizeAgentKind,
   normalizeAgentName,
   resolveCatalogModelChoice,
+  workerAgentToConnection,
   type ActorFieldDiagnostics,
   type AgentBindingPatch,
   type EffectiveAgentModelBinding,
   type WorkflowBindingSource,
 } from "./workflowAgentBinding";
-import type { CatalogProbeView } from "./useWorkflowAgentCatalogs";
+import type {
+  CatalogProbeRequest,
+  CatalogProbeView,
+  WorkerAgentListView,
+} from "./useWorkflowAgentCatalogs";
 
 export interface WorkflowAgentModelFieldsProps {
   idPrefix: string;
@@ -40,20 +46,18 @@ export interface WorkflowAgentModelFieldsProps {
   explicitAgentName?: string | null;
   explicitModel?: string | null;
   targetNodeId?: string | null;
+  targetNodeName?: string | null;
   /** Repo scope writes portable kind/name refs; workspace scope may keep local pins. */
   bindingScope?: "repo" | "workspace";
   effectiveBinding: EffectiveAgentModelBinding;
   inheritedAgentName?: string | null;
   inheritedAgentSource?: WorkflowBindingSource;
   inheritedModelBinding?: EffectiveAgentModelBinding | null;
-  getCatalogProbe: (
-    targetNodeId?: string | null,
-    agentConnectionId?: string | null,
-  ) => CatalogProbeView;
-  retryCatalogProbe: (
-    targetNodeId?: string | null,
-    agentConnectionId?: string | null,
-  ) => void;
+  /** Worker-host agent list for remote-target actors (`list_worker_agent_connections`). */
+  workerAgents?: WorkerAgentListView | null;
+  onRetryWorkerAgents?: () => void;
+  getCatalogProbe: (request: CatalogProbeRequest) => CatalogProbeView;
+  retryCatalogProbe: (request: CatalogProbeRequest) => void;
   onChangeAgent: (selection: AgentBindingPatch | null) => void;
   onChangeModel: (model: string | null) => void;
   /** Explicit one-click conversion of a local agent pin to kind/name. */
@@ -107,11 +111,14 @@ export function WorkflowAgentModelFields({
   explicitAgentName = null,
   explicitModel = null,
   targetNodeId = null,
+  targetNodeName = null,
   bindingScope = "workspace",
   effectiveBinding,
   inheritedAgentName = null,
   inheritedAgentSource = "default",
   inheritedModelBinding = null,
+  workerAgents = null,
+  onRetryWorkerAgents,
   getCatalogProbe,
   retryCatalogProbe,
   onChangeAgent,
@@ -125,6 +132,19 @@ export function WorkflowAgentModelFields({
   const { t } = useTranslation("workflows");
 
   const scope = bindingScope;
+  const isRemoteTarget = isRemoteTargetRef(targetNodeId, targetNodeName);
+  // Remote-target actors default to logical refs in every scope: worker-side
+  // connection ids are not portable across machines/workers.
+  const logicalByDefault = isRemoteTarget || scope === "repo";
+  const availableAgents = useMemo(
+    () =>
+      isRemoteTarget
+        ? workerAgents?.status === "ready"
+          ? workerAgents.agents.map(workerAgentToConnection)
+          : []
+        : agentConnections,
+    [isRemoteTarget, workerAgents, agentConnections],
+  );
   const explicitAgent = (explicitAgentConnectionId ?? "").trim();
   const explicitAgentKindValue = (explicitAgentKind ?? "").trim();
   const explicitAgentNameValue = (explicitAgentName ?? "").trim();
@@ -132,11 +152,11 @@ export function WorkflowAgentModelFields({
   const explicitModelValue = (explicitModel ?? "").trim();
 
   const logicalSelectedAgent = useMemo(() => {
-    if (scope !== "repo" || isPinned) return null;
+    if (!logicalByDefault || isPinned) return null;
     const kind = normalizeAgentKind(explicitAgentKindValue);
     const name = normalizeAgentName(explicitAgentNameValue);
     if (!kind && !name) return null;
-    let candidates = agentConnections;
+    let candidates = availableAgents;
     if (kind) {
       candidates = candidates.filter((agent) => agentKindOf(agent) === kind);
     }
@@ -147,38 +167,58 @@ export function WorkflowAgentModelFields({
     }
     if (candidates.length === 1) return candidates[0];
     if (candidates.length > 1 && !name) {
-      const projectDefault = findAgentConnectionByRef(
-        agentConnections,
+      const resolvedDefault = findAgentConnectionByRef(
+        availableAgents,
         effectiveBinding.agentConnectionId,
       );
-      if (projectDefault && candidates.some((a) => a.id === projectDefault.id)) {
-        return projectDefault;
+      if (
+        resolvedDefault &&
+        candidates.some((a) => a.id === resolvedDefault.id)
+      ) {
+        return resolvedDefault;
       }
       const defaults = candidates.filter((agent) => agent.is_default);
       if (defaults.length === 1) return defaults[0];
     }
     return candidates.length > 0 ? candidates[0] : null;
   }, [
-    scope,
+    logicalByDefault,
     isPinned,
     explicitAgentKindValue,
     explicitAgentNameValue,
-    agentConnections,
+    availableAgents,
     effectiveBinding.agentConnectionId,
   ]);
 
   const agentSelectValue =
-    scope === "repo" && !isPinned
+    logicalByDefault && !isPinned
       ? (logicalSelectedAgent?.id ?? "")
       : explicitAgent;
   const pinnedAgent = isPinned
-    ? findAgentConnectionByRef(agentConnections, explicitAgent)
+    ? findAgentConnectionByRef(availableAgents, explicitAgent)
     : null;
   const portablePinnedAgent = pinnedAgent
     ? buildPortableAgentRef(pinnedAgent)
     : null;
 
-  const probe = getCatalogProbe(targetNodeId, effectiveBinding.agentConnectionId);
+  const buildProbeRequest = (
+    binding: EffectiveAgentModelBinding | null,
+  ): CatalogProbeRequest => {
+    if (!isRemoteTarget) {
+      return { agentConnectionId: binding?.agentConnectionId ?? null };
+    }
+    const resolvedId = binding?.agentConnectionId ?? null;
+    return {
+      targetNodeId,
+      targetNodeName,
+      agentConnectionId:
+        resolvedId ?? binding?.declaredAgentConnectionId ?? null,
+      agentKind: resolvedId ? null : (binding?.declaredAgentKind ?? null),
+      agentName: resolvedId ? null : (binding?.declaredAgentName ?? null),
+    };
+  };
+  const probeRequest = buildProbeRequest(effectiveBinding);
+  const probe = getCatalogProbe(probeRequest);
   const modelOption =
     probe.status === "ready" ? findModelConfigOption(probe.options) : null;
   const canonicalModelValue = explicitModelValue
@@ -198,18 +238,20 @@ export function WorkflowAgentModelFields({
 
   const agentChoices: SelectChoice[] = useMemo(
     () =>
-      agentConnections.map((agent) => ({
+      availableAgents.map((agent) => ({
         value: agent.id,
         name: agent.name,
         description: [
           agentKindOf(agent) ?? t("editor.inspector.agentKindUnknown"),
-          agent.transport,
+          isRemoteTarget
+            ? t("editor.inspector.workerAgentBadge")
+            : agent.transport,
           agent.is_default ? t("editor.inspector.sourceDefault") : null,
         ]
           .filter(Boolean)
           .join(" · "),
       })),
-    [agentConnections, t],
+    [availableAgents, isRemoteTarget, t],
   );
 
   const inheritedAgentDisplay =
@@ -227,10 +269,7 @@ export function WorkflowAgentModelFields({
   let inheritedModelDisplay: string | null = null;
   if (inheritedModelValue) {
     const inheritedProbe = inheritedModelBinding
-      ? getCatalogProbe(
-          targetNodeId,
-          inheritedModelBinding.agentConnectionId,
-        )
+      ? getCatalogProbe(buildProbeRequest(inheritedModelBinding))
       : null;
     const inheritedModelOption =
       inheritedProbe?.status === "ready"
@@ -342,12 +381,12 @@ export function WorkflowAgentModelFields({
       onChangeAgent(null);
       return;
     }
-    const agent = agentConnections.find((candidate) => candidate.id === value);
+    const agent = availableAgents.find((candidate) => candidate.id === value);
     if (!agent) {
       onChangeAgent({ agentConnectionId: value, agentKind: null, agentName: null });
       return;
     }
-    if (scope === "repo" && !isPinned) {
+    if (logicalByDefault && !isPinned) {
       onChangeAgent({
         agentConnectionId: null,
         agentKind: agentKindOf(agent),
@@ -369,7 +408,7 @@ export function WorkflowAgentModelFields({
     if (checked) {
       const agent =
         logicalSelectedAgent ??
-        findAgentConnectionByRef(agentConnections, effectiveBinding.agentConnectionId);
+        findAgentConnectionByRef(availableAgents, effectiveBinding.agentConnectionId);
       if (agent) {
         onChangeAgent({
           agentConnectionId: agent.id,
@@ -443,7 +482,7 @@ export function WorkflowAgentModelFields({
             <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
               {t("editor.inspector.agentConnection")}
             </span>
-            {scope === "repo" && isPinned && portablePinnedAgent && (
+            {logicalByDefault && isPinned && portablePinnedAgent && (
               <button
                 type="button"
                 data-testid={`${idPrefix}-make-portable-agent`}
@@ -470,13 +509,13 @@ export function WorkflowAgentModelFields({
             triggerClassName={cn(
               triggerHeightClass,
               agentSelectValue &&
-                (scope === "repo" && !isPinned
+                (logicalByDefault && !isPinned
                   ? "border-sky-500/45 bg-sky-500/[0.06]"
                   : "border-indigo-500/45 bg-indigo-500/[0.06]"),
             )}
             onChange={handleAgentChange}
           />
-          {scope === "repo" && (
+          {logicalByDefault && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
               <label className="inline-flex items-center gap-1 cursor-pointer select-none">
                 <input
@@ -487,19 +526,70 @@ export function WorkflowAgentModelFields({
                   onChange={(e) => handlePinToggle(e.target.checked)}
                   className="rounded border-input accent-primary"
                 />
-                <span>{t("editor.inspector.agentPinLabel")}</span>
+                <span>
+                  {isRemoteTarget
+                    ? t("editor.inspector.workerAgentPinLabel")
+                    : t("editor.inspector.agentPinLabel")}
+                </span>
               </label>
               <span
                 data-testid={`${idPrefix}-agent-ref-mode`}
                 data-mode={isPinned ? "pin" : "logical"}
                 className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-semibold"
               >
-                {isPinned
-                  ? t("editor.inspector.agentPinHint")
-                  : t("editor.inspector.agentLogicalHint")}
+                {isRemoteTarget
+                  ? isPinned
+                    ? t("editor.inspector.workerAgentPinHint")
+                    : t("editor.inspector.workerAgentLogicalHint")
+                  : isPinned
+                    ? t("editor.inspector.agentPinHint")
+                    : t("editor.inspector.agentLogicalHint")}
               </span>
             </div>
           )}
+          {isRemoteTarget && workerAgents?.status === "loading" && (
+            <div
+              data-testid={`${idPrefix}-worker-agents-loading`}
+              className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              <span>{t("editor.inspector.workerAgentsLoading")}</span>
+            </div>
+          )}
+          {isRemoteTarget && workerAgents?.status === "error" && (
+            <div
+              data-testid={`${idPrefix}-worker-agents-error`}
+              role="status"
+              className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+            >
+              <span className="min-w-0 break-words">
+                {t("editor.inspector.workerAgentsError", {
+                  error: workerAgents.error ?? "",
+                })}
+              </span>
+              {!isReadOnly && onRetryWorkerAgents && (
+                <button
+                  type="button"
+                  data-testid={`${idPrefix}-worker-agents-retry`}
+                  onClick={onRetryWorkerAgents}
+                  className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-background"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("editor.inspector.workerAgentsRetry")}
+                </button>
+              )}
+            </div>
+          )}
+          {isRemoteTarget &&
+            workerAgents?.status === "ready" &&
+            workerAgents.agents.length === 0 && (
+              <div
+                data-testid={`${idPrefix}-worker-agents-empty`}
+                className="text-[10.5px] text-muted-foreground"
+              >
+                {t("editor.inspector.workerAgentsEmpty")}
+              </div>
+            )}
           {agentDiagnostics.map((diagnostic, idx) => (
             <DiagnosticRow
               key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
@@ -580,12 +670,7 @@ export function WorkflowAgentModelFields({
             <button
               type="button"
               data-testid={`${idPrefix}-model-retry`}
-              onClick={() =>
-                retryCatalogProbe(
-                  targetNodeId,
-                  effectiveBinding.agentConnectionId,
-                )
-              }
+              onClick={() => retryCatalogProbe(probeRequest)}
               className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-background"
             >
               <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />

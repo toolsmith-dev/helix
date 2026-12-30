@@ -129,6 +129,7 @@ import type {
   TeamworkTask,
   ToolCallState,
   WorkflowApprovalGateActionPayload,
+  WorkflowBindingPreview,
   WorkflowSummary,
 } from "../types";
 import TeamworkComposerControl, {
@@ -613,6 +614,7 @@ import {
   listWorkflows,
   listWorkerNodes,
   mergeTeamworkTaskWorktree,
+  previewWorkflowRun,
   probeWorkerAgentConfigOptions,
   probeWorkerNode,
   refineTeamworkPlan,
@@ -3570,6 +3572,12 @@ export default function SessionView({
   const [workflowMissingKeys, setWorkflowMissingKeys] = useState<string[]>([]);
   const [showWorkflowValidation, setShowWorkflowValidation] = useState(false);
   const [isLaunchingWorkflow, setIsLaunchingWorkflow] = useState(false);
+  const [workflowPreflight, setWorkflowPreflight] = useState<{
+    payload: StartWorkflowRunInput;
+    preview: WorkflowBindingPreview;
+    confirmedFallback: boolean;
+    resetOnceDispatch: boolean;
+  } | null>(null);
   const workflowLaunchBarRef = useRef<WorkflowLaunchBarHandle | null>(null);
   const selectedWorkflowPrimaryInput = useMemo(
     () => findPrimaryWorkflowInput(selectedWorkflow),
@@ -3588,6 +3596,7 @@ export default function SessionView({
     setWorkflowPresetOverrideId((prev) => (prev === null ? prev : null));
     setWorkflowMissingKeys((prev) => (prev.length === 0 ? prev : []));
     setShowWorkflowValidation((prev) => (prev ? false : prev));
+    setWorkflowPreflight((prev) => (prev === null ? prev : null));
   }, []);
   const selectWorkflowForComposer = useCallback(
     (wf: WorkflowSummary) => {
@@ -3596,6 +3605,7 @@ export default function SessionView({
       setWorkflowPresetOverrideId(null);
       setWorkflowMissingKeys([]);
       setShowWorkflowValidation(false);
+      setWorkflowPreflight((prev) => (prev === null ? prev : null));
       setTeamworkEnabled(false);
       setTeamPresetModalState(null);
       setOpenMenu((prev) => (prev === "teamwork" ? null : prev));
@@ -3608,6 +3618,7 @@ export default function SessionView({
   const handleWorkflowInputChange = useCallback(
     (key: string, value: unknown) => {
       setWorkflowInputs((prev) => ({ ...prev, [key]: value }));
+      setWorkflowPreflight((prev) => (prev === null ? prev : null));
     },
     [],
   );
@@ -3626,6 +3637,17 @@ export default function SessionView({
   const [selectedWorkerNodeId, setSelectedWorkerNodeId] = useState<
     string | null
   >(() => session.worker_node_id ?? null);
+  // Any edit to the launch payload invalidates a pending binding preflight.
+  useEffect(() => {
+    setWorkflowPreflight((prev) => (prev === null ? prev : null));
+  }, [
+    input,
+    workflowInputs,
+    workflowPresetOverrideId,
+    selectedWorkflow?.workflowId,
+    captainDispatchTarget,
+    selectedWorkerNodeId,
+  ]);
   const [pendingRemoteWorkingDir, setPendingRemoteWorkingDir] = useState<
     string | null
   >(() => session.remote_working_dir ?? null);
@@ -7146,6 +7168,95 @@ export default function SessionView({
     setInput,
   ]);
 
+  const launchWorkflowRun = async (
+    launchPayload: StartWorkflowRunInput,
+    options?: { resetOnceDispatch?: boolean },
+  ): Promise<boolean> => {
+    setError(null);
+    setIsLaunchingWorkflow(true);
+    try {
+      const run = await startWorkflowRun(launchPayload);
+      setWorkflowPreflight(null);
+      setActiveTeamworkRun(run);
+      setTeamworkTasks([]);
+      setTeamworkNotes([]);
+      setTeamworkStats(null);
+      setTeamworkArtifacts([]);
+      setTeamworkDrawerTab("board");
+      setShowTeamworkDrawer(true);
+      setComposerNotice({
+        message: t("workflows:composer.launchStarted", {
+          name: selectedWorkflow?.name ?? launchPayload.workflowId,
+        }),
+      });
+      setInput("");
+      setComposerCursor(0);
+      setAttachments([]);
+      setQuotedSnippets([]);
+      setAttachedMacros([]);
+      setAttachedSkill(null);
+      setAttachedSlashCommand(null);
+      setAttachedWorkstreams([]);
+      setBrowserComments([]);
+      setDiffComments([]);
+      setFileResults([]);
+      clearSelectedWorkflow();
+      if (options?.resetOnceDispatch) {
+        setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
+      }
+      if (isMobileViewport) {
+        setOpenMenu(null);
+        setIsMobileComposerExpanded(false);
+        composerInputRef.current?.blur();
+      } else if (openMenu === "dispatch-target" || openMenu === "teamwork") {
+        setOpenMenu(null);
+      }
+      onTeamworkStarted?.();
+      getTeamworkRunSnapshot?.(run.id)
+        ?.then((snap) => {
+          if (!mountedRef.current || sessionIdRef.current !== session.id) {
+            return;
+          }
+          setActiveTeamworkRun(snap.run);
+          setTeamworkTasks(snap.tasks);
+          setTeamworkNotes(snap.notes);
+          setTeamworkStats(snap.stats ?? null);
+          setTeamworkArtifacts(snap.artifacts ?? []);
+        })
+        .catch(() => {});
+      void loadMessages();
+      return true;
+    } catch (err) {
+      setError(
+        t("workflows:composer.launchFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      return false;
+    } finally {
+      if (mountedRef.current) {
+        setIsLaunchingWorkflow(false);
+      }
+    }
+  };
+
+  const handleWorkflowPreflightConfirm = async () => {
+    const pending = workflowPreflight;
+    if (!pending) return;
+    const errors = pending.preview.errors ?? [];
+    const requiresConfirmation = Boolean(
+      pending.preview.requiresFallbackConfirmation,
+    );
+    if (requiresConfirmation && !pending.confirmedFallback) return;
+    if (errors.length > 0 && !requiresConfirmation) return;
+    const payload: StartWorkflowRunInput = requiresConfirmation
+      ? { ...pending.payload, bindingPolicyOverride: "fallback" }
+      : pending.payload;
+    await launchWorkflowRun(payload, {
+      resetOnceDispatch: pending.resetOnceDispatch,
+    });
+  };
+
   type SendOverride =
     | string
     | {
@@ -7791,28 +7902,23 @@ export default function SessionView({
         workflowInputs,
         trimmedPrimaryText,
       );
-      const inheritedConfigOptions: Record<string, string> = {};
-      for (const opt of configOptions) {
-        if (opt.id && opt.currentValue) {
-          inheritedConfigOptions[opt.id] = opt.currentValue;
-        }
-      }
-      const mergedConfigOptions: Record<string, string> = {
-        ...inheritedConfigOptions,
-      };
+      // RunDefaults = only explicit launch/dispatch selections. Ambient session
+      // state (current model/configOptions/agent) is intentionally excluded so
+      // the backend resolves `team.defaultModel` before runtime defaults.
+      const explicitConfigOptions: Record<string, string> = {};
       if (pendingDispatchOverride?.model) {
-        mergedConfigOptions.model = pendingDispatchOverride.model;
+        explicitConfigOptions.model = pendingDispatchOverride.model;
       }
       if (pendingDispatchOverride?.thoughtLevel) {
-        mergedConfigOptions.thought_level =
+        explicitConfigOptions.thought_level =
           pendingDispatchOverride.thoughtLevel;
       }
       if (pendingDispatchOverride?.mode) {
-        mergedConfigOptions.mode = pendingDispatchOverride.mode;
+        explicitConfigOptions.mode = pendingDispatchOverride.mode;
       }
       if (pendingDispatchOverride?.configOptions) {
         Object.assign(
-          mergedConfigOptions,
+          explicitConfigOptions,
           pendingDispatchOverride.configOptions,
         );
       }
@@ -7826,94 +7932,98 @@ export default function SessionView({
             selectedWorkerNodeId ??
             session.worker_node_id ??
             null);
-      const effectiveAgentConnectionId =
-        pendingDispatchOverride?.agentId ??
-        selectedAgentId ??
-        session.agent_connection_id ??
-        null;
+      const explicitAgentConnectionId = pendingDispatchOverride?.agentId ?? null;
 
       const launchPayload: StartWorkflowRunInput = {
         sessionId: session.id,
         workflowId: selectedWorkflow.workflowId,
         inputs: collectedInputs,
         projectId: effectiveProjectId,
-        presetId:
-          workflowPresetOverrideId ?? selectedWorkflow.team?.preset ?? null,
+        // `team.preset` from the YAML is resolved (softly) on the backend;
+        // only an explicit launch-bar override belongs in RunDefaults.
+        presetId: workflowPresetOverrideId,
         workerNodeId: effectiveWorkerNodeId,
         goalOverride: primaryInput ? null : trimmedPrimaryText || null,
-        agentConnectionId: effectiveAgentConnectionId,
+        agentConnectionId: explicitAgentConnectionId,
         configOptions:
-          Object.keys(mergedConfigOptions).length > 0
-            ? mergedConfigOptions
+          Object.keys(explicitConfigOptions).length > 0
+            ? explicitConfigOptions
             : null,
       };
+      const resetOnceDispatch = Boolean(
+        pendingDispatchOverride && pendingDispatchPersistence === "once",
+      );
 
-      setError(null);
-      setIsLaunchingWorkflow(true);
-      try {
-        const run = await startWorkflowRun(launchPayload);
-        setActiveTeamworkRun(run);
-        setTeamworkTasks([]);
-        setTeamworkNotes([]);
-        setTeamworkStats(null);
-        setTeamworkArtifacts([]);
-        setTeamworkDrawerTab("board");
-        setShowTeamworkDrawer(true);
-        setComposerNotice({
-          message: t("workflows:composer.launchStarted", {
-            name: selectedWorkflow.name,
-          }),
-        });
-        setInput("");
-        setComposerCursor(0);
-        setAttachments([]);
-        setQuotedSnippets([]);
-        setAttachedMacros([]);
-        setAttachedSkill(null);
-        setAttachedSlashCommand(null);
-        setAttachedWorkstreams([]);
-        setBrowserComments([]);
-        setDiffComments([]);
-        setFileResults([]);
-        clearSelectedWorkflow();
-        if (
-          pendingDispatchOverride &&
-          pendingDispatchPersistence === "once"
-        ) {
-          setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
-        }
-        if (isMobileViewport) {
-          setOpenMenu(null);
-          setIsMobileComposerExpanded(false);
-          composerInputRef.current?.blur();
-        } else if (openMenu === "dispatch-target" || openMenu === "teamwork") {
-          setOpenMenu(null);
-        }
-        onTeamworkStarted?.();
-        getTeamworkRunSnapshot?.(run.id)
-          ?.then((snap) => {
-            if (!mountedRef.current || sessionIdRef.current !== session.id) {
-              return;
-            }
-            setActiveTeamworkRun(snap.run);
-            setTeamworkTasks(snap.tasks);
-            setTeamworkNotes(snap.notes);
-            setTeamworkStats(snap.stats ?? null);
-            setTeamworkArtifacts(snap.artifacts ?? []);
-          })
-          .catch(() => {});
-        void loadMessages();
-      } catch (err) {
-        setError(
-          t("workflows:composer.launchFailed", {
-            error: err instanceof Error ? err.message : String(err),
-          }),
+      if (
+        workflowPreflight &&
+        workflowPreflight.confirmedFallback &&
+        workflowPreflight.preview.requiresFallbackConfirmation &&
+        JSON.stringify(workflowPreflight.payload) ===
+          JSON.stringify(launchPayload)
+      ) {
+        await launchWorkflowRun(
+          { ...launchPayload, bindingPolicyOverride: "fallback" },
+          { resetOnceDispatch },
         );
-      } finally {
-        if (mountedRef.current) {
-          setIsLaunchingWorkflow(false);
-        }
+        return;
       }
+
+      if (typeof previewWorkflowRun === "function") {
+        setError(null);
+        setIsLaunchingWorkflow(true);
+        let preview: WorkflowBindingPreview | null | undefined;
+        try {
+          preview = await previewWorkflowRun(launchPayload);
+        } catch (err) {
+          if (mountedRef.current) {
+            setIsLaunchingWorkflow(false);
+            setError(
+              t("workflows:composer.preflightFailed", {
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          }
+          return;
+        }
+        if (!mountedRef.current) return;
+        setIsLaunchingWorkflow(false);
+        if (!preview || typeof preview !== "object") {
+          await launchWorkflowRun(launchPayload, { resetOnceDispatch });
+          return;
+        }
+        const errors = preview.errors ?? [];
+        const warnings = preview.bindingWarnings ?? [];
+        const report = preview.bindingReport ?? [];
+        const requiresConfirmation = Boolean(
+          preview.requiresFallbackConfirmation,
+        );
+        const hardBlocked = errors.length > 0 && !requiresConfirmation;
+        const needsPanel =
+          requiresConfirmation ||
+          hardBlocked ||
+          warnings.length > 0 ||
+          (preview.policy === "fallback" && report.length > 0);
+        if (needsPanel) {
+          setWorkflowPreflight((existing) => ({
+            payload: launchPayload,
+            preview,
+            confirmedFallback:
+              existing &&
+              existing.preview.requiresFallbackConfirmation &&
+              JSON.stringify(existing.payload) ===
+                JSON.stringify(launchPayload)
+                ? existing.confirmedFallback
+                : false,
+            resetOnceDispatch,
+          }));
+          return;
+        }
+        setWorkflowPreflight(null);
+        await launchWorkflowRun(launchPayload, { resetOnceDispatch });
+        return;
+      }
+
+      await launchWorkflowRun(launchPayload, { resetOnceDispatch });
       return;
     }
 
@@ -17000,7 +17110,31 @@ export default function SessionView({
                 showValidationErrors={showWorkflowValidation}
                 presets={teamPresets}
                 presetOverrideId={workflowPresetOverrideId}
-                onChangePresetOverride={setWorkflowPresetOverrideId}
+                onChangePresetOverride={(nextPresetId) => {
+                  setWorkflowPresetOverrideId(nextPresetId);
+                  setWorkflowPreflight((prev) =>
+                    prev === null ? prev : null,
+                  );
+                }}
+                preflight={
+                  workflowPreflight
+                    ? {
+                        preview: workflowPreflight.preview,
+                        confirmedFallback: workflowPreflight.confirmedFallback,
+                        onConfirmedFallbackChange: (checked) =>
+                          setWorkflowPreflight((prev) =>
+                            prev && prev.preview.requiresFallbackConfirmation
+                              ? { ...prev, confirmedFallback: checked }
+                              : prev,
+                          ),
+                        onConfirm: () => {
+                          void handleWorkflowPreflightConfirm();
+                        },
+                        onCancel: () => setWorkflowPreflight(null),
+                        isLaunching: isLaunchingWorkflow,
+                      }
+                    : null
+                }
                 isMobile={isMobileViewport}
                 disabled={isLaunchingWorkflow || isConnectingAgent}
               />

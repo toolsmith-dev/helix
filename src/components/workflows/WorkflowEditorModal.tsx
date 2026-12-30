@@ -74,6 +74,7 @@ import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
 import {
   collectActorFieldDiagnostics,
   collectReferencedRoleKeys,
+  isRemoteTargetRef,
   resolveDefaultAgentConnection,
   resolveLoopEffectiveBinding,
   resolveRoleEffectiveBinding,
@@ -81,6 +82,7 @@ import {
   resolveTeamDefaultsEffectiveBinding,
   withAgentBindingPatch,
   type AgentBindingPatch,
+  type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
 import {
   useWorkflowAgentCatalogs,
@@ -231,63 +233,142 @@ export function WorkflowEditorModal({
       defaultAgentConnectionId,
     };
     const requests: CatalogProbeRequest[] = [];
-    const add = (
-      targetNodeId: string | null | undefined,
-      agentConnectionId: string | null | undefined,
-    ) => {
+    const seen = new Set<string>();
+    const pushRequest = (request: CatalogProbeRequest) => {
+      const signature = JSON.stringify([
+        request.targetNodeId ?? null,
+        request.targetNodeName ?? null,
+        request.agentConnectionId ?? null,
+        request.agentKind ?? null,
+        request.agentName ?? null,
+      ]);
+      if (seen.has(signature)) return;
+      seen.add(signature);
+      requests.push(request);
+    };
+    const addLocalAgent = (agentConnectionId: string | null | undefined) => {
       const agent = agentConnectionId?.trim();
       if (!agent) return;
-      requests.push({
-        targetNodeId: targetNodeId ?? null,
-        agentConnectionId: agent,
+      pushRequest({ agentConnectionId: agent });
+    };
+    const addRemoteRefs = (
+      targetNodeId: string | null | undefined,
+      targetNodeName: string | null | undefined,
+      refs: {
+        agentConnectionId?: string | null;
+        agentKind?: string | null;
+        agentName?: string | null;
+      } | null,
+    ) => {
+      const nodeId = targetNodeId?.trim() || null;
+      const nodeName = targetNodeName?.trim() || null;
+      pushRequest({
+        targetNodeId: nodeId,
+        targetNodeName: nodeName,
+        agentConnectionId: refs?.agentConnectionId ?? null,
+        agentKind: refs?.agentKind ?? null,
+        agentName: refs?.agentName ?? null,
       });
+    };
+    const addActorRequest = (
+      targetNodeId: string | null | undefined,
+      targetNodeName: string | null | undefined,
+      binding: EffectiveAgentModelBinding | null,
+      ownRefs?: {
+        agentConnectionId?: string | null;
+        agentKind?: string | null;
+        agentName?: string | null;
+      } | null,
+    ) => {
+      const nodeId = targetNodeId?.trim() || null;
+      const nodeName = targetNodeName?.trim() || null;
+      if (isRemoteTargetRef(nodeId, nodeName)) {
+        // Worker-side resolution: probe the worker's own agent list. Include
+        // the actor's declared refs as well as the winning layer's refs so an
+        // actor skipped under fallback policy still gets its catalog probed.
+        addRemoteRefs(nodeId, nodeName, {
+          agentConnectionId: binding?.declaredAgentConnectionId ?? null,
+          agentKind: binding?.declaredAgentKind ?? null,
+          agentName: binding?.declaredAgentName ?? null,
+        });
+        if (ownRefs) addRemoteRefs(nodeId, nodeName, ownRefs);
+        // Baseline worker-default probe for inherited/empty bindings.
+        addRemoteRefs(nodeId, nodeName, null);
+        return;
+      }
+      addLocalAgent(binding?.agentConnectionId);
     };
 
     const defaultAgent = resolveDefaultAgentConnection(
       agentConnections,
       defaultAgentConnectionId,
     );
-    add(null, defaultAgent?.id ?? defaultAgentConnectionId);
+    addLocalAgent(defaultAgent?.id ?? defaultAgentConnectionId);
 
-    add(null, resolveTeamDefaultsEffectiveBinding(context).agentConnectionId);
-    add(
+    addActorRequest(
+      null,
+      null,
+      resolveTeamDefaultsEffectiveBinding(context),
+    );
+    addActorRequest(
+      null,
       null,
       resolveTeamDefaultsEffectiveBinding(context, {
         ignoreAgent: true,
         ignoreModel: true,
-      }).agentConnectionId,
+      }),
     );
 
     for (const stage of definition.stages ?? []) {
       for (const step of stage.steps ?? []) {
         if (step.kind === "agent") {
-          add(
+          addActorRequest(
             step.targetNodeId,
-            resolveStepEffectiveBinding(context, step).agentConnectionId,
+            step.targetNodeName,
+            resolveStepEffectiveBinding(context, step),
+            {
+              agentConnectionId: step.agentConnectionId ?? null,
+              agentKind: step.agentKind ?? null,
+              agentName: step.agentName ?? null,
+            },
           );
-          add(
+          addActorRequest(
             step.targetNodeId,
+            step.targetNodeName,
             resolveStepEffectiveBinding(context, step, {
               ignoreAgent: true,
               ignoreModel: true,
-            }).agentConnectionId,
+            }),
           );
         } else if (step.kind === "loop") {
           for (const actor of ["evaluator", "optimizer"] as const) {
             const spec = actor === "evaluator" ? step.evaluator : step.optimizer;
             const targetNodeId =
               spec?.targetNodeId ?? step.targetNodeId ?? null;
-            add(
+            const targetNodeName =
+              spec?.targetNodeName ?? step.targetNodeName ?? null;
+            addActorRequest(
               targetNodeId,
-              resolveLoopEffectiveBinding(context, step, actor)
-                .agentConnectionId,
+              targetNodeName,
+              resolveLoopEffectiveBinding(context, step, actor),
+              {
+                agentConnectionId: spec?.agentConnectionId ?? null,
+                agentKind: spec?.agentKind ?? null,
+                agentName: spec?.agentName ?? null,
+              },
             );
-            add(
+            addActorRequest(
               targetNodeId,
+              targetNodeName,
               resolveLoopEffectiveBinding(context, step, actor, {
                 ignoreAgent: true,
                 ignoreModel: true,
-              }).agentConnectionId,
+              }),
+              {
+                agentConnectionId: step.agentConnectionId ?? null,
+                agentKind: step.agentKind ?? null,
+                agentName: step.agentName ?? null,
+              },
             );
           }
         }
@@ -299,28 +380,34 @@ export function WorkflowEditorModal({
       ...Object.keys(definition.roles ?? {}),
     ]);
     for (const roleKey of roleKeys) {
-      add(
+      addActorRequest(
         null,
-        resolveRoleEffectiveBinding(context, roleKey).agentConnectionId,
+        null,
+        resolveRoleEffectiveBinding(context, roleKey),
       );
-      add(
+      addActorRequest(
+        null,
         null,
         resolveRoleEffectiveBinding(context, roleKey, {
           ignoreAgent: true,
           ignoreModel: true,
-        }).agentConnectionId,
+        }),
       );
     }
     return requests;
   }, [definition, teamPresets, agentConnections, defaultAgentConnectionId]);
 
-  const { getProbe: getCatalogProbe, retry: retryCatalogProbe } =
-    useWorkflowAgentCatalogs({
-      enabled: open,
-      requests: probeRequests,
-      workerNodes,
-      defaultAgentConnectionId,
-    });
+  const {
+    getProbe: getCatalogProbe,
+    retry: retryCatalogProbe,
+    getWorkerAgents,
+    retryWorkerAgents,
+  } = useWorkflowAgentCatalogs({
+    enabled: open,
+    requests: probeRequests,
+    workerNodes,
+    defaultAgentConnectionId,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1957,6 +2044,7 @@ export function WorkflowEditorModal({
               agentConnections={agentConnections}
               defaultAgentConnectionId={defaultAgentConnectionId}
               getCatalogProbe={getCatalogProbe}
+              getWorkerAgents={getWorkerAgents}
               isReadOnly={yamlOutOfSync}
             />
           </div>
@@ -2002,6 +2090,8 @@ export function WorkflowEditorModal({
               diagnostics={diagnostics}
               getCatalogProbe={getCatalogProbe}
               retryCatalogProbe={retryCatalogProbe}
+              getWorkerAgents={getWorkerAgents}
+              retryWorkerAgents={retryWorkerAgents}
               isReadOnly={yamlOutOfSync}
               onUpdateStep={handleUpdateStep}
               onUpdateStageName={handleUpdateStageName}
