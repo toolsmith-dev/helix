@@ -200,10 +200,16 @@ pub fn extract_semver(raw: &str) -> Option<String> {
             continue;
         }
 
-        // Reject 4-part dotted numbers (e.g. IPv4 addresses like 127.0.0.1)
+        // Reject 4-part dotted numbers (e.g. IPv4 addresses like 127.0.0.1),
+        // while allowing sentence-ending punctuation after a valid version
+        // (e.g. `GitHub Copilot CLI 1.0.129.`).
         if pos < len && bytes[pos] == b'.' {
-            i = pos + 1;
-            continue;
+            let next_is_dotted_or_alphanumeric =
+                pos + 1 < len && (bytes[pos + 1].is_ascii_alphanumeric() || bytes[pos + 1] == b'.');
+            if next_is_dotted_or_alphanumeric {
+                i = pos + 1;
+                continue;
+            }
         }
 
         // Optional prerelease (-...) and/or build metadata (+...)
@@ -414,6 +420,18 @@ const PRESET_UPDATE_SPECS: &[PresetUpdateSpec] = &[
         npm_package: None,
         self_update_args: Some(&["update"]),
         default_release_url: Some("https://github.com/NousResearch/hermes-agent/releases/latest"),
+        manual_instructions: None,
+    },
+    PresetUpdateSpec {
+        preset_id: "copilot",
+        version_source: VersionSource::GitHub {
+            owner: "github",
+            repo: "copilot-cli",
+            fallback_npm: Some("@github/copilot"),
+        },
+        npm_package: Some("@github/copilot"),
+        self_update_args: Some(&["update"]),
+        default_release_url: Some("https://github.com/github/copilot-cli/releases/latest"),
         manual_instructions: None,
     },
     PresetUpdateSpec {

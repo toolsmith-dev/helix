@@ -21,15 +21,23 @@ interface PileLayoutSpec {
 const STAGE_WIDTH = 480;
 const STAGE_HEIGHT = 248;
 
+function catalogAgent(id: string): AcpAgentProfile {
+  const agent = ACP_AGENT_CATALOG.find((item) => item.id === id);
+  if (!agent) {
+    throw new Error(`Unknown ACP agent catalog id: ${id}`);
+  }
+  return agent;
+}
+
 const PILE_SPECS: readonly PileLayoutSpec[] = [
-  { agent: ACP_AGENT_CATALOG[0], homeX: 62, homeY: 192, size: 86, rot: -11 }, // Claude Code
-  { agent: ACP_AGENT_CATALOG[1], homeX: 152, homeY: 196, size: 78, rot: 7 }, // Codex
-  { agent: ACP_AGENT_CATALOG[2], homeX: 244, homeY: 188, size: 90, rot: -6 }, // Antigravity
-  { agent: ACP_AGENT_CATALOG[3], homeX: 336, homeY: 194, size: 80, rot: 11 }, // Gemini CLI
-  { agent: ACP_AGENT_CATALOG[4], homeX: 422, homeY: 190, size: 82, rot: -12 }, // Devin Cloud
-  { agent: ACP_AGENT_CATALOG[5], homeX: 108, homeY: 108, size: 72, rot: 13 }, // OpenCode
-  { agent: ACP_AGENT_CATALOG[6], homeX: 294, homeY: 104, size: 74, rot: -8 }, // Hermes
-  { agent: ACP_AGENT_CATALOG[7], homeX: 386, homeY: 110, size: 68, rot: 14 }, // DeepSeek
+  { agent: catalogAgent('claude-code'), homeX: 62, homeY: 192, size: 86, rot: -11 },
+  { agent: catalogAgent('codex'), homeX: 152, homeY: 196, size: 78, rot: 7 },
+  { agent: catalogAgent('antigravity'), homeX: 244, homeY: 188, size: 90, rot: -6 },
+  { agent: catalogAgent('gemini-cli'), homeX: 336, homeY: 194, size: 80, rot: 11 },
+  { agent: catalogAgent('devin-cloud'), homeX: 422, homeY: 190, size: 82, rot: -12 },
+  { agent: catalogAgent('opencode'), homeX: 108, homeY: 108, size: 72, rot: 13 },
+  { agent: catalogAgent('hermes'), homeX: 294, homeY: 104, size: 74, rot: -8 },
+  { agent: catalogAgent('deepseek'), homeX: 386, homeY: 110, size: 68, rot: 14 },
 ];
 
 export function InteractiveAgentPile() {

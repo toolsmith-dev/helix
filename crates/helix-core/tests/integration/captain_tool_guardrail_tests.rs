@@ -414,6 +414,15 @@ fn gemini_captain_strips_yolo_and_enforces_default_approval_mode() {
 
 #[test]
 fn copilot_captain_strips_allow_all_and_denies_shell_and_write() {
+    let bare = augment_stdio_args_for_session("copilot", vec!["--acp".to_string()], None, true);
+    assert_eq!(
+        bare,
+        vec![
+            "--acp".to_string(),
+            "--deny-tool=shell".to_string(),
+            "--deny-tool=write".to_string(),
+        ]
+    );
     let captain_args = augment_stdio_args_for_session(
         "copilot",
         vec![
