@@ -887,6 +887,12 @@ export interface SwitchSessionContextResult {
   configOptions: SessionConfigOption[];
   handoffMessage: Message;
   usedNativeCompact: boolean;
+  summaryDegraded?: boolean;
+  summaryDegradedReason?: string | null;
+  pendingRequestDetected?: boolean;
+  pendingRequestMessageId?: string | null;
+  pendingRequestReplayed?: boolean;
+  pendingRequestReplayReason?: string | null;
 }
 
 export type McpTransport = "stdio" | "http";

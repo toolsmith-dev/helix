@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { ContextTransferMode } from "../types";
+import type { PendingTurnPreflight } from "../utils/contextTransfer";
 import { formatCompactTokens } from "../utils/sessionStats";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -27,11 +29,14 @@ export interface ContextTransferModalProps {
   messageCount: number;
   estimatedTokens: number;
   initialMode?: ContextTransferMode;
+  /** Pending/failed last turn reported by the session state and message history. */
+  pendingTurn?: PendingTurnPreflight | null;
   onGenerateSummary: () => Promise<string>;
   onConfirm: (opts: {
     mode: ContextTransferMode;
     summaryOverride?: string | null;
     rememberAsDefault: boolean;
+    replayPendingRequest: boolean;
   }) => Promise<void> | void;
   onClose: () => void;
 }
@@ -87,14 +92,18 @@ export default function ContextTransferModal({
   messageCount,
   estimatedTokens,
   initialMode = "compacted",
+  pendingTurn = null,
   onGenerateSummary,
   onConfirm,
   onClose,
 }: ContextTransferModalProps) {
+  const { t } = useTranslation("modals");
   const titleId = useId();
+  const preflightHintId = useId();
   const [mode, setMode] = useState<ContextTransferMode>(initialMode);
   const [reviewBeforeSwitch, setReviewBeforeSwitch] = useState(false);
   const [rememberAsDefault, setRememberAsDefault] = useState(false);
+  const [replayPendingRequest, setReplayPendingRequest] = useState(true);
 
   // Review step state
   const [step, setStep] = useState<"select" | "review">("select");
@@ -111,6 +120,7 @@ export default function ContextTransferModal({
     setMode(initialMode);
     setReviewBeforeSwitch(false);
     setRememberAsDefault(false);
+    setReplayPendingRequest(true);
     setStep("select");
     setIsGeneratingSummary(false);
     setSummaryText("");
@@ -165,6 +175,7 @@ export default function ContextTransferModal({
         mode: chosenMode,
         summaryOverride: summaryOverride ?? null,
         rememberAsDefault,
+        replayPendingRequest,
       });
     } catch (err) {
       setSubmitError(
@@ -207,6 +218,70 @@ export default function ContextTransferModal({
 
   const summaryChars = summaryText.length;
   const summaryEstTokens = estimateTokensFromText(summaryText);
+
+  const pendingReasonLabel = ((): string | null => {
+    switch (pendingTurn?.failureCategory) {
+      case "credits":
+        return t("contextTransfer.preflight.reasons.credits");
+      case "quota":
+        return t("contextTransfer.preflight.reasons.quota");
+      case "rate_limit":
+        return t("contextTransfer.preflight.reasons.rateLimit");
+      case "provider_unavailable":
+        return t("contextTransfer.preflight.reasons.providerUnavailable");
+      case "auth":
+        return t("contextTransfer.preflight.reasons.auth");
+      default:
+        return null;
+    }
+  })();
+
+  const pendingReplayPreflight = pendingTurn ? (
+    pendingTurn.alreadyReplayed ? (
+      <div
+        role="note"
+        data-testid="context-transfer-preflight-already-replayed"
+        className="rounded-lg border border-border/70 bg-muted/30 p-2.5 text-[11px] text-muted-foreground flex items-start gap-2"
+      >
+        <History className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+        <span>{t("contextTransfer.preflight.alreadyReplayed")}</span>
+      </div>
+    ) : (
+      <div
+        role="note"
+        data-testid="context-transfer-replay-preflight"
+        className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5"
+      >
+        <label className="flex items-start gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={replayPendingRequest}
+            disabled={isBusy}
+            onChange={(e) => setReplayPendingRequest(e.target.checked)}
+            aria-describedby={preflightHintId}
+            className="mt-0.5 h-3.5 w-3.5 rounded border-border accent-primary shrink-0"
+          />
+          <span className="text-xs font-medium text-foreground leading-relaxed">
+            {pendingReasonLabel
+              ? t("contextTransfer.preflight.replayLabel", {
+                  reason: pendingReasonLabel,
+                })
+              : t("contextTransfer.preflight.replayLabelNoReason")}
+          </span>
+        </label>
+        <p
+          id={preflightHintId}
+          className="pl-5 text-[11px] text-muted-foreground leading-relaxed"
+        >
+          {replayPendingRequest
+            ? t("contextTransfer.preflight.description")
+            : mode === "fresh"
+              ? t("contextTransfer.preflight.offHintFresh")
+              : t("contextTransfer.preflight.offHint")}
+        </p>
+      </div>
+    )
+  ) : null;
 
   const modalContent = (
     <div
@@ -380,6 +455,8 @@ export default function ContextTransferModal({
                 })}
               </div>
 
+              {pendingReplayPreflight}
+
               {submitError && (
                 <div
                   role="alert"
@@ -437,6 +514,8 @@ export default function ContextTransferModal({
                   </span>
                 )}
               </div>
+
+              {pendingReplayPreflight}
 
               {isGeneratingSummary ? (
                 <div

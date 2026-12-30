@@ -407,6 +407,7 @@ import {
   type AppSettings,
 } from "../settings";
 import { buildCaptainExecutionPreferenceBlock } from "../utils/captainExecutionPreference";
+import { detectPendingTurnPreflight } from "../utils/contextTransfer";
 import {
   applyCompactionToStats,
   applyUsagePayload,
@@ -836,6 +837,14 @@ type PendingContextTransferRequest =
       toLabel: string;
     };
 
+interface ContextTransferNotice {
+  summaryDegraded: boolean;
+  summaryDegradedReason: string | null;
+  pendingRequestDetected: boolean;
+  pendingRequestReplayed: boolean;
+  pendingRequestReplayReason: string | null;
+}
+
 interface SessionViewProps {
   session: Session;
   projects?: Project[];
@@ -1225,7 +1234,13 @@ export default function SessionView({
   onSaveAsWorkflow,
   onRegisterControlHandle,
 }: SessionViewProps) {
-  const { t } = useTranslation(["chat", "captain", "teamwork", "workflows"]);
+  const { t } = useTranslation([
+    "chat",
+    "captain",
+    "teamwork",
+    "workflows",
+    "modals",
+  ]);
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
@@ -2767,6 +2782,8 @@ export default function SessionView({
     useState<ContextTransferDefault | null>(null);
   const [contextTransferRequest, setContextTransferRequest] =
     useState<PendingContextTransferRequest | null>(null);
+  const [contextTransferNotice, setContextTransferNotice] =
+    useState<ContextTransferNotice | null>(null);
   const [isSwitchingContext, setIsSwitchingContext] = useState(false);
   const [switchingContextLabel, setSwitchingContextLabel] = useState<
     string | null
@@ -2776,6 +2793,10 @@ export default function SessionView({
     setPendingContextMode(parsePendingContextMode(session.pending_context_mode));
     setDismissedPendingNotice(false);
   }, [session.id, session.pending_context_mode]);
+
+  useEffect(() => {
+    setContextTransferNotice(null);
+  }, [session.id]);
 
   useEffect(() => {
     setLocalTransferDefault(null);
@@ -2796,6 +2817,10 @@ export default function SessionView({
     const estimatedTokens = chars === 0 ? 0 : Math.ceil(chars / 4);
     return { messageCount, estimatedTokens };
   }, [messages]);
+  const pendingTurnPreflight = useMemo(
+    () => detectPendingTurnPreflight(session, messages),
+    [session, messages],
+  );
   const [isLoading, setIsLoading] = useState(initialIsLoading);
   const [isStopping, setIsStopping] = useState(false);
   const isStoppingRef = useRef(false);
@@ -10913,8 +10938,10 @@ export default function SessionView({
       mode: ContextTransferMode;
       summaryOverride?: string | null;
       rememberAsDefault: boolean;
+      replayPendingRequest?: boolean;
     },
   ) => {
+    setContextTransferNotice(null);
     const result = await switchSessionContext({
       sessionId: session.id,
       targetAgentConnectionId:
@@ -10923,6 +10950,9 @@ export default function SessionView({
       targetModelValue: req.kind === "model" ? req.targetValue : null,
       mode: opts.mode,
       summaryOverride: opts.summaryOverride ?? null,
+      // Default to replaying the unanswered request; the backend remains
+      // authoritative for detection and replay-once idempotency.
+      replayPendingRequest: opts.replayPendingRequest ?? true,
     });
 
     if (opts.rememberAsDefault) {
@@ -10953,7 +10983,31 @@ export default function SessionView({
         : parsePendingContextMode(result.session.pending_context_mode),
     );
     setDismissedPendingNotice(false);
+    setContextTransferNotice({
+      summaryDegraded: Boolean(result.summaryDegraded),
+      summaryDegradedReason: result.summaryDegradedReason ?? null,
+      pendingRequestDetected: Boolean(result.pendingRequestDetected),
+      pendingRequestReplayed: Boolean(result.pendingRequestReplayed),
+      pendingRequestReplayReason: result.pendingRequestReplayReason ?? null,
+    });
     onSessionUpdated?.(result.session);
+  };
+
+  const resolveContextTransferReplayNotice = (
+    notice: ContextTransferNotice,
+  ): string | null => {
+    if (!notice.pendingRequestDetected) return null;
+    if (notice.pendingRequestReplayed) {
+      return t("modals:contextTransfer.replay.replayedNotice");
+    }
+    const reason = (notice.pendingRequestReplayReason ?? "").toLowerCase();
+    if (reason.includes("already replayed")) {
+      return t("modals:contextTransfer.replay.alreadyReplayedNotice");
+    }
+    if (reason.includes("disabled")) {
+      return t("modals:contextTransfer.replay.disabledNotice");
+    }
+    return t("modals:contextTransfer.replay.notReplayedNotice");
   };
 
   const pickAgent = async (id: string) => {
@@ -10966,6 +11020,7 @@ export default function SessionView({
       setSelectedAgentId(nextId);
       setHasManuallyChangedAgent(true);
       setPendingContextMode(null);
+      setContextTransferNotice(null);
       return;
     }
 
@@ -10997,6 +11052,7 @@ export default function SessionView({
           mode: effectiveDefault,
           summaryOverride: null,
           rememberAsDefault: false,
+          replayPendingRequest: true,
         });
       } catch (e) {
         setError(String(e));
@@ -16557,6 +16613,59 @@ export default function SessionView({
               </button>
             </div>
           )}
+        {contextTransferNotice && !isInactiveTile && (
+          <div
+            role="status"
+            data-testid="context-transfer-notice"
+            className="mb-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-1">
+                {contextTransferNotice.summaryDegraded && (
+                  <div
+                    data-testid="context-transfer-degraded-notice"
+                    className="flex items-start gap-1.5"
+                  >
+                    <AlertTriangle
+                      className="h-3.5 w-3.5 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">
+                      <span className="font-medium">
+                        {t("modals:contextTransfer.degraded.notice")}
+                      </span>
+                      <span className="block text-[11px] opacity-80 leading-relaxed">
+                        {t("modals:contextTransfer.degraded.description")}
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {resolveContextTransferReplayNotice(contextTransferNotice) && (
+                  <div
+                    data-testid="context-transfer-replay-notice"
+                    className="flex items-start gap-1.5"
+                  >
+                    <ArrowRightLeft
+                      className="h-3.5 w-3.5 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {resolveContextTransferReplayNotice(contextTransferNotice)}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label={t("modals:contextTransfer.notice.dismissAria")}
+                onClick={() => setContextTransferNotice(null)}
+                className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-accent hover:text-foreground shrink-0"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
         <PendingMessagesBar
           messages={pendingQueue.items}
           paused={pendingQueue.paused}
@@ -19733,6 +19842,7 @@ export default function SessionView({
           toLabel={contextTransferRequest.toLabel}
           messageCount={conversationStats.messageCount}
           estimatedTokens={conversationStats.estimatedTokens}
+          pendingTurn={pendingTurnPreflight}
           onGenerateSummary={() => generateSessionHandoffSummary(session.id)}
           onConfirm={(opts) =>
             executeContextSwitch(contextTransferRequest, opts)

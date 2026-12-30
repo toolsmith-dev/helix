@@ -978,6 +978,7 @@ describe("api Tauri invoke wrappers", () => {
       targetModelValue: "gemini-2.5-pro",
       mode: "compacted",
       summaryOverride: "## Summary\nCarry over task state.",
+      replayPendingRequest: null,
     });
 
     await api.switchSessionContext({
@@ -991,6 +992,22 @@ describe("api Tauri invoke wrappers", () => {
       targetModelValue: null,
       mode: "fresh",
       summaryOverride: null,
+      replayPendingRequest: null,
+    });
+
+    await api.switchSessionContext({
+      sessionId: "sess-42",
+      mode: "compacted",
+      replayPendingRequest: false,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("switch_session_context", {
+      sessionId: "sess-42",
+      targetAgentConnectionId: null,
+      targetModelConfigId: null,
+      targetModelValue: null,
+      mode: "compacted",
+      summaryOverride: null,
+      replayPendingRequest: false,
     });
   });
 
