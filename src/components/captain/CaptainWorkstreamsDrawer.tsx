@@ -16,6 +16,7 @@ import {
   Archive,
   ArrowUpRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -228,6 +229,8 @@ interface CaptainWorkstreamsDrawerProps {
   onCancelWorkstream?: (sessionId: string) => void;
   onDismissWorkstream?: (sessionId: string) => void;
   onRestoreWorkstream?: (sessionId: string) => void;
+  onMarkWorkstreamMerged?: (sessionId: string) => void | Promise<void>;
+  onReopenWorkstream?: (sessionId: string) => void | Promise<void>;
   onClearCompleted?: () => void;
   onForceStartWorkstream?: (sessionId: string) => void;
   onRefresh?: () => void;
@@ -612,6 +615,8 @@ export default function CaptainWorkstreamsDrawer({
   onCancelWorkstream,
   onDismissWorkstream,
   onRestoreWorkstream,
+  onMarkWorkstreamMerged,
+  onReopenWorkstream,
   onClearCompleted,
   onForceStartWorkstream,
   onRefresh,
@@ -1557,9 +1562,18 @@ export default function CaptainWorkstreamsDrawer({
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isWatching = !isDismissed && isWatchingWorkstream(ws);
     const isCopied = copiedSessionId === ws.sessionId;
+    const isMerged =
+      status.state === "merged" ||
+      ws.workstreamStatus?.trim().toLowerCase() === "merged";
 
     const showForceStart =
       !isDismissed && Boolean(ws.isQueued) && Boolean(onForceStartWorkstream);
+    const showMarkDone =
+      !isDismissed &&
+      !ws.isQueued &&
+      !isMerged &&
+      Boolean(onMarkWorkstreamMerged);
+    const showReopen = isMerged && Boolean(onReopenWorkstream);
     const showDismiss =
       !isDismissed &&
       !ws.isQueued &&
@@ -1655,6 +1669,52 @@ export default function CaptainWorkstreamsDrawer({
             {t("workstreams.actions.openSession")}
           </span>
         </button>
+
+        {showMarkDone && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-mark-done-${ws.sessionId}`}
+            aria-label={t("workstreams.actions.markMergedAria", {
+              title: ws.title,
+            })}
+            title={t("workstreams.actions.markMergedTitle")}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onMarkWorkstreamMerged?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.markMerged")}
+            </span>
+          </button>
+        )}
+
+        {showReopen && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-reopen-${ws.sessionId}`}
+            aria-label={t("workstreams.actions.reopenAria", {
+              title: ws.title,
+            })}
+            title={t("workstreams.actions.reopenTitle")}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onReopenWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.reopen")}
+            </span>
+          </button>
+        )}
 
         {showForceStart && (
           <button

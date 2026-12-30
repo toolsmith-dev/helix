@@ -166,7 +166,13 @@
       "copyRefTitle": "复制工作流引用",
       "copiedRef": "已复制！",
       "moreActions": "更多操作",
-      "moreActionsAria": "工作流 {{title}} 的更多操作"
+      "moreActionsAria": "工作流 {{title}} 的更多操作",
+      "markMerged": "标记为完成",
+      "markMergedAria": "将工作流 {{title}} 标记为完成",
+      "markMergedTitle": "标记为完成（移至已完成）",
+      "reopen": "重新打开",
+      "reopenAria": "重新打开工作流 {{title}}",
+      "reopenTitle": "重新作为活跃工作流打开"
     },
     "stopConfirm": {
       "title": "停止工作流？",

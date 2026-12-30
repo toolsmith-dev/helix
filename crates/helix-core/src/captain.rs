@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use chrono::Utc;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, Mutex as TokioMutex};
@@ -4053,6 +4054,310 @@ pub async fn list_all_workstreams(
     };
 
     derive_workstreams_for_sessions(db, acp_manager, children).await
+}
+
+/// Maximum number of workstreams to check against the source-control provider per list call.
+const MAX_WORKSTREAM_PR_CHECKS_PER_LIST: usize = 10;
+/// Per-PR timeout budget when checking a workstream's PR merge state.
+const WORKSTREAM_PR_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+/// Avoid re-querying the same workstream's PR more than once per minute.
+const WORKSTREAM_PR_LOOKUP_THROTTLE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkstreamPrSnapshot {
+    pub url: String,
+    pub state: String,
+}
+
+/// Lookup of a workstream's pull-request state from the connected source-control provider.
+/// Injected so reconcile decision logic can be tested without live network calls.
+#[async_trait::async_trait]
+pub trait WorkstreamPrLookup: Send + Sync {
+    /// Return `Ok(None)` when the lookup was intentionally skipped (e.g. throttled).
+    async fn lookup(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        pr_number: u64,
+    ) -> Result<Option<WorkstreamPrSnapshot>, String>;
+}
+
+fn is_valid_pr_url_host(host: &str) -> bool {
+    !host.is_empty()
+        && (host.contains('.')
+            || host.eq_ignore_ascii_case("localhost")
+            || host.contains(':'))
+}
+
+fn is_pr_url_marker(segment: &str) -> bool {
+    const PR_MARKERS: [&str; 4] = ["pull", "merge_requests", "pull-requests", "pullrequest"];
+    PR_MARKERS
+        .iter()
+        .any(|marker| segment.eq_ignore_ascii_case(marker))
+}
+
+/// Parse a provider PR URL into a canonical comparison key and PR number.
+/// The key keeps the lowercase host/authority plus repository path through the PR number,
+/// dropping scheme, trailing view segments (`/files`, `/overview`, etc.), queries,
+/// fragments, and trailing slashes.
+fn canonical_pr_url_and_number(raw_url: &str) -> Option<(String, u64)> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim();
+    if !is_valid_pr_url_host(host) {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    let segments: Vec<String> = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| segment.to_ascii_lowercase())
+        .collect();
+    for (idx, segment) in segments.iter().enumerate() {
+        if !is_pr_url_marker(segment) {
+            continue;
+        }
+        let number_segment = segments.get(idx + 1)?;
+        if number_segment.is_empty() || !number_segment.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number = number_segment.parse::<u64>().ok()?;
+        if number == 0 {
+            return None;
+        }
+        let authority = match parsed.port() {
+            Some(port) => format!("{}:{}", host, port),
+            None => host,
+        };
+        let canonical_path = segments[..=idx + 1].join("/");
+        return Some((format!("{}/{}", authority, canonical_path), number));
+    }
+    None
+}
+
+/// Extract the PR/MR number from a provider PR URL. Supports GitHub/GHE (`/pull/<n>`),
+/// GitLab (`/merge_requests/<n>`), Bitbucket (`/pull-requests/<n>`), and Azure DevOps
+/// (`/pullrequest/<n>`). Rejects non-PR URLs.
+pub fn parse_pr_number_from_url(raw_url: &str) -> Option<u64> {
+    canonical_pr_url_and_number(raw_url).map(|(_, number)| number)
+}
+
+/// Compare a stored workstream PR URL against the provider's canonical PR URL.
+/// Ignores scheme, host casing, default ports, query/fragment, trailing slashes, and
+/// trailing view segments after the PR number.
+pub fn workstream_pr_urls_match(left: &str, right: &str) -> bool {
+    match (
+        canonical_pr_url_and_number(left),
+        canonical_pr_url_and_number(right),
+    ) {
+        (Some((left_key, _)), Some((right_key, _))) => left_key == right_key,
+        _ => false,
+    }
+}
+
+fn is_merged_pr_reconcile_candidate(ws: &CaptainWorkstreamSummary) -> bool {
+    if ws.dismissed_at.is_some()
+        || ws.is_running
+        || ws.is_queued
+        || ws.has_pending_permission
+        || ws.has_pending_question
+    {
+        return false;
+    }
+    if matches!(
+        ws.state,
+        CaptainWorkstreamState::Merged
+            | CaptainWorkstreamState::Failed
+            | CaptainWorkstreamState::Running
+    ) {
+        return false;
+    }
+    let explicit_status = ws
+        .workstream_status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if explicit_status.eq_ignore_ascii_case(crate::models::WORKSTREAM_STATUS_MERGED)
+        || explicit_status.eq_ignore_ascii_case(crate::models::WORKSTREAM_STATUS_FAILED)
+    {
+        return false;
+    }
+    ws.project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|project_id| !project_id.is_empty())
+        && ws
+            .pr_url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|pr_url| !pr_url.is_empty())
+}
+
+static WORKSTREAM_PR_THROTTLE_MAP: LazyLock<StdMutex<HashMap<String, std::time::Instant>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn workstream_pr_checked_recently(session_id: &str) -> bool {
+    let guard = match WORKSTREAM_PR_THROTTLE_MAP.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard
+        .get(session_id)
+        .is_some_and(|checked_at| checked_at.elapsed() < WORKSTREAM_PR_LOOKUP_THROTTLE)
+}
+
+fn mark_workstream_pr_checked(session_id: &str) {
+    let mut guard = match WORKSTREAM_PR_THROTTLE_MAP.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.retain(|_, checked_at| checked_at.elapsed() < WORKSTREAM_PR_LOOKUP_THROTTLE);
+    guard.insert(session_id.to_string(), std::time::Instant::now());
+}
+
+struct SourceControlWorkstreamPrLookup<'a> {
+    db: &'a Db,
+    acp_manager: &'a AcpSessionManager,
+}
+
+#[async_trait::async_trait]
+impl WorkstreamPrLookup for SourceControlWorkstreamPrLookup<'_> {
+    async fn lookup(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        pr_number: u64,
+    ) -> Result<Option<WorkstreamPrSnapshot>, String> {
+        if workstream_pr_checked_recently(session_id) {
+            return Ok(None);
+        }
+        let detail = self
+            .acp_manager
+            .source_control
+            .get_pull_request_with_refresh(
+                self.db,
+                &self.acp_manager.secret_store,
+                project_id,
+                pr_number,
+                false,
+            )
+            .await
+            .map_err(|e| e.message)?;
+        mark_workstream_pr_checked(session_id);
+        Ok(Some(WorkstreamPrSnapshot {
+            url: detail.summary.url,
+            state: detail.summary.state,
+        }))
+    }
+}
+
+struct WorkstreamPrCandidate {
+    index: usize,
+    session_id: String,
+    project_id: String,
+    pr_url: String,
+    pr_number: u64,
+}
+
+/// Reconcile workstreams whose linked PR has been merged using an injectable PR lookup.
+/// Returns the session IDs that were newly marked merged.
+pub async fn reconcile_merged_workstream_prs_with_lookup<L>(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    summaries: &mut [CaptainWorkstreamSummary],
+    lookup: &L,
+) -> Vec<String>
+where
+    L: WorkstreamPrLookup + ?Sized,
+{
+    let candidates: Vec<WorkstreamPrCandidate> = summaries
+        .iter()
+        .enumerate()
+        .filter(|(_, ws)| is_merged_pr_reconcile_candidate(ws))
+        .filter_map(|(index, ws)| {
+            let pr_url = ws.pr_url.as_deref()?.trim();
+            let pr_number = parse_pr_number_from_url(pr_url)?;
+            let project_id = ws.project_id.as_deref()?.trim();
+            if project_id.is_empty() {
+                return None;
+            }
+            Some(WorkstreamPrCandidate {
+                index,
+                session_id: ws.session_id.clone(),
+                project_id: project_id.to_string(),
+                pr_url: pr_url.to_string(),
+                pr_number,
+            })
+        })
+        .take(MAX_WORKSTREAM_PR_CHECKS_PER_LIST)
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut outcomes = futures::stream::iter(candidates.into_iter().map(|candidate| async move {
+        let outcome = tokio::time::timeout(
+            WORKSTREAM_PR_LOOKUP_TIMEOUT,
+            lookup.lookup(
+                &candidate.session_id,
+                &candidate.project_id,
+                candidate.pr_number,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err("timed out".to_string()));
+        (candidate, outcome)
+    }))
+    .buffer_unordered(MAX_WORKSTREAM_PR_CHECKS_PER_LIST)
+    .collect::<Vec<_>>()
+    .await;
+    outcomes.sort_by_key(|(candidate, _)| candidate.index);
+
+    let mut marked_session_ids = Vec::new();
+    for (candidate, outcome) in outcomes {
+        let Ok(Some(snapshot)) = outcome else {
+            continue;
+        };
+        if !workstream_pr_urls_match(&candidate.pr_url, &snapshot.url) {
+            continue;
+        }
+        if !snapshot.state.trim().eq_ignore_ascii_case("merged") {
+            continue;
+        }
+        if set_captain_workstream_status(
+            db,
+            acp_manager,
+            None,
+            &candidate.session_id,
+            Some(crate::models::WORKSTREAM_STATUS_MERGED),
+        )
+        .await
+        .is_err()
+        {
+            continue;
+        }
+        if let Some(summary) = summaries.get_mut(candidate.index) {
+            summary.workstream_status =
+                Some(crate::models::WORKSTREAM_STATUS_MERGED.to_string());
+            summary.state = CaptainWorkstreamState::Merged;
+        }
+        marked_session_ids.push(candidate.session_id);
+    }
+    marked_session_ids
+}
+
+/// Check workstreams with linked PR URLs against the connected source-control provider
+/// and mark merged PRs as done. Provider errors, missing integrations, throttled lookups,
+/// and URL mismatches are skipped without failing the caller.
+pub async fn reconcile_merged_workstream_prs(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    summaries: &mut [CaptainWorkstreamSummary],
+) -> Vec<String> {
+    let lookup = SourceControlWorkstreamPrLookup { db, acp_manager };
+    reconcile_merged_workstream_prs_with_lookup(db, acp_manager, summaries, &lookup).await
 }
 
 fn emit_workstream_session_updated(sink: Option<&Arc<dyn EventSink>>, session: &Session) {
