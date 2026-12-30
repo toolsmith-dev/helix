@@ -62,6 +62,9 @@ struct MockFallbackAgentState {
     scratch_file: Option<PathBuf>,
     /// If true, rejects in-place `session/set_config_option` with -32000 (triggers restart/resume path).
     reject_in_place_set_config: AtomicBool,
+    /// If true, rejects every `session/set_config_option` (simulates a target agent
+    /// that cannot apply / accept any model change).
+    reject_all_set_config: AtomicBool,
     /// Model to advertise on `session/resume` (for restart/resume path).
     resume_model: StdMutex<Option<String>>,
     /// Per-model error to inject on `session/prompt`: map of model -> (code, message, run_scratch_tool_first)
@@ -84,6 +87,7 @@ impl MockFallbackAgentState {
             models: models.iter().map(|s| s.to_string()).collect(),
             scratch_file,
             reject_in_place_set_config: AtomicBool::new(false),
+            reject_all_set_config: AtomicBool::new(false),
             resume_model: StdMutex::new(None),
             fail_models: StdMutex::new(BTreeMap::new()),
             set_config_calls: StdMutex::new(Vec::new()),
@@ -201,7 +205,9 @@ async fn spawn_mock_fallback_ws_agent(state: Arc<MockFallbackAgentState>) -> Str
                                 .lock()
                                 .unwrap()
                                 .push((config_id.clone(), value.clone()));
-                            if state.reject_in_place_set_config.load(Ordering::SeqCst) {
+                            if state.reject_in_place_set_config.load(Ordering::SeqCst)
+                                || state.reject_all_set_config.load(Ordering::SeqCst)
+                            {
                                 let resp = json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
@@ -917,13 +923,20 @@ async fn fallback_disabled_and_exhausted_chain_and_session_override() {
         &db,
         session.id.clone(),
         false,
-        Some(vec!["C".to_string()]),
+        Some(vec![json!("C")]),
     )
     .await
     .expect("override chain");
+    let expected_override =
+        serde_json::to_string(&vec![FallbackTarget::new(agent.id.clone(), "C")])
+            .expect("serialize override");
+    assert_eq!(
+        overridden.fallback_models_override.as_deref(),
+        Some(expected_override.as_str())
+    );
     assert_eq!(
         resolve_fallback_chain_for_session(&overridden, &agent.id, &ui),
-        vec!["C".to_string()]
+        vec![FallbackTarget::new(agent.id.clone(), "C")]
     );
 
     // Clear per-session override so agent chain [B, C] is used and exhaust all fallbacks
@@ -980,13 +993,23 @@ async fn setup_fallback_harness(
     initial_model: &str,
     models: &[&str],
 ) -> FallbackTestHarness {
+    setup_fallback_harness_with_scratch(prefix, initial_model, models, None).await
+}
+
+async fn setup_fallback_harness_with_scratch(
+    prefix: &str,
+    initial_model: &str,
+    models: &[&str],
+    scratch_name: Option<&str>,
+) -> FallbackTestHarness {
     let db = init_memory_db().await.expect("init db");
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
         SecretStore::ephemeral(),
     )));
     let sink = RecordingSink::new();
     let tmp_dir = make_temp_dir(prefix);
-    let state = MockFallbackAgentState::new(initial_model, models, None);
+    let scratch_file = scratch_name.map(|name| tmp_dir.join(name));
+    let state = MockFallbackAgentState::new(initial_model, models, scratch_file);
     let ws_url = spawn_mock_fallback_ws_agent(state.clone()).await;
     let agent = create_agent_connection(
         &db,
@@ -1971,4 +1994,752 @@ async fn switch_session_context_update_session_agent_and_explicit_model_clear_fa
     assert!(cleared.original_agent_connection_id.is_none());
     assert!(cleared.fallback_skipped_reason.is_none());
     assert!(cleared.fallback_skipped_detail.is_none());
+}
+
+async fn create_mock_agent(
+    db: &Db,
+    name: &str,
+    state: Arc<MockFallbackAgentState>,
+) -> String {
+    let ws_url = spawn_mock_fallback_ws_agent(state).await;
+    create_agent_connection(
+        db,
+        name.to_string(),
+        "websocket".to_string(),
+        json!({ "url": ws_url }).to_string(),
+        None,
+    )
+    .await
+    .expect("create mock agent")
+    .id
+}
+
+fn console_texts(events: &[(String, Value)]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|(event, _)| event == "acp-console")
+        .filter_map(|(_, payload)| {
+            payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn cross_agent_fallback_switches_agent_applies_model_retries_with_continuation_and_stays_sticky() {
+    let h = setup_fallback_harness_with_scratch(
+        "helix-fallback-cross-agent",
+        "A",
+        &["A"],
+        Some("scratch.txt"),
+    )
+    .await;
+    let scratch_path = h.tmp_dir.join("scratch.txt");
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            true,
+        ),
+    );
+
+    let state_b = MockFallbackAgentState::new("homelab/auto", &["homelab/auto"], None);
+    let agent_b = create_mock_agent(&h.db, "Mock OMP B", state_b.clone()).await;
+
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(agent_b.clone(), "homelab/auto")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    let prompt = "Append one line containing once to scratch.txt, then reply done.";
+    create_message(
+        &h.db,
+        h.session_id.clone(),
+        "user".to_string(),
+        prompt.to_string(),
+        None,
+    )
+    .await
+    .expect("create user msg");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        prompt.to_string(),
+        None,
+    )
+    .await
+    .expect("cross-agent fallback should recover on agent B");
+
+    // 1. Tool side effect happened exactly once (A ran it; B got the continuation prompt).
+    let on_disk = std::fs::read_to_string(&scratch_path).expect("read scratch.txt");
+    assert_eq!(on_disk, "once\n");
+
+    // 2. A ran the original prompt once and failed; B ran the retry once with
+    //    continuation semantics inside a fresh-agent prompt.
+    let history_a = h.state.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_a.len(), 1, "history A: {history_a:?}");
+    assert_eq!(history_a[0].0, "A");
+    assert!(history_a[0].1.ends_with(prompt), "prompt A: {:?}", history_a[0].1);
+    let history_b = state_b.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_b.len(), 1, "history B: {history_b:?}");
+    assert_eq!(history_b[0].0, "homelab/auto");
+    let retry_prompt = &history_b[0].1;
+    assert!(
+        retry_prompt.contains("[Automatic model fallback continuation]"),
+        "retry prompt: {retry_prompt}"
+    );
+    assert!(retry_prompt.contains("append-1"), "retry prompt: {retry_prompt}");
+    assert!(
+        retry_prompt.contains("Do NOT re-run"),
+        "retry prompt: {retry_prompt}"
+    );
+    assert!(retry_prompt.ends_with(prompt), "retry prompt: {retry_prompt}");
+
+    // 3. Session switched to agent B, target model applied, sticky origin recorded.
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("homelab/auto"));
+    assert_eq!(s.resolved_model.as_deref(), Some("homelab/auto"));
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+    assert!(s.fallback_skipped_detail.is_none());
+    assert!(state_b
+        .set_config_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(id, val)| id == "model" && val == "homelab/auto"));
+
+    // 4. Events: ModelFallback + ConfigOptions + session-updated with agent B.
+    let events = h.sink.events();
+    let fallbacks = prompt_update_events_of_type(&events, "modelFallback");
+    assert_eq!(fallbacks.len(), 1);
+    assert_eq!(
+        fallbacks[0].get("activeModel").and_then(Value::as_str),
+        Some("homelab/auto")
+    );
+    assert_eq!(
+        fallbacks[0].get("originalModel").and_then(Value::as_str),
+        Some("A")
+    );
+    assert_eq!(
+        fallbacks[0].get("reason").and_then(Value::as_str),
+        Some("credits")
+    );
+    assert!(!prompt_update_events_of_type(&events, "configOptions").is_empty());
+    assert!(session_updated_payloads(&events).iter().any(|p| {
+        p.get("agent_connection_id").and_then(Value::as_str) == Some(agent_b.as_str())
+            && p.get("fallback_used").and_then(Value::as_bool) == Some(true)
+    }));
+    assert!(console_texts(&events)
+        .iter()
+        .any(|t| t.contains("cross-agent")));
+    assert!(prompt_update_events_of_type(&events, "modelFallbackSkipped").is_empty());
+
+    // 5. Sticky on the next turn: no revert, no new prompts on the original agent.
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "Which model is active?".to_string(),
+        None,
+    )
+    .await
+    .expect("turn 2 stays on fallback agent B");
+    let msgs = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    let last_asst = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .expect("assistant message");
+    assert_eq!(last_asst.content.trim(), "homelab/auto");
+    assert_eq!(h.state.prompt_history.lock().unwrap().len(), 1);
+    let history_b2 = state_b.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_b2.len(), 2, "history B: {history_b2:?}");
+    assert_eq!(history_b2[1].0, "homelab/auto");
+    let s2 = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session 2");
+    assert_eq!(s2.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s2.active_model.as_deref(), Some("homelab/auto"));
+    assert!(s2.fallback_used);
+    assert_eq!(s2.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s2.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert_eq!(
+        prompt_update_events_of_type(&h.sink.events(), "modelFallback").len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn session_override_normalizes_legacy_and_canonical_targets_and_keys_chain_by_current_agent() {
+    let h = setup_fallback_harness("helix-fallback-override-norm", "A", &["A", "B"]).await;
+
+    // Settings chain keyed by the source agent points elsewhere; override must win.
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new("agent-other", "settings-target")],
+    );
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+
+    // 1. Canonical cross-agent override is stored canonically (trimmed) and wins.
+    let canonical = update_session_fallback_config(
+        &h.db,
+        h.session_id.clone(),
+        false,
+        Some(vec![json!({
+            "agentConnectionId": " agent-cross ",
+            "modelId": " homelab/auto "
+        })]),
+    )
+    .await
+    .expect("canonical override");
+    assert_eq!(
+        canonical.fallback_models_override.as_deref(),
+        Some(r#"[{"agentConnectionId":"agent-cross","modelId":"homelab/auto"}]"#)
+    );
+    assert_eq!(
+        resolve_fallback_chain_for_session(&canonical, &h.agent_id, &ui),
+        vec![FallbackTarget::new("agent-cross", "homelab/auto")]
+    );
+    // Canonical targets do not depend on the current source agent id.
+    assert_eq!(
+        resolve_fallback_chain_for_session(&canonical, "some-other-agent", &ui),
+        vec![FallbackTarget::new("agent-cross", "homelab/auto")]
+    );
+
+    // 2. Legacy strings normalize to same-agent targets for the current session agent,
+    //    deduped and trimmed, and stored as canonical JSON.
+    let legacy = update_session_fallback_config(
+        &h.db,
+        h.session_id.clone(),
+        false,
+        Some(vec![json!("B"), json!(" B "), json!(""), json!("C")]),
+    )
+    .await
+    .expect("legacy override");
+    let expected_legacy = serde_json::to_string(&vec![
+        FallbackTarget::new(h.agent_id.clone(), "B"),
+        FallbackTarget::new(h.agent_id.clone(), "C"),
+    ])
+    .expect("serialize legacy override");
+    assert_eq!(
+        legacy.fallback_models_override.as_deref(),
+        Some(expected_legacy.as_str())
+    );
+    assert_eq!(
+        resolve_fallback_chain_for_session(&legacy, &h.agent_id, &ui),
+        vec![
+            FallbackTarget::new(h.agent_id.clone(), "B"),
+            FallbackTarget::new(h.agent_id.clone(), "C"),
+        ]
+    );
+
+    // 3. Settings chains are keyed by the current (source) agent: a chain owned by
+    //    another agent never applies to a session running on agent A.
+    update_session_fallback_config(&h.db, h.session_id.clone(), false, None)
+        .await
+        .expect("clear override");
+    let cleared = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert!(cleared.fallback_models_override.is_none());
+    let mut chain_for_b = UiSettings::default();
+    chain_for_b.auto_fallback_enabled = true;
+    chain_for_b.agent_fallback_models.insert(
+        "agent-b".to_string(),
+        vec![FallbackTarget::new("agent-b", "B-model")],
+    );
+    assert!(resolve_fallback_chain_for_session(&cleared, &h.agent_id, &chain_for_b).is_empty());
+    assert_eq!(
+        resolve_fallback_chain_for_session(&cleared, "agent-b", &chain_for_b),
+        vec![FallbackTarget::new("agent-b", "B-model")]
+    );
+
+    // 4. Global toggle off / session opt-out still short-circuit overrides.
+    let mut disabled_ui = ui.clone();
+    disabled_ui.auto_fallback_enabled = false;
+    assert!(resolve_fallback_chain_for_session(&legacy, &h.agent_id, &disabled_ui).is_empty());
+    let opted_out = update_session_fallback_config(&h.db, h.session_id.clone(), true, None)
+        .await
+        .expect("opt out");
+    assert!(resolve_fallback_chain_for_session(&opted_out, &h.agent_id, &ui).is_empty());
+}
+
+#[tokio::test]
+async fn session_override_cross_agent_target_runs_end_to_end_and_legacy_override_stays_same_agent() {
+    // --- Part A: canonical cross-agent override takes precedence over the settings chain.
+    let h = setup_fallback_harness("helix-fallback-override-cross-e2e", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("homelab/auto", &["homelab/auto"], None);
+    let agent_b = create_mock_agent(&h.db, "Mock OMP Override B", state_b.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new("missing-settings-agent", "ghost")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    update_session_fallback_config(
+        &h.db,
+        h.session_id.clone(),
+        false,
+        Some(vec![json!({
+            "agentConnectionId": agent_b,
+            "modelId": "homelab/auto"
+        })]),
+    )
+    .await
+    .expect("set cross-agent override");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "use the override".to_string(),
+        None,
+    )
+    .await
+    .expect("cross-agent override fallback succeeds");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("homelab/auto"));
+    assert!(s.fallback_used);
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+
+    // --- Part B: legacy string override maps to same-agent targets on the current agent.
+    let h2 = setup_fallback_harness("helix-fallback-override-legacy-e2e", "A", &["A", "B"]).await;
+    h2.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let mut ui2 = UiSettings::default();
+    ui2.auto_fallback_enabled = true;
+    save_ui_settings(&h2.db, ui2, None)
+        .await
+        .expect("save settings");
+    update_session_fallback_config(
+        &h2.db,
+        h2.session_id.clone(),
+        false,
+        Some(vec![json!("B")]),
+    )
+    .await
+    .expect("legacy override");
+    send_prompt(
+        Some(h2.sink.clone()),
+        &h2.db,
+        &h2.acp_manager,
+        h2.session_id.clone(),
+        "use legacy override".to_string(),
+        None,
+    )
+    .await
+    .expect("legacy same-agent fallback succeeds");
+    let s2 = get_session(&h2.db, h2.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(
+        s2.agent_connection_id.as_deref(),
+        Some(h2.agent_id.as_str())
+    );
+    assert_eq!(s2.active_model.as_deref(), Some("B"));
+    assert!(s2.fallback_used);
+    assert_eq!(s2.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s2.original_agent_connection_id.as_deref(),
+        Some(h2.agent_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn cross_agent_handoff_failure_tries_next_candidate_and_all_fail_surfaces_skip_without_looping() {
+    // 1. First target agent is missing -> handoff fails; second cross-agent target succeeds.
+    let h = setup_fallback_harness("helix-fallback-handoff-next", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("homelab/auto", &["homelab/auto"], None);
+    let agent_b = create_mock_agent(&h.db, "Mock OMP Next", state_b.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new("missing-agent-one", "ghost"),
+            FallbackTarget::new(agent_b.clone(), "homelab/auto"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover on second candidate".to_string(),
+        None,
+    )
+    .await
+    .expect("second candidate should recover after handoff failure");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("homelab/auto"));
+    assert!(s.fallback_used);
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+    assert_eq!(state_b.prompt_history.lock().unwrap().len(), 1);
+    assert_eq!(h.state.prompt_history.lock().unwrap().len(), 1);
+    let events = h.sink.events();
+    assert!(console_texts(&events)
+        .iter()
+        .any(|t| t.contains("missing-agent-one")));
+    assert!(prompt_update_events_of_type(&events, "modelFallbackSkipped").is_empty());
+
+    // 2. Every cross-agent handoff fails -> handoff_failed skip reason, agent unchanged, no loop.
+    let h2 = setup_fallback_harness("helix-fallback-handoff-all-fail", "A", &["A"]).await;
+    h2.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let mut ui2 = UiSettings::default();
+    ui2.auto_fallback_enabled = true;
+    ui2.agent_fallback_models.insert(
+        h2.agent_id.clone(),
+        vec![
+            FallbackTarget::new("missing-agent-one", "ghost-1"),
+            FallbackTarget::new("missing-agent-two", "ghost-2"),
+        ],
+    );
+    save_ui_settings(&h2.db, ui2, None)
+        .await
+        .expect("save settings");
+    let err = failing_turn(&h2, "doomed").await;
+    assert!(err.contains("Primary (A) failed:"), "err: {err}");
+    assert!(err.contains("fallback 1 (ghost-1) failed:"), "err: {err}");
+    assert!(err.contains("fallback 2 (ghost-2) failed:"), "err: {err}");
+    assert_session_skip_reason(
+        &h2,
+        "handoff_failed",
+        Some("agent missing-agent-two / model ghost-2"),
+    )
+    .await;
+    let s2 = get_session(&h2.db, h2.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(
+        s2.agent_connection_id.as_deref(),
+        Some(h2.agent_id.as_str())
+    );
+    assert!(!s2.fallback_used);
+    assert!(s2.original_model.is_none());
+    assert!(s2.original_agent_connection_id.is_none());
+    assert_eq!(
+        h2.state.prompt_history.lock().unwrap().len(),
+        1,
+        "must not loop on failed handoffs"
+    );
+    assert!(console_texts(&h2.sink.events())
+        .iter()
+        .any(|t| t.contains("handoff_failed")));
+}
+
+#[tokio::test]
+async fn cross_agent_apply_model_failure_continues_to_next_candidate_and_surfaces_handoff_skip() {
+    // 1. Handoff to B succeeds but B rejects the target model -> continue to C from B.
+    let h = setup_fallback_harness("helix-fallback-apply-next", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("B-default", &["B-default"], None);
+    state_b.reject_all_set_config.store(true, Ordering::SeqCst);
+    let agent_b = create_mock_agent(&h.db, "Mock B Rejector", state_b.clone()).await;
+    let state_c = MockFallbackAgentState::new("C-model", &["C-model"], None);
+    let agent_c = create_mock_agent(&h.db, "Mock C", state_c.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new(agent_b.clone(), "B-target"),
+            FallbackTarget::new(agent_c.clone(), "C-model"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover via C".to_string(),
+        None,
+    )
+    .await
+    .expect("apply failure on B should continue to C");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_c.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("C-model"));
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+    assert_eq!(
+        state_b.prompt_history.lock().unwrap().len(),
+        0,
+        "B never received the prompt"
+    );
+    let history_c = state_c.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_c.len(), 1);
+    assert_eq!(history_c[0].0, "C-model");
+    assert!(console_texts(&h.sink.events()).iter().any(|t| {
+        t.contains("Failed to apply fallback model")
+            || t.contains("did not accept model")
+            || t.contains("does not expose a model")
+    }));
+
+    // 2. No further candidate: handoff happened but model apply failed -> coherent
+    //    session on B, fallback NOT recorded, handoff_failed skip reason surfaced.
+    let h2 = setup_fallback_harness("helix-fallback-apply-only-fail", "A", &["A"]).await;
+    h2.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b2 = MockFallbackAgentState::new("B-default", &["B-default"], None);
+    state_b2.reject_all_set_config.store(true, Ordering::SeqCst);
+    let agent_b2 = create_mock_agent(&h2.db, "Mock B Rejector Only", state_b2.clone()).await;
+    let mut ui2 = UiSettings::default();
+    ui2.auto_fallback_enabled = true;
+    ui2.agent_fallback_models.insert(
+        h2.agent_id.clone(),
+        vec![FallbackTarget::new(agent_b2.clone(), "B-target")],
+    );
+    save_ui_settings(&h2.db, ui2, None)
+        .await
+        .expect("save settings");
+    let err = failing_turn(&h2, "apply fails").await;
+    assert!(err.contains("fallback 1 (B-target) failed:"), "err: {err}");
+    let expected_detail = format!("agent {} / model B-target", agent_b2);
+    assert_session_skip_reason(&h2, "handoff_failed", Some(expected_detail.as_str())).await;
+    let s2 = get_session(&h2.db, h2.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(
+        s2.agent_connection_id.as_deref(),
+        Some(agent_b2.as_str())
+    );
+    assert!(!s2.fallback_used);
+    assert!(s2.original_model.is_none());
+    assert!(s2.original_agent_connection_id.is_none());
+    assert_eq!(state_b2.prompt_history.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn manual_agent_handoff_clears_cross_agent_sticky_fallback_state() {
+    let h = setup_fallback_harness("helix-fallback-manual-clear-cross", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("homelab/auto", &["homelab/auto"], None);
+    let agent_b = create_mock_agent(&h.db, "Mock OMP Clear", state_b.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(agent_b.clone(), "homelab/auto")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover first".to_string(),
+        None,
+    )
+    .await
+    .expect("cross-agent fallback");
+    let sticky = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert!(sticky.fallback_used);
+    assert_eq!(
+        sticky.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert_eq!(sticky.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+
+    // Manual agent switch clears the whole fallback episode, including the origin agent.
+    let switched = switch_session_context(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        Some(h.agent_id.clone()),
+        None,
+        None,
+        ContextTransferMode::Fresh,
+        None,
+    )
+    .await
+    .expect("manual switch back to A");
+    assert_eq!(
+        switched.session.agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(!switched.session.fallback_used);
+    assert!(switched.session.fallback_reason.is_none());
+    assert!(switched.session.original_model.is_none());
+    assert!(switched.session.original_agent_connection_id.is_none());
+    assert!(switched.session.fallback_skipped_reason.is_none());
+    assert!(switched.session.fallback_skipped_detail.is_none());
+    let row = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session row");
+    assert!(!row.fallback_used);
+    assert!(row.original_model.is_none());
+    assert!(row.original_agent_connection_id.is_none());
+    assert!(row.fallback_skipped_reason.is_none());
+}
+
+#[tokio::test]
+async fn same_agent_chain_skips_self_target_and_switches_in_place() {
+    let h = setup_fallback_harness("helix-fallback-same-self", "A", &["A", "B"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new(h.agent_id.clone(), "A"),
+            FallbackTarget::new(h.agent_id.clone(), "B"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect("self target should be skipped and B used");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(h.agent_id.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("B"));
+    assert!(s.fallback_used);
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    // Only the real candidate received a set_config_option call (no self-loop on 'A').
+    assert_eq!(
+        h.state.set_config_calls.lock().unwrap().clone(),
+        vec![("model".to_string(), "B".to_string())]
+    );
+    assert_prompt_history(
+        &h.state.prompt_history.lock().unwrap().clone(),
+        &[("A", "hello"), ("B", "hello")],
+    );
 }
