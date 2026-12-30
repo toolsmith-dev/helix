@@ -888,6 +888,8 @@ pub enum BindingSource {
     ProjectDefaults,
     AgentDefault,
     GlobalDefault,
+    /// Declared binding carried by a `RemoteTaskSpec` and resolved on the worker host.
+    RemoteTaskSpec,
 }
 
 impl BindingSource {
@@ -904,6 +906,7 @@ impl BindingSource {
             BindingSource::ProjectDefaults => "projectDefaults".to_string(),
             BindingSource::AgentDefault => "agentDefaults".to_string(),
             BindingSource::GlobalDefault => "globalDefault".to_string(),
+            BindingSource::RemoteTaskSpec => "remoteTaskSpec".to_string(),
         }
     }
 }

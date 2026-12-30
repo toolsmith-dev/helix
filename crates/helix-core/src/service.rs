@@ -9372,6 +9372,19 @@ pub fn apply_config_option_values(
     }
 }
 
+/// Ensures the session's ACP client is live (opening the agent session if needed) and
+/// returns its current config options. Executors call this before applying resolved
+/// config options so runtime apply failures are observed synchronously.
+pub async fn ensure_acp_session_connected(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+) -> Result<Vec<SessionConfigOption>, String> {
+    let (cached, _) = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
+    Ok(cached.config_options)
+}
+
 pub async fn connect_acp_session(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -29718,6 +29731,19 @@ pub async fn probe_worker_agent_config_options(
         &node_id,
         &agent_connection_id,
         working_dir.as_deref(),
+    )
+    .await
+}
+
+pub async fn list_worker_agent_connections(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    node_id: String,
+) -> Result<Vec<crate::worker_nodes::WorkerAgentConnectionSummary>, String> {
+    crate::worker_nodes::list_worker_agent_connections(
+        db,
+        &acp_manager.secret_store,
+        &node_id,
     )
     .await
 }

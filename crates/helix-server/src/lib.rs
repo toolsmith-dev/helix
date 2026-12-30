@@ -6655,6 +6655,15 @@ async fn dispatch_command_tail(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_worker_agent_connections" => {
+            let res = service::list_worker_agent_connections(
+                db,
+                acp,
+                str_arg(args, "nodeId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_project_node_mappings" => {
             let res = service::list_project_node_mappings(
                 db,

@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
-    Project, Session, REMOTE_SYNC_MODE_EXISTING_PATH, REMOTE_SYNC_MODE_GIT_BUNDLE,
-    REMOTE_SYNC_MODE_NONE,
+    AgentConnection, Project, Session, REMOTE_SYNC_MODE_EXISTING_PATH,
+    REMOTE_SYNC_MODE_GIT_BUNDLE, REMOTE_SYNC_MODE_NONE,
 };
 use crate::service::{self, AcpSessionManager};
 use crate::worker::delegate::default_remote_working_dir;
@@ -1078,6 +1078,70 @@ pub async fn stop_remote_run_bridge(acp_manager: &AcpSessionManager, local_run_i
     }
 }
 
+/// Converts coordinator-compiled roles into roles for a remote-native team run.
+/// Roles carrying logical refs keep them (no coordinator runtime default injection);
+/// coordinator-local concrete ids are translated to logical `agentKind`/`agentName`
+/// when possible, and only explicit local pins without a portable kind fall back to the
+/// worker's configured default agent. Worker-side pins pass through unchanged.
+pub fn build_remote_native_roles(
+    roles: &[TeamRoleConfig],
+    local_agents: &[AgentConnection],
+    remote_default_agent: Option<&str>,
+) -> Vec<TeamRoleConfig> {
+    let clean = |raw: Option<&str>| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    roles
+        .iter()
+        .map(|role| {
+            let mut r = role.clone();
+            r.target_node_id = None;
+            let has_logical = clean(r.agent_kind.as_deref()).is_some()
+                || clean(r.agent_name.as_deref()).is_some();
+            match clean(r.agent_connection_id.as_deref()) {
+                Some(pid) => {
+                    if let Some(local) = local_agents.iter().find(|a| a.id == pid) {
+                        if has_logical {
+                            // Declared logical refs take precedence over a coordinator-local id.
+                            r.agent_connection_id = None;
+                        } else if let Some(kind) = local
+                            .agent_kind
+                            .as_deref()
+                            .map(crate::workflows::normalize_agent_kind)
+                            .filter(|k| !k.is_empty())
+                        {
+                            r.agent_kind = Some(kind);
+                            r.agent_name = Some(local.name.trim().to_string());
+                            r.agent_connection_id = None;
+                        } else {
+                            // Explicit local pin that cannot be expressed portably: remap to
+                            // the remote worker's configured default agent.
+                            r.agent_connection_id =
+                                clean(remote_default_agent).map(|s| s.to_string());
+                        }
+                    } else {
+                        // Explicit worker-side pin: preserve verbatim.
+                        r.agent_connection_id = Some(pid);
+                    }
+                }
+                None => {
+                    // Do not inject the coordinator runtime default into every remote role;
+                    // leave logical refs intact and let the worker resolve defaults.
+                    r.agent_connection_id = None;
+                }
+            }
+            r.agent_kind = clean(r.agent_kind.as_deref())
+                .map(|k| crate::workflows::normalize_agent_kind(&k))
+                .filter(|k| !k.is_empty());
+            r.agent_name = clean(r.agent_name.as_deref());
+            r.target_node_id = None;
+            r
+        })
+        .collect()
+}
+
 /// Dispatches `start_teamwork_run` natively on the remote peer `helix-server`,
 /// mirrors the resulting run into local SQLite, and starts the live WS event bridge.
 pub async fn start_remote_native_teamwork_run(
@@ -1095,13 +1159,11 @@ pub async fn start_remote_native_teamwork_run(
     // Connect peer events WS BEFORE calling start_teamwork_run so no early events are missed.
     let initial_ws = Box::pin(connect_peer_events_ws(&endpoint)).await.ok();
 
-    // Collect local agent IDs so we don't forward local-only UUIDs to the remote peer.
-    let local_agent_ids: HashSet<String> = service::list_agent_connections(&db)
+    // Collect local connections so coordinator-local agent IDs are converted to logical
+    // refs instead of being forwarded to the remote peer.
+    let local_agents: Vec<AgentConnection> = service::list_agent_connections(&db)
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|a| a.id)
-        .collect();
+        .unwrap_or_default();
     let remote_default_agent = session
         .remote_agent_connection_id
         .as_deref()
@@ -1110,27 +1172,11 @@ pub async fn start_remote_native_teamwork_run(
         .map(String::from)
         .or_else(|| node.default_agent_connection_id.clone());
 
-    let remote_roles: Vec<TeamRoleConfig> = resolved_cfg
-        .roles
-        .iter()
-        .map(|role| {
-            let mut r = role.clone();
-            // Roles execute natively on the remote peer host.
-            r.target_node_id = None;
-            let mapped_agent = match r
-                .agent_connection_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(aid) if local_agent_ids.contains(aid) => remote_default_agent.clone(),
-                Some(aid) => Some(aid.to_string()),
-                None => remote_default_agent.clone(),
-            };
-            r.agent_connection_id = mapped_agent;
-            r
-        })
-        .collect();
+    let remote_roles = build_remote_native_roles(
+        &resolved_cfg.roles,
+        &local_agents,
+        remote_default_agent.as_deref(),
+    );
 
     let requested_perm_mode = if resolved_cfg.auto_approve_workers {
         PERMISSION_MODE_ALLOW_ALL

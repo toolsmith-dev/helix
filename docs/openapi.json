@@ -2639,6 +2639,107 @@
         ]
       }
     },
+    "/api/rpc/list_worker_agent_connections": {
+      "post": {
+        "description": "Lists the agent connections configured on a remote_helix or ssh_remote worker node (via the worker's own list_agent_connections RPC) for remote-target workflow pickers and validation.",
+        "operationId": "listWorkerAgentConnections",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "nodeId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "isDefault": {
+                        "type": "boolean"
+                      },
+                      "kind": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "isDefault"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of worker-local agent connection summaries"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List a worker node's ACP agent connections",
+        "tags": [
+          "Worker Nodes"
+        ]
+      }
+    },
     "/api/rpc/list_workflow_outbound_deliveries": {
       "post": {
         "description": "Lists outbound lifecycle webhook delivery attempts, HTTP status codes, and errors.",

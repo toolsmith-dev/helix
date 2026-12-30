@@ -10,10 +10,12 @@ use helix_core::worker::{SshTransport, SshTunnelManager, SshWorkerConfig};
 use helix_core::worker_nodes::{
     create_worker_node, delete_project_node_mapping, delete_worker_node,
     get_local_worker_capabilities, get_worker_node, get_worker_node_token,
-    list_project_node_mappings, list_worker_nodes, probe_worker_agent_config_options,
-    probe_worker_agent_config_options_with_ssh_manager, update_worker_node,
-    upsert_project_node_mapping, UpsertProjectNodeMappingInput, UpsertWorkerNodeInput,
-    WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE,
+    list_project_node_mappings, list_worker_agent_connections,
+    list_worker_agent_connections_with_ssh_manager, list_worker_nodes,
+    probe_worker_agent_config_options, probe_worker_agent_config_options_with_ssh_manager,
+    update_worker_node, upsert_project_node_mapping, UpsertProjectNodeMappingInput,
+    UpsertWorkerNodeInput, WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX,
+    WORKER_KIND_SSH_REMOTE,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -594,6 +596,284 @@ async fn probe_worker_agent_config_options_ssh_remote_opens_and_closes_tunnel() 
     assert_eq!(options.len(), 1);
     assert_eq!(options[0].id, "reasoning_effort");
     assert_eq!(options[0].current_value, "medium");
+    assert_eq!(transport.opened.lock().unwrap().len(), 1);
+    assert_eq!(transport.closed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn list_worker_agent_connections_proxies_peer_rpc_with_auth_headers() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let captured = Arc::new(Mutex::new(None::<CapturedHttpRequest>));
+    let captured_srv = captured.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let req = read_http_request(&mut stream).await;
+        *captured_srv.lock().unwrap() = Some(req);
+        let body = json!([
+            {
+                "id": "remote-omp-1",
+                "name": "Oh My Pi",
+                "transport": "stdio",
+                "config": "{}",
+                "isDefault": true,
+                "defaultConfigOptions": "{}",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "agentKind": "OMP"
+            },
+            {
+                "id": "remote-claude-2",
+                "name": "Claude Code",
+                "transport": "stdio",
+                "config": "{}",
+                "isDefault": false,
+                "defaultConfigOptions": "{}",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "agentKind": null
+            }
+        ])
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Linux Remote".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: format!("http://127.0.0.1:{}/", port),
+            auth_token: Some("tok-list-secret".to_string()),
+            device_id: Some("dev-list-1".to_string()),
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let agents = list_worker_agent_connections(&db, &store, &node.id)
+        .await
+        .unwrap();
+    server.await.unwrap();
+
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[0].id, "remote-omp-1");
+    assert_eq!(agents[0].name, "Oh My Pi");
+    assert_eq!(agents[0].kind.as_deref(), Some("omp"));
+    assert!(agents[0].is_default);
+    assert_eq!(agents[1].id, "remote-claude-2");
+    assert_eq!(agents[1].name, "Claude Code");
+    assert_eq!(agents[1].kind, None);
+    assert!(!agents[1].is_default);
+
+    let req = captured.lock().unwrap().take().expect("request captured");
+    assert!(req
+        .request_line
+        .starts_with("POST /api/rpc/list_agent_connections "));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Bearer tok-list-secret"));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-helix-device-id" && v == "dev-list-1"));
+}
+
+#[tokio::test]
+async fn list_worker_agent_connections_rejects_container_profile_and_reports_errors() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let container_node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Ephemeral Docker".to_string(),
+            kind: WORKER_KIND_CONTAINER_PROFILE.to_string(),
+            url: String::new(),
+            auth_token: None,
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let err = list_worker_agent_connections(&db, &store, &container_node.id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("remote_helix"));
+    assert!(err.contains("ssh_remote"));
+    assert!(err.contains("container_profile"));
+
+    // Peer HTTP error payload is surfaced with node/status detail.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_http_request(&mut stream).await;
+        let body = json!({ "error": "Unauthorized worker token" }).to_string();
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+    let remote_node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Error Peer".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: format!("http://127.0.0.1:{}", port),
+            auth_token: Some("tok-1".to_string()),
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let http_err = list_worker_agent_connections(&db, &store, &remote_node.id)
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert!(http_err.contains("401"), "err={}", http_err);
+    assert!(http_err.contains("Unauthorized worker token"), "err={}", http_err);
+}
+
+#[tokio::test]
+async fn list_worker_agent_connections_ssh_remote_opens_and_closes_tunnel() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let req = read_http_request(&mut stream).await;
+                let (status, body) = if req.request_line.starts_with("GET /api/health") {
+                    ("200 OK", json!({ "ok": true }).to_string())
+                } else if req
+                    .request_line
+                    .starts_with("POST /api/rpc/list_agent_connections")
+                {
+                    (
+                        "200 OK",
+                        json!([
+                            {
+                                "id": "ssh-omp-1",
+                                "name": "SSH OMP",
+                                "agentKind": "omp",
+                                "isDefault": true
+                            }
+                        ])
+                        .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", json!({ "error": "not found" }).to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "SSH Dev Box".to_string(),
+            kind: WORKER_KIND_SSH_REMOTE.to_string(),
+            url: String::new(),
+            auth_token: Some("tok-ssh-1".to_string()),
+            device_id: Some("dev-ssh-1".to_string()),
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: json!({
+                "destination": "ubuntu@devbox.internal",
+                "remotePort": 7878,
+            })
+            .to_string(),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let transport = Arc::new(MockProbeSshTransport::default());
+    let ssh_manager = SshTunnelManager::with_transport(
+        transport.clone(),
+        Duration::from_millis(20),
+        Duration::from_secs(2),
+        Duration::from_millis(300),
+    )
+    .with_local_port_override(port);
+
+    let agents = list_worker_agent_connections_with_ssh_manager(
+        &db,
+        &store,
+        &node.id,
+        &ssh_manager,
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].id, "ssh-omp-1");
+    assert_eq!(agents[0].kind.as_deref(), Some("omp"));
+    assert!(agents[0].is_default);
     assert_eq!(transport.opened.lock().unwrap().len(), 1);
     assert_eq!(transport.closed.lock().unwrap().len(), 1);
 }

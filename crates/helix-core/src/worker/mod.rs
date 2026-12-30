@@ -36,8 +36,10 @@ pub use git_sync::{
     remove_worktree, resolve_commit_sha, resolve_repo_root, snapshot_working_tree, GitSnapshot,
 };
 pub use peer::{
-    resolve_effective_permission_mode, resolve_run_working_dir, PeerWorkerManager, RemoteSyncSpec,
-    RemoteTaskAccepted, RemoteTaskSpec,
+    parse_worker_binding_policy, resolve_effective_permission_mode,
+    resolve_remote_task_binding_on_worker, resolve_run_working_dir, PeerWorkerManager,
+    RemoteSyncSpec, RemoteTaskAccepted, RemoteTaskSpec, WorkerBindingResolvedPayload,
+    WorkerResolvedAgent, WorkerResolvedModel, WorkerTaskBindingResolution,
 };
 pub use remote_session::{
     handoff_session_worker, send_remote_bound_prompt, send_remote_bound_prompt_with_timing,

@@ -115,6 +115,10 @@ pub struct WorkflowNodeConfig {
     /// Effective binding policy for remote worker-side resolution (`strict` | `fallback`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_policy: Option<String>,
+    /// Worker-reported binding snapshot (`worker:binding_resolved`) recorded by the
+    /// coordinator after dispatch; absent until the worker resolves the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_binding: Option<serde_json::Value>,
 }
 
 pub fn parse_workflow_node_config(raw: Option<&str>) -> Option<WorkflowNodeConfig> {
@@ -1401,6 +1405,7 @@ async fn compile_with_definition(
                 agent_name: node_remote.and_then(|d| d.agent_name.clone()),
                 model: node_remote.and_then(|d| d.model.clone()),
                 binding_policy: node_remote.map(|_| policy.as_str().to_string()),
+                resolved_binding: None,
             };
             let node_config_json = serde_json::to_string(&node_config).map_err(|e| {
                 WorkflowLaunchError::new(
@@ -1568,6 +1573,7 @@ async fn compile_with_definition(
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        binding_policy: Some(policy.as_str().to_string()),
         binding_report: binding_report.clone(),
         binding_warnings: binding_warnings.clone(),
     };
