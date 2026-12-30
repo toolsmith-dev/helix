@@ -8,7 +8,7 @@ use super::schema::{
     CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
     LoopExhaustedPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
     WorkflowInputSpec, WorkflowMode, WorkflowOutputField, WorkflowStage, WorkflowStep,
-    WorkflowStepKind, WorkflowTeamDefaults, WorkflowTrigger, WorkflowValidationDiagnostic,
+    WorkflowStepKind, WorkflowTeamDefaults, WorkflowTriggers, WorkflowValidationDiagnostic,
     MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 
@@ -524,6 +524,9 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
         Inputs,
         InputField(String),
         Team,
+        Triggers,
+        TriggersWebhook,
+        TriggersWebhookChild(String),
         Stages,
         Stage(usize),
         Steps(usize),
@@ -618,12 +621,38 @@ pub(crate) fn build_yaml_line_map(raw: &str, line_offset: usize) -> HashMap<Stri
                 match key {
                     "inputs" => stack.push((indent, Ctx::Inputs)),
                     "team" => stack.push((indent, Ctx::Team)),
+                    "triggers" => stack.push((indent, Ctx::Triggers)),
                     "stages" => stack.push((indent, Ctx::Stages)),
                     _ => {}
                 }
             }
             Ctx::Team => {
                 map.entry(format!("team.{}", key)).or_insert(line_no);
+            }
+            Ctx::Triggers => {
+                map.entry(format!("triggers.{}", key)).or_insert(line_no);
+                if key == "webhook" {
+                    stack.push((indent, Ctx::TriggersWebhook));
+                }
+            }
+            Ctx::TriggersWebhook => {
+                map.entry(format!("triggers.webhook.{}", key))
+                    .or_insert(line_no);
+                if matches!(
+                    key,
+                    "inputMapping" | "input_mapping" | "inputsMap" | "filterRules" | "filter_rules" | "filters"
+                ) {
+                    let canonical = match key {
+                        "input_mapping" | "inputsMap" => "inputMapping",
+                        "filter_rules" | "filters" => "filterRules",
+                        other => other,
+                    };
+                    stack.push((indent, Ctx::TriggersWebhookChild(canonical.to_string())));
+                }
+            }
+            Ctx::TriggersWebhookChild(ref child) => {
+                map.entry(format!("triggers.webhook.{}.{}", child, key))
+                    .or_insert(line_no);
             }
             Ctx::Inputs => {
                 let p = format!("inputs.{}", key);
@@ -723,7 +752,7 @@ struct MarkdownFrontmatter {
     #[serde(default)]
     pub inputs: BTreeMap<String, WorkflowInputSpec>,
     #[serde(default)]
-    pub triggers: Vec<WorkflowTrigger>,
+    pub triggers: WorkflowTriggers,
 }
 
 fn default_md_version() -> i64 {

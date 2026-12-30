@@ -4876,6 +4876,16 @@ async fn trigger_loop_exhausted(
                 serde_json::from_value::<WorkflowGatePayload>(gate_payload)
             {
                 emit_workflow_gate_awaiting(sink, &typed_payload, project_id.as_deref());
+                if let Some(acp) = acp_manager {
+                    crate::workflows::webhooks::spawn_workflow_outbound_event(
+                        db.clone(),
+                        Arc::clone(&acp.secret_store),
+                        crate::workflows::webhooks::WORKFLOW_EVENT_GATE_AWAITING,
+                        run.clone(),
+                        Some(task.id.clone()),
+                        serde_json::to_value(&typed_payload).unwrap_or_else(|_| json!({})),
+                    );
+                }
             }
             crate::notifications::emit_inbox_updated(
                 sink,
@@ -7236,8 +7246,31 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                         conflict_keys.join(", ")
                     ))
                 };
-                let _ =
-                    set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone()).await;
+                let paused_run =
+                    set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone())
+                        .await
+                        .ok();
+                let failed_task_keys: Vec<String> = tasks_after
+                    .iter()
+                    .filter(|t| t.status == "failed")
+                    .map(|t| t.task_key.clone())
+                    .collect();
+                if !failed_task_keys.is_empty() {
+                    if let Some(ref halted_run) = paused_run {
+                        crate::workflows::webhooks::spawn_workflow_outbound_event(
+                            db.clone(),
+                            Arc::clone(&acp_manager.secret_store),
+                            crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
+                            halted_run.clone(),
+                            None,
+                            json!({
+                                "status": halted_run.status,
+                                "error": pause_err,
+                                "failedTaskKeys": failed_task_keys,
+                            }),
+                        );
+                    }
+                }
                 crate::captain::notify_captain_teamwork_run_event(
                     &db,
                     &acp_manager,
@@ -7251,14 +7284,27 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
             } else {
                 let deadlock_err =
                     "No runnable tasks remaining (dependency deadlock).".to_string();
-                let _ = set_run_status(
+                if let Ok(failed_run) = set_run_status(
                     &db,
                     sink.as_ref(),
                     &run_id,
                     "failed",
                     Some(deadlock_err.clone()),
                 )
-                .await;
+                .await
+                {
+                    crate::workflows::webhooks::spawn_workflow_outbound_event(
+                        db.clone(),
+                        Arc::clone(&acp_manager.secret_store),
+                        crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
+                        failed_run,
+                        None,
+                        json!({
+                            "status": "failed",
+                            "error": deadlock_err,
+                        }),
+                    );
+                }
                 crate::captain::notify_captain_teamwork_run_event(
                     &db,
                     &acp_manager,
@@ -7591,7 +7637,19 @@ Please provide a concise, clear final summary for the user covering what was imp
         .map(|r| r.status == "cancelled")
         .unwrap_or(false);
     if !was_cancelled {
-        let _ = set_run_status(db, sink, &run.id, "completed", None).await;
+        if let Ok(completed_run) = set_run_status(db, sink, &run.id, "completed", None).await {
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_RUN_COMPLETED,
+                completed_run.clone(),
+                None,
+                json!({
+                    "status": completed_run.status,
+                    "completedAt": completed_run.completed_at,
+                }),
+            );
+        }
         crate::captain::notify_captain_teamwork_run_event(
             db,
             acp_manager,
@@ -8928,6 +8986,14 @@ async fn pause_human_gate_task(
 
     let project_id = resolve_session_project_id(db, &run.session_id).await;
     emit_workflow_gate_awaiting(sink, &payload, project_id.as_deref());
+    crate::workflows::webhooks::spawn_workflow_outbound_event(
+        db.clone(),
+        Arc::clone(&acp_manager.secret_store),
+        crate::workflows::webhooks::WORKFLOW_EVENT_GATE_AWAITING,
+        run.clone(),
+        Some(task.id.clone()),
+        serde_json::to_value(&payload).unwrap_or_else(|_| json!({})),
+    );
     crate::notifications::emit_inbox_updated(
         sink,
         "workflow_gate_awaiting",
@@ -9198,6 +9264,21 @@ pub async fn resolve_workflow_gate(
                 &updated_run.status,
                 Some(&updated_run.session_id),
                 project_id.as_deref(),
+            );
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_GATE_RESOLVED,
+                updated_run.clone(),
+                Some(updated_task.id.clone()),
+                json!({
+                    "taskKey": updated_task.task_key,
+                    "decision": "approve",
+                    "note": note,
+                    "routedToTaskKey": null,
+                    "taskStatus": updated_task.status,
+                    "runStatus": updated_run.status,
+                }),
             );
             crate::notifications::emit_inbox_updated(
                 sink.as_ref(),
@@ -9510,6 +9591,21 @@ pub async fn resolve_workflow_gate(
                 Some(&updated_run.session_id),
                 project_id.as_deref(),
             );
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_GATE_RESOLVED,
+                updated_run.clone(),
+                Some(updated_task.id.clone()),
+                json!({
+                    "taskKey": updated_task.task_key,
+                    "decision": "request_changes",
+                    "note": feedback,
+                    "routedToTaskKey": target_task.task_key,
+                    "taskStatus": updated_task.status,
+                    "runStatus": updated_run.status,
+                }),
+            );
             crate::notifications::emit_inbox_updated(
                 sink.as_ref(),
                 "workflow_gate_resolved",
@@ -9654,6 +9750,35 @@ pub async fn resolve_workflow_gate(
                 &updated_run.status,
                 Some(&updated_run.session_id),
                 project_id.as_deref(),
+            );
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_GATE_RESOLVED,
+                updated_run.clone(),
+                Some(updated_task.id.clone()),
+                json!({
+                    "taskKey": updated_task.task_key,
+                    "decision": "abort",
+                    "note": &note,
+                    "routedToTaskKey": null,
+                    "taskStatus": updated_task.status,
+                    "runStatus": updated_run.status,
+                }),
+            );
+            crate::workflows::webhooks::spawn_workflow_outbound_event(
+                db.clone(),
+                Arc::clone(&acp_manager.secret_store),
+                crate::workflows::webhooks::WORKFLOW_EVENT_RUN_FAILED,
+                updated_run.clone(),
+                Some(updated_task.id.clone()),
+                json!({
+                    "reason": "aborted_at_gate",
+                    "taskKey": updated_task.task_key,
+                    "decision": "abort",
+                    "note": &note,
+                    "runStatus": updated_run.status,
+                }),
             );
             crate::notifications::emit_inbox_updated(
                 sink.as_ref(),

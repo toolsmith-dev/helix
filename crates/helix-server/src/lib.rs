@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub mod openapi;
 pub mod project_sync;
 mod screen;
 pub mod service_mgr;
@@ -400,6 +401,7 @@ pub type AssetLookup = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sy
 fn build_api_router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/openapi.json", get(openapi_spec_handler))
         .route("/api/mcp/oauth/callback", get(mcp_oauth_callback))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/pairing-code", post(create_pairing_code))
@@ -407,6 +409,11 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/devices", get(get_devices))
         .route("/api/devices/{id}", delete(remove_device).patch(rename_device))
         .route("/api/rpc/{command}", post(rpc_dispatch))
+        .route(
+            "/api/webhooks/workflows/{slug}",
+            post(inbound_workflow_webhook_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/api/webhooks/{trigger_id}", post(inbound_webhook_handler))
         .route("/api/attachments", post(upload_attachment_http))
         .route("/api/attachments/{id}", get(get_attachment_http))
@@ -536,6 +543,84 @@ async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
         "selfUpdateSupported": state.is_self_update_supported(),
         "updateTarget": state.update_target_kind(),
     }))
+}
+
+async fn openapi_spec_handler() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        openapi::render_openapi_json(),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct InboundWorkflowWebhookQuery {
+    #[serde(default, alias = "project_id", rename = "projectId")]
+    project_id: Option<String>,
+}
+
+async fn inbound_workflow_webhook_handler(
+    State(state): State<Arc<ServerState>>,
+    Path(slug): Path<String>,
+    Query(query): Query<InboundWorkflowWebhookQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let rate_limit_key = format!(
+        "workflow:{}:{}",
+        slug.trim().to_ascii_lowercase(),
+        query.project_id.as_deref().map(str::trim).unwrap_or("")
+    );
+    let rate_limit = helix_core::workflows::DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE;
+    if !state
+        .webhook_rate_limiter
+        .check_and_record(&rate_limit_key, rate_limit)
+    {
+        let outcome = helix_core::workflows::InboundWorkflowWebhookOutcome {
+            http_status: 429,
+            status: helix_core::workflows::WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED
+                .to_string(),
+            signature_status: helix_core::workflows::SIGNATURE_STATUS_MISSING.to_string(),
+            delivery_record_id: None,
+            endpoint_id: None,
+            workflow_id: None,
+            workflow_slug: slug.trim().to_string(),
+            delivery_id: None,
+            run_id: None,
+            session_id: None,
+            mapped_inputs: None,
+            replayed_from_id: None,
+            error: Some(format!(
+                "Rate limit exceeded (max {} deliveries/minute)",
+                rate_limit
+            )),
+            duplicate: false,
+        };
+        return (StatusCode::TOO_MANY_REQUESTS, Json(outcome)).into_response();
+    }
+
+    let mut header_map = HashMap::new();
+    for (name, value) in headers.iter() {
+        if let Ok(val_str) = value.to_str() {
+            header_map.insert(name.as_str().to_ascii_lowercase(), val_str.to_string());
+        }
+    }
+
+    let outcome = helix_core::workflows::process_inbound_workflow_webhook(
+        state.db.clone(),
+        state.acp_manager.clone(),
+        Some(state.event_sink.clone()),
+        &slug,
+        query.project_id.as_deref(),
+        header_map,
+        &body,
+    )
+    .await;
+
+    let status =
+        StatusCode::from_u16(outcome.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(outcome)).into_response()
 }
 
 async fn inbound_webhook_handler(
@@ -5387,6 +5472,154 @@ async fn dispatch_command_extended(
                 acp.clone(),
                 input,
             ))
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Workflow Webhooks (Inbound & Outbound)
+        "create_workflow_webhook_endpoint" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::CreateWorkflowWebhookEndpointInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::create_workflow_webhook_endpoint(
+                db,
+                &acp.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_workflow_webhook_endpoints" => {
+            let res = helix_core::workflows::list_workflow_webhook_endpoints(
+                db,
+                opt_str_arg(args, "projectId").as_deref(),
+                opt_str_arg(args, "workflowSlug").as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_workflow_webhook_endpoint" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::workflows::UpdateWorkflowWebhookEndpointInput =
+                json_arg(args, "input")?;
+            let res = helix_core::workflows::update_workflow_webhook_endpoint(
+                db,
+                &acp.secret_store,
+                &id,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_workflow_webhook_endpoint" => {
+            let id = str_arg(args, "id")?;
+            helix_core::workflows::delete_workflow_webhook_endpoint(db, &acp.secret_store, &id)
+                .await?;
+            Ok(Value::Null)
+        }
+        "rotate_workflow_webhook_secret" => {
+            let id = opt_str_arg(args, "id")
+                .or_else(|| opt_str_arg(args, "endpointId"))
+                .ok_or_else(|| "missing or invalid string arg 'id'".to_string())?;
+            let custom_secret = opt_str_arg(args, "customSecret");
+            let res = helix_core::workflows::rotate_workflow_webhook_secret(
+                db,
+                &acp.secret_store,
+                &id,
+                custom_secret,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_workflow_webhook_deliveries" => {
+            let limit = opt_usize_arg(args, "limit")?.map(|n| n as i64);
+            let res = helix_core::workflows::list_workflow_webhook_deliveries(
+                db,
+                opt_str_arg(args, "endpointId").as_deref(),
+                opt_str_arg(args, "workflowSlug").as_deref(),
+                limit,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_workflow_webhook_delivery" => {
+            let id = str_arg(args, "id")?;
+            let res = helix_core::workflows::get_workflow_webhook_delivery(db, &id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "replay_workflow_webhook_delivery" => {
+            let delivery_id = opt_str_arg(args, "deliveryId")
+                .or_else(|| opt_str_arg(args, "id"))
+                .ok_or_else(|| "missing or invalid string arg 'deliveryId'".to_string())?;
+            let res = Box::pin(helix_core::workflows::replay_workflow_webhook_delivery(
+                db.clone(),
+                acp.clone(),
+                sink,
+                &delivery_id,
+            ))
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_workflow_outbound_webhook" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::CreateWorkflowOutboundWebhookInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::create_workflow_outbound_webhook(
+                db,
+                &acp.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_workflow_outbound_webhooks" => {
+            let res = helix_core::workflows::list_workflow_outbound_webhooks(
+                db,
+                opt_str_arg(args, "projectId").as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_workflow_outbound_webhook" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::workflows::UpdateWorkflowOutboundWebhookInput =
+                json_arg(args, "input")?;
+            let res = helix_core::workflows::update_workflow_outbound_webhook(
+                db,
+                &acp.secret_store,
+                &id,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_workflow_outbound_webhook" => {
+            let id = str_arg(args, "id")?;
+            helix_core::workflows::delete_workflow_outbound_webhook(db, &acp.secret_store, &id)
+                .await?;
+            Ok(Value::Null)
+        }
+        "rotate_workflow_outbound_secret" => {
+            let id = opt_str_arg(args, "id")
+                .or_else(|| opt_str_arg(args, "webhookId"))
+                .ok_or_else(|| "missing or invalid string arg 'id'".to_string())?;
+            let custom_secret = opt_str_arg(args, "customSecret");
+            let res = helix_core::workflows::rotate_workflow_outbound_secret(
+                db,
+                &acp.secret_store,
+                &id,
+                custom_secret,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_workflow_outbound_deliveries" => {
+            let limit = opt_usize_arg(args, "limit")?.map(|n| n as i64);
+            let res = helix_core::workflows::list_workflow_outbound_deliveries(
+                db,
+                opt_str_arg(args, "webhookId").as_deref(),
+                opt_str_arg(args, "runId").as_deref(),
+                limit,
+            )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }

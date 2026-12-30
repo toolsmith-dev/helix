@@ -3963,6 +3963,20 @@ export interface WorkflowTrigger {
   inputsMap?: Record<string, string>;
 }
 
+export interface WorkflowWebhookTriggerConfig {
+  enabled?: boolean;
+  authMode?: WorkflowWebhookAuthMode | string | null;
+  requireTimestamp?: boolean | null;
+  replayWindowSeconds?: number | null;
+  inputMapping?: Record<string, string>;
+  filterRules?: WebhookEventFilter | null;
+}
+
+export interface WorkflowTriggersConfig {
+  webhook?: WorkflowWebhookTriggerConfig | null;
+  items?: WorkflowTrigger[];
+}
+
 export interface CheckOnFail {
   routeTo?: string | null;
   maxIterations?: number | null;
@@ -4052,7 +4066,7 @@ export interface WorkflowDefinition {
   mode: WorkflowMode;
   team?: WorkflowTeamDefaults | null;
   inputs?: Record<string, WorkflowInputSpec>;
-  triggers?: WorkflowTrigger[];
+  triggers?: WorkflowTrigger[] | WorkflowTriggersConfig;
   stages: WorkflowStage[];
 }
 
@@ -4152,3 +4166,178 @@ export interface StartWorkflowRunInput {
 }
 
 export type StartWorkflowRunResponse = TeamworkRun;
+
+// Helix Workflow Webhooks (Phase 2 — #384)
+export type WorkflowWebhookAuthMode = "hmac_sha256" | "bearer" | "either";
+
+export type WorkflowWebhookDeliveryStatus =
+  | "processing"
+  | "accepted"
+  | "duplicate"
+  | "filtered"
+  | "rejected_auth"
+  | "rejected_replay"
+  | "rejected_payload"
+  | "rejected_inputs"
+  | "failed";
+
+export type WorkflowWebhookSignatureStatus =
+  | "valid_hmac"
+  | "valid_bearer"
+  | "invalid"
+  | "missing"
+  | "expired_timestamp"
+  | "replayed";
+
+export type WorkflowOutboundEventType =
+  | "*"
+  | "workflow.run.started"
+  | "workflow.gate.awaiting"
+  | "workflow.gate.resolved"
+  | "workflow.run.completed"
+  | "workflow.run.failed";
+
+export type WorkflowOutboundDeliveryStatus = "pending" | "delivered" | "failed";
+
+export interface WorkflowWebhookEndpoint {
+  id: string;
+  projectId: string | null;
+  workflowId: string;
+  workflowSlug: string;
+  enabled: boolean;
+  authMode: WorkflowWebhookAuthMode | string;
+  secretRef: string | null;
+  replayWindowSeconds: number;
+  inputMappingJson: string;
+  filterRulesJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkflowWebhookEndpointInput {
+  projectId?: string | null;
+  workflowId: string;
+  workflowSlug?: string | null;
+  enabled?: boolean | null;
+  authMode?: WorkflowWebhookAuthMode | null;
+  secretRef?: string | null;
+  customSecret?: string | null;
+  replayWindowSeconds?: number | null;
+  inputMapping?: Record<string, string> | null;
+  inputMappingJson?: string | null;
+  filterRules?: WebhookEventFilter | null;
+  filterRulesJson?: string | null;
+}
+
+export interface CreateWorkflowWebhookEndpointResult {
+  endpoint: WorkflowWebhookEndpoint;
+  signingSecret?: string | null;
+}
+
+export interface UpdateWorkflowWebhookEndpointInput {
+  enabled?: boolean | null;
+  authMode?: WorkflowWebhookAuthMode | null;
+  secretRef?: string | null;
+  replayWindowSeconds?: number | null;
+  inputMapping?: Record<string, string> | null;
+  inputMappingJson?: string | null;
+  filterRules?: WebhookEventFilter | null;
+  filterRulesJson?: string | null;
+}
+
+export interface RotateWorkflowWebhookSecretResult {
+  endpoint: WorkflowWebhookEndpoint;
+  signingSecret: string;
+}
+
+export interface WorkflowWebhookDelivery {
+  id: string;
+  endpointId: string;
+  workflowSlug: string;
+  deliveryId: string | null;
+  status: WorkflowWebhookDeliveryStatus | string;
+  signatureStatus: WorkflowWebhookSignatureStatus | string;
+  requestHeadersJson: string;
+  payloadJson: string;
+  mappedInputsJson: string | null;
+  runId: string | null;
+  sessionId: string | null;
+  errorMessage: string | null;
+  replayedFromId: string | null;
+  createdAt: string;
+}
+
+export interface InboundWorkflowWebhookOutcome {
+  httpStatus: number;
+  status: WorkflowWebhookDeliveryStatus | "not_found" | string;
+  signatureStatus: WorkflowWebhookSignatureStatus | string;
+  deliveryRecordId?: string | null;
+  endpointId?: string | null;
+  workflowId?: string | null;
+  workflowSlug: string;
+  deliveryId?: string | null;
+  runId?: string | null;
+  sessionId?: string | null;
+  mappedInputs?: Record<string, unknown> | null;
+  replayedFromId?: string | null;
+  error?: string | null;
+  duplicate: boolean;
+}
+
+export interface WorkflowOutboundWebhook {
+  id: string;
+  projectId: string | null;
+  name: string;
+  url: string;
+  secretRef: string | null;
+  eventsJson: string;
+  enabled: boolean;
+  maxRetries: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkflowOutboundWebhookInput {
+  projectId?: string | null;
+  name: string;
+  url: string;
+  secretRef?: string | null;
+  customSecret?: string | null;
+  events?: WorkflowOutboundEventType[];
+  enabled?: boolean | null;
+  maxRetries?: number | null;
+}
+
+export interface CreateWorkflowOutboundWebhookResult {
+  webhook: WorkflowOutboundWebhook;
+  signingSecret?: string | null;
+}
+
+export interface UpdateWorkflowOutboundWebhookInput {
+  name?: string | null;
+  url?: string | null;
+  secretRef?: string | null;
+  events?: WorkflowOutboundEventType[] | null;
+  enabled?: boolean | null;
+  maxRetries?: number | null;
+}
+
+export interface RotateWorkflowOutboundSecretResult {
+  webhook: WorkflowOutboundWebhook;
+  signingSecret: string;
+}
+
+export interface WorkflowOutboundDelivery {
+  id: string;
+  webhookId: string;
+  eventType: Exclude<WorkflowOutboundEventType, "*"> | string;
+  runId: string;
+  taskId: string | null;
+  payloadJson: string;
+  status: WorkflowOutboundDeliveryStatus | string;
+  attemptCount: number;
+  lastHttpStatus: number | null;
+  lastError: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}

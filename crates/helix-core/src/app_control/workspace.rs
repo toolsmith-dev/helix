@@ -5827,7 +5827,12 @@ pub async fn handle_get_teamwork_status(
         .iter()
         .find(|(_, st)| {
             st.iter()
-                .any(|t| t.status == "in_progress" || t.status == "pending")
+                .any(|t| t.status == "in_progress" || t.status == "awaiting_gate")
+        })
+        .or_else(|| {
+            stages_raw
+                .iter()
+                .find(|(_, st)| st.iter().any(|t| t.status == "pending"))
         })
         .map(|(idx, _)| *idx);
 
@@ -5842,12 +5847,21 @@ pub async fn handle_get_teamwork_status(
                     let target_node_name = effective_node
                         .as_deref()
                         .and_then(|id| node_names.get(id).cloned());
+                    let outputs: Option<Value> = t
+                        .outputs_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                    let gate_payload: Option<Value> = t
+                        .gate_payload_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
                     json!({
                         "id": t.id,
                         "taskKey": t.task_key,
                         "title": t.title,
                         "assignedRole": t.assigned_role,
                         "status": t.status,
+                        "nodeKind": t.node_kind,
                         "dependsOn": deps,
                         "targetNodeId": effective_node,
                         "targetNodeName": target_node_name,
@@ -5855,6 +5869,10 @@ pub async fn handle_get_teamwork_status(
                         "worktreeBranch": t.worktree_branch,
                         "workerSessionId": t.worker_session_id,
                         "retryCount": t.retry_count,
+                        "loopIteration": t.loop_iteration,
+                        "loopMaxIterations": t.loop_max_iterations,
+                        "outputs": outputs,
+                        "gatePayload": gate_payload,
                         "resultSummary": t.result_summary.as_deref().map(|s| truncate_chars(s, 400)),
                         "reworkFeedback": t.rework_feedback.as_deref().map(|s| truncate_chars(s, 300)),
                     })
@@ -5865,6 +5883,7 @@ pub async fn handle_get_teamwork_status(
 
     let completed = tasks.iter().filter(|t| t.status == "completed").count();
     let in_progress = tasks.iter().filter(|t| t.status == "in_progress").count();
+    let awaiting_gate = tasks.iter().filter(|t| t.status == "awaiting_gate").count();
     let pending = tasks.iter().filter(|t| t.status == "pending").count();
     let failed = tasks.iter().filter(|t| t.status == "failed").count();
     let blocked = tasks.iter().filter(|t| t.status == "blocked").count();
@@ -5907,6 +5926,11 @@ pub async fn handle_get_teamwork_status(
         None
     };
 
+    let workflow_inputs: Option<Value> = run
+        .workflow_inputs_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+
     Ok(json!({
         "run": {
             "id": run.id,
@@ -5915,6 +5939,11 @@ pub async fn handle_get_teamwork_status(
             "goalPrompt": run.goal_prompt,
             "error": run.error,
             "workerNodeId": run.worker_node_id,
+            "executionMode": run.execution_mode,
+            "workflowId": run.workflow_id,
+            "workflowSlug": run.workflow_slug,
+            "workflowVersion": run.workflow_version,
+            "workflowInputs": workflow_inputs,
             "autoTeam": cfg.auto_roles,
             "autoRunPlan": cfg.auto_run_plan,
             "maxParallelWorkers": cfg.max_parallel_workers,
@@ -5926,6 +5955,7 @@ pub async fn handle_get_teamwork_status(
             "totalTasks": tasks.len(),
             "completed": completed,
             "inProgress": in_progress,
+            "awaitingGate": awaiting_gate,
             "pending": pending,
             "failed": failed,
             "blocked": blocked,
@@ -7721,6 +7751,327 @@ pub async fn handle_resolve_workflow_gate(
     serde_json::to_value(&res).map_err(|e| AppControlError::action_failed(e.to_string()))
 }
 
+pub async fn handle_manage_workflow_webhooks(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+
+    let parse_input_mapping = |args: &Map<String, Value>| -> Result<Option<BTreeMap<String, String>>, AppControlError> {
+        match args.get("inputMapping") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => serde_json::from_value(v.clone())
+                .map(Some)
+                .map_err(|e| AppControlError::invalid_params(format!("Invalid inputMapping: {}", e))),
+        }
+    };
+    let parse_filter_rules = |args: &Map<String, Value>| -> Result<Option<crate::webhooks::WebhookEventFilter>, AppControlError> {
+        match args.get("filterRules") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => serde_json::from_value(v.clone())
+                .map(Some)
+                .map_err(|e| AppControlError::invalid_params(format!("Invalid filterRules: {}", e))),
+        }
+    };
+    let parse_events = |args: &Map<String, Value>| -> Result<Option<Vec<String>>, AppControlError> {
+        match args.get("events") {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => serde_json::from_value(v.clone())
+                .map(Some)
+                .map_err(|e| AppControlError::invalid_params(format!("Invalid events: {}", e))),
+        }
+    };
+
+    match action {
+        "create_inbound" => {
+            let workflow_id = opt_str(args, "workflowId")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?
+                .to_string();
+            let input = crate::workflows::CreateWorkflowWebhookEndpointInput {
+                project_id,
+                workflow_id,
+                workflow_slug: opt_str(args, "workflowSlug").map(str::to_string),
+                enabled: args.get("enabled").and_then(|v| v.as_bool()),
+                auth_mode: opt_str(args, "authMode").map(str::to_string),
+                secret_ref: opt_str(args, "secretRef").map(str::to_string),
+                custom_secret: opt_str(args, "customSecret").map(str::to_string),
+                replay_window_seconds: args.get("replayWindowSeconds").and_then(|v| v.as_i64()),
+                input_mapping: parse_input_mapping(args)?,
+                input_mapping_json: opt_str(args, "inputMappingJson").map(str::to_string),
+                filter_rules: parse_filter_rules(args)?,
+                filter_rules_json: opt_str(args, "filterRulesJson").map(str::to_string),
+            };
+            let created = crate::workflows::create_workflow_webhook_endpoint(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                input,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "create_inbound",
+                "endpoint": created.endpoint,
+                "signingSecret": created.signing_secret,
+            }))
+        }
+        "list_inbound" => {
+            let endpoints = crate::workflows::list_workflow_webhook_endpoints(
+                ctx.db,
+                project_id.as_deref(),
+                opt_str(args, "workflowSlug"),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let count = endpoints.len();
+            Ok(json!({
+                "action": "list_inbound",
+                "endpoints": endpoints,
+                "count": count,
+            }))
+        }
+        "update_inbound" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            let input = crate::workflows::UpdateWorkflowWebhookEndpointInput {
+                enabled: args.get("enabled").and_then(|v| v.as_bool()),
+                auth_mode: opt_str(args, "authMode").map(str::to_string),
+                secret_ref: opt_str(args, "secretRef").map(str::to_string),
+                replay_window_seconds: args.get("replayWindowSeconds").and_then(|v| v.as_i64()),
+                input_mapping: parse_input_mapping(args)?,
+                input_mapping_json: opt_str(args, "inputMappingJson").map(str::to_string),
+                filter_rules: parse_filter_rules(args)?,
+                filter_rules_json: opt_str(args, "filterRulesJson").map(str::to_string),
+            };
+            let updated = crate::workflows::update_workflow_webhook_endpoint(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+                input,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "update_inbound",
+                "endpoint": updated,
+            }))
+        }
+        "delete_inbound" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            crate::workflows::delete_workflow_webhook_endpoint(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "delete_inbound",
+                "id": id,
+                "deleted": true,
+            }))
+        }
+        "rotate_inbound_secret" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            let rotated = crate::workflows::rotate_workflow_webhook_secret(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+                opt_str(args, "customSecret").map(str::to_string),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "rotate_inbound_secret",
+                "endpoint": rotated.endpoint,
+                "signingSecret": rotated.signing_secret,
+            }))
+        }
+        "list_inbound_deliveries" => {
+            let deliveries = crate::workflows::list_workflow_webhook_deliveries(
+                ctx.db,
+                opt_str(args, "endpointId"),
+                opt_str(args, "workflowSlug"),
+                args.get("limit").and_then(|v| v.as_i64()),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let count = deliveries.len();
+            Ok(json!({
+                "action": "list_inbound_deliveries",
+                "deliveries": deliveries,
+                "count": count,
+            }))
+        }
+        "get_inbound_delivery" => {
+            let delivery_id = opt_str(args, "deliveryId")
+                .or_else(|| opt_str(args, "id"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Missing required 'deliveryId' (or 'id').")
+                })?;
+            let delivery = crate::workflows::get_workflow_webhook_delivery(ctx.db, delivery_id)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "action": "get_inbound_delivery",
+                "delivery": delivery,
+            }))
+        }
+        "replay_delivery" => {
+            let delivery_id = opt_str(args, "deliveryId")
+                .or_else(|| opt_str(args, "id"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Missing required 'deliveryId' (or 'id').")
+                })?;
+            let outcome = Box::pin(crate::workflows::replay_workflow_webhook_delivery(
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                ctx.sink.cloned(),
+                delivery_id,
+            ))
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "replay_delivery",
+                "outcome": outcome,
+            }))
+        }
+        "create_outbound" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'name'."))?
+                .to_string();
+            let url = opt_str(args, "url")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'url'."))?
+                .to_string();
+            let input = crate::workflows::CreateWorkflowOutboundWebhookInput {
+                project_id,
+                name,
+                url,
+                secret_ref: opt_str(args, "secretRef").map(str::to_string),
+                custom_secret: opt_str(args, "customSecret").map(str::to_string),
+                events: parse_events(args)?.unwrap_or_default(),
+                enabled: args.get("enabled").and_then(|v| v.as_bool()),
+                max_retries: args.get("maxRetries").and_then(|v| v.as_i64()),
+            };
+            let created = crate::workflows::create_workflow_outbound_webhook(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                input,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "create_outbound",
+                "webhook": created.webhook,
+                "signingSecret": created.signing_secret,
+            }))
+        }
+        "list_outbound" => {
+            let webhooks = crate::workflows::list_workflow_outbound_webhooks(
+                ctx.db,
+                project_id.as_deref(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let count = webhooks.len();
+            Ok(json!({
+                "action": "list_outbound",
+                "webhooks": webhooks,
+                "count": count,
+            }))
+        }
+        "update_outbound" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            let input = crate::workflows::UpdateWorkflowOutboundWebhookInput {
+                name: opt_str(args, "name").map(str::to_string),
+                url: opt_str(args, "url").map(str::to_string),
+                secret_ref: opt_str(args, "secretRef").map(str::to_string),
+                events: parse_events(args)?,
+                enabled: args.get("enabled").and_then(|v| v.as_bool()),
+                max_retries: args.get("maxRetries").and_then(|v| v.as_i64()),
+            };
+            let updated = crate::workflows::update_workflow_outbound_webhook(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+                input,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "update_outbound",
+                "webhook": updated,
+            }))
+        }
+        "delete_outbound" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            crate::workflows::delete_workflow_outbound_webhook(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "delete_outbound",
+                "id": id,
+                "deleted": true,
+            }))
+        }
+        "rotate_outbound_secret" => {
+            let id = opt_str(args, "id")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'id'."))?;
+            let rotated = crate::workflows::rotate_workflow_outbound_secret(
+                ctx.db,
+                &ctx.acp_manager.secret_store,
+                id,
+                opt_str(args, "customSecret").map(str::to_string),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "rotate_outbound_secret",
+                "webhook": rotated.webhook,
+                "signingSecret": rotated.signing_secret,
+            }))
+        }
+        "list_outbound_deliveries" => {
+            let deliveries = crate::workflows::list_workflow_outbound_deliveries(
+                ctx.db,
+                opt_str(args, "webhookId"),
+                opt_str(args, "runId"),
+                args.get("limit").and_then(|v| v.as_i64()),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let count = deliveries.len();
+            Ok(json!({
+                "action": "list_outbound_deliveries",
+                "deliveries": deliveries,
+                "count": count,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported action '{}' for app_manage_workflow_webhooks.",
+            other
+        ))),
+    }
+}
+
 pub async fn handle_list_team_presets(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -8027,6 +8378,7 @@ pub fn call_workspace_tool<'a>(
             "app_manage_workflow" => handle_manage_workflow(ctx, args).await,
             "app_start_workflow" => handle_start_workflow(ctx, args).await,
             "app_resolve_workflow_gate" => handle_resolve_workflow_gate(ctx, args).await,
+            "app_manage_workflow_webhooks" => handle_manage_workflow_webhooks(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
             "app_schedule_wakeup" => {
                 let sid = ctx

@@ -6,6 +6,7 @@ pub mod schema;
 pub mod store;
 pub mod template;
 pub mod validator;
+pub mod webhooks;
 
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
@@ -29,9 +30,10 @@ pub use schema::{
     WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec, WorkflowInputType,
     WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord, WorkflowSourceKind,
     WorkflowStage, WorkflowStagePreview, WorkflowStep, WorkflowStepKind, WorkflowSummary,
-    WorkflowTargetScope, WorkflowTeamDefaults, WorkflowTrigger, WorkflowValidationDiagnostic,
-    WorkflowValidationResult, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS,
-    MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
+    WorkflowTargetScope, WorkflowTeamDefaults, WorkflowTrigger, WorkflowTriggers,
+    WorkflowValidationDiagnostic, WorkflowValidationResult, WorkflowWebhookTriggerConfig,
+    DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
+    MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
@@ -44,3 +46,42 @@ pub use template::{
     TemplateRunContext,
 };
 pub use validator::{validate_definition, validate_definition_with_lines};
+pub use webhooks::{
+    create_workflow_outbound_webhook, create_workflow_webhook_endpoint,
+    delete_workflow_outbound_webhook, delete_workflow_webhook_endpoint,
+    emit_workflow_outbound_event, emit_workflow_outbound_event_with_retry_delay,
+    evaluate_workflow_webhook_filter, extract_and_coerce_workflow_inputs, extract_json_path,
+    extract_workflow_delivery_id, get_workflow_outbound_webhook, get_workflow_webhook_delivery,
+    get_workflow_webhook_endpoint, list_workflow_outbound_deliveries,
+    list_workflow_outbound_webhooks, list_workflow_webhook_deliveries,
+    list_workflow_webhook_endpoints, normalize_outbound_events, normalize_outbound_max_retries,
+    normalize_replay_window_seconds, normalize_workflow_webhook_auth_mode,
+    outbound_retry_base_delay, parse_json_path, process_inbound_workflow_webhook,
+    redact_request_headers_for_log, replay_workflow_webhook_delivery, resolve_secret_ref_value,
+    rotate_workflow_outbound_secret, rotate_workflow_webhook_secret,
+    set_outbound_retry_base_delay_ms, spawn_workflow_outbound_event,
+    update_workflow_outbound_webhook, update_workflow_webhook_endpoint,
+    validate_input_mapping, validate_json_path, validate_outbound_webhook_url,
+    verify_inbound_workflow_auth, verify_replay_window, CreateWorkflowOutboundWebhookInput,
+    CreateWorkflowOutboundWebhookResult, CreateWorkflowWebhookEndpointInput,
+    CreateWorkflowWebhookEndpointResult, InboundWorkflowWebhookOutcome, JsonPathSegment,
+    RotateWorkflowOutboundSecretResult, RotateWorkflowWebhookSecretResult,
+    UpdateWorkflowOutboundWebhookInput, UpdateWorkflowWebhookEndpointInput,
+    WorkflowOutboundDelivery, WorkflowOutboundWebhook, WorkflowWebhookDelivery,
+    WorkflowWebhookEndpoint, ALL_WORKFLOW_OUTBOUND_EVENTS, DEFAULT_OUTBOUND_MAX_RETRIES,
+    DEFAULT_OUTBOUND_RETRY_BASE_DELAY_MS, DEFAULT_REPLAY_WINDOW_SECONDS,
+    DEFAULT_WORKFLOW_WEBHOOK_RATE_LIMIT_PER_MINUTE, MAX_OUTBOUND_RETRIES,
+    MAX_REPLAY_WINDOW_SECONDS, MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
+    OUTBOUND_DELIVERY_STATUS_DELIVERED, OUTBOUND_DELIVERY_STATUS_FAILED,
+    OUTBOUND_DELIVERY_STATUS_PENDING, SIGNATURE_STATUS_EXPIRED_TIMESTAMP,
+    SIGNATURE_STATUS_INVALID, SIGNATURE_STATUS_MISSING, SIGNATURE_STATUS_REPLAYED,
+    SIGNATURE_STATUS_VALID_BEARER, SIGNATURE_STATUS_VALID_HMAC, WORKFLOW_DELIVERY_STATUS_ACCEPTED,
+    WORKFLOW_DELIVERY_STATUS_DUPLICATE, WORKFLOW_DELIVERY_STATUS_FAILED,
+    WORKFLOW_DELIVERY_STATUS_FILTERED, WORKFLOW_DELIVERY_STATUS_PROCESSING,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH, WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_PAYLOAD, WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED,
+    WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY, WORKFLOW_EVENT_GATE_AWAITING,
+    WORKFLOW_EVENT_GATE_RESOLVED, WORKFLOW_EVENT_RUN_COMPLETED, WORKFLOW_EVENT_RUN_FAILED,
+    WORKFLOW_EVENT_RUN_STARTED, WORKFLOW_WEBHOOK_AUTH_BEARER, WORKFLOW_WEBHOOK_AUTH_EITHER,
+    WORKFLOW_WEBHOOK_AUTH_HMAC_SHA256,
+};

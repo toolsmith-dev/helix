@@ -1,0 +1,4153 @@
+{
+  "components": {
+    "schemas": {
+      "CreateWorkflowOutboundWebhookInput": {
+        "properties": {
+          "customSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "events": {
+            "items": {
+              "enum": [
+                "*",
+                "workflow.run.started",
+                "workflow.gate.awaiting",
+                "workflow.gate.resolved",
+                "workflow.run.completed",
+                "workflow.run.failed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxRetries": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secretRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
+      "CreateWorkflowOutboundWebhookResult": {
+        "properties": {
+          "signingSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/WorkflowOutboundWebhook"
+          }
+        },
+        "required": [
+          "webhook"
+        ],
+        "type": "object"
+      },
+      "CreateWorkflowWebhookEndpointInput": {
+        "properties": {
+          "authMode": {
+            "enum": [
+              "hmac_sha256",
+              "bearer",
+              "either",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "filterRules": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebhookEventFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filterRulesJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputMapping": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "inputMappingJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replayWindowSeconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "secretRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowId": {
+            "type": "string"
+          },
+          "workflowSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workflowId"
+        ],
+        "type": "object"
+      },
+      "CreateWorkflowWebhookEndpointResult": {
+        "properties": {
+          "endpoint": {
+            "$ref": "#/components/schemas/WorkflowWebhookEndpoint"
+          },
+          "signingSecret": {
+            "description": "Returned once on creation when Helix generated or stored a new signing secret.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "ForkWorkflowInput": {
+        "properties": {
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceWorkflowId": {
+            "type": "string"
+          },
+          "targetScope": {
+            "enum": [
+              "repo",
+              "workspace"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceWorkflowId",
+          "targetScope"
+        ],
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "os": {
+            "type": "string"
+          },
+          "selfUpdateSupported": {
+            "type": "boolean"
+          },
+          "status": {
+            "const": "ok",
+            "type": "string"
+          },
+          "updateTarget": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "os",
+          "arch",
+          "version",
+          "selfUpdateSupported",
+          "updateTarget"
+        ],
+        "type": "object"
+      },
+      "InboundWorkflowWebhookOutcome": {
+        "properties": {
+          "deliveryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliveryRecordId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "endpointId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "httpStatus": {
+            "type": "integer"
+          },
+          "mappedInputs": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "replayedFromId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signatureStatus": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "workflowId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowSlug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "httpStatus",
+          "status",
+          "signatureStatus",
+          "workflowSlug",
+          "duplicate"
+        ],
+        "type": "object"
+      },
+      "ResolveWorkflowGateInput": {
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "request_changes",
+              "rework",
+              "abort"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routeTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "taskId",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "ResolveWorkflowGateResult": {
+        "properties": {
+          "alreadyResolved": {
+            "type": "boolean"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resetTaskKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "routedToTaskKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "$ref": "#/components/schemas/TeamworkRun"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "runStatus": {
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TeamworkTask"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "taskKey": {
+            "type": "string"
+          },
+          "taskStatus": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "taskId",
+          "taskKey",
+          "decision",
+          "resetTaskKeys",
+          "alreadyResolved",
+          "taskStatus",
+          "runStatus",
+          "run",
+          "task"
+        ],
+        "type": "object"
+      },
+      "RotateWorkflowOutboundSecretResult": {
+        "properties": {
+          "signingSecret": {
+            "type": "string"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/WorkflowOutboundWebhook"
+          }
+        },
+        "required": [
+          "webhook",
+          "signingSecret"
+        ],
+        "type": "object"
+      },
+      "RotateWorkflowWebhookSecretResult": {
+        "properties": {
+          "endpoint": {
+            "$ref": "#/components/schemas/WorkflowWebhookEndpoint"
+          },
+          "signingSecret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "signingSecret"
+        ],
+        "type": "object"
+      },
+      "SaveWorkflowInput": {
+        "properties": {
+          "format": {
+            "enum": [
+              "yaml",
+              "markdown",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rawContent": {
+            "type": "string"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetScope": {
+            "enum": [
+              "repo",
+              "workspace"
+            ],
+            "type": "string"
+          },
+          "workflowId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "targetScope",
+          "rawContent"
+        ],
+        "type": "object"
+      },
+      "StartWorkflowRunInput": {
+        "properties": {
+          "agentConnectionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configOptions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "goalOverride": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputs": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "presetId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "workerNodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "workflowId"
+        ],
+        "type": "object"
+      },
+      "TeamworkRun": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execution_mode": {
+            "enum": [
+              "auto_dag",
+              "strict_workflow",
+              "guided_workflow"
+            ],
+            "type": "string"
+          },
+          "goal_prompt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "planning",
+              "awaiting_approval",
+              "awaiting_gate",
+              "running",
+              "synthesizing",
+              "paused",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workflow_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow_inputs_json": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow_slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow_version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "goal_prompt",
+          "status",
+          "execution_mode",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamworkRunSnapshot": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "run": {
+            "$ref": "#/components/schemas/TeamworkRun"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TeamworkTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "run",
+          "tasks",
+          "notes",
+          "stats",
+          "artifacts"
+        ],
+        "type": "object"
+      },
+      "TeamworkTask": {
+        "properties": {
+          "gate_payload_json": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "loop_iteration": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "loop_max_iterations": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "node_kind": {
+            "enum": [
+              "agent",
+              "check",
+              "human_gate"
+            ],
+            "type": "string"
+          },
+          "outputs_json": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "task_key",
+          "title",
+          "status",
+          "node_kind"
+        ],
+        "type": "object"
+      },
+      "UpdateWorkflowOutboundWebhookInput": {
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "events": {
+            "items": {
+              "enum": [
+                "*",
+                "workflow.run.started",
+                "workflow.gate.awaiting",
+                "workflow.gate.resolved",
+                "workflow.run.completed",
+                "workflow.run.failed"
+              ],
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "maxRetries": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secretRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "format": "uri",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "UpdateWorkflowWebhookEndpointInput": {
+        "properties": {
+          "authMode": {
+            "enum": [
+              "hmac_sha256",
+              "bearer",
+              "either",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "filterRules": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebhookEventFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filterRulesJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputMapping": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "inputMappingJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replayWindowSeconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "secretRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "WebhookEventFilter": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "branches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "eventTypes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookFieldRule"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "WebhookFieldRule": {
+        "properties": {
+          "operator": {
+            "enum": [
+              "equals",
+              "not_equals",
+              "contains",
+              "starts_with",
+              "in",
+              "exists"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "JSONPath or dot-path expression into the inbound payload.",
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "operator"
+        ],
+        "type": "object"
+      },
+      "WorkflowOutboundDelivery": {
+        "properties": {
+          "attemptCount": {
+            "type": "integer"
+          },
+          "completedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "eventType": {
+            "enum": [
+              "workflow.run.started",
+              "workflow.gate.awaiting",
+              "workflow.gate.resolved",
+              "workflow.run.completed",
+              "workflow.run.failed"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastHttpStatus": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "payloadJson": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "delivered",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "taskId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhookId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "webhookId",
+          "eventType",
+          "runId",
+          "payloadJson",
+          "status",
+          "attemptCount",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "WorkflowOutboundEventPayload": {
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "deliveryId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "event": {
+            "enum": [
+              "workflow.run.started",
+              "workflow.gate.awaiting",
+              "workflow.gate.resolved",
+              "workflow.run.completed",
+              "workflow.run.failed"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "properties": {
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "executionMode": {
+                "enum": [
+                  "auto_dag",
+                  "strict_workflow",
+                  "guided_workflow"
+                ],
+                "type": "string"
+              },
+              "goalPrompt": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workflowSlug": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workflowVersion": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "sessionId",
+              "status",
+              "executionMode",
+              "goalPrompt"
+            ],
+            "type": "object"
+          },
+          "taskId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "deliveryId",
+          "timestamp",
+          "projectId",
+          "run",
+          "data"
+        ],
+        "type": "object"
+      },
+      "WorkflowOutboundWebhook": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "eventsJson": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maxRetries": {
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secretRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "url",
+          "eventsJson",
+          "enabled",
+          "maxRetries",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "WorkflowRecord": {
+        "properties": {
+          "definition": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowValidationDiagnostic"
+            },
+            "type": "array"
+          },
+          "rawContent": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/WorkflowSummary"
+          }
+        },
+        "required": [
+          "summary",
+          "rawContent",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "WorkflowSummary": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "enum": [
+              "yaml",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "isValid": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shadowedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sourceKind": {
+            "enum": [
+              "repo",
+              "workspace",
+              "builtin"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "workflowId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflowId",
+          "slug",
+          "name",
+          "description",
+          "version",
+          "category",
+          "sourceKind",
+          "format",
+          "isValid"
+        ],
+        "type": "object"
+      },
+      "WorkflowValidationDiagnostic": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "WorkflowValidationResult": {
+        "properties": {
+          "definition": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowValidationDiagnostic"
+            },
+            "type": "array"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "WorkflowWebhookDelivery": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deliveryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpointId": {
+            "type": "string"
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "mappedInputsJson": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payloadJson": {
+            "type": "string"
+          },
+          "replayedFromId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requestHeadersJson": {
+            "description": "JSON map of request headers with sensitive credentials redacted.",
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signatureStatus": {
+            "enum": [
+              "valid_hmac",
+              "valid_bearer",
+              "invalid",
+              "missing",
+              "expired_timestamp",
+              "replayed"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "processing",
+              "accepted",
+              "duplicate",
+              "filtered",
+              "rejected_auth",
+              "rejected_replay",
+              "rejected_payload",
+              "rejected_inputs",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "workflowSlug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpointId",
+          "workflowSlug",
+          "status",
+          "signatureStatus",
+          "requestHeadersJson",
+          "payloadJson",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "WorkflowWebhookEndpoint": {
+        "properties": {
+          "authMode": {
+            "enum": [
+              "hmac_sha256",
+              "bearer",
+              "either"
+            ],
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "filterRulesJson": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inputMappingJson": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replayWindowSeconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "secretRef": {
+            "description": "SecretStore reference name (raw secrets are never returned after creation/rotation).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workflowId": {
+            "type": "string"
+          },
+          "workflowSlug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workflowId",
+          "workflowSlug",
+          "enabled",
+          "authMode",
+          "replayWindowSeconds",
+          "inputMappingJson",
+          "filterRulesJson",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "DeviceBearerAuth": {
+        "description": "Paired device bearer token obtained via /api/auth/pair.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "DeviceIdHeader": {
+        "description": "Paired device identifier matching the bearer token.",
+        "in": "header",
+        "name": "X-Helix-Device-Id",
+        "type": "apiKey"
+      },
+      "WebhookBearerAuth": {
+        "description": "Shared webhook secret supplied via `Authorization: Bearer <secret>` when authMode is `bearer` or `either`.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "WebhookHmacSignature": {
+        "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` over exact raw request body bytes (`X-Hub-Signature-256` is also accepted).",
+        "in": "header",
+        "name": "X-Helix-Signature-256",
+        "type": "apiKey"
+      },
+      "WebhookSecretHeader": {
+        "description": "Shared webhook secret header accepted when authMode is `bearer` or `either`.",
+        "in": "header",
+        "name": "X-Helix-Secret",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "HTTP and RPC API specification for Helix declarative workflows, inbound and outbound workflow webhooks, delivery diagnostics and replay, human approval gates, run inspection, and server health.",
+    "title": "Helix Workflow & Webhook API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/health": {
+      "get": {
+        "description": "Returns liveness status, environment identifier, OS/architecture, version, and self-update support metadata.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Server is healthy"
+          }
+        },
+        "summary": "Check server health and metadata",
+        "tags": [
+          "Health"
+        ]
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "description": "Returns the canonical OpenAPI 3.1.0 JSON document generated directly from the server builder.",
+        "operationId": "getOpenApiSpec",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OpenAPI 3.1.0 JSON specification"
+          }
+        },
+        "summary": "Fetch OpenAPI 3.1.0 specification",
+        "tags": [
+          "OpenAPI"
+        ]
+      }
+    },
+    "/api/rpc/cancel_teamwork_run": {
+      "post": {
+        "description": "Cancels a running or gate-paused workflow run.",
+        "operationId": "cancelTeamworkRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "runId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "runId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamworkRun"
+                }
+              }
+            },
+            "description": "Cancelled run"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Cancel an active workflow run",
+        "tags": [
+          "Workflow Runs & Gates"
+        ]
+      }
+    },
+    "/api/rpc/create_workflow_outbound_webhook": {
+      "post": {
+        "description": "Subscribes an HTTP(S) target URL to workflow lifecycle events with HMAC-SHA256 signing and bounded exponential-backoff retries.",
+        "operationId": "createWorkflowOutboundWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/CreateWorkflowOutboundWebhookInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWorkflowOutboundWebhookResult"
+                }
+              }
+            },
+            "description": "Created outbound webhook subscription and one-time signing secret"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Create an outbound workflow webhook subscription",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "/api/rpc/create_workflow_webhook_endpoint": {
+      "post": {
+        "description": "Creates an inbound webhook endpoint bound to a workflow, generating or storing a signing secret in SecretStore.",
+        "operationId": "createWorkflowWebhookEndpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/CreateWorkflowWebhookEndpointInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWorkflowWebhookEndpointResult"
+                }
+              }
+            },
+            "description": "Created inbound endpoint and one-time signing secret"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Create an inbound workflow webhook endpoint",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    },
+    "/api/rpc/delete_workflow": {
+      "post": {
+        "description": "Deletes a Repo or Workspace scoped workflow.",
+        "operationId": "deleteWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "workflowId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workflowId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            },
+            "description": "Workflow deleted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Delete a workflow",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/delete_workflow_outbound_webhook": {
+      "post": {
+        "description": "Deletes an outbound workflow webhook subscription and cleans up any Helix-managed signing secret.",
+        "operationId": "deleteWorkflowOutboundWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            },
+            "description": "Outbound webhook deleted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Delete an outbound workflow webhook subscription",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "/api/rpc/delete_workflow_webhook_endpoint": {
+      "post": {
+        "description": "Deletes an inbound workflow webhook endpoint and cleans up any Helix-managed signing secret.",
+        "operationId": "deleteWorkflowWebhookEndpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            },
+            "description": "Inbound endpoint deleted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Delete an inbound workflow webhook endpoint",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    },
+    "/api/rpc/fork_workflow": {
+      "post": {
+        "description": "Clones an existing workflow into a target Repo or Workspace scope.",
+        "operationId": "forkWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/ForkWorkflowInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRecord"
+                }
+              }
+            },
+            "description": "Forked workflow record"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Fork a workflow",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/get_teamwork_run_snapshot": {
+      "post": {
+        "description": "Returns the run record, stage/task execution states, gate payloads, outputs, and board notes.",
+        "operationId": "getTeamworkRunSnapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "runId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "runId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamworkRunSnapshot"
+                }
+              }
+            },
+            "description": "Run snapshot"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Inspect a workflow or teamwork run snapshot",
+        "tags": [
+          "Workflow Runs & Gates"
+        ]
+      }
+    },
+    "/api/rpc/get_workflow": {
+      "post": {
+        "description": "Fetches a workflow record including raw YAML/Markdown content and parsed definition.",
+        "operationId": "getWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "workflowId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workflowId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRecord"
+                }
+              }
+            },
+            "description": "Workflow record"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Get a workflow definition",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/get_workflow_webhook_delivery": {
+      "post": {
+        "description": "Retrieves a single persisted inbound delivery record by ID.",
+        "operationId": "getWorkflowWebhookDelivery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowWebhookDelivery"
+                }
+              }
+            },
+            "description": "Inbound delivery record"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Get an inbound workflow webhook delivery record",
+        "tags": [
+          "Workflow Deliveries"
+        ]
+      }
+    },
+    "/api/rpc/list_teamwork_runs_for_session": {
+      "post": {
+        "description": "Lists workflow and teamwork runs attached to a session.",
+        "operationId": "listTeamworkRunsForSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "sessionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sessionId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TeamworkRun"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of runs"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List runs for a session",
+        "tags": [
+          "Workflow Runs & Gates"
+        ]
+      }
+    },
+    "/api/rpc/list_workflow_outbound_deliveries": {
+      "post": {
+        "description": "Lists outbound lifecycle webhook delivery attempts, HTTP status codes, and errors.",
+        "operationId": "listWorkflowOutboundDeliveries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "limit": {
+                    "maximum": 200,
+                    "minimum": 1,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "runId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "webhookId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowOutboundDelivery"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of outbound delivery records"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List outbound workflow webhook deliveries",
+        "tags": [
+          "Workflow Deliveries"
+        ]
+      }
+    },
+    "/api/rpc/list_workflow_outbound_webhooks": {
+      "post": {
+        "description": "Lists configured outbound workflow webhook subscriptions with optional project filtering.",
+        "operationId": "listWorkflowOutboundWebhooks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowOutboundWebhook"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of outbound workflow webhooks"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List outbound workflow webhook subscriptions",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "/api/rpc/list_workflow_webhook_deliveries": {
+      "post": {
+        "description": "Lists persisted inbound delivery diagnostics with redacted headers and mapped inputs.",
+        "operationId": "listWorkflowWebhookDeliveries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "endpointId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "limit": {
+                    "maximum": 200,
+                    "minimum": 1,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "workflowSlug": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowWebhookDelivery"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of inbound delivery records"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List inbound workflow webhook deliveries",
+        "tags": [
+          "Workflow Deliveries"
+        ]
+      }
+    },
+    "/api/rpc/list_workflow_webhook_endpoints": {
+      "post": {
+        "description": "Lists configured inbound workflow webhook endpoints with optional project or workflowSlug filtering.",
+        "operationId": "listWorkflowWebhookEndpoints",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "workflowSlug": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowWebhookEndpoint"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of inbound workflow webhook endpoints"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List inbound workflow webhook endpoints",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    },
+    "/api/rpc/list_workflows": {
+      "post": {
+        "description": "Lists declarative workflows across Repo, Workspace, and Built-in Blueprint scopes.",
+        "operationId": "listWorkflows",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Array of workflow summaries"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "List available workflows",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/replay_workflow_webhook_delivery": {
+      "post": {
+        "description": "Replays a persisted inbound webhook delivery, recording a linked delivery row (`replayedFromId`) and starting a fresh workflow run.",
+        "operationId": "replayWorkflowWebhookDelivery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "deliveryId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deliveryId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Replay execution outcome"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Replay an inbound workflow webhook delivery",
+        "tags": [
+          "Workflow Deliveries"
+        ]
+      }
+    },
+    "/api/rpc/resolve_workflow_gate": {
+      "post": {
+        "description": "Atomically approves, requests rework on, or aborts a paused human_gate step.",
+        "operationId": "resolveWorkflowGate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/ResolveWorkflowGateInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveWorkflowGateResult"
+                }
+              }
+            },
+            "description": "Gate resolution result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Resolve a paused human approval gate",
+        "tags": [
+          "Workflow Runs & Gates"
+        ]
+      }
+    },
+    "/api/rpc/rotate_workflow_outbound_secret": {
+      "post": {
+        "description": "Rotates the SecretStore signing secret used for `X-Helix-Signature-256` headers on outbound lifecycle deliveries.",
+        "operationId": "rotateWorkflowOutboundSecret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "customSecret": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWorkflowOutboundSecretResult"
+                }
+              }
+            },
+            "description": "Updated outbound webhook and rotated signing secret"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Rotate an outbound workflow webhook signing secret",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "/api/rpc/rotate_workflow_webhook_secret": {
+      "post": {
+        "description": "Rotates the SecretStore signing secret for an inbound workflow webhook endpoint and returns the new secret once.",
+        "operationId": "rotateWorkflowWebhookSecret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "customSecret": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWorkflowWebhookSecretResult"
+                }
+              }
+            },
+            "description": "Updated endpoint and rotated signing secret"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Rotate an inbound workflow webhook secret",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    },
+    "/api/rpc/save_workflow": {
+      "post": {
+        "description": "Saves a workflow definition into Repo or Workspace scope.",
+        "operationId": "saveWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/SaveWorkflowInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRecord"
+                }
+              }
+            },
+            "description": "Saved workflow record"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Create or update a workflow",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/start_workflow_run": {
+      "post": {
+        "description": "Compiles a declarative workflow into a DAG run and begins execution.",
+        "operationId": "startWorkflowRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/StartWorkflowRunInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamworkRun"
+                }
+              }
+            },
+            "description": "Started workflow run"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Start a workflow run",
+        "tags": [
+          "Workflow Runs & Gates"
+        ]
+      }
+    },
+    "/api/rpc/update_workflow_outbound_webhook": {
+      "post": {
+        "description": "Updates name, target URL, subscribed lifecycle events, enabled flag, or retry limit on an outbound subscription.",
+        "operationId": "updateWorkflowOutboundWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "$ref": "#/components/schemas/UpdateWorkflowOutboundWebhookInput"
+                  }
+                },
+                "required": [
+                  "id",
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOutboundWebhook"
+                }
+              }
+            },
+            "description": "Updated outbound workflow webhook"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Update an outbound workflow webhook subscription",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "/api/rpc/update_workflow_webhook_endpoint": {
+      "post": {
+        "description": "Updates enabled state, authentication mode, replay window, input mappings, or filter rules on an inbound endpoint.",
+        "operationId": "updateWorkflowWebhookEndpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "$ref": "#/components/schemas/UpdateWorkflowWebhookEndpointInput"
+                  }
+                },
+                "required": [
+                  "id",
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowWebhookEndpoint"
+                }
+              }
+            },
+            "description": "Updated inbound workflow webhook endpoint"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Update an inbound workflow webhook endpoint",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    },
+    "/api/rpc/validate_workflow": {
+      "post": {
+        "description": "Statically validates raw workflow content and returns structured diagnostics.",
+        "operationId": "validateWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "format": {
+                    "enum": [
+                      "yaml",
+                      "markdown",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "rawContent": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rawContent"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowValidationResult"
+                }
+              }
+            },
+            "description": "Validation diagnostics"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Validate workflow YAML or Markdown",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/webhooks/workflows/{slug}": {
+      "post": {
+        "description": "Verifies HMAC-SHA256 (`X-Hub-Signature-256` or `X-Helix-Signature-256`) over the exact raw request body bytes or Bearer/secret header (`Authorization: Bearer <secret>` / `X-Helix-Secret`), enforces the `X-Helix-Timestamp` replay window when provided, deduplicates delivery IDs atomically, applies filter rules and JSONPath input mappings, and starts a workflow run.",
+        "operationId": "triggerWorkflowWebhook",
+        "parameters": [
+          {
+            "description": "Workflow webhook slug configured on an enabled inbound endpoint.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional project ID to disambiguate endpoints sharing a workflow slug across projects.",
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "GitHub-style HMAC-SHA256 digest (`sha256=<hex>`) over exact raw request body bytes.",
+            "in": "header",
+            "name": "X-Hub-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Helix HMAC-SHA256 digest (`sha256=<hex>`) over exact raw request body bytes.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Shared secret header accepted when endpoint authMode is `bearer` or `either`.",
+            "in": "header",
+            "name": "X-Helix-Secret",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch seconds (or RFC 3339 timestamp) checked against the endpoint's `replayWindowSeconds`.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Idempotency delivery identifier. `X-GitHub-Delivery` and `Idempotency-Key` are also supported.",
+            "in": "header",
+            "name": "X-Delivery-Id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Standard idempotency key header used for atomic deduplication.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional provider event type header used by filter predicates.",
+            "in": "header",
+            "name": "X-GitHub-Event",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "description": "Arbitrary JSON webhook payload mapped into typed workflow inputs.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Delivery was deduplicated (`status: duplicate`, returning the original `runId`) or filtered (`status: filtered`, no run launched)."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Delivery accepted and workflow run launched."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Malformed JSON payload or unparseable `X-Helix-Timestamp` header."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Missing or invalid webhook authentication, or timestamp outside the configured replay window."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "No enabled inbound workflow webhook endpoint exists for the requested slug."
+          },
+          "413": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeded the 2 MiB inbound workflow webhook payload limit."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Mapped inputs failed required workflow input validation."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome"
+                }
+              }
+            },
+            "description": "Inbound workflow webhook rate limit exceeded."
+          }
+        },
+        "security": [
+          {
+            "WebhookHmacSignature": []
+          },
+          {
+            "WebhookBearerAuth": []
+          },
+          {
+            "WebhookSecretHeader": []
+          }
+        ],
+        "summary": "Trigger a workflow via inbound HTTP webhook",
+        "tags": [
+          "Workflow Webhooks (Inbound)"
+        ]
+      }
+    }
+  },
+  "servers": [
+    {
+      "description": "Local Helix server (port configurable via --port)",
+      "url": "http://127.0.0.1:4177"
+    }
+  ],
+  "tags": [
+    {
+      "description": "Server liveness, version, and environment metadata.",
+      "name": "Health"
+    },
+    {
+      "description": "Machine-readable OpenAPI 3.1.0 schema discovery.",
+      "name": "OpenAPI"
+    },
+    {
+      "description": "Declarative workflow catalog, validation, authoring, and execution.",
+      "name": "Workflows"
+    },
+    {
+      "description": "Inbound HTTP workflow webhook triggers and endpoint management.",
+      "name": "Workflow Webhooks (Inbound)"
+    },
+    {
+      "description": "Outbound workflow lifecycle webhook subscriptions and signed event deliveries.",
+      "name": "Workflow Webhooks (Outbound)"
+    },
+    {
+      "description": "Inbound and outbound webhook delivery logs and one-click replay.",
+      "name": "Workflow Deliveries"
+    },
+    {
+      "description": "Workflow run inspection, cancellation, and durable human approval gates.",
+      "name": "Workflow Runs & Gates"
+    }
+  ],
+  "webhooks": {
+    "workflow.gate.awaiting": {
+      "post": {
+        "description": "Emitted asynchronously when a workflow run pauses at a human_gate step.",
+        "operationId": "outboundEvent_workflow_gate_awaiting",
+        "parameters": [
+          {
+            "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` computed over the exact raw request body bytes when a signing secret is configured.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workflow lifecycle event name.",
+            "in": "header",
+            "name": "X-Helix-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow.gate.awaiting",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unique delivery UUID for deduplication on the receiver side.",
+            "in": "header",
+            "name": "X-Helix-Delivery",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch timestamp in seconds when Helix emitted the delivery.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowOutboundEventPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx response acknowledges delivery."
+          }
+        },
+        "summary": "Workflow human approval gate awaiting decision",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "workflow.gate.resolved": {
+      "post": {
+        "description": "Emitted asynchronously when a paused human_gate step is approved, sent for rework, or aborted.",
+        "operationId": "outboundEvent_workflow_gate_resolved",
+        "parameters": [
+          {
+            "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` computed over the exact raw request body bytes when a signing secret is configured.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workflow lifecycle event name.",
+            "in": "header",
+            "name": "X-Helix-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow.gate.resolved",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unique delivery UUID for deduplication on the receiver side.",
+            "in": "header",
+            "name": "X-Helix-Delivery",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch timestamp in seconds when Helix emitted the delivery.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowOutboundEventPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx response acknowledges delivery."
+          }
+        },
+        "summary": "Workflow human approval gate resolved",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "workflow.run.completed": {
+      "post": {
+        "description": "Emitted asynchronously when a workflow run finishes successfully.",
+        "operationId": "outboundEvent_workflow_run_completed",
+        "parameters": [
+          {
+            "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` computed over the exact raw request body bytes when a signing secret is configured.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workflow lifecycle event name.",
+            "in": "header",
+            "name": "X-Helix-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow.run.completed",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unique delivery UUID for deduplication on the receiver side.",
+            "in": "header",
+            "name": "X-Helix-Delivery",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch timestamp in seconds when Helix emitted the delivery.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowOutboundEventPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx response acknowledges delivery."
+          }
+        },
+        "summary": "Workflow run completed",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "workflow.run.failed": {
+      "post": {
+        "description": "Emitted asynchronously when a workflow run terminates with a failure or abort.",
+        "operationId": "outboundEvent_workflow_run_failed",
+        "parameters": [
+          {
+            "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` computed over the exact raw request body bytes when a signing secret is configured.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workflow lifecycle event name.",
+            "in": "header",
+            "name": "X-Helix-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow.run.failed",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unique delivery UUID for deduplication on the receiver side.",
+            "in": "header",
+            "name": "X-Helix-Delivery",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch timestamp in seconds when Helix emitted the delivery.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowOutboundEventPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx response acknowledges delivery."
+          }
+        },
+        "summary": "Workflow run failed",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    },
+    "workflow.run.started": {
+      "post": {
+        "description": "Emitted asynchronously when a declarative workflow run starts executing.",
+        "operationId": "outboundEvent_workflow_run_started",
+        "parameters": [
+          {
+            "description": "HMAC-SHA256 hex digest formatted as `sha256=<hex>` computed over the exact raw request body bytes when a signing secret is configured.",
+            "in": "header",
+            "name": "X-Helix-Signature-256",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workflow lifecycle event name.",
+            "in": "header",
+            "name": "X-Helix-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow.run.started",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unique delivery UUID for deduplication on the receiver side.",
+            "in": "header",
+            "name": "X-Helix-Delivery",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix epoch timestamp in seconds when Helix emitted the delivery.",
+            "in": "header",
+            "name": "X-Helix-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowOutboundEventPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx response acknowledges delivery."
+          }
+        },
+        "summary": "Workflow run started",
+        "tags": [
+          "Workflow Webhooks (Outbound)"
+        ]
+      }
+    }
+  }
+}
