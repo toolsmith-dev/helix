@@ -7,11 +7,9 @@ use serde_json::Value;
 use sqlx::query;
 use uuid::Uuid;
 
-use crate::acp::protocol::SessionConfigOption;
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::models::AgentConnection;
-use crate::service::{self, AcpSessionManager, AgentRefError};
+use crate::service::{self, AcpSessionManager};
 use crate::teamwork::engine::{
     ensure_teamwork_mcp_attached, ensure_teamwork_run_integration_worktree, execute_teamwork_dag,
     validate_teamwork_agents,
@@ -23,17 +21,23 @@ use crate::teamwork::{
     TeamworkRunConfig, TeamworkTask, UpsertTeamworkTaskInput,
 };
 
+use super::binding_policy::{
+    collect_portability_issues, ActorBindingInput, ActorBindingOutcome, ActorResolution,
+    BindingFailure, BindingPolicyResolver, DeclaredAgentBinding, ResolutionMode,
+    WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
+    CODE_BINDING_UNRESOLVED, CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND,
+    CODE_UNRESOLVED_TEAM_PRESET,
+};
 use super::bindings::{
-    build_binding_layers, find_preset_role, find_workflow_role_binding, normalize_role_key,
-    resolve_binding_layers, resolve_loop_actor_role, resolve_step_role, AgentBindingLayer,
-    BindingLayerRequest, BindingSource, ModelStatus, ResolvedAgentBinding,
-    DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
+    find_preset_role, find_workflow_role_binding, normalize_role_key, resolve_loop_actor_role,
+    resolve_step_role, BindingReportEntry, BindingWarning, DEFAULT_IMPLEMENTER_ROLE,
+    DEFAULT_REVIEWER_ROLE,
 };
 use super::schema::{
     CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
-    LoopExhaustedPolicy, StartWorkflowRunInput, WorkflowDefinition, WorkflowDiagnosticSeverity,
-    WorkflowMode, WorkflowRecord, WorkflowRoleBinding, WorkflowStep, WorkflowStepKind,
-    WorkflowTeamDefaults, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    LoopExhaustedPolicy, StartWorkflowRunInput, WorkflowBindingPolicy, WorkflowDefinition,
+    WorkflowDiagnosticSeverity, WorkflowMode, WorkflowRecord, WorkflowRoleBinding, WorkflowStep,
+    WorkflowStepKind, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 use super::store::{get_workflow, validate_workflow};
 use super::template::validate_and_resolve_inputs;
@@ -96,6 +100,21 @@ pub struct WorkflowNodeConfig {
     pub optimizer: Option<LoopAgentSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_fix_check: Option<LoopCheckSpec>,
+    /// Remote-target declared/pinned agent connection reference (raw; never coordinator-resolved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_connection_id: Option<String>,
+    /// Remote-target logical agent kind (worker-side resolution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Remote-target logical agent name (worker-side disambiguator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Remote-target logical model reference (raw; worker validates against its catalog).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effective binding policy for remote worker-side resolution (`strict` | `fallback`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_policy: Option<String>,
 }
 
 pub fn parse_workflow_node_config(raw: Option<&str>) -> Option<WorkflowNodeConfig> {
@@ -142,6 +161,20 @@ pub struct CompiledWorkflowPlan {
     pub run_config: TeamworkRunConfig,
     pub run_config_json: String,
     pub tasks: Vec<CompiledWorkflowTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_report: Vec<BindingReportEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_warnings: Vec<BindingWarning>,
+}
+
+/// Result of a detailed workflow launch: the persisted run/tasks plus the binding
+/// audit surface returned by `app_start_workflow` and emitted on `workflow.run.started`.
+#[derive(Debug, Clone)]
+pub struct StartedWorkflowRun {
+    pub run: TeamworkRun,
+    pub tasks: Vec<TeamworkTask>,
+    pub binding_report: Vec<BindingReportEntry>,
+    pub binding_warnings: Vec<BindingWarning>,
 }
 
 enum WorkerOverride {
@@ -213,92 +246,320 @@ pub(crate) async fn find_preset_by_ref(
     None
 }
 
-async fn resolve_worker_override(db: &Db, raw_node: Option<&str>) -> WorkerOverride {
-    let Some(trimmed) = raw_node.map(str::trim).filter(|s| !s.is_empty()) else {
-        return WorkerOverride::Inherit;
+fn clean_opt_ref(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn clean_opt_str(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn available_worker_node_names(db: &Db) -> Vec<String> {
+    crate::worker_nodes::list_worker_nodes(db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n.enabled)
+        .map(|n| n.name)
+        .collect()
+}
+
+async fn resolve_worker_override(
+    db: &Db,
+    raw_node: Option<&str>,
+) -> Result<WorkerOverride, WorkflowLaunchError> {
+    let Some(trimmed) = clean_opt_ref(raw_node) else {
+        return Ok(WorkerOverride::Inherit);
     };
     if trimmed.eq_ignore_ascii_case("local") {
-        return WorkerOverride::ForceLocal;
+        return Ok(WorkerOverride::ForceLocal);
     }
-    let resolved = resolve_worker_node_id_by_ref(db, trimmed)
-        .await
-        .unwrap_or_else(|| trimmed.to_string());
-    WorkerOverride::ForceNode(resolved)
+    match resolve_worker_node_id_by_ref(db, trimmed).await {
+        Some(id) => Ok(WorkerOverride::ForceNode(id)),
+        None => {
+            let available = available_worker_node_names(db).await;
+            let available_label = if available.is_empty() {
+                "<none>".to_string()
+            } else {
+                available.join(", ")
+            };
+            Err(WorkflowLaunchError::from_detail(
+                WorkflowLaunchErrorDetail::new(
+                    CODE_TARGET_NODE_NOT_FOUND,
+                    format!(
+                        "Worker node '{}' was not found (or is disabled); available worker nodes: {}",
+                        trimmed, available_label
+                    ),
+                ),
+            ))
+        }
+    }
 }
 
-async fn resolve_step_target_node(
+fn step_target_ref(step: &WorkflowStep) -> Option<(&'static str, &str)> {
+    if let Some(name) = clean_opt_ref(step.target_node_name.as_deref()) {
+        Some(("targetNodeName", name))
+    } else {
+        clean_opt_ref(step.target_node_id.as_deref()).map(|id| ("targetNodeId", id))
+    }
+}
+
+fn loop_spec_target_ref(spec: &LoopAgentSpec) -> Option<(&'static str, &str)> {
+    if let Some(name) = clean_opt_ref(spec.target_node_name.as_deref()) {
+        Some(("targetNodeName", name))
+    } else {
+        clean_opt_ref(spec.target_node_id.as_deref()).map(|id| ("targetNodeId", id))
+    }
+}
+
+fn check_spec_target_ref(spec: &LoopCheckSpec) -> Option<(&'static str, &str)> {
+    if let Some(name) = clean_opt_ref(spec.target_node_name.as_deref()) {
+        Some(("targetNodeName", name))
+    } else {
+        clean_opt_ref(spec.target_node_id.as_deref()).map(|id| ("targetNodeId", id))
+    }
+}
+
+#[derive(Default)]
+struct CompileAudit {
+    failures: Vec<BindingFailure>,
+    report: Vec<BindingReportEntry>,
+    top_level_warnings: Vec<BindingWarning>,
+}
+
+impl CompileAudit {
+    fn push_target_failure(&mut self, path: String, raw: String, message: String) {
+        self.failures.push(BindingFailure {
+            code: CODE_TARGET_NODE_NOT_FOUND.to_string(),
+            path,
+            actor: String::new(),
+            layer: "targetNode".to_string(),
+            reference: raw,
+            message,
+        });
+    }
+
+    fn push_target_fallback(&mut self, path: String, raw: String, reason: String) {
+        self.top_level_warnings.push(BindingWarning {
+            code: CODE_TARGET_NODE_FALLBACK_LOCAL.to_string(),
+            layer: path,
+            reference: raw,
+            reason,
+        });
+    }
+
+    fn push_top_level_warning(&mut self, warning: BindingWarning) {
+        self.top_level_warnings.push(warning);
+    }
+
+    fn binding_warnings(&self) -> Vec<BindingWarning> {
+        let mut out = self.top_level_warnings.clone();
+        for entry in &self.report {
+            out.extend(entry.warnings.clone());
+        }
+        out
+    }
+}
+
+/// Resolves an explicitly declared target node ref under the effective policy. Returns
+/// `None` when no target ref is declared, `Some(None)` for explicit local / policy
+/// fallback-to-local, `Some(Some(node_id))` for a resolved worker node.
+async fn resolve_declared_target_ref(
     db: &Db,
-    step_target: Option<&str>,
-    run_override: &WorkerOverride,
-    role_target: Option<&str>,
-    session_target: Option<&str>,
-) -> Option<String> {
-    if let Some(raw) = step_target.map(str::trim).filter(|s| !s.is_empty()) {
-        if raw.eq_ignore_ascii_case("local") {
-            return None;
-        }
-        return Some(
-            resolve_worker_node_id_by_ref(db, raw)
-                .await
-                .unwrap_or_else(|| raw.to_string()),
-        );
+    raw: Option<(&'static str, &str)>,
+    path_base: &str,
+    policy: WorkflowBindingPolicy,
+    audit: &mut CompileAudit,
+) -> Option<Option<String>> {
+    let (field, value) = raw?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        return Some(None);
     }
-
-    match run_override {
-        WorkerOverride::ForceLocal => None,
-        WorkerOverride::ForceNode(nid) => Some(nid.clone()),
-        WorkerOverride::Inherit => {
-            if let Some(rt) = role_target.map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(rt.to_string());
+    match resolve_worker_node_id_by_ref(db, trimmed).await {
+        Some(id) => Some(Some(id)),
+        None => {
+            let path = format!("{}.{}", path_base, field);
+            let available = available_worker_node_names(db).await;
+            let available_label = if available.is_empty() {
+                "<none>".to_string()
+            } else {
+                available.join(", ")
+            };
+            let msg = format!(
+                "Target node '{}' was not found (or is disabled); available worker nodes: {}",
+                trimmed, available_label
+            );
+            match policy {
+                WorkflowBindingPolicy::Fallback => audit.push_target_fallback(
+                    path,
+                    trimmed.to_string(),
+                    format!(
+                        "{}; under bindingPolicy: fallback this step runs locally",
+                        msg
+                    ),
+                ),
+                WorkflowBindingPolicy::Strict => {
+                    audit.push_target_failure(path, trimmed.to_string(), msg)
+                }
             }
-            session_target
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
-                .map(str::to_string)
+            Some(None)
         }
     }
 }
 
-fn extract_validated_definition(record: &WorkflowRecord) -> Result<WorkflowDefinition, String> {
-    let def = if let Some(ref existing) = record.definition {
-        existing.clone()
+struct BindingRuntimeContext<'a> {
+    policy: WorkflowBindingPolicy,
+    def: &'a WorkflowDefinition,
+    preset_roles: &'a [TeamRoleConfig],
+    project_agent_connection_id: Option<&'a str>,
+    project_config_options: &'a BTreeMap<String, String>,
+    global_default_agent_connection_id: Option<&'a str>,
+    session_agent_connection_id: Option<&'a str>,
+    run_agent_connection_id: Option<&'a str>,
+    run_config_options: &'a BTreeMap<String, String>,
+}
+
+struct CompileActorRequest<'a> {
+    actor: String,
+    actor_path: String,
+    step_path: Option<String>,
+    role: String,
+    loop_spec: Option<&'a LoopAgentSpec>,
+    step: Option<&'a WorkflowStep>,
+    workflow_role: Option<(&'a str, &'a WorkflowRoleBinding)>,
+    preset_role: Option<&'a TeamRoleConfig>,
+    remote: bool,
+    context: Option<String>,
+}
+
+async fn resolve_compile_actor(
+    db: &Db,
+    resolver: &mut BindingPolicyResolver,
+    binding_ctx: &BindingRuntimeContext<'_>,
+    audit: &mut CompileAudit,
+    req: &CompileActorRequest<'_>,
+    include_diagnostics: bool,
+) -> ActorBindingOutcome {
+    let input = ActorBindingInput {
+        actor: req.actor.clone(),
+        actor_path: req.actor_path.clone(),
+        step_path: req.step_path.clone(),
+        role: req.role.clone(),
+        loop_spec: req.loop_spec,
+        step: req.step,
+        workflow_role: req.workflow_role,
+        preset_role: req.preset_role,
+        run_agent_connection_id: binding_ctx.run_agent_connection_id,
+        run_config_options: Some(binding_ctx.run_config_options),
+        team_defaults: binding_ctx.def.team.as_ref(),
+        session_agent_connection_id: binding_ctx.session_agent_connection_id,
+        project_agent_connection_id: binding_ctx.project_agent_connection_id,
+        project_config_options: Some(binding_ctx.project_config_options),
+        global_default_agent_connection_id: binding_ctx.global_default_agent_connection_id,
+        policy: binding_ctx.policy,
+        remote: req.remote,
+        mode: ResolutionMode::Compile,
+        context: req.context.clone(),
+    };
+    let resolution = resolver.resolve_actor(db, &input).await;
+    let ActorResolution {
+        outcome,
+        report,
+        binding_warnings,
+        issues: _,
+        failures,
+    } = resolution;
+    if include_diagnostics {
+        audit.report.push(report);
+        audit.failures.extend(failures);
+        // Skipped-layer warnings are carried on the report entry; nothing else to flatten.
+        let _ = binding_warnings;
+    }
+    outcome
+}
+
+fn extract_validated_definition_detailed(
+    record: &WorkflowRecord,
+) -> Result<WorkflowDefinition, WorkflowLaunchError> {
+    let def = if let Some(existing) = record.definition.clone() {
+        existing
     } else {
         let validation = validate_workflow(&record.raw_content, Some(record.summary.format));
         if !validation.valid {
-            let errs: Vec<String> = validation
+            let errors: Vec<&super::schema::WorkflowValidationDiagnostic> = validation
                 .diagnostics
                 .iter()
                 .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
-                .map(|d| format!("[{}] {}: {}", d.code, d.path, d.message))
                 .collect();
-            return Err(format!(
-                "Workflow '{}' failed validation: {}",
-                record.summary.slug,
-                errs.join("; ")
-            ));
+            let joined = errors
+                .iter()
+                .map(|d| format!("[{}] {}: {}", d.code, d.path, d.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let details = errors
+                .iter()
+                .map(|d| {
+                    let mut detail =
+                        WorkflowLaunchErrorDetail::new(d.code.clone(), d.message.clone());
+                    if !d.path.is_empty() {
+                        detail = detail.with_path(d.path.clone());
+                    }
+                    detail
+                })
+                .collect();
+            return Err(WorkflowLaunchError {
+                code: "WORKFLOW_VALIDATION_FAILED".to_string(),
+                message: format!(
+                    "Workflow '{}' failed validation: {}",
+                    record.summary.slug, joined
+                ),
+                details,
+            });
         }
         validation.definition.ok_or_else(|| {
-            format!(
-                "Workflow '{}' could not be parsed into a valid definition",
-                record.summary.slug
+            WorkflowLaunchError::new(
+                "WORKFLOW_VALIDATION_FAILED",
+                format!(
+                    "Workflow '{}' could not be parsed into a valid definition",
+                    record.summary.slug
+                ),
             )
         })?
     };
 
     let diags = validate_definition(&def);
-    let errs: Vec<String> = diags
+    let errors: Vec<&super::schema::WorkflowValidationDiagnostic> = diags
         .iter()
         .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
-        .map(|d| format!("[{}] {}: {}", d.code, d.path, d.message))
         .collect();
-    if !errs.is_empty() {
-        return Err(format!(
-            "Workflow '{}' failed validation: {}",
-            record.summary.slug,
-            errs.join("; ")
-        ));
+    if !errors.is_empty() {
+        let joined = errors
+            .iter()
+            .map(|d| format!("[{}] {}: {}", d.code, d.path, d.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let details = errors
+            .iter()
+            .map(|d| {
+                let mut detail = WorkflowLaunchErrorDetail::new(d.code.clone(), d.message.clone());
+                if !d.path.is_empty() {
+                    detail = detail.with_path(d.path.clone());
+                }
+                detail
+            })
+            .collect();
+        return Err(WorkflowLaunchError {
+            code: "WORKFLOW_VALIDATION_FAILED".to_string(),
+            message: format!(
+                "Workflow '{}' failed validation: {}",
+                record.summary.slug, joined
+            ),
+            details,
+        });
     }
-
     Ok(def)
 }
 
@@ -340,187 +601,81 @@ fn synthesize_goal_prompt(
     }
 }
 
-fn clean_opt_str(opt: Option<&str>) -> Option<String> {
-    opt.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-#[derive(Default)]
-struct CompilationResolutionCaches {
-    agent_refs: HashMap<String, Result<AgentConnection, AgentRefError>>,
-    catalogs: HashMap<String, Option<Vec<SessionConfigOption>>>,
-}
-
-fn agent_ref_error_message(err: &AgentRefError) -> String {
-    match err {
-        AgentRefError::NotFound { reference } => format!(
-            "agent connection '{}' was not found; use an agent connection id or exact connection name",
-            reference
-        ),
-        AgentRefError::Ambiguous {
-            reference,
-            matching_ids,
-        } => format!(
-            "agent connection name '{}' matches multiple connections ({}); use the connection id instead",
-            reference,
-            matching_ids.join(", ")
-        ),
+fn serialize_config_options(
+    opts: &BTreeMap<String, String>,
+    task_key: &str,
+) -> Result<String, WorkflowLaunchError> {
+    if opts.is_empty() {
+        Ok("{}".to_string())
+    } else {
+        serde_json::to_string(opts).map_err(|e| {
+            WorkflowLaunchError::new(
+                "SERIALIZE_FAILED",
+                format!("Failed to serialize config_options for '{}': {}", task_key, e),
+            )
+        })
     }
-}
-
-fn agent_label(agent: &AgentConnection) -> String {
-    format!("{} ({})", agent.name.trim(), agent.id)
-}
-
-/// Resolves agent + model + config options for one workflow actor using the shared
-/// precedence contract. Explicit agent references are canonicalized to connection ids;
-/// explicit models are validated/canonicalized against the winning agent's persisted
-/// catalog. Known-invalid models fail compilation, while an unavailable catalog keeps
-/// the raw value so runtime validation applies.
-async fn resolve_compilation_binding(
-    db: &Db,
-    layers: &[AgentBindingLayer],
-    caches: &mut CompilationResolutionCaches,
-    context: &str,
-) -> Result<ResolvedAgentBinding, String> {
-    let pre = resolve_binding_layers(layers, None);
-    let mut resolved_agent: Option<AgentConnection> = None;
-    if let Some(raw_agent) = pre.agent_connection_id.as_deref() {
-        let looked_up = match caches.agent_refs.get(raw_agent) {
-            Some(cached) => cached.clone(),
-            None => {
-                let resolved = service::resolve_agent_connection_ref(db, raw_agent).await;
-                caches
-                    .agent_refs
-                    .insert(raw_agent.to_string(), resolved.clone());
-                resolved
-            }
-        };
-        match looked_up {
-            Ok(agent) => resolved_agent = Some(agent),
-            Err(err) => {
-                // Stale runtime/session/project defaults fall through to executor fallback;
-                // workflow-declared and preset agent references must resolve.
-                if !matches!(pre.agent_source, Some(BindingSource::RuntimeDefaults)) {
-                    return Err(format!("{}: {}", context, agent_ref_error_message(&err)));
-                }
-            }
-        }
-    }
-
-    let catalog = match resolved_agent.as_ref() {
-        Some(agent) => {
-            if !caches.catalogs.contains_key(&agent.id) {
-                let loaded = service::load_agent_config_catalog_options(db, &agent.id).await;
-                caches.catalogs.insert(agent.id.clone(), loaded);
-            }
-            caches.catalogs.get(&agent.id).cloned().flatten()
-        }
-        None => None,
-    };
-
-    let mut resolved = resolve_binding_layers(layers, catalog.as_deref());
-    if let Some(agent) = resolved_agent.as_ref() {
-        resolved.agent_connection_id = Some(agent.id.clone());
-    } else if matches!(pre.agent_source, Some(BindingSource::RuntimeDefaults)) {
-        resolved.agent_connection_id = None;
-    }
-
-    let label = resolved_agent
-        .as_ref()
-        .map(agent_label)
-        .unwrap_or_else(|| "the resolved agent".to_string());
-    match &resolved.model_status {
-        ModelStatus::Default
-        | ModelStatus::Canonical { .. }
-        | ModelStatus::CatalogUnavailable { .. } => {}
-        ModelStatus::Ambiguous {
-            raw,
-            matching_values,
-        } => {
-            return Err(format!(
-                "{}: model '{}' is ambiguous on agent {}; matches multiple catalog values ({})",
-                context,
-                raw,
-                label,
-                matching_values.join(", ")
-            ));
-        }
-        ModelStatus::Unknown { raw, valid_values } => {
-            let valid = if valid_values.is_empty() {
-                "<none>".to_string()
-            } else {
-                valid_values.join(", ")
-            };
-            return Err(format!(
-                "{}: model '{}' is not available on agent {}. Valid models: {}",
-                context, raw, label, valid
-            ));
-        }
-        ModelStatus::OptionUnavailable { raw } => {
-            return Err(format!(
-                "{}: agent {} does not expose a model configuration option; remove model '{}'",
-                context, label, raw
-            ));
-        }
-    }
-
-    Ok(resolved)
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn resolve_loop_agent_spec(
     db: &Db,
+    resolver: &mut BindingPolicyResolver,
+    binding_ctx: &BindingRuntimeContext<'_>,
+    audit: &mut CompileAudit,
     spec: &LoopAgentSpec,
     step: &WorkflowStep,
     default_role: &str,
     default_use_worktree: bool,
-    workflow_roles: &BTreeMap<String, WorkflowRoleBinding>,
-    preset_roles: &[TeamRoleConfig],
-    team_defaults: Option<&WorkflowTeamDefaults>,
-    run_agent_override: Option<&str>,
-    run_config_options: &BTreeMap<String, String>,
-    runtime_agent_connection_id: Option<&str>,
-    session_worker_node_id: Option<&str>,
-    role_by_key: &HashMap<String, &TeamRoleConfig>,
+    task_key: &str,
+    sub_name: &str,
+    step_path: &str,
+    parent_target: Option<&str>,
+    step_declares_target: bool,
     run_worker_override: &WorkerOverride,
-    caches: &mut CompilationResolutionCaches,
-    actor_name: &str,
-) -> Result<LoopAgentSpec, String> {
+    session_target_node: Option<&str>,
+    role_by_key: &HashMap<String, TeamRoleConfig>,
+) -> Result<LoopAgentSpec, WorkflowLaunchError> {
     let resolved_role = resolve_loop_actor_role(spec, step, default_role);
-    let workflow_role = find_workflow_role_binding(workflow_roles, &resolved_role);
-    let preset_role = find_preset_role(preset_roles, &resolved_role);
-    let layers = build_binding_layers(&BindingLayerRequest {
+    let actor_path = format!("{}.{}", step_path, sub_name);
+    let role_cfg = role_by_key.get(&resolved_role);
+    let target: Option<String> = if let Some(raw) = loop_spec_target_ref(spec) {
+        resolve_declared_target_ref(db, Some(raw), &actor_path, binding_ctx.policy, audit)
+            .await
+            .flatten()
+    } else if step_declares_target {
+        parent_target.map(str::to_string)
+    } else {
+        match run_worker_override {
+            WorkerOverride::ForceLocal => None,
+            WorkerOverride::ForceNode(nid) => Some(nid.clone()),
+            WorkerOverride::Inherit => role_cfg
+                .and_then(|rc| rc.target_node_id.clone())
+                .or_else(|| session_target_node.map(str::to_string)),
+        }
+    };
+    let remote = target.is_some();
+    let workflow_role = find_workflow_role_binding(&binding_ctx.def.roles, &resolved_role);
+    let preset_role = find_preset_role(binding_ctx.preset_roles, &resolved_role);
+    let req = CompileActorRequest {
+        actor: format!("{} (role: {})", actor_path, resolved_role),
+        actor_path: actor_path.clone(),
+        step_path: Some(step_path.to_string()),
+        role: resolved_role.clone(),
         loop_spec: Some(spec),
         step: Some(step),
         workflow_role,
         preset_role,
-        run_agent_connection_id: run_agent_override,
-        run_config_options: Some(run_config_options),
-        team_defaults,
-        runtime_agent_connection_id,
-        runtime_config_options: None,
-        project_agent_connection_id: None,
-        project_config_options: None,
-        agent_default_config_options: None,
-        global_default_agent_connection_id: None,
-    });
-    let context = format!("Workflow task '{}' ({})", step.id.trim(), actor_name);
-    let binding = resolve_compilation_binding(db, &layers, caches, &context).await?;
-    let resolved_model = binding.resolved_model().map(str::to_string);
+        remote,
+        context: Some(format!("Workflow task '{}' ({})", task_key, sub_name)),
+    };
+    let outcome = resolve_compile_actor(db, resolver, binding_ctx, audit, &req, true).await;
 
-    let role_cfg = role_by_key.get(&resolved_role).copied();
-    let explicit_target = clean_opt_str(spec.target_node_id.as_deref())
-        .or_else(|| clean_opt_str(step.target_node_id.as_deref()));
-    let resolved_target = resolve_step_target_node(
-        db,
-        explicit_target.as_deref(),
-        run_worker_override,
-        role_cfg.and_then(|rc| rc.target_node_id.as_deref()),
-        session_worker_node_id,
-    )
-    .await;
+    let mut resolved = spec.clone();
+    resolved.role = Some(resolved_role);
+    resolved.use_worktree = Some(spec.use_worktree.unwrap_or(default_use_worktree));
+    resolved.target_node_id = target;
+    resolved.target_node_name = None;
 
     let mut merged_skills = Vec::new();
     let mut seen_skills = HashSet::new();
@@ -530,62 +685,68 @@ async fn resolve_loop_agent_spec(
             merged_skills.push(trimmed.to_string());
         }
     }
-
-    let mut resolved = spec.clone();
-    resolved.role = Some(resolved_role);
-    resolved.use_worktree = Some(spec.use_worktree.unwrap_or(default_use_worktree));
-    resolved.agent_connection_id = binding.agent_connection_id;
-    resolved.model = resolved_model;
-    resolved.target_node_id = resolved_target;
-    resolved.config_options = binding.config_options;
     resolved.skills = merged_skills;
+
+    match outcome {
+        ActorBindingOutcome::Resolved(local) => {
+            resolved.agent_connection_id = local.binding.agent_connection_id.clone();
+            resolved.agent_kind = local
+                .agent
+                .agent_kind
+                .as_deref()
+                .map(|k| k.trim().to_ascii_lowercase())
+                .filter(|k| !k.is_empty());
+            resolved.agent_name = Some(local.agent.name.trim().to_string());
+            resolved.model = local.binding.resolved_model().map(str::to_string);
+            resolved.config_options = local.binding.config_options;
+        }
+        ActorBindingOutcome::Remote(declared) => {
+            resolved.agent_connection_id = declared.agent_connection_id;
+            resolved.agent_kind = declared.agent_kind;
+            resolved.agent_name = declared.agent_name;
+            resolved.model = declared.model;
+            resolved.config_options = declared.config_options;
+        }
+        ActorBindingOutcome::Unresolved => {
+            resolved.agent_connection_id = None;
+            resolved.agent_kind = None;
+            resolved.agent_name = None;
+            resolved.model = None;
+            resolved.config_options = BTreeMap::new();
+        }
+    }
     Ok(resolved)
 }
 
-/// Compiles a validated `WorkflowRecord` + launch inputs into a deterministic Stage-DAG plan
-/// ready to be persisted into `teamwork_runs` and `teamwork_tasks` without any Planner LLM turn.
-pub async fn compile_workflow_plan(
+async fn compile_with_definition(
     db: &Db,
     record: &WorkflowRecord,
+    def: &WorkflowDefinition,
     input: &StartWorkflowRunInput,
     resolved_inputs: &BTreeMap<String, Value>,
-) -> Result<CompiledWorkflowPlan, String> {
-    let def = extract_validated_definition(record)?;
-    let session = service::get_session(db, input.session_id.clone()).await?;
+) -> Result<CompiledWorkflowPlan, WorkflowLaunchError> {
+    let session = service::get_session(db, input.session_id.clone())
+        .await
+        .map_err(|e| WorkflowLaunchError::new("SESSION_NOT_FOUND", e))?;
 
     let effective_project_id = clean_opt_str(input.project_id.as_deref())
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
+    let policy = input.binding_policy_override.unwrap_or(def.binding_policy);
 
-    let project_default_agent = match effective_project_id.as_deref() {
-        Some(pid) => service::get_project(db, pid.to_string())
-            .await
-            .ok()
-            .and_then(|p| p.default_agent_connection_id),
-        None => None,
-    };
+    let resolver = BindingPolicyResolver::load(
+        db,
+        effective_project_id.as_deref(),
+        input.agent_connection_id.as_deref(),
+    )
+    .await
+    .map_err(|e| WorkflowLaunchError::new("BINDING_RESOLVER_UNAVAILABLE", e))?;
+    let project_agent_connection_id = resolver.project_default_agent_connection_id.clone();
+    let project_config_options = resolver.project_config_options.clone();
+    let global_default_agent_connection_id = resolver.global_default_agent_id();
+    let mut resolver = resolver;
 
-    // Preset resolution precedence: input.preset_id > def.team.preset
-    let preset = if let Some(explicit_pid) = clean_opt_str(input.preset_id.as_deref()) {
-        let found = find_preset_by_ref(db, effective_project_id.as_deref(), &explicit_pid)
-            .await
-            .ok_or_else(|| format!("Team preset '{}' not found", explicit_pid))?;
-        Some(found)
-    } else if let Some(default_preset_ref) = def
-        .team
-        .as_ref()
-        .and_then(|t| clean_opt_str(t.preset.as_deref()))
-    {
-        find_preset_by_ref(db, effective_project_id.as_deref(), &default_preset_ref).await
-    } else {
-        None
-    };
-
+    let run_worker_override = resolve_worker_override(db, input.worker_node_id.as_deref()).await?;
     let run_agent_override = clean_opt_str(input.agent_connection_id.as_deref());
-    let runtime_agent_connection_id = clean_opt_str(session.agent_connection_id.as_deref())
-        .or_else(|| clean_opt_str(project_default_agent.as_deref()));
-
-    let run_worker_override = resolve_worker_override(db, input.worker_node_id.as_deref()).await;
-
     let run_config_options: BTreeMap<String, String> = input
         .config_options
         .as_ref()
@@ -596,6 +757,52 @@ pub async fn compile_workflow_plan(
                 .collect()
         })
         .unwrap_or_default();
+    let session_agent_connection_id = clean_opt_str(session.agent_connection_id.as_deref());
+    let session_target_node: Option<String> = match clean_opt_ref(session.worker_node_id.as_deref())
+    {
+        Some(raw) if !raw.eq_ignore_ascii_case("local") => {
+            resolve_worker_node_id_by_ref(db, raw).await
+        }
+        _ => None,
+    };
+
+    let mut audit = CompileAudit::default();
+
+    // Preset resolution precedence: explicit input.preset_id (hard error when missing)
+    // > def.team.preset (soft warning + run note when unresolved, never a hard error).
+    let preset = if let Some(explicit_pid) = clean_opt_str(input.preset_id.as_deref()) {
+        match find_preset_by_ref(db, effective_project_id.as_deref(), &explicit_pid).await {
+            Some(found) => Some(found),
+            None => {
+                return Err(WorkflowLaunchError::new(
+                    "PRESET_NOT_FOUND",
+                    format!("Team preset '{}' not found", explicit_pid),
+                ));
+            }
+        }
+    } else if let Some(default_preset_ref) = def
+        .team
+        .as_ref()
+        .and_then(|t| clean_opt_ref(t.preset.as_deref()))
+    {
+        match find_preset_by_ref(db, effective_project_id.as_deref(), default_preset_ref).await {
+            Some(found) => Some(found),
+            None => {
+                audit.push_top_level_warning(BindingWarning {
+                    code: CODE_UNRESOLVED_TEAM_PRESET.to_string(),
+                    layer: "team.preset".to_string(),
+                    reference: default_preset_ref.to_string(),
+                    reason: format!(
+                        "Team preset '{}' could not be resolved on this machine; preset role bindings are ignored and lower layers/runtime defaults apply",
+                        default_preset_ref
+                    ),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let preset_roles: Vec<TeamRoleConfig> = match preset.as_ref() {
         Some(p) => serde_json::from_str(&p.roles_json).unwrap_or_default(),
@@ -606,136 +813,202 @@ pub async fn compile_workflow_plan(
     } else {
         preset_roles.clone()
     };
-
-    // Resolve role worker-node targets under run-level worker overrides.
     for role in &mut roles {
         role.role = normalize_role_key(&role.role);
-        match &run_worker_override {
-            WorkerOverride::ForceLocal => {
-                role.target_node_id = None;
-            }
-            WorkerOverride::ForceNode(nid) => {
-                role.target_node_id = Some(nid.clone());
-            }
-            WorkerOverride::Inherit => {
-                if let Some(raw_target) = role.target_node_id.clone() {
-                    if let Some(resolved) = resolve_worker_node_id_by_ref(db, &raw_target).await {
-                        role.target_node_id = Some(resolved);
-                    }
-                }
-            }
-        }
     }
 
-    // Collect all role keys referenced by agent/loop steps and ensure they exist in `roles`.
+    // Actor role keys in deterministic encounter order (including loop parent roles).
     let mut actor_role_keys: HashSet<String> = HashSet::new();
-    let mut existing_role_keys: HashSet<String> =
-        roles.iter().map(|r| normalize_role_key(&r.role)).collect();
-    for stage in &def.stages {
-        for step in &stage.steps {
-            let mut step_roles: Vec<String> = Vec::new();
-            match step.kind {
-                WorkflowStepKind::Agent => step_roles.push(resolve_step_role(step)),
-                WorkflowStepKind::Loop => {
-                    let assigned = clean_opt_str(step.role.as_deref())
-                        .or_else(|| {
-                            step.evaluator
-                                .as_ref()
-                                .and_then(|ev| clean_opt_str(ev.role.as_deref()))
-                        })
-                        .map(|r| normalize_role_key(&r))
-                        .unwrap_or_else(|| DEFAULT_REVIEWER_ROLE.to_string());
-                    step_roles.push(assigned);
-                    if let Some(ev) = step.evaluator.as_ref() {
-                        step_roles.push(resolve_loop_actor_role(
-                            ev,
-                            step,
-                            DEFAULT_REVIEWER_ROLE,
-                        ));
-                    }
-                    if let Some(opt) = step.optimizer.as_ref() {
-                        step_roles.push(resolve_loop_actor_role(
-                            opt,
-                            step,
-                            DEFAULT_IMPLEMENTER_ROLE,
-                        ));
-                    }
-                }
-                _ => {}
+    let mut actor_role_order: Vec<String> = Vec::new();
+    {
+        let mut push_actor_role = |key: String| {
+            if actor_role_keys.insert(key.clone()) {
+                actor_role_order.push(key);
             }
-            for role_key in step_roles {
-                if role_key.is_empty() {
-                    continue;
+        };
+        for stage in &def.stages {
+            for step in &stage.steps {
+                match step.kind {
+                    WorkflowStepKind::Agent => push_actor_role(resolve_step_role(step)),
+                    WorkflowStepKind::Loop => {
+                        let assigned = clean_opt_str(step.role.as_deref())
+                            .or_else(|| {
+                                step.evaluator
+                                    .as_ref()
+                                    .and_then(|ev| clean_opt_str(ev.role.as_deref()))
+                            })
+                            .map(|r| normalize_role_key(&r))
+                            .unwrap_or_else(|| DEFAULT_REVIEWER_ROLE.to_string());
+                        push_actor_role(assigned);
+                        if let Some(ev) = step.evaluator.as_ref() {
+                            push_actor_role(resolve_loop_actor_role(
+                                ev,
+                                step,
+                                DEFAULT_REVIEWER_ROLE,
+                            ));
+                        }
+                        if let Some(opt) = step.optimizer.as_ref() {
+                            push_actor_role(resolve_loop_actor_role(
+                                opt,
+                                step,
+                                DEFAULT_IMPLEMENTER_ROLE,
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
-                actor_role_keys.insert(role_key.clone());
-                if !existing_role_keys.insert(role_key.clone()) {
-                    continue;
-                }
-                let role_target = match &run_worker_override {
-                    WorkerOverride::ForceLocal => None,
-                    WorkerOverride::ForceNode(nid) => Some(nid.clone()),
-                    WorkerOverride::Inherit => clean_opt_str(session.worker_node_id.as_deref()),
-                };
-                let label = humanize_role_label(&role_key);
-                roles.push(TeamRoleConfig {
-                    role: role_key.clone(),
-                    label: label.clone(),
-                    agent_connection_id: None,
-                    agent_kind: None,
-                    agent_name: None,
-                    config_options: HashMap::new(),
-                    instructions: format!(
-                        "Execute workflow steps assigned to the {} role accurately and report structured outputs.",
-                        label
-                    ),
-                    enabled: true,
-                    target_node_id: role_target,
-                });
             }
         }
     }
 
-    // Resolve every role's effective agent + model + config options from the shared
-    // precedence layers: workflow roles[role] > preset role > run launch defaults
-    // > workflow team defaults > runtime/session/project defaults.
-    let mut caches = CompilationResolutionCaches::default();
-    let mut role_keys: Vec<String> = Vec::with_capacity(roles.len());
-    for role in &roles {
-        role_keys.push(normalize_role_key(&role.role));
+    // Ensure every actor role exists in `roles`.
+    let mut existing_role_keys: HashSet<String> = roles
+        .iter()
+        .map(|r| normalize_role_key(&r.role))
+        .collect();
+    for role_key in &actor_role_order {
+        if !existing_role_keys.insert(role_key.clone()) {
+            continue;
+        }
+        let role_target = match &run_worker_override {
+            WorkerOverride::ForceLocal => None,
+            WorkerOverride::ForceNode(nid) => Some(nid.clone()),
+            WorkerOverride::Inherit => session_target_node.clone(),
+        };
+        let label = humanize_role_label(role_key);
+        roles.push(TeamRoleConfig {
+            role: role_key.clone(),
+            label: label.clone(),
+            agent_connection_id: None,
+            agent_kind: None,
+            agent_name: None,
+            config_options: HashMap::new(),
+            instructions: format!(
+                "Execute workflow steps assigned to the {} role accurately and report structured outputs.",
+                label
+            ),
+            enabled: true,
+            target_node_id: role_target,
+        });
     }
-    for (idx, role) in roles.iter_mut().enumerate() {
-        let role_key = &role_keys[idx];
-        let workflow_role = find_workflow_role_binding(&def.roles, role_key);
-        let is_step_actor = actor_role_keys.contains(role_key);
-        // Unused preset/default fallback entries are carried through untouched: only roles
-        // referenced by workflow steps or declared in the workflow `roles` map are validated
-        // and resolved against agent catalogs.
+
+    // Resolve role worker-node targets under run-level worker overrides and policy.
+    for role in &mut roles {
+        let role_key = normalize_role_key(&role.role);
+        role.role = role_key.clone();
+        let relevant = actor_role_keys.contains(&role_key)
+            || find_workflow_role_binding(&def.roles, &role_key).is_some();
+        let raw_target = clean_opt_str(role.target_node_id.as_deref());
+        let resolved = match &run_worker_override {
+            WorkerOverride::ForceLocal => None,
+            WorkerOverride::ForceNode(nid) => Some(nid.clone()),
+            WorkerOverride::Inherit => match raw_target.as_deref() {
+                Some(raw) if !raw.eq_ignore_ascii_case("local") => {
+                    match resolve_worker_node_id_by_ref(db, raw).await {
+                        Some(id) => Some(id),
+                        None => {
+                            if relevant {
+                                let path = format!("roles.{}.targetNodeId", role_key);
+                                let msg = format!(
+                                    "Target node '{}' for role '{}' was not found (or is disabled)",
+                                    raw, role_key
+                                );
+                                match policy {
+                                    WorkflowBindingPolicy::Fallback => audit.push_target_fallback(
+                                        path,
+                                        raw.to_string(),
+                                        format!(
+                                            "{}; under bindingPolicy: fallback the role runs locally",
+                                            msg
+                                        ),
+                                    ),
+                                    WorkflowBindingPolicy::Strict => {
+                                        audit.push_target_failure(path, raw.to_string(), msg)
+                                    }
+                                }
+                            }
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            },
+        };
+        role.target_node_id = resolved;
+    }
+
+    let binding_ctx = BindingRuntimeContext {
+        policy,
+        def,
+        preset_roles: &preset_roles,
+        project_agent_connection_id: project_agent_connection_id.as_deref(),
+        project_config_options: &project_config_options,
+        global_default_agent_connection_id: global_default_agent_connection_id.as_deref(),
+        session_agent_connection_id: session_agent_connection_id.as_deref(),
+        run_agent_connection_id: run_agent_override.as_deref(),
+        run_config_options: &run_config_options,
+    };
+
+    // Resolve role-level bindings (workflow role > preset role > run defaults
+    // > team defaults > runtime/project/agent/global defaults). Remote-target roles
+    // stay opaque (logical refs preserved for worker-side resolution).
+    let role_keys: Vec<String> = roles.iter().map(|r| normalize_role_key(&r.role)).collect();
+    for idx in 0..roles.len() {
+        let role_key = role_keys[idx].clone();
+        let workflow_role = find_workflow_role_binding(&def.roles, &role_key);
+        let is_step_actor = actor_role_keys.contains(&role_key);
         if !is_step_actor && workflow_role.is_none() {
             continue;
         }
-        let preset_role = find_preset_role(&preset_roles, role_key);
-        let layers = build_binding_layers(&BindingLayerRequest {
+        let preset_role = find_preset_role(&preset_roles, &role_key);
+        let is_remote = roles[idx].target_node_id.is_some();
+        let include_diagnostics = workflow_role.is_some() && !is_step_actor;
+        let req = CompileActorRequest {
+            actor: format!("roles.{} (role: {})", role_key, role_key),
+            actor_path: format!("roles.{}", role_key),
+            step_path: None,
+            role: role_key.clone(),
             loop_spec: None,
             step: None,
             workflow_role,
             preset_role,
-            run_agent_connection_id: is_step_actor
-                .then_some(run_agent_override.as_deref())
-                .flatten(),
-            run_config_options: is_step_actor.then_some(&run_config_options),
-            team_defaults: def.team.as_ref(),
-            runtime_agent_connection_id: runtime_agent_connection_id.as_deref(),
-            runtime_config_options: None,
-            project_agent_connection_id: None,
-            project_config_options: None,
-            agent_default_config_options: None,
-            global_default_agent_connection_id: None,
-        });
-        let context = format!("Workflow role '{}'", role.role);
-        let resolved = resolve_compilation_binding(db, &layers, &mut caches, &context).await?;
-        role.agent_connection_id = resolved.agent_connection_id;
-        role.config_options = resolved.config_options.into_iter().collect();
+            remote: is_remote,
+            context: Some(format!("Workflow role '{}'", role_key)),
+        };
+        let outcome = resolve_compile_actor(
+            db,
+            &mut resolver,
+            &binding_ctx,
+            &mut audit,
+            &req,
+            include_diagnostics,
+        )
+        .await;
+        match outcome {
+            ActorBindingOutcome::Resolved(local) => {
+                roles[idx].agent_connection_id = local.binding.agent_connection_id.clone();
+                roles[idx].agent_kind = local.declared.agent_kind.clone();
+                roles[idx].agent_name = local.declared.agent_name.clone();
+                roles[idx].config_options = local.binding.config_options.into_iter().collect();
+            }
+            ActorBindingOutcome::Remote(declared) => {
+                roles[idx].agent_connection_id = declared.agent_connection_id.clone();
+                roles[idx].agent_kind = declared.agent_kind.clone();
+                roles[idx].agent_name = declared.agent_name.clone();
+                roles[idx].config_options = declared.config_options.into_iter().collect();
+            }
+            ActorBindingOutcome::Unresolved => {
+                roles[idx].agent_connection_id = None;
+                roles[idx].config_options = HashMap::new();
+            }
+        }
     }
+
+    let role_by_key: HashMap<String, TeamRoleConfig> = roles
+        .iter()
+        .cloned()
+        .map(|r| (normalize_role_key(&r.role), r))
+        .collect();
 
     let max_parallel_workers = def
         .team
@@ -764,31 +1037,12 @@ pub async fn compile_workflow_plan(
         .or_else(|| preset.as_ref().map(|p| p.auto_merge_worktrees))
         .unwrap_or(true);
 
-    let run_config = TeamworkRunConfig {
-        roles: roles.clone(),
-        max_parallel_workers,
-        max_retries,
-        auto_run_plan: true,
-        auto_approve_workers,
-        auto_merge_worktrees,
-        auto_roles: false,
-        inherited_config_options: run_config_options
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    };
-
-    let role_by_key: HashMap<String, &TeamRoleConfig> = roles
-        .iter()
-        .map(|r| (normalize_role_key(&r.role), r))
-        .collect();
-
     // Ensure any step targeted by a check step's `onFail.routeTo` has enough `max_retries`
     // to honor the check step's configured `maxIterations` rework budget.
     let mut incoming_rework_iters: HashMap<String, i64> = HashMap::new();
     for stage in &def.stages {
         for step in &stage.steps {
-            if let Some(ref on_fail) = step.on_fail {
+            if let Some(on_fail) = &step.on_fail {
                 if let Some(target) = clean_opt_str(on_fail.route_to.as_deref()) {
                     let iters = on_fail.max_iterations.unwrap_or(1).max(1) as i64;
                     incoming_rework_iters
@@ -807,8 +1061,9 @@ pub async fn compile_workflow_plan(
     for (stage_idx, stage) in def.stages.iter().enumerate() {
         let mut current_stage_step_ids = Vec::with_capacity(stage.steps.len());
 
-        for step in &stage.steps {
+        for (step_idx, step) in stage.steps.iter().enumerate() {
             let task_key = step.id.trim().to_string();
+            let step_path = format!("stages[{}].steps[{}]", stage_idx, step_idx);
             current_stage_step_ids.push(task_key.clone());
 
             // Stage-ordering + explicit dependsOn override/narrowing
@@ -824,8 +1079,12 @@ pub async fn compile_workflow_plan(
             } else {
                 Vec::new()
             };
-            let depends_on_json = serde_json::to_string(&depends_on)
-                .map_err(|e| format!("Failed to serialize dependsOn for '{}': {}", task_key, e))?;
+            let depends_on_json = serde_json::to_string(&depends_on).map_err(|e| {
+                WorkflowLaunchError::new(
+                    "SERIALIZE_FAILED",
+                    format!("Failed to serialize dependsOn for '{}': {}", task_key, e),
+                )
+            })?;
 
             let assigned_role = match step.kind {
                 WorkflowStepKind::Agent => resolve_step_role(step),
@@ -844,65 +1103,225 @@ pub async fn compile_workflow_plan(
                     .map(|r| normalize_role_key(&r))
                     .unwrap_or_else(|| DEFAULT_REVIEWER_ROLE.to_string()),
             };
+            let role_cfg = role_by_key.get(&assigned_role);
 
-            let role_cfg = role_by_key.get(&assigned_role).copied();
-
-            let (agent_connection_id, config_options_json, target_node_id) = match step.kind {
-                WorkflowStepKind::HumanGate => (None, "{}".to_string(), None),
-                WorkflowStepKind::Check => {
-                    let target = resolve_step_target_node(
-                        db,
-                        step.target_node_id.as_deref(),
-                        &run_worker_override,
-                        None,
-                        session.worker_node_id.as_deref(),
-                    )
-                    .await;
-                    (None, "{}".to_string(), target)
+            // Step-level target resolution under the effective binding policy. An explicit
+            // step target (targetNodeName / targetNodeId) ignores the run/role/session
+            // override; otherwise the run override, role target, then session worker apply.
+            let step_raw_target = step_target_ref(step);
+            let step_declares_target = step_raw_target.is_some();
+            let step_explicit_resolved: Option<Option<String>> = match step_raw_target {
+                Some(raw) => {
+                    resolve_declared_target_ref(db, Some(raw), &step_path, policy, &mut audit).await
                 }
-                WorkflowStepKind::Agent | WorkflowStepKind::Loop => {
+                None => None,
+            };
+            let parent_target: Option<String> = match &step_explicit_resolved {
+                Some(inner) => inner.clone(),
+                None => match &run_worker_override {
+                    WorkerOverride::ForceLocal => None,
+                    WorkerOverride::ForceNode(nid) => Some(nid.clone()),
+                    WorkerOverride::Inherit => role_cfg
+                        .and_then(|rc| rc.target_node_id.clone())
+                        .or_else(|| session_target_node.clone()),
+                },
+            };
+
+            let mut remote_declared: Option<DeclaredAgentBinding> = None;
+            let (
+                agent_connection_id,
+                config_options_json,
+                target_node_id,
+                resolved_loop_evaluator,
+                resolved_loop_optimizer,
+                resolved_post_fix_check,
+            ) = match step.kind {
+                WorkflowStepKind::HumanGate => (
+                    None,
+                    "{}".to_string(),
+                    None,
+                    step.evaluator.clone(),
+                    step.optimizer.clone(),
+                    step.post_fix_check.clone(),
+                ),
+                WorkflowStepKind::Check => (
+                    None,
+                    "{}".to_string(),
+                    parent_target.clone(),
+                    step.evaluator.clone(),
+                    step.optimizer.clone(),
+                    step.post_fix_check.clone(),
+                ),
+                WorkflowStepKind::Agent => {
                     let workflow_role = find_workflow_role_binding(&def.roles, &assigned_role);
                     let preset_role = find_preset_role(&preset_roles, &assigned_role);
-                    let layers = build_binding_layers(&BindingLayerRequest {
+                    let req = CompileActorRequest {
+                        actor: format!("{} (role: {})", step_path, assigned_role),
+                        actor_path: step_path.clone(),
+                        step_path: Some(step_path.clone()),
+                        role: assigned_role.clone(),
                         loop_spec: None,
                         step: Some(step),
                         workflow_role,
                         preset_role,
-                        run_agent_connection_id: run_agent_override.as_deref(),
-                        run_config_options: Some(&run_config_options),
-                        team_defaults: def.team.as_ref(),
-                        runtime_agent_connection_id: runtime_agent_connection_id.as_deref(),
-                        runtime_config_options: None,
-                        project_agent_connection_id: None,
-                        project_config_options: None,
-                        agent_default_config_options: None,
-                        global_default_agent_connection_id: None,
-                    });
-                    let context = format!("Workflow task '{}'", task_key);
-                    let binding =
-                        resolve_compilation_binding(db, &layers, &mut caches, &context).await?;
-                    let agent_id = binding.agent_connection_id;
-                    let opts_json = if binding.config_options.is_empty() {
-                        "{}".to_string()
-                    } else {
-                        serde_json::to_string(&binding.config_options).map_err(|e| {
-                            format!(
-                                "Failed to serialize config_options for '{}': {}",
-                                task_key, e
-                            )
-                        })?
+                        remote: parent_target.is_some(),
+                        context: Some(format!("Workflow task '{}'", task_key)),
                     };
-
-                    let target = resolve_step_target_node(
+                    let outcome = resolve_compile_actor(
                         db,
-                        step.target_node_id.as_deref(),
-                        &run_worker_override,
-                        role_cfg.and_then(|rc| rc.target_node_id.as_deref()),
-                        session.worker_node_id.as_deref(),
+                        &mut resolver,
+                        &binding_ctx,
+                        &mut audit,
+                        &req,
+                        true,
                     )
                     .await;
+                    let (agent_id, opts_json) = match outcome {
+                        ActorBindingOutcome::Resolved(local) => {
+                            let opts = serialize_config_options(
+                                &local.binding.config_options,
+                                &task_key,
+                            )?;
+                            (local.binding.agent_connection_id, opts)
+                        }
+                        ActorBindingOutcome::Remote(declared) => {
+                            let opts =
+                                serialize_config_options(&declared.config_options, &task_key)?;
+                            let pin = declared.agent_connection_id.clone();
+                            remote_declared = Some(declared);
+                            (pin, opts)
+                        }
+                        ActorBindingOutcome::Unresolved => (None, "{}".to_string()),
+                    };
+                    (
+                        agent_id,
+                        opts_json,
+                        parent_target.clone(),
+                        step.evaluator.clone(),
+                        step.optimizer.clone(),
+                        step.post_fix_check.clone(),
+                    )
+                }
+                WorkflowStepKind::Loop => {
+                    let workflow_role = find_workflow_role_binding(&def.roles, &assigned_role);
+                    let preset_role = find_preset_role(&preset_roles, &assigned_role);
+                    let req = CompileActorRequest {
+                        actor: format!("{} (role: {})", step_path, assigned_role),
+                        actor_path: step_path.clone(),
+                        step_path: Some(step_path.clone()),
+                        role: assigned_role.clone(),
+                        loop_spec: None,
+                        step: Some(step),
+                        workflow_role,
+                        preset_role,
+                        remote: parent_target.is_some(),
+                        context: Some(format!("Workflow task '{}'", task_key)),
+                    };
+                    let outcome = resolve_compile_actor(
+                        db,
+                        &mut resolver,
+                        &binding_ctx,
+                        &mut audit,
+                        &req,
+                        true,
+                    )
+                    .await;
+                    let (agent_id, opts_json) = match outcome {
+                        ActorBindingOutcome::Resolved(local) => {
+                            let opts = serialize_config_options(
+                                &local.binding.config_options,
+                                &task_key,
+                            )?;
+                            (local.binding.agent_connection_id, opts)
+                        }
+                        ActorBindingOutcome::Remote(declared) => {
+                            let opts =
+                                serialize_config_options(&declared.config_options, &task_key)?;
+                            let pin = declared.agent_connection_id.clone();
+                            remote_declared = Some(declared);
+                            (pin, opts)
+                        }
+                        ActorBindingOutcome::Unresolved => (None, "{}".to_string()),
+                    };
 
-                    (agent_id, opts_json, target)
+                    let resolved_ev = match step.evaluator.as_ref() {
+                        Some(ev) => Some(
+                            resolve_loop_agent_spec(
+                                db,
+                                &mut resolver,
+                                &binding_ctx,
+                                &mut audit,
+                                ev,
+                                step,
+                                DEFAULT_REVIEWER_ROLE,
+                                false,
+                                &task_key,
+                                "evaluator",
+                                &step_path,
+                                parent_target.as_deref(),
+                                step_declares_target,
+                                &run_worker_override,
+                                session_target_node.as_deref(),
+                                &role_by_key,
+                            )
+                            .await?,
+                        ),
+                        None => None,
+                    };
+                    let resolved_opt = match step.optimizer.as_ref() {
+                        Some(opt) => Some(
+                            resolve_loop_agent_spec(
+                                db,
+                                &mut resolver,
+                                &binding_ctx,
+                                &mut audit,
+                                opt,
+                                step,
+                                DEFAULT_IMPLEMENTER_ROLE,
+                                true,
+                                &task_key,
+                                "optimizer",
+                                &step_path,
+                                parent_target.as_deref(),
+                                step_declares_target,
+                                &run_worker_override,
+                                session_target_node.as_deref(),
+                                &role_by_key,
+                            )
+                            .await?,
+                        ),
+                        None => None,
+                    };
+                    let resolved_pfc = match step.post_fix_check.as_ref() {
+                        Some(pfc) => {
+                            let pfc_target = if let Some(raw) = check_spec_target_ref(pfc) {
+                                resolve_declared_target_ref(
+                                    db,
+                                    Some(raw),
+                                    &format!("{}.postFixCheck", step_path),
+                                    policy,
+                                    &mut audit,
+                                )
+                                .await
+                                .flatten()
+                            } else {
+                                parent_target.clone()
+                            };
+                            let mut pfc_clone = pfc.clone();
+                            pfc_clone.target_node_id = pfc_target;
+                            pfc_clone.target_node_name = None;
+                            Some(pfc_clone)
+                        }
+                        None => None,
+                    };
+                    (
+                        agent_id,
+                        opts_json,
+                        parent_target.clone(),
+                        resolved_ev,
+                        resolved_opt,
+                        resolved_pfc,
+                    )
                 }
             };
 
@@ -916,10 +1335,10 @@ pub async fn compile_workflow_plan(
             let incoming_iters = incoming_rework_iters.get(&task_key).copied().unwrap_or(0);
             let (task_max_retries, loop_group_id, loop_max_iterations) = match step.kind {
                 WorkflowStepKind::Agent => {
-                    let retries = if run_config.max_retries < 0 {
-                        run_config.max_retries
+                    let retries = if max_retries < 0 {
+                        max_retries
                     } else {
-                        run_config.max_retries.max(incoming_iters)
+                        max_retries.max(incoming_iters)
                     };
                     (retries, None, None)
                 }
@@ -934,107 +1353,27 @@ pub async fn compile_workflow_plan(
                 WorkflowStepKind::HumanGate => (0, None, None),
                 WorkflowStepKind::Loop => {
                     let clamped_iters = clamp_loop_max_iterations(step.max_iterations);
-                    let retries = if run_config.max_retries < 0 {
-                        run_config.max_retries
+                    let retries = if max_retries < 0 {
+                        max_retries
                     } else {
-                        run_config.max_retries.max(incoming_iters)
+                        max_retries.max(incoming_iters)
                     };
                     (retries, Some(task_key.clone()), Some(clamped_iters as i64))
                 }
             };
 
-            let (
-                resolved_loop_max_iterations,
-                resolved_loop_on_exhausted,
-                resolved_loop_evaluator,
-                resolved_loop_optimizer,
-                resolved_post_fix_check,
-            ) = if step.kind == WorkflowStepKind::Loop {
-                let clamped = clamp_loop_max_iterations(step.max_iterations);
-                let on_exhausted = step.on_exhausted.unwrap_or(LoopExhaustedPolicy::HumanGate);
-                let resolved_ev = match step.evaluator.as_ref() {
-                    Some(ev) => Some(
-                        resolve_loop_agent_spec(
-                            db,
-                            ev,
-                            step,
-                            DEFAULT_REVIEWER_ROLE,
-                            false,
-                            &def.roles,
-                            &preset_roles,
-                            def.team.as_ref(),
-                            run_agent_override.as_deref(),
-                            &run_config_options,
-                            runtime_agent_connection_id.as_deref(),
-                            session.worker_node_id.as_deref(),
-                            &role_by_key,
-                            &run_worker_override,
-                            &mut caches,
-                            "evaluator",
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-                let resolved_opt = match step.optimizer.as_ref() {
-                    Some(opt) => Some(
-                        resolve_loop_agent_spec(
-                            db,
-                            opt,
-                            step,
-                            DEFAULT_IMPLEMENTER_ROLE,
-                            true,
-                            &def.roles,
-                            &preset_roles,
-                            def.team.as_ref(),
-                            run_agent_override.as_deref(),
-                            &run_config_options,
-                            runtime_agent_connection_id.as_deref(),
-                            session.worker_node_id.as_deref(),
-                            &role_by_key,
-                            &run_worker_override,
-                            &mut caches,
-                            "optimizer",
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-                let resolved_pfc = match step.post_fix_check.as_ref() {
-                    Some(pfc) => {
-                        let explicit_target = clean_opt_str(pfc.target_node_id.as_deref())
-                            .or_else(|| clean_opt_str(step.target_node_id.as_deref()));
-                        let resolved_target = resolve_step_target_node(
-                            db,
-                            explicit_target.as_deref(),
-                            &run_worker_override,
-                            None,
-                            session.worker_node_id.as_deref(),
-                        )
-                        .await;
-                        let mut pfc_clone = pfc.clone();
-                        pfc_clone.target_node_id = resolved_target;
-                        Some(pfc_clone)
-                    }
-                    None => None,
-                };
-                (
-                    Some(clamped),
-                    Some(on_exhausted),
-                    resolved_ev,
-                    resolved_opt,
-                    resolved_pfc,
-                )
+            let resolved_loop_max_iterations = if step.kind == WorkflowStepKind::Loop {
+                Some(clamp_loop_max_iterations(step.max_iterations))
             } else {
-                (
-                    step.max_iterations,
-                    step.on_exhausted,
-                    step.evaluator.clone(),
-                    step.optimizer.clone(),
-                    step.post_fix_check.clone(),
-                )
+                step.max_iterations
+            };
+            let resolved_loop_on_exhausted = if step.kind == WorkflowStepKind::Loop {
+                Some(step.on_exhausted.unwrap_or(LoopExhaustedPolicy::HumanGate))
+            } else {
+                step.on_exhausted
             };
 
+            let node_remote = remote_declared.as_ref();
             let node_config = WorkflowNodeConfig {
                 workflow_name: clean_opt_str(Some(def.name.as_str())),
                 stage_id: stage.id.trim().to_string(),
@@ -1057,25 +1396,39 @@ pub async fn compile_workflow_plan(
                 evaluator: resolved_loop_evaluator,
                 optimizer: resolved_loop_optimizer,
                 post_fix_check: resolved_post_fix_check,
+                agent_connection_id: node_remote.and_then(|d| d.agent_connection_id.clone()),
+                agent_kind: node_remote.and_then(|d| d.agent_kind.clone()),
+                agent_name: node_remote.and_then(|d| d.agent_name.clone()),
+                model: node_remote.and_then(|d| d.model.clone()),
+                binding_policy: node_remote.map(|_| policy.as_str().to_string()),
             };
             let node_config_json = serde_json::to_string(&node_config).map_err(|e| {
-                format!("Failed to serialize node_config for '{}': {}", task_key, e)
+                WorkflowLaunchError::new(
+                    "SERIALIZE_FAILED",
+                    format!("Failed to serialize node_config for '{}': {}", task_key, e),
+                )
             })?;
 
             let output_schema_json = if !step.outputs.is_empty() {
                 Some(serde_json::to_string(&step.outputs).map_err(|e| {
-                    format!(
-                        "Failed to serialize output_schema for '{}': {}",
-                        task_key, e
+                    WorkflowLaunchError::new(
+                        "SERIALIZE_FAILED",
+                        format!(
+                            "Failed to serialize output_schema for '{}': {}",
+                            task_key, e
+                        ),
                     )
                 })?)
             } else if step.kind == WorkflowStepKind::Loop {
                 match step.evaluator.as_ref() {
                     Some(ev) if !ev.outputs.is_empty() => {
                         Some(serde_json::to_string(&ev.outputs).map_err(|e| {
-                            format!(
-                                "Failed to serialize evaluator output_schema for '{}': {}",
-                                task_key, e
+                            WorkflowLaunchError::new(
+                                "SERIALIZE_FAILED",
+                                format!(
+                                    "Failed to serialize evaluator output_schema for '{}': {}",
+                                    task_key, e
+                                ),
                             )
                         })?)
                     }
@@ -1085,7 +1438,12 @@ pub async fn compile_workflow_plan(
                 None
             };
 
-            let description = match step.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let description = match step
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 Some(_) => step.prompt.clone().unwrap_or_default(),
                 None => match step.kind {
                     WorkflowStepKind::Check => format!(
@@ -1128,6 +1486,44 @@ pub async fn compile_workflow_plan(
         prev_stage_step_ids = current_stage_step_ids;
     }
 
+    // Repo-scoped workflows surface portability warnings in the binding audit as well.
+    if record.summary.source_kind == super::schema::WorkflowSourceKind::Repo {
+        for issue in collect_portability_issues(def) {
+            audit.push_top_level_warning(BindingWarning {
+                code: issue.code,
+                layer: issue.path,
+                reference: issue.reference,
+                reason: issue.message,
+            });
+        }
+    }
+
+    if !audit.failures.is_empty() {
+        let details: Vec<WorkflowLaunchErrorDetail> = audit
+            .failures
+            .iter()
+            .map(BindingFailure::to_detail)
+            .collect();
+        let has_binding_failure = audit
+            .failures
+            .iter()
+            .any(|f| f.code != CODE_TARGET_NODE_NOT_FOUND);
+        let code = if has_binding_failure {
+            CODE_BINDING_UNRESOLVED
+        } else {
+            CODE_TARGET_NODE_NOT_FOUND
+        };
+        return Err(WorkflowLaunchError {
+            code: code.to_string(),
+            message: details
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+            details,
+        });
+    }
+
     // Defensive DAG acyclicity & edge check on the compiled task list
     let dag_inputs: Vec<UpsertTeamworkTaskInput> = compiled_tasks
         .iter()
@@ -1142,23 +1538,50 @@ pub async fn compile_workflow_plan(
             use_worktree: t.use_worktree,
         })
         .collect();
-    validate_task_dag(&dag_inputs)?;
+    validate_task_dag(&dag_inputs)
+        .map_err(|e| WorkflowLaunchError::new("TASK_DAG_INVALID", e))?;
 
     let execution_mode = match def.mode {
         WorkflowMode::Strict => EXECUTION_MODE_STRICT_WORKFLOW.to_string(),
         WorkflowMode::Guided => EXECUTION_MODE_GUIDED_WORKFLOW.to_string(),
     };
 
-    let goal_prompt = synthesize_goal_prompt(&def, resolved_inputs, input.goal_override.as_deref());
-    let workflow_inputs_json = serde_json::to_string(resolved_inputs)
-        .map_err(|e| format!("Failed to serialize workflow inputs: {}", e))?;
-    let run_config_json = serde_json::to_string(&run_config)
-        .map_err(|e| format!("Failed to serialize workflow run config: {}", e))?;
+    let goal_prompt = synthesize_goal_prompt(def, resolved_inputs, input.goal_override.as_deref());
+    let workflow_inputs_json = serde_json::to_string(resolved_inputs).map_err(|e| {
+        WorkflowLaunchError::new(
+            "SERIALIZE_FAILED",
+            format!("Failed to serialize workflow inputs: {}", e),
+        )
+    })?;
+
+    let binding_warnings = audit.binding_warnings();
+    let binding_report = audit.report.clone();
+    let run_config = TeamworkRunConfig {
+        roles: roles.clone(),
+        max_parallel_workers,
+        max_retries,
+        auto_run_plan: true,
+        auto_approve_workers,
+        auto_merge_worktrees,
+        auto_roles: false,
+        inherited_config_options: run_config_options
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        binding_report: binding_report.clone(),
+        binding_warnings: binding_warnings.clone(),
+    };
+    let run_config_json = serde_json::to_string(&run_config).map_err(|e| {
+        WorkflowLaunchError::new(
+            "SERIALIZE_FAILED",
+            format!("Failed to serialize workflow run config: {}", e),
+        )
+    })?;
 
     let run_worker_node_id = match &run_worker_override {
         WorkerOverride::ForceLocal => None,
         WorkerOverride::ForceNode(nid) => Some(nid.clone()),
-        WorkerOverride::Inherit => clean_opt_str(session.worker_node_id.as_deref()),
+        WorkerOverride::Inherit => session_target_node,
     };
 
     Ok(CompiledWorkflowPlan {
@@ -1175,7 +1598,34 @@ pub async fn compile_workflow_plan(
         run_config,
         run_config_json,
         tasks: compiled_tasks,
+        binding_report,
+        binding_warnings,
     })
+}
+
+/// Detailed compile entry point: structured [`WorkflowLaunchError`] failures (binding
+/// failures carry `code = BINDING_UNRESOLVED` with per-actor details).
+pub async fn compile_workflow_plan_detailed(
+    db: &Db,
+    record: &WorkflowRecord,
+    input: &StartWorkflowRunInput,
+    resolved_inputs: &BTreeMap<String, Value>,
+) -> Result<CompiledWorkflowPlan, WorkflowLaunchError> {
+    let def = extract_validated_definition_detailed(record)?;
+    compile_with_definition(db, record, &def, input, resolved_inputs).await
+}
+
+/// Compiles a validated `WorkflowRecord` + launch inputs into a deterministic Stage-DAG plan
+/// ready to be persisted into `teamwork_runs` and `teamwork_tasks` without any Planner LLM turn.
+pub async fn compile_workflow_plan(
+    db: &Db,
+    record: &WorkflowRecord,
+    input: &StartWorkflowRunInput,
+    resolved_inputs: &BTreeMap<String, Value>,
+) -> Result<CompiledWorkflowPlan, String> {
+    compile_workflow_plan_detailed(db, record, input, resolved_inputs)
+        .await
+        .map_err(|e| e.message)
 }
 
 async fn persist_workflow_launch_user_message(
@@ -1221,8 +1671,52 @@ async fn persist_workflow_launch_user_message(
     Ok(())
 }
 
+fn format_binding_summary(plan: &CompiledWorkflowPlan) -> String {
+    let mut parts = Vec::new();
+    for entry in &plan.binding_report {
+        let agent_desc = match (
+            entry.agent.resolved_name.as_deref(),
+            entry.agent.resolved_id.as_deref(),
+        ) {
+            (Some(name), Some(id)) => format!("{} ({})", name, id),
+            (None, None) if entry.agent.status == "remote" => {
+                if entry.agent.reference.is_empty() {
+                    "remote:worker-default".to_string()
+                } else {
+                    format!("remote:{}", entry.agent.reference)
+                }
+            }
+            _ => entry.agent.reference.clone(),
+        };
+        let model_desc = match entry
+            .model
+            .resolved_value
+            .as_deref()
+            .or(entry.model.reference.as_deref())
+        {
+            Some(value) => format!("{} [{}]", value, entry.model.status),
+            None => "default".to_string(),
+        };
+        parts.push(format!(
+            "{}: agent {} [{}], model {}",
+            entry.actor, agent_desc, entry.agent.source, model_desc
+        ));
+    }
+    format!(
+        "Bindings resolved for {} actor(s) with {} warning(s): {}",
+        plan.binding_report.len(),
+        plan.binding_warnings.len(),
+        if parts.is_empty() {
+            "<none>".to_string()
+        } else {
+            parts.join("; ")
+        }
+    )
+}
+
 /// Persists a `CompiledWorkflowPlan` atomically into `teamwork_runs` and `teamwork_tasks`,
-/// emits run/task update events, and records an initial Orchestrator status note.
+/// emits run/task update events, and records an initial Orchestrator status note plus the
+/// binding audit summary and one note per fallback/warning.
 pub async fn persist_compiled_workflow_plan(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
@@ -1325,6 +1819,79 @@ pub async fn persist_compiled_workflow_plan(
     )
     .await;
 
+    if !plan.binding_report.is_empty() || !plan.binding_warnings.is_empty() {
+        let _ = add_teamwork_note(
+            db,
+            sink,
+            run_id.clone(),
+            None,
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            format_binding_summary(plan),
+        )
+        .await;
+
+        // Per-actor fallback/warning notes (each report entry owns its own warnings).
+        let mut entry_warning_counts: HashMap<(String, String, String, String), usize> =
+            HashMap::new();
+        for entry in &plan.binding_report {
+            for warning in &entry.warnings {
+                *entry_warning_counts
+                    .entry((
+                        warning.code.clone(),
+                        warning.layer.clone(),
+                        warning.reference.clone(),
+                        warning.reason.clone(),
+                    ))
+                    .or_insert(0) += 1;
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run_id.clone(),
+                    None,
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Binding [{}] {} ({} '{}'): {}",
+                        warning.code, entry.actor, warning.layer, warning.reference, warning.reason
+                    ),
+                )
+                .await;
+            }
+        }
+        // Top-level warnings (unresolved preset, target fallback, portability warnings).
+        for warning in &plan.binding_warnings {
+            let key = (
+                warning.code.clone(),
+                warning.layer.clone(),
+                warning.reference.clone(),
+                warning.reason.clone(),
+            );
+            if let Some(remaining) = entry_warning_counts.get_mut(&key) {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    continue;
+                }
+            }
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                run_id.clone(),
+                None,
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "status".to_string(),
+                format!(
+                    "Binding [{}] {} ('{}'): {}",
+                    warning.code, warning.layer, warning.reference, warning.reason
+                ),
+            )
+            .await;
+        }
+    }
+
     let run = get_teamwork_run(db, &run_id).await?;
     let tasks = list_teamwork_tasks(db, &run_id).await?;
     emit_run_updated(sink, &run);
@@ -1338,50 +1905,76 @@ pub async fn persist_compiled_workflow_plan(
 /// Resolves the workflow, validates launch inputs, compiles the Stage-DAG, validates agent
 /// compatibility (when agent/loop steps are present), and persists the `teamwork_runs` +
 /// `teamwork_tasks` rows in `running` state without spawning the background execution loop.
-pub async fn compile_and_persist_workflow_run(
+/// Returns structured [`WorkflowLaunchError`] failures.
+pub async fn compile_and_persist_workflow_run_detailed(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
     input: &StartWorkflowRunInput,
-) -> Result<(TeamworkRun, Vec<TeamworkTask>), String> {
-    let session = service::get_session(db, input.session_id.clone()).await?;
+) -> Result<(TeamworkRun, Vec<TeamworkTask>, CompiledWorkflowPlan), WorkflowLaunchError> {
+    let session = service::get_session(db, input.session_id.clone())
+        .await
+        .map_err(|e| WorkflowLaunchError::new("SESSION_NOT_FOUND", e))?;
     let effective_project_id = clean_opt_str(input.project_id.as_deref())
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
 
-    let record = get_workflow(db, &input.workflow_id, effective_project_id.as_deref()).await?;
-    let def = extract_validated_definition(&record)?;
+    let record = get_workflow(db, &input.workflow_id, effective_project_id.as_deref())
+        .await
+        .map_err(|e| WorkflowLaunchError::new("WORKFLOW_NOT_FOUND", e))?;
+    let def = extract_validated_definition_detailed(&record)?;
     let resolved_inputs =
-        validate_and_resolve_inputs(&def, &input.inputs, input.goal_override.as_deref())?;
+        validate_and_resolve_inputs(&def, &input.inputs, input.goal_override.as_deref())
+            .map_err(|e| WorkflowLaunchError::new("INVALID_INPUTS", e))?;
 
-    let plan = compile_workflow_plan(db, &record, input, &resolved_inputs).await?;
+    let plan = compile_with_definition(db, &record, &def, input, &resolved_inputs).await?;
 
     let has_agent_steps = plan
         .tasks
         .iter()
         .any(|t| matches!(t.node_kind.as_str(), "agent" | "loop"));
     if has_agent_steps {
-        validate_teamwork_agents(db, &input.session_id, &plan.run_config).await?;
+        validate_teamwork_agents(db, &input.session_id, &plan.run_config)
+            .await
+            .map_err(|e| WorkflowLaunchError::new("AGENT_VALIDATION_FAILED", e))?;
     }
 
-    persist_compiled_workflow_plan(sink, db, &input.session_id, &plan).await
+    let (run, tasks) = persist_compiled_workflow_plan(sink, db, &input.session_id, &plan)
+        .await
+        .map_err(|e| WorkflowLaunchError::new("PERSIST_FAILED", e))?;
+    Ok((run, tasks, plan))
 }
 
-/// Launches a declarative Helix Workflow directly on top of the Teamwork DAG runtime:
-/// compiles & persists the Stage-DAG immediately (zero Planner LLM turns), ensures the
-/// per-run integration worktree, and spawns `execute_teamwork_dag`.
-pub async fn start_workflow_run(
+/// String-error wrapper kept for existing callers/tests.
+pub async fn compile_and_persist_workflow_run(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    input: &StartWorkflowRunInput,
+) -> Result<(TeamworkRun, Vec<TeamworkTask>), String> {
+    compile_and_persist_workflow_run_detailed(sink, db, input)
+        .await
+        .map(|(run, tasks, _)| (run, tasks))
+        .map_err(|e| e.message)
+}
+
+/// Detailed workflow launch: structured failures + binding report/warnings surfaced to
+/// callers (`app_start_workflow`, webhooks 422 mapping). Does not auto-merge or retry.
+pub async fn start_workflow_run_detailed(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
     input: StartWorkflowRunInput,
-) -> Result<TeamworkRun, String> {
+) -> Result<StartedWorkflowRun, WorkflowLaunchError> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
 
-    let session = service::get_session(&db, input.session_id.clone()).await?;
+    let session = service::get_session(&db, input.session_id.clone())
+        .await
+        .map_err(|e| WorkflowLaunchError::new("SESSION_NOT_FOUND", e))?;
     if session.workstream_dismissed_at.is_some() {
-        let _ = crate::captain::clear_workstream_dismissed_if_needed(&db, &input.session_id).await;
+        let _ =
+            crate::captain::clear_workstream_dismissed_if_needed(&db, &input.session_id).await;
     }
 
-    let (mut run, _tasks) = compile_and_persist_workflow_run(sink.as_ref(), &db, &input).await?;
+    let (mut run, tasks, plan) =
+        compile_and_persist_workflow_run_detailed(sink.as_ref(), &db, &input).await?;
 
     match ensure_teamwork_run_integration_worktree(sink.as_ref(), &db, &acp_manager, &run.id).await
     {
@@ -1423,6 +2016,8 @@ pub async fn start_workflow_run(
             "status": run.status,
             "goalPrompt": run.goal_prompt,
             "executionMode": run.execution_mode,
+            "bindingReport": &plan.binding_report,
+            "bindingWarnings": &plan.binding_warnings,
         }),
     );
 
@@ -1434,5 +2029,217 @@ pub async fn start_workflow_run(
         execute_teamwork_dag(sink_bg, db_bg, acp_bg, run_id_bg).await;
     });
 
-    Ok(run)
+    Ok(StartedWorkflowRun {
+        run,
+        tasks,
+        binding_report: plan.binding_report,
+        binding_warnings: plan.binding_warnings,
+    })
+}
+
+/// Launches a declarative Helix Workflow directly on top of the Teamwork DAG runtime:
+/// compiles & persists the Stage-DAG immediately (zero Planner LLM turns), ensures the
+/// per-run integration worktree, and spawns `execute_teamwork_dag`.
+pub async fn start_workflow_run(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    input: StartWorkflowRunInput,
+) -> Result<TeamworkRun, String> {
+    start_workflow_run_detailed(sink, db, acp_manager, input)
+        .await
+        .map(|started| started.run)
+        .map_err(|e| e.message)
+}
+
+fn detail_from_diag(d: &super::schema::WorkflowValidationDiagnostic) -> WorkflowLaunchErrorDetail {
+    let mut detail = WorkflowLaunchErrorDetail::new(d.code.clone(), d.message.clone());
+    if !d.path.is_empty() {
+        detail = detail.with_path(d.path.clone());
+    }
+    detail
+}
+
+fn preview_errors_from_launch_error(err: &WorkflowLaunchError) -> Vec<WorkflowLaunchErrorDetail> {
+    if err.details.is_empty() {
+        vec![WorkflowLaunchErrorDetail::new(
+            err.code.clone(),
+            err.message.clone(),
+        )]
+    } else {
+        err.details.clone()
+    }
+}
+
+fn merge_preview_errors(
+    strict_err: &WorkflowLaunchError,
+    fallback_err: &WorkflowLaunchError,
+) -> Vec<WorkflowLaunchErrorDetail> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, Option<String>, Option<String>, String)> = HashSet::new();
+    for err in [strict_err, fallback_err] {
+        for detail in preview_errors_from_launch_error(err) {
+            let key = (
+                detail.code.clone(),
+                detail.path.clone(),
+                detail.actor.clone(),
+                detail.message.clone(),
+            );
+            if seen.insert(key) {
+                out.push(detail);
+            }
+        }
+    }
+    out
+}
+
+/// Dry-run launch preview (no persistence, no notes, no session mutation). For strict
+/// workflows with no explicit override, tries strict resolution first; when strict fails
+/// but fallback resolves, returns the fallback binding report/warnings with
+/// `requires_fallback_confirmation = true` and the strict failure reasons in `errors`.
+/// When fallback also fails, `errors` contains the blocking errors.
+pub async fn preview_workflow_run(
+    db: &Db,
+    input: &StartWorkflowRunInput,
+) -> WorkflowBindingPreview {
+    let mut preview = WorkflowBindingPreview::default();
+    let session = match service::get_session(db, input.session_id.clone()).await {
+        Ok(session) => session,
+        Err(err) => {
+            preview
+                .errors
+                .push(WorkflowLaunchErrorDetail::new("SESSION_NOT_FOUND", err));
+            return preview;
+        }
+    };
+    let effective_project_id = clean_opt_str(input.project_id.as_deref())
+        .or_else(|| clean_opt_str(session.project_id.as_deref()));
+    let record = match get_workflow(db, &input.workflow_id, effective_project_id.as_deref()).await {
+        Ok(record) => record,
+        Err(err) => {
+            preview
+                .errors
+                .push(WorkflowLaunchErrorDetail::new("WORKFLOW_NOT_FOUND", err));
+            return preview;
+        }
+    };
+    let parsed_def = match record.definition.clone() {
+        Some(def) => def,
+        None => {
+            let validation = validate_workflow(&record.raw_content, Some(record.summary.format));
+            match validation.definition {
+                Some(def) => {
+                    preview.errors = validation
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
+                        .map(detail_from_diag)
+                        .collect();
+                    if !preview.errors.is_empty() {
+                        return preview;
+                    }
+                    def
+                }
+                None => {
+                    preview.errors = validation
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
+                        .map(detail_from_diag)
+                        .collect();
+                    if preview.errors.is_empty() {
+                        preview.errors.push(WorkflowLaunchErrorDetail::new(
+                            "WORKFLOW_VALIDATION_FAILED",
+                            format!("Workflow '{}' could not be parsed", record.summary.slug),
+                        ));
+                    }
+                    return preview;
+                }
+            }
+        }
+    };
+    let declared_policy = input
+        .binding_policy_override
+        .unwrap_or(parsed_def.binding_policy);
+    preview.policy = declared_policy;
+
+    let static_diags = validate_definition(&parsed_def);
+    let static_errors: Vec<WorkflowLaunchErrorDetail> = static_diags
+        .iter()
+        .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
+        .map(detail_from_diag)
+        .collect();
+    if !static_errors.is_empty() {
+        preview.errors = static_errors;
+        return preview;
+    }
+
+    let resolved_inputs = match validate_and_resolve_inputs(
+        &parsed_def,
+        &input.inputs,
+        input.goal_override.as_deref(),
+    ) {
+        Ok(inputs) => inputs,
+        Err(err) => {
+            preview
+                .errors
+                .push(WorkflowLaunchErrorDetail::new("INVALID_INPUTS", err));
+            return preview;
+        }
+    };
+
+    if declared_policy == WorkflowBindingPolicy::Strict && input.binding_policy_override.is_none()
+    {
+        match compile_with_definition(db, &record, &parsed_def, input, &resolved_inputs).await {
+            Ok(plan) => {
+                preview.binding_report = plan.binding_report;
+                preview.binding_warnings = plan.binding_warnings;
+            }
+            Err(strict_err) => {
+                let mut fallback_input = input.clone();
+                fallback_input.binding_policy_override = Some(WorkflowBindingPolicy::Fallback);
+                match compile_with_definition(
+                    db,
+                    &record,
+                    &parsed_def,
+                    &fallback_input,
+                    &resolved_inputs,
+                )
+                .await
+                {
+                    Ok(plan) => {
+                        preview.requires_fallback_confirmation = true;
+                        preview.errors = preview_errors_from_launch_error(&strict_err);
+                        preview.binding_report = plan.binding_report;
+                        preview.binding_warnings = plan.binding_warnings;
+                    }
+                    Err(fallback_err) => {
+                        preview.requires_fallback_confirmation = false;
+                        preview.errors = merge_preview_errors(&strict_err, &fallback_err);
+                    }
+                }
+            }
+        }
+    } else {
+        let mut effective_input = input.clone();
+        effective_input.binding_policy_override = Some(declared_policy);
+        match compile_with_definition(
+            db,
+            &record,
+            &parsed_def,
+            &effective_input,
+            &resolved_inputs,
+        )
+        .await
+        {
+            Ok(plan) => {
+                preview.binding_report = plan.binding_report;
+                preview.binding_warnings = plan.binding_warnings;
+            }
+            Err(err) => {
+                preview.errors = preview_errors_from_launch_error(&err);
+            }
+        }
+    }
+    preview
 }

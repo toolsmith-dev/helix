@@ -1954,8 +1954,8 @@ async fn validation_db_reports_unknown_agent_ambiguous_name_and_model_errors_wit
 async fn validation_db_warns_when_catalog_unavailable_and_stays_silent_without_explicit_model() {
     let fx = setup_validation_fixture().await;
 
-    // Unprobed agent + explicit model -> warning, workflow remains valid, raw preserved.
-    let yaml = build_workflow_yaml(
+    // Strict policy: unprobed agent + explicit model is a hard error requiring a probe.
+    let strict_yaml = build_workflow_yaml(
         "",
         "",
         &agent_step(
@@ -1967,14 +1967,27 @@ async fn validation_db_warns_when_catalog_unavailable_and_stays_silent_without_e
             ),
         ),
     );
+    let result = validate_workflow_with_db(&fx.db, &strict_yaml, Some(WorkflowFormat::Yaml), None).await;
+    assert!(!result.valid, "strict catalog-unavailable must fail validation");
+    let diag = find_diag(&result.diagnostics, "AGENT_CATALOG_UNAVAILABLE")
+        .expect("AGENT_CATALOG_UNAVAILABLE");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
+    assert_eq!(diag.path, "stages[0].steps[0].model");
+    assert!(diag.line.is_some());
+    assert!(diag.message.contains("raw-model"));
+
+    // Fallback policy: raw value passes through unverified with MODEL_UNVERIFIED warning.
+    let yaml = strict_yaml.replace(
+        "mode: strict\n",
+        "mode: strict\nbindingPolicy: fallback\n",
+    );
     let result = validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
     assert!(
         result.valid,
-        "catalog warning must not invalidate: {:?}",
+        "fallback catalog warning must not invalidate: {:?}",
         result.diagnostics
     );
-    let diag = find_diag(&result.diagnostics, "AGENT_CATALOG_UNAVAILABLE")
-        .expect("AGENT_CATALOG_UNAVAILABLE");
+    let diag = find_diag(&result.diagnostics, "MODEL_UNVERIFIED").expect("MODEL_UNVERIFIED");
     assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Warning);
     assert_eq!(diag.path, "stages[0].steps[0].model");
     assert!(diag.line.is_some());
@@ -2016,15 +2029,16 @@ async fn validation_db_warns_when_catalog_unavailable_and_stays_silent_without_e
         result.diagnostics
     );
 
-    // Warning path follows the model declaration layer (role binding).
+    // Warning path follows the model declaration layer (role binding) under fallback.
     let roles = format!(
         "  reviewer:\n    agentConnectionId: {}\n    model: raw-role-model\n",
         fx.unprobed.id
     );
-    let yaml = build_workflow_yaml("", &roles, &agent_step("review", Some("reviewer"), ""));
+    let yaml = build_workflow_yaml("", &roles, &agent_step("review", Some("reviewer"), ""))
+        .replace("mode: strict\n", "mode: strict\nbindingPolicy: fallback\n");
     let result = validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
-    assert!(result.valid);
-    let diag = find_diag(&result.diagnostics, "AGENT_CATALOG_UNAVAILABLE").expect("warning");
+    assert!(result.valid, "diags={:?}", result.diagnostics);
+    let diag = find_diag(&result.diagnostics, "MODEL_UNVERIFIED").expect("MODEL_UNVERIFIED");
     assert_eq!(diag.path, "roles.reviewer.model");
     assert!(diag.line.is_some());
 }
@@ -2423,7 +2437,7 @@ async fn save_workflow_rejects_catalog_errors_and_accepts_warnings() {
     assert!(err.contains("UNKNOWN_MODEL"), "err={}", err);
     assert!(err.contains("stages[0].steps[0].model"), "err={}", err);
 
-    // Catalog-unavailable warning does not block save.
+    // Catalog-unavailable under bindingPolicy: fallback is a warning and does not block save.
     let warning_yaml = build_workflow_yaml(
         "",
         "",
@@ -2435,6 +2449,10 @@ async fn save_workflow_rejects_catalog_errors_and_accepts_warnings() {
                 fx.unprobed.id
             ),
         ),
+    )
+    .replace(
+        "mode: strict\n",
+        "mode: strict\nbindingPolicy: fallback\n",
     );
     let saved = save(warning_yaml).await.expect("warning must allow save");
     assert_eq!(saved.summary.slug, "binding-check");

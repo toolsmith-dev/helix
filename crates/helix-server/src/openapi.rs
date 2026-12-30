@@ -512,7 +512,8 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
                 "properties": {
                     "rawContent": { "type": "string" },
                     "format": { "type": ["string", "null"], "enum": ["yaml", "markdown", null] },
-                    "projectId": { "type": ["string", "null"] }
+                    "projectId": { "type": ["string", "null"] },
+                    "targetScope": { "type": ["string", "null"], "enum": ["repo", "workspace", null] }
                 }
             }),
             "Validation diagnostics",
@@ -998,6 +999,7 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "description": { "type": "string" },
                 "version": { "type": "integer" },
                 "category": { "type": "string" },
+                "bindingPolicy": { "type": "string", "enum": ["strict", "fallback"] },
                 "sourceKind": { "type": "string", "enum": ["repo", "workspace", "builtin"] },
                 "format": { "type": "string", "enum": ["yaml", "markdown"] },
                 "projectId": { "type": ["string", "null"] },

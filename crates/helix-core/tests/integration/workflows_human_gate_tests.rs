@@ -1212,6 +1212,15 @@ async fn human_gate_collects_review_verdict_pill_and_activity_fallback_without_g
     )
     .await
     .expect("create session");
+    let gate_agent = service::create_agent_connection(
+        &db,
+        "Gate Test Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create gate test agent");
 
     let yaml = r#"apiVersion: helix.workflow/v1
 id: review-pill-flow
@@ -1277,7 +1286,7 @@ stages:
             preset_id: None,
             worker_node_id: None,
             goal_override: None,
-            agent_connection_id: None,
+            agent_connection_id: Some(gate_agent.id.clone()),
             config_options: None,
             binding_policy_override: None,
         },

@@ -181,6 +181,7 @@ fn workflow_record_from_yaml(yaml: &str) -> (WorkflowRecord, helix_core::workflo
             category: def.category.clone(),
             version: def.version,
             mode: def.mode,
+            binding_policy: def.binding_policy,
             source_kind: WorkflowSourceKind::Workspace,
             format: WorkflowFormat::Yaml,
             is_read_only: false,
@@ -938,7 +939,7 @@ stages:
         Some(fx.devin.id.as_str())
     );
 
-    // Unprobed catalog: raw explicit model is preserved for runtime validation.
+    // Unprobed catalog under strict policy is a hard AGENT_CATALOG_UNAVAILABLE error.
     let unprobed_yaml = format!(
         r#"apiVersion: helix.workflow/v1
 id: unprobed-model
@@ -959,7 +960,7 @@ stages:
 "#,
         fx.unprobed.id
     );
-    let plan = compile_yaml(
+    let err = compile_yaml(
         &fx.db,
         &fx.session.id,
         Some(&fx.project.id),
@@ -969,12 +970,38 @@ stages:
         None,
     )
     .await
-    .expect("compile unprobed model");
+    .expect_err("strict unprobed model must fail compile");
+    assert!(
+        err.contains("no cached model catalog") && err.contains("bindingPolicy: fallback"),
+        "err={}",
+        err
+    );
+
+    // Fallback policy: raw explicit model is preserved and recorded as MODEL_UNVERIFIED.
+    let unprobed_fallback_yaml = unprobed_yaml.replace(
+        "mode: strict\n",
+        "mode: strict\nbindingPolicy: fallback\n",
+    );
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        &unprobed_fallback_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile unprobed model with fallback");
     let opts = parse_opts(&plan.tasks[0].config_options_json);
     assert_eq!(
         opts.get("model").map(String::as_str),
         Some("raw-unprobed-model")
     );
+    assert!(plan
+        .binding_warnings
+        .iter()
+        .any(|w| w.code == "MODEL_UNVERIFIED"));
 
     // Known invalid model fails compilation with valid catalog values listed.
     let invalid_yaml = format!(
@@ -1319,14 +1346,14 @@ stages:
         Some("low")
     );
 
-    // Unavailable catalog on a loop actor preserves the raw explicit model in the
-    // resolved node config and spec model field.
+    // Fallback preserves the raw explicit model in the resolved node config and spec model field.
     let unprobed_loop_yaml = format!(
         r#"apiVersion: helix.workflow/v1
 id: loop-unprobed
 name: Loop Unprobed
 version: 1
 mode: strict
+bindingPolicy: fallback
 stages:
   - id: loop_stage
     name: Loop Stage
@@ -1345,6 +1372,21 @@ stages:
 "#,
         fx.unprobed.id
     );
+    let strict_unprobed_loop = unprobed_loop_yaml.replace("bindingPolicy: fallback\n", "");
+    let err = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        &strict_unprobed_loop,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("strict unprobed loop must fail compile");
+    assert!(err.contains("Workflow task 'review_loop'"), "err={}", err);
+    assert!(err.contains("no cached model catalog"), "err={}", err);
+
     let plan = compile_yaml(
         &fx.db,
         &fx.session.id,
@@ -1355,7 +1397,7 @@ stages:
         None,
     )
     .await
-    .expect("compile unprobed loop");
+    .expect("compile unprobed loop with fallback");
     let node_cfg = parse_workflow_node_config(Some(plan.tasks[0].node_config_json.as_str()))
         .expect("parse node config");
     let evaluator = node_cfg.evaluator.expect("evaluator");
@@ -1378,6 +1420,10 @@ stages:
         Some("raw-loop-model")
     );
     assert_eq!(optimizer.model.as_deref(), Some("raw-loop-model"));
+    assert!(plan
+        .binding_warnings
+        .iter()
+        .any(|w| w.code == "MODEL_UNVERIFIED"));
 
     // Invalid explicit model on a loop evaluator fails compile with actor context.
     let invalid_loop_yaml = r#"apiVersion: helix.workflow/v1

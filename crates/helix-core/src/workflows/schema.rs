@@ -861,6 +861,8 @@ pub struct WorkflowSummary {
     pub category: String,
     pub version: i64,
     pub mode: WorkflowMode,
+    #[serde(default)]
+    pub binding_policy: WorkflowBindingPolicy,
     pub source_kind: WorkflowSourceKind,
     pub format: WorkflowFormat,
     pub is_read_only: bool,

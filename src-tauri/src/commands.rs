@@ -3477,13 +3477,16 @@ pub async fn validate_workflow(
     raw_content: String,
     format: Option<helix_core::workflows::WorkflowFormat>,
     project_id: Option<String>,
+    target_scope: Option<helix_core::workflows::WorkflowTargetScope>,
 ) -> Result<helix_core::workflows::WorkflowValidationResult, String> {
     Ok(
-        helix_core::workflows::validate_workflow_with_db(
+        helix_core::workflows::validate_workflow_with_db_scoped(
             &db,
             &raw_content,
             format,
             project_id.as_deref(),
+            target_scope,
+            None,
         )
         .await,
     )
