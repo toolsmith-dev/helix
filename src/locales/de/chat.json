@@ -13,6 +13,7 @@
     "placeholderCaptainTeamwork": "Beschreibe ein Ziel für Captain mit Agent-Teamwork...",
     "placeholderCaptainWorkstreamRef": "Frage Captain zum referenzierten Workstream…",
     "placeholderCaptainWorkstreamRefs": "Frage Captain zu den referenzierten Workstreams…",
+    "placeholderCaptainProjectTarget": "Frage Captain zu {{project}}…",
     "placeholderTeamworkFollowUp": "Mit dem Team weitermachen (oder Teamwork für einen Schnellchat deaktivieren)...",
     "placeholderTeamworkTask": "Beschreibe eine komplexe Aufgabe für das Team...",
     "placeholderAfterTeamwork": "Folgefrage stellen (oder Team-Modus für einen neuen Durchlauf aktivieren)...",
