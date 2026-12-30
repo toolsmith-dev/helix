@@ -37,6 +37,12 @@
 - **3 Execution Modes & 4 Permission Policies**: Route to Captain (default), Direct Session, or Task Queue, with Interactive (first response in Telegram or UI wins), Safe, Allow All, or Deny All policies.
 - **20 Registered Slash Commands**: Control sessions live with `/status`, `/tasks`, `/mode`, `/model`, `/agent`, `/project`, `/cancel`, `/pair`, and more.
 
+### 04 / Declarative Helix Workflows, Human Approval Gates & Webhooks (`docs/workflows` · `docs/webhooks-and-api` · `api/`)
+- **Git-Tracked `.helix/workflows/` Pipelines**: Author `helix.workflow/v1` YAML or Markdown Stage-DAG workflows in the Visual/YAML Split Editor, fork Built-in Blueprints (`feature-ship`, `pr-review-fix`, `bug-repro-fix`), or extract any completed run via 1-click **Save as Workflow**.
+- **Deterministic Shell Checks & Bounded Review-Fix Loops**: Combine parallel ACP agent worktrees with deterministic shell checks (`exit_0`, `exit_nonzero`, `output_matches`) and bounded `Review ⇄ Fix` loops capped at 1 to 10 iterations.
+- **Durable Human Approval Gates**: Pause runs durably in SQLite with rendered specs, diffs, and screenshots; approve, request changes, or abort from Desktop, Mobile PWA, Telegram, or HTTP RPC (`POST /api/rpc/resolve_workflow_gate`).
+- **Signed Webhooks & Interactive OpenAPI 3.1 API**: Trigger workflows from GitHub, Linear, Sentry, n8n, or Zapier (`POST /api/webhooks/workflows/{slug}`) with HMAC-SHA256 verification, replay protection, atomic idempotency, JSONPath mapping, and signed outbound lifecycle events. Explore every schema interactively at [API Reference](api/).
+
 ### Hero Media
 - **Video**: `media/helix-promo.mp4`
 - **Poster**: `media/helix-promo-poster.png`
@@ -95,8 +101,8 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 |---|---|
 | **Projects, Skills & Macros** | Per-project `working_dir`, custom instructions, `$` ACP Agent Skills, global `!macros`, `/link` & `/pr` commands, and Quick Chats |
 | **Git Worktrees, GitLab & AI PRs** | Global & per-project default git worktrees, **Changes** diff review, GitHub / Azure DevOps / GitLab (including self-hosted) PRs & Issues, plus AI commit and PR draft generation |
-| **Scheduled Automations & Task Queue** | Visual 5-field cron builder with IANA timezones, template variables, and Teamwork presets, plus a 4-column unattended **Task Queue** that runs issues in isolated worktrees |
-| **Headless CLI & Provider Quotas** | Run ACP agents non-interactively in scripts and CI/CD with `helix-cli` (`--output-schema`, NDJSON, exit codes) and track live rate limits across Claude, Codex, Gemini, and Antigravity |
+| **Workflows, Automations & Task Queue** | Git-tracked `.helix/workflows/` YAML Stage-DAGs with shell checks, bounded Review-Fix loops, and durable Human Approval Gates, alongside visual 5-field cron Automations and the 4-column unattended **Task Queue** |
+| **Webhooks, OpenAPI 3.1 & Headless CLI** | Signed HMAC-SHA256 inbound/outbound workflow webhooks with replay protection and JSONPath mapping, live OpenAPI 3.1 specification ([API Reference](api/)), `helix-cli` (`--output-schema`, NDJSON, exit codes), and provider quotas |
 | **Interactive PTY Terminal & Rich Chat** | Multi-tab `xterm.js` PTY terminal with shell switcher, 256 KB reconnect scrollback, and mobile touch keybar, alongside lazy-loaded Mermaid diagrams and KaTeX math |
 | **Session Fork, FTS5 Search & Importers** | Branch any turn with **Fork from here** (ACP `session/fork`), search full history via `Ctrl+K` FTS5 snippets, organize with color-coded tags, and import Claude Code, Codex, or Gemini CLI history |
 | **MCP Servers, OAuth 2.1 & Secrets** | Global, project, and session MCP servers (`stdio` / `http`) with OAuth 2.1 (PKCE S256, dynamic registration, local Helix OAuth proxy) plus encrypted **Secrets** vault |
@@ -126,11 +132,18 @@ tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
 Open the printed `http://<host>:7878/?pair=<CODE>` URL or scan the QR code in your terminal to pair any browser or phone.
 
 - **Read the Docs**: [Getting Started & Installation](docs/getting-started)
-- **Explore All Guides**: [Documentation Hub](docs/getting-started)
+- **Declarative Pipelines**: [Helix Workflows Guide](docs/workflows)
+- **Interactive API Reference**: [OpenAPI 3.1 Explorer](api/) & [Webhooks Guide](docs/webhooks-and-api)
 
 ---
 
 ## Frequently Asked Questions
+
+### How do Helix Workflows and Human Approval Gates work?
+Commit repeatable `helix.workflow/v1` YAML or Markdown pipelines under `.helix/workflows/` to combine parallel ACP agent stages, deterministic shell checks (`exit_0`, `exit_nonzero`, `output_matches`), bounded Review-Fix loops (1 to 10 passes), and durable Human Approval Gates. Gates pause execution safely in SQLite with spec, diff, and screenshot previews and can be approved, routed for rework, or aborted from Desktop, Mobile PWA, Telegram, or HTTP RPC. You can also author pipelines in the Visual/YAML Split Editor or convert any completed Teamwork run with 1-click Save as Workflow. See the [Helix Workflows guide](docs/workflows).
+
+### Can I trigger Helix Workflows from GitHub, Linear, Sentry, or CI via Webhooks & OpenAPI 3.1?
+Yes. Create inbound webhook endpoints (`POST /api/webhooks/workflows/{slug}`) with HMAC-SHA256 signature verification, timestamp replay protection, atomic delivery idempotency, JSONPath input mapping, and filter rules, plus subscribe to signed outbound lifecycle events (`workflow.run.started`, `workflow.gate.awaiting`, `workflow.gate.resolved`, `workflow.run.completed`, `workflow.run.failed`). Every endpoint and schema is published in the live OpenAPI 3.1 specification at `GET /api/openapi.json` and our [Interactive API Reference](api/). See the [Workflow Webhooks & OpenAPI 3.1 API guide](docs/webhooks-and-api).
 
 ### Which AI coding agents work with Helix?
 Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness. See the [ACP Agents guide](docs/acp-agents).

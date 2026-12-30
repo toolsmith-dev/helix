@@ -14,6 +14,7 @@ import { QuickstartFaqAndFinalCta } from '../components/landing/QuickstartFaqAnd
 import { RemoteMobileShowcase } from '../components/landing/RemoteMobileShowcase';
 import { ScrollProgressBar } from '../components/landing/ScrollProgressBar';
 import { TeamworkScrollStage } from '../components/landing/TeamworkScrollStage';
+import { WorkflowsAndApiSection } from '../components/landing/WorkflowsAndApiSection';
 import { withBase } from '../lib/media';
 
 interface LandingPageProps {
@@ -76,6 +77,9 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           })
         }
       />
+
+      {/* 3b. Declarative Helix Workflows, Durable Human Approval Gates & Webhooks / OpenAPI 3.1 */}
+      <WorkflowsAndApiSection onNavigate={onNavigate} />
 
       {/* 4. Scroll-Parallax Remote Headless Server & Mobile PWA Fan */}
       <RemoteMobileShowcase

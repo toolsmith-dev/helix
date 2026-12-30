@@ -237,7 +237,7 @@ export function CaptainCommandSection({ onNavigate }: CaptainCommandSectionProps
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      0-Token Wakeups (2)
+                      Conditional Wakeups (2)
                     </button>
                   </div>
                 </div>

@@ -215,15 +215,15 @@ export const CAPABILITIES: CapabilityRow[] = [
     icon: 'git-branch',
   },
   {
-    capability: 'Scheduled Automations & Task Queue',
+    capability: 'Workflows, Automations & Task Queue',
     description:
-      'Visual 5-field cron builder with IANA timezones, template variables, and Teamwork presets, plus a 4-column unattended Task Queue that runs issues in isolated worktrees.',
+      'Git-tracked .helix/workflows/ YAML Stage-DAGs with shell checks, bounded Review-Fix loops, and Human Approval Gates, alongside visual cron Automations and the 4-column Task Queue.',
     icon: 'clock',
   },
   {
-    capability: 'Headless CLI & Provider Quotas',
+    capability: 'Webhooks, OpenAPI 3.1 & Headless CLI',
     description:
-      'Run ACP agents non-interactively in scripts and CI/CD with helix-cli (--output-schema, NDJSON, exit codes) and track live rate limits across Claude, Codex, Gemini, and Antigravity.',
+      'Trigger workflows via HMAC-SHA256 inbound webhooks with replay protection and JSONPath mapping, stream signed outbound events, explore OpenAPI 3.1, or script runs via helix-cli.',
     icon: 'terminal',
   },
   {
@@ -349,6 +349,20 @@ export const QUICKSTART_DESKTOP_STEPS = [
 ];
 
 export const FAQS: FaqItem[] = [
+  {
+    question: 'How do Helix Workflows and Human Approval Gates work?',
+    answer:
+      'Commit repeatable `helix.workflow/v1` YAML or Markdown pipelines under `.helix/workflows/` to combine parallel ACP agent stages, deterministic shell checks (`exit_0`, `exit_nonzero`, `output_matches`), bounded Review-Fix loops (1 to 10 passes), and durable Human Approval Gates. Gates pause execution safely in SQLite with spec, diff, and screenshot previews and can be approved, routed for rework, or aborted from Desktop, Mobile PWA, Telegram, or HTTP RPC. You can also author pipelines in the Visual/YAML Split Editor or convert any completed Teamwork run with 1-click Save as Workflow.',
+    docSlug: 'workflows',
+    docLabel: 'Helix Workflows guide',
+  },
+  {
+    question: 'Can I trigger Helix Workflows from GitHub, Linear, Sentry, or CI via Webhooks & OpenAPI 3.1?',
+    answer:
+      'Yes. Create inbound webhook endpoints (`POST /api/webhooks/workflows/{slug}`) with HMAC-SHA256 signature verification, timestamp replay protection, atomic delivery idempotency, JSONPath input mapping, and filter rules, plus subscribe to signed outbound lifecycle events (`workflow.run.started`, `workflow.gate.awaiting`, `workflow.gate.resolved`, `workflow.run.completed`, `workflow.run.failed`). Every endpoint and schema is published in the live OpenAPI 3.1 specification at `GET /api/openapi.json` and our interactive API Reference.',
+    docSlug: 'webhooks-and-api',
+    docLabel: 'Webhooks & OpenAPI 3.1 API guide',
+  },
   {
     question: 'How do Workspace Captains, Project Captains, and zero-token wakeups work?',
     answer:
