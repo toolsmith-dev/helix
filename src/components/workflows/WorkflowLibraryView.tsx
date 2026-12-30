@@ -54,6 +54,7 @@ import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
 import { WorkflowMiniPipelineStrip } from "./WorkflowMiniPipelineStrip";
+import { isNonPortableDiagnostic } from "./workflowAgentBinding";
 
 export type WorkflowLibrarySourceFilter = "all" | WorkflowSourceKind;
 
@@ -587,7 +588,10 @@ export function WorkflowLibraryView({
   const featuredWorkflowId = useMemo(() => {
     if (sourceFilter !== "all" && sourceFilter !== "repo") return null;
     const firstValidRepo = filteredWorkflows.find(
-      (wf) => wf.sourceKind === "repo" && wf.valid,
+      (wf) =>
+        wf.sourceKind === "repo" &&
+        wf.valid &&
+        !(wf.diagnostics ?? []).some(isNonPortableDiagnostic),
     );
     return firstValidRepo?.workflowId ?? null;
   }, [filteredWorkflows, sourceFilter]);
@@ -1265,6 +1269,15 @@ export function WorkflowLibraryView({
                 canWriteRepo && workflow.sourceKind === "repo";
 
               const firstDiagnostic = workflow.diagnostics?.[0];
+              const nonPortableDiagnostics = (workflow.diagnostics ?? []).filter(
+                isNonPortableDiagnostic,
+              );
+              const needsReview =
+                workflow.sourceKind === "repo" &&
+                nonPortableDiagnostics.length > 0;
+              const firstNonPortableDiagnostic = nonPortableDiagnostics[0];
+              const bindingPolicy =
+                workflow.bindingPolicy === "fallback" ? "fallback" : "strict";
 
               return (
                 <article
@@ -1304,7 +1317,9 @@ export function WorkflowLibraryView({
                     "group/card rounded-[14px] border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                     !workflow.valid
                       ? "border-rose-500/45 bg-card hover:border-rose-500/70 dark:border-rose-400/45 dark:hover:border-rose-400/70 dark:bg-[#0f182b]"
-                      : isFeatured
+                      : needsReview
+                        ? "border-amber-500/45 bg-card hover:border-amber-500/70 dark:border-amber-400/45 dark:hover:border-amber-400/65 dark:bg-[#0f182b]"
+                        : isFeatured
                         ? "border-emerald-500/40 bg-gradient-to-br from-emerald-500/[0.06] via-card to-card hover:border-emerald-500/65 dark:border-emerald-400/38 dark:from-emerald-500/[0.07] dark:via-[#0f182b] dark:to-[#0f182b] dark:hover:border-emerald-400/55"
                         : "border-border/80 bg-card hover:border-border dark:border-[#1e2e4a] dark:bg-[#0f182b] dark:hover:border-[#2b4268] hover:shadow-md dark:hover:shadow-[0_10px_28px_-16px_rgba(0,0,0,0.8)]",
                   )}
@@ -1338,6 +1353,33 @@ export function WorkflowLibraryView({
                       >
                         {sourceBadgeLabel}
                       </span>
+                      <span
+                        data-testid={`workflow-policy-badge-${workflow.slug}`}
+                        data-policy={bindingPolicy}
+                        className={cn(
+                          "inline-flex items-center h-[22px] px-2 rounded-full border text-[10.5px] font-semibold whitespace-nowrap",
+                          bindingPolicy === "fallback"
+                            ? "border-amber-500/45 bg-amber-500/12 text-amber-800 dark:border-amber-400/45 dark:bg-amber-500/15 dark:text-amber-200"
+                            : "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-500/12 dark:text-emerald-300",
+                        )}
+                      >
+                        {bindingPolicy === "fallback"
+                          ? tWf("library.badges.bindingPolicyFallback")
+                          : tWf("library.badges.bindingPolicyStrict")}
+                      </span>
+                      {needsReview && (
+                        <span
+                          data-testid={`workflow-needs-review-badge-${workflow.slug}`}
+                          title={firstNonPortableDiagnostic?.message}
+                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-amber-500/50 bg-amber-500/15 text-amber-900 dark:border-amber-400/50 dark:bg-amber-500/18 dark:text-amber-100 text-[10.5px] font-semibold whitespace-nowrap"
+                        >
+                          <AlertTriangle
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{tWf("library.badges.needsReview")}</span>
+                        </span>
+                      )}
                       {workflow.hasUncommittedChanges && (
                         <span className="inline-flex items-center h-[22px] px-2 rounded-full border border-amber-500/40 bg-amber-500/12 text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200 text-[10.5px] font-semibold whitespace-nowrap">
                           {tWf("library.badges.uncommitted")}
@@ -1384,6 +1426,28 @@ export function WorkflowLibraryView({
                           ? `L${firstDiagnostic.line}: `
                           : ""}
                         {firstDiagnostic.message}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Repo workflow portable-binding review notice */}
+                  {needsReview && firstNonPortableDiagnostic && (
+                    <div
+                      data-testid={`workflow-needs-review-warning-${workflow.slug}`}
+                      className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 min-w-0"
+                    >
+                      <AlertTriangle
+                        className="h-3.5 w-3.5 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span className="break-words min-w-0">
+                        {firstNonPortableDiagnostic.line
+                          ? `L${firstNonPortableDiagnostic.line}: `
+                          : ""}
+                        {firstNonPortableDiagnostic.message}{" "}
+                        <span className="font-semibold">
+                          {tWf("library.needsReviewHint")}
+                        </span>
                       </span>
                     </div>
                   )}

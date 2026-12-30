@@ -193,6 +193,8 @@ import type {
   ResolveWorkflowGateResult,
   WorkflowGateAwaitingEvent,
   WorkflowGateResolvedEvent,
+  WorkflowBindingPreview,
+  WorkerAgentConnection,
   SaveWorkflowInput,
   ForkWorkflowInput,
   GenerateWorkflowWithAiInput,
@@ -200,6 +202,7 @@ import type {
   WorkflowFormat,
   WorkflowRecord,
   WorkflowSummary,
+  WorkflowTargetScope,
   WorkflowValidationResult,
   CreateWorkflowWebhookEndpointInput,
   CreateWorkflowWebhookEndpointResult,
@@ -1065,13 +1068,17 @@ export const createAgentConnection = (
   transport: Transport,
   config: string,
   defaultConfigOptions?: string,
-): Promise<AgentConnection> =>
-  invoke(
-    "create_agent_connection",
-    defaultConfigOptions !== undefined
-      ? { name, transport, config, defaultConfigOptions }
-      : { name, transport, config },
-  );
+  agentKind?: string | null,
+): Promise<AgentConnection> => {
+  const args: Record<string, unknown> = { name, transport, config };
+  if (defaultConfigOptions !== undefined) {
+    args.defaultConfigOptions = defaultConfigOptions;
+  }
+  if (agentKind !== undefined) {
+    args.agentKind = agentKind;
+  }
+  return invoke("create_agent_connection", args);
+};
 
 export const listAgentConnections = (): Promise<AgentConnection[]> =>
   invoke("list_agent_connections");
@@ -1085,13 +1092,17 @@ export const updateAgentConnection = (
   transport: Transport,
   config: string,
   defaultConfigOptions?: string,
-): Promise<AgentConnection> =>
-  invoke(
-    "update_agent_connection",
-    defaultConfigOptions !== undefined
-      ? { id, name, transport, config, defaultConfigOptions }
-      : { id, name, transport, config },
-  );
+  agentKind?: string | null,
+): Promise<AgentConnection> => {
+  const args: Record<string, unknown> = { id, name, transport, config };
+  if (defaultConfigOptions !== undefined) {
+    args.defaultConfigOptions = defaultConfigOptions;
+  }
+  if (agentKind !== undefined) {
+    args.agentKind = agentKind;
+  }
+  return invoke("update_agent_connection", args);
+};
 
 export const deleteAgentConnection = (id: string): Promise<void> =>
   invoke("delete_agent_connection", { id });
@@ -1940,12 +1951,18 @@ export const validateWorkflow = (
   rawContent: string,
   format?: WorkflowFormat | null,
   projectId?: string | null,
-): Promise<WorkflowValidationResult> =>
-  invoke("validate_workflow", {
+  targetScope?: WorkflowTargetScope | null,
+): Promise<WorkflowValidationResult> => {
+  const args: Record<string, unknown> = {
     rawContent,
     format: format ?? null,
     projectId: projectId ?? null,
-  });
+  };
+  if (targetScope !== undefined) {
+    args.targetScope = targetScope;
+  }
+  return invoke("validate_workflow", args);
+};
 
 export const saveWorkflow = (
   input: SaveWorkflowInput,
@@ -1970,6 +1987,16 @@ export const startWorkflowRun = (
   input: StartWorkflowRunInput,
 ): Promise<StartWorkflowRunResponse> =>
   invoke("start_workflow_run", { input });
+
+export const previewWorkflowRun = (
+  input: StartWorkflowRunInput,
+): Promise<WorkflowBindingPreview> =>
+  invoke("preview_workflow_run", { input });
+
+export const listWorkerAgentConnections = (
+  nodeId: string,
+): Promise<WorkerAgentConnection[]> =>
+  invoke("list_worker_agent_connections", { nodeId });
 
 export const WORKFLOW_GATE_AWAITING_EVENT = "workflow-gate-awaiting";
 export const WORKFLOW_GATE_RESOLVED_EVENT = "workflow-gate-resolved";

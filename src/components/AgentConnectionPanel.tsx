@@ -440,6 +440,7 @@ export default function AgentConnectionPanel({
   const [connections, setConnections] = useState<AgentConnection[]>([]);
   const [presetId, setPresetId] = useState<string>("");
   const [name, setName] = useState("");
+  const [agentKind, setAgentKind] = useState("");
   const [transport, setTransport] = useState<Transport>("stdio");
   const [config, setConfig] = useState("");
   const [executablePath, setExecutablePath] = useState("");
@@ -730,6 +731,7 @@ export default function AgentConnectionPanel({
           transport: "stdio",
           command: item.command,
           args: item.args,
+          presetId: item.presetId,
         })),
       );
       await load();
@@ -859,6 +861,7 @@ export default function AgentConnectionPanel({
 
   const handlePresetChange = async (selectedId: string) => {
     setPresetId(selectedId);
+    setAgentKind(selectedId === "custom" ? "" : selectedId);
     setError(null);
     setDetectWarning(null);
     setShowCustomBinaryPath(false);
@@ -1077,13 +1080,33 @@ export default function AgentConnectionPanel({
       applyAgentMemoryOwnerToParsed(parsed, memoryOwner);
 
       const finalConfig = JSON.stringify(parsed, null, 2);
+      const kindForSave = agentKind.trim() || undefined;
       if (editing) {
-        await updateAgentConnection(
-          editing.id,
+        if (kindForSave !== undefined) {
+          await updateAgentConnection(
+            editing.id,
+            name.trim(),
+            transport,
+            finalConfig,
+            JSON.stringify(defaultConfigOptions),
+            kindForSave,
+          );
+        } else {
+          await updateAgentConnection(
+            editing.id,
+            name.trim(),
+            transport,
+            finalConfig,
+            JSON.stringify(defaultConfigOptions),
+          );
+        }
+      } else if (kindForSave !== undefined) {
+        await createAgentConnection(
           name.trim(),
           transport,
           finalConfig,
-          JSON.stringify(defaultConfigOptions),
+          undefined,
+          kindForSave,
         );
       } else {
         await createAgentConnection(name.trim(), transport, finalConfig);
@@ -1103,6 +1126,7 @@ export default function AgentConnectionPanel({
     setPresetId("");
     setShowAllPresets(false);
     setName("");
+    setAgentKind("");
     setTransport("stdio");
     setConfig("");
     setExecutablePath("");
@@ -1149,6 +1173,7 @@ export default function AgentConnectionPanel({
     const defaultArgsStr = presetArgs.join(" ");
     setPresetId(targetPreset ? targetPreset.id : "custom");
     setName(targetPreset ? targetPreset.label : "");
+    setAgentKind(targetPreset ? targetPreset.id : "");
     setTransport("stdio");
     setExecutablePath("");
     setArgsText(defaultArgsStr);
@@ -1267,6 +1292,7 @@ export default function AgentConnectionPanel({
     setName(conn.name);
     setTransport(conn.transport);
     setConfig(conn.config);
+    setAgentKind(conn.agent_kind?.trim() ?? "");
     setMemoryOwner(parseAgentMemoryOwnerFromConfig(conn.config));
     setAgentMemoryStatus(null);
     setDefaultConfigOptions(
@@ -1547,6 +1573,30 @@ export default function AgentConnectionPanel({
                   />
                 </div>
               )}
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  Agent kind
+                </label>
+                <SearchableConfigSelect
+                  dataTestId="agent-kind-select"
+                  ariaLabel="Agent kind"
+                  optionName="Agent kind"
+                  choices={ACP_PRESETS.map((preset) => ({
+                    value: preset.id,
+                    name: preset.label,
+                    description: preset.id,
+                  }))}
+                  value={agentKind}
+                  emptyOptionLabel="Auto-detect from config"
+                  variant="compact"
+                  triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                  onChange={(val) => setAgentKind(val)}
+                />
+                <p className="text-[10.5px] text-muted-foreground">
+                  Canonical product kind persisted for portable workflow bindings.
+                </p>
+              </div>
 
             {!selectedPreset?.requiresLocalBinary &&
               !showCustomBinaryPath &&
@@ -2860,6 +2910,14 @@ export default function AgentConnectionPanel({
                           <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-mono shrink-0">
                             {conn.transport}
                           </span>
+                          {conn.agent_kind?.trim() && (
+                            <span
+                              data-testid={`agent-kind-badge-${conn.id}`}
+                              className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-800 dark:text-sky-200 text-[10px] font-mono shrink-0"
+                            >
+                              {conn.agent_kind.trim()}
+                            </span>
+                          )}
                           {matchedProvider?.installedVersion && (
                             <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground text-[10px] font-mono shrink-0">
                               {formatVersionTag(matchedProvider.installedVersion)}

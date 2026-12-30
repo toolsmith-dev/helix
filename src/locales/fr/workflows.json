@@ -169,6 +169,7 @@
       "ariaLabel": "Filtrer workflows et déclencheurs",
       "clearAria": "Effacer le filtre"
     },
+    "needsReviewHint": "Ouvrez-le dans l'éditeur et exécutez Rendre portable.",
     "badges": {
       "repoGitTracked": "Dépôt · suivi Git",
       "workspace": "Espace",
@@ -178,7 +179,10 @@
       "invalid": "Invalide",
       "readOnly": "Lecture seule",
       "strictMode": "DAG strict",
-      "guidedMode": "DAG guidé"
+      "guidedMode": "DAG guidé",
+      "bindingPolicyStrict": "Liaisons strictes",
+      "bindingPolicyFallback": "Liaisons de repli",
+      "needsReview": "À vérifier"
     },
     "triggers": {
       "manual": "Manuel · /wf",
@@ -248,6 +252,15 @@
       "boundedLoop": "Boucle bornée",
       "parallelWorktrees": "Worktrees parallèles"
     },
+    "bindingPolicy": {
+      "label": "Politique de liaison",
+      "strict": "Stricte",
+      "fallback": "Repli",
+      "strictHint": "Les liaisons non résolues bloquent la validation, les lancements et les webhooks.",
+      "fallbackHint": "Les liaisons non résolues sont ignorées avec des avertissements et les couches/valeurs par défaut inférieures sont utilisées.",
+      "badgeLabel": "Liaisons : {{policy}}",
+      "badgeAria": "Politique de liaison : {{policy}}"
+    },
     "toolbar": {
       "addStage": "+ Ajouter une étape",
       "addStep": "+ Ajouter une action",
@@ -261,7 +274,14 @@
       "losslessYaml": "YAML sans perte",
       "slugLabel": "Identifiant du workflow",
       "teamPresetLabel": "Préréglage d'équipe",
-      "workflowDefaultsLabel": "Valeurs par défaut du workflow"
+      "workflowDefaultsLabel": "Valeurs par défaut du workflow",
+      "portableLabel": "Références portables",
+      "makePortable": "Rendre portable",
+      "makePortableAria": "Convertir les épingles UUID locales résolvables en références portables type/nom et nom de nœud",
+      "makePortableResult": "{{agents}} épingle(s) d'agent et {{nodes}} épingle(s) de nœud converties en références portables.",
+      "makePortableSkipped": "{{agents}} épingle(s) d'agent et {{nodes}} épingle(s) de nœud n'ont pas pu être converties.",
+      "makePortablePresetWarning": "Les références de préréglage d'équipe restent locales à cette machine.",
+      "makePortableNothing": "Aucune épingle UUID locale résolvable à convertir."
     },
     "destination": {
       "label": "Destination d'enregistrement",
@@ -368,6 +388,14 @@
       "moveStageRight": "Reculer la phase",
       "noneOption": "Aucun",
       "agentConnection": "Connexion d'agent",
+      "agentKindUnknown": "Type inconnu",
+      "agentPinLabel": "Épingler à cette machine",
+      "agentPinHint": "Épingle locale (non portable)",
+      "agentLogicalHint": "Référence logique (portable)",
+      "makePortableAgent": "Rendre portable",
+      "makePortableAgentAria": "Convertir l'épingle de {{name}} en agentKind/agentName",
+      "makePortableNode": "Utiliser le nom du nœud",
+      "makePortableNodeAria": "Convertir l'épingle du nœud en targetNodeName {{name}}",
       "model": "Modèle",
       "inheritAgentOption": "Hériter de l'agent de rôle/par défaut",
       "inheritAgentOptionWithName": "Hériter · {{name}}",

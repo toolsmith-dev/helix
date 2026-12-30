@@ -15,10 +15,16 @@ import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
 import {
+  agentKindOf,
+  buildPortableAgentRef,
   displayModelName,
+  findAgentConnectionByRef,
   findModelConfigOption,
+  normalizeAgentKind,
+  normalizeAgentName,
   resolveCatalogModelChoice,
   type ActorFieldDiagnostics,
+  type AgentBindingPatch,
   type EffectiveAgentModelBinding,
   type WorkflowBindingSource,
 } from "./workflowAgentBinding";
@@ -30,8 +36,12 @@ export interface WorkflowAgentModelFieldsProps {
   resetKey?: string;
   agentConnections?: AgentConnection[];
   explicitAgentConnectionId?: string | null;
+  explicitAgentKind?: string | null;
+  explicitAgentName?: string | null;
   explicitModel?: string | null;
   targetNodeId?: string | null;
+  /** Repo scope writes portable kind/name refs; workspace scope may keep local pins. */
+  bindingScope?: "repo" | "workspace";
   effectiveBinding: EffectiveAgentModelBinding;
   inheritedAgentName?: string | null;
   inheritedAgentSource?: WorkflowBindingSource;
@@ -44,8 +54,10 @@ export interface WorkflowAgentModelFieldsProps {
     targetNodeId?: string | null,
     agentConnectionId?: string | null,
   ) => void;
-  onChangeAgent: (agentConnectionId: string | null) => void;
+  onChangeAgent: (selection: AgentBindingPatch | null) => void;
   onChangeModel: (model: string | null) => void;
+  /** Explicit one-click conversion of a local agent pin to kind/name. */
+  onMakePortableAgent?: () => void;
   diagnostics?: ActorFieldDiagnostics;
   isReadOnly?: boolean;
   compact?: boolean;
@@ -91,8 +103,11 @@ export function WorkflowAgentModelFields({
   resetKey = "",
   agentConnections = [],
   explicitAgentConnectionId = null,
+  explicitAgentKind = null,
+  explicitAgentName = null,
   explicitModel = null,
   targetNodeId = null,
+  bindingScope = "workspace",
   effectiveBinding,
   inheritedAgentName = null,
   inheritedAgentSource = "default",
@@ -101,6 +116,7 @@ export function WorkflowAgentModelFields({
   retryCatalogProbe,
   onChangeAgent,
   onChangeModel,
+  onMakePortableAgent,
   diagnostics,
   isReadOnly = false,
   compact = false,
@@ -108,8 +124,59 @@ export function WorkflowAgentModelFields({
 }: WorkflowAgentModelFieldsProps) {
   const { t } = useTranslation("workflows");
 
+  const scope = bindingScope;
   const explicitAgent = (explicitAgentConnectionId ?? "").trim();
+  const explicitAgentKindValue = (explicitAgentKind ?? "").trim();
+  const explicitAgentNameValue = (explicitAgentName ?? "").trim();
+  const isPinned = explicitAgent.length > 0;
   const explicitModelValue = (explicitModel ?? "").trim();
+
+  const logicalSelectedAgent = useMemo(() => {
+    if (scope !== "repo" || isPinned) return null;
+    const kind = normalizeAgentKind(explicitAgentKindValue);
+    const name = normalizeAgentName(explicitAgentNameValue);
+    if (!kind && !name) return null;
+    let candidates = agentConnections;
+    if (kind) {
+      candidates = candidates.filter((agent) => agentKindOf(agent) === kind);
+    }
+    if (name) {
+      candidates = candidates.filter(
+        (agent) => normalizeAgentName(agent.name) === name,
+      );
+    }
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1 && !name) {
+      const projectDefault = findAgentConnectionByRef(
+        agentConnections,
+        effectiveBinding.agentConnectionId,
+      );
+      if (projectDefault && candidates.some((a) => a.id === projectDefault.id)) {
+        return projectDefault;
+      }
+      const defaults = candidates.filter((agent) => agent.is_default);
+      if (defaults.length === 1) return defaults[0];
+    }
+    return candidates.length > 0 ? candidates[0] : null;
+  }, [
+    scope,
+    isPinned,
+    explicitAgentKindValue,
+    explicitAgentNameValue,
+    agentConnections,
+    effectiveBinding.agentConnectionId,
+  ]);
+
+  const agentSelectValue =
+    scope === "repo" && !isPinned
+      ? (logicalSelectedAgent?.id ?? "")
+      : explicitAgent;
+  const pinnedAgent = isPinned
+    ? findAgentConnectionByRef(agentConnections, explicitAgent)
+    : null;
+  const portablePinnedAgent = pinnedAgent
+    ? buildPortableAgentRef(pinnedAgent)
+    : null;
 
   const probe = getCatalogProbe(targetNodeId, effectiveBinding.agentConnectionId);
   const modelOption =
@@ -135,6 +202,7 @@ export function WorkflowAgentModelFields({
         value: agent.id,
         name: agent.name,
         description: [
+          agentKindOf(agent) ?? t("editor.inspector.agentKindUnknown"),
           agent.transport,
           agent.is_default ? t("editor.inspector.sourceDefault") : null,
         ]
@@ -270,7 +338,78 @@ export function WorkflowAgentModelFields({
     setNotice((existing) =>
       existing?.actorKey === actorKey ? null : existing,
     );
-    onChangeAgent(value || null);
+    if (!value) {
+      onChangeAgent(null);
+      return;
+    }
+    const agent = agentConnections.find((candidate) => candidate.id === value);
+    if (!agent) {
+      onChangeAgent({ agentConnectionId: value, agentKind: null, agentName: null });
+      return;
+    }
+    if (scope === "repo" && !isPinned) {
+      onChangeAgent({
+        agentConnectionId: null,
+        agentKind: agentKindOf(agent),
+        agentName: agent.name.trim() || null,
+      });
+      return;
+    }
+    onChangeAgent({
+      agentConnectionId: agent.id,
+      agentKind: null,
+      agentName: null,
+    });
+  };
+
+  const handlePinToggle = (checked: boolean) => {
+    setNotice((existing) =>
+      existing?.actorKey === actorKey ? null : existing,
+    );
+    if (checked) {
+      const agent =
+        logicalSelectedAgent ??
+        findAgentConnectionByRef(agentConnections, effectiveBinding.agentConnectionId);
+      if (agent) {
+        onChangeAgent({
+          agentConnectionId: agent.id,
+          agentKind: null,
+          agentName: null,
+        });
+      }
+      return;
+    }
+    if (!pinnedAgent) return;
+    const portable = buildPortableAgentRef(pinnedAgent);
+    if (portable) {
+      onChangeAgent({
+        agentConnectionId: null,
+        agentKind: portable.agentKind,
+        agentName: portable.agentName,
+      });
+    } else {
+      onChangeAgent({
+        agentConnectionId: null,
+        agentKind: null,
+        agentName: pinnedAgent.name.trim() || null,
+      });
+    }
+  };
+
+  const handleMakePortableAgent = () => {
+    if (!pinnedAgent || !portablePinnedAgent) return;
+    setNotice((existing) =>
+      existing?.actorKey === actorKey ? null : existing,
+    );
+    if (onMakePortableAgent) {
+      onMakePortableAgent();
+      return;
+    }
+    onChangeAgent({
+      agentConnectionId: null,
+      agentKind: portablePinnedAgent.agentKind,
+      agentName: portablePinnedAgent.agentName,
+    });
   };
 
   const handleModelChange = (value: string) => {
@@ -300,24 +439,67 @@ export function WorkflowAgentModelFields({
         )}
       >
         <div className="flex flex-col gap-1 min-w-0">
-          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
-            {t("editor.inspector.agentConnection")}
-          </span>
+          <div className="flex items-center justify-between gap-1.5 min-w-0">
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+              {t("editor.inspector.agentConnection")}
+            </span>
+            {scope === "repo" && isPinned && portablePinnedAgent && (
+              <button
+                type="button"
+                data-testid={`${idPrefix}-make-portable-agent`}
+                disabled={isReadOnly}
+                onClick={handleMakePortableAgent}
+                title={t("editor.inspector.makePortableAgentAria", {
+                  name: portablePinnedAgent.agentName,
+                })}
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+              >
+                {t("editor.inspector.makePortableAgent")}
+              </button>
+            )}
+          </div>
           <SearchableConfigSelect
             dataTestId={`${idPrefix}-agent-select`}
             ariaLabel={t("editor.inspector.agentConnection")}
             optionName={t("editor.inspector.agentConnection")}
             choices={agentChoices}
-            value={explicitAgent}
+            value={agentSelectValue}
             emptyOptionLabel={inheritAgentLabel}
             disabled={isReadOnly}
             variant="form"
             triggerClassName={cn(
               triggerHeightClass,
-              explicitAgent && "border-indigo-500/45 bg-indigo-500/[0.06]",
+              agentSelectValue &&
+                (scope === "repo" && !isPinned
+                  ? "border-sky-500/45 bg-sky-500/[0.06]"
+                  : "border-indigo-500/45 bg-indigo-500/[0.06]"),
             )}
             onChange={handleAgentChange}
           />
+          {scope === "repo" && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+              <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid={`${idPrefix}-pin-toggle`}
+                  checked={isPinned}
+                  disabled={isReadOnly}
+                  onChange={(e) => handlePinToggle(e.target.checked)}
+                  className="rounded border-input accent-primary"
+                />
+                <span>{t("editor.inspector.agentPinLabel")}</span>
+              </label>
+              <span
+                data-testid={`${idPrefix}-agent-ref-mode`}
+                data-mode={isPinned ? "pin" : "logical"}
+                className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-semibold"
+              >
+                {isPinned
+                  ? t("editor.inspector.agentPinHint")
+                  : t("editor.inspector.agentLogicalHint")}
+              </span>
+            </div>
+          )}
           {agentDiagnostics.map((diagnostic, idx) => (
             <DiagnosticRow
               key={`${diagnostic.code}-${diagnostic.path}-${idx}`}

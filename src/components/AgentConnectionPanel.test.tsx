@@ -166,6 +166,8 @@ describe("AgentConnectionPanel", () => {
         null,
         2,
       ),
+      undefined,
+      "claude-code",
     );
 
     // Re-open modal and expand Advanced JSON config for manual editing & validation
@@ -228,6 +230,45 @@ describe("AgentConnectionPanel", () => {
     expect(api.deleteAgentConnection).toHaveBeenCalledWith("a1");
   });
 
+  it("displays persisted agent kind and persists an edited kind via SearchableConfigSelect", async () => {
+    const user = userEvent.setup();
+    const kindSaved: AgentConnection = {
+      ...savedAgent,
+      agent_kind: "claude-code",
+    };
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      kindSaved,
+      secondaryAgent,
+    ]);
+    vi.mocked(api.updateAgentConnection).mockResolvedValue({
+      ...kindSaved,
+      agent_kind: "omp",
+    });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-kind-badge-a1")).toHaveTextContent(
+        "claude-code",
+      );
+    });
+    expect(screen.queryByTestId("agent-kind-badge-a2")).not.toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await user.click(screen.getByTestId("agent-kind-select"));
+    await user.click(screen.getByRole("option", { name: /Oh My Pi \(OMP\)/ }));
+    await user.click(screen.getByRole("button", { name: "Update agent" }));
+
+    expect(api.updateAgentConnection).toHaveBeenCalledWith(
+      "a1",
+      "Antigravity",
+      "stdio",
+      kindSaved.config,
+      "{}",
+      "omp",
+    );
+  });
+
   it("shows warning when DeepSeek Harness is not detected and allows browsing for executable", async () => {
     const user = userEvent.setup();
     vi.mocked(api.detectAgentExecutable).mockResolvedValue(null);
@@ -274,6 +315,8 @@ describe("AgentConnectionPanel", () => {
         null,
         2,
       ),
+      undefined,
+      "deepseek-harness",
     );
   });
 
@@ -413,6 +456,8 @@ describe("AgentConnectionPanel", () => {
       "Hermes (Local)",
       "stdio",
       JSON.stringify({ command: "hermes", args: ["acp"] }, null, 2),
+      undefined,
+      "hermes",
     );
 
     // 2. Hermes (Remote SSH) validates SSH host and builds ssh -T config
@@ -446,6 +491,8 @@ describe("AgentConnectionPanel", () => {
         null,
         2,
       ),
+      undefined,
+      "hermes-ssh",
     );
   });
 
@@ -506,6 +553,8 @@ describe("AgentConnectionPanel", () => {
         null,
         2,
       ),
+      undefined,
+      "hermes-gateway",
     );
   });
 
@@ -604,6 +653,8 @@ describe("AgentConnectionPanel", () => {
       "OpenCode",
       "stdio",
       JSON.stringify({ command: "opencode", args: ["acp"] }, null, 2),
+      undefined,
+      "opencode",
     );
   });
 
@@ -632,6 +683,8 @@ describe("AgentConnectionPanel", () => {
       "Jcode",
       "stdio",
       JSON.stringify({ command: "jcode", args: ["acp"] }, null, 2),
+      undefined,
+      "jcode",
     );
   });
 
@@ -756,12 +809,14 @@ describe("AgentConnectionPanel", () => {
           transport: "stdio",
           command: "/usr/local/bin/agy",
           args: ["acp"],
+          presetId: "antigravity",
         },
         {
           name: "Oh My Pi (OMP)",
           transport: "stdio",
           command: "C:\\Users\\alice\\AppData\\Roaming\\npm\\omp.cmd",
           args: ["acp"],
+          presetId: "omp",
         },
       ]);
     });
@@ -1494,6 +1549,8 @@ describe("AgentConnectionPanel", () => {
           null,
           2,
         ),
+        undefined,
+        "antigravity",
       );
     });
   });
