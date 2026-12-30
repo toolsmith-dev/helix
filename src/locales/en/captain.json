@@ -166,7 +166,13 @@
       "copyRefTitle": "Copy workstream reference",
       "copiedRef": "Copied!",
       "moreActions": "More actions",
-      "moreActionsAria": "More actions for workstream {{title}}"
+      "moreActionsAria": "More actions for workstream {{title}}",
+      "markMerged": "Mark as done",
+      "markMergedAria": "Mark workstream {{title}} as done",
+      "markMergedTitle": "Mark as done (moves to Done)",
+      "reopen": "Reopen",
+      "reopenAria": "Reopen workstream {{title}}",
+      "reopenTitle": "Reopen as active workstream"
     },
     "stopConfirm": {
       "title": "Stop workstream?",

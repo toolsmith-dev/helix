@@ -132,7 +132,13 @@
       "restoreTitle": "Restaurar a flujos de trabajo activos",
       "dismiss": "Descartar",
       "dismissAria": "Descartar {{title}}",
-      "dismissTitle": "Descartar de flujos activos (conserva el historial completo del chat)"
+      "dismissTitle": "Descartar de flujos activos (conserva el historial completo del chat)",
+      "markDone": "Marcar como hecho",
+      "markDoneAria": "Marcar {{title}} como hecho",
+      "markDoneTitle": "Marcar como hecho (mueve a Completado)",
+      "reopen": "Reabrir",
+      "reopenAria": "Reabrir {{title}}",
+      "reopenTitle": "Reabrir como flujo de trabajo activo"
     }
   },
   "simpleDrawer": {

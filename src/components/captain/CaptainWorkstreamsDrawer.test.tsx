@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import CaptainWorkstreamsDrawer, {
   isActiveNonMergedWorkstream,
   resolveWorkstreamFilterKey,
+  resolveWorkstreamState,
 } from "./CaptainWorkstreamsDrawer";
 import type { CaptainWorkstreamSummary } from "../../types";
 
@@ -270,5 +271,46 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
     expect(clearIntervalSpy.mock.calls.length).toBeGreaterThan(
       clearsBeforeUnmount,
     );
+  });
+
+  it("gives explicit merged status priority over derived needs_you/running/failed when filtering", () => {
+    const needsYouMerged = makeWorkstream({
+      state: "needs_you",
+      workstreamStatus: "merged",
+      hasPendingPermission: true,
+      hasPendingQuestion: false,
+      isRunning: false,
+    });
+    const runningMerged = makeWorkstream({
+      state: "running",
+      workstreamStatus: "merged",
+      isRunning: true,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+    });
+    const failedMerged = makeWorkstream({
+      state: "failed",
+      workstreamStatus: "merged",
+      teamworkStatus: "failed",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+    });
+
+    for (const ws of [needsYouMerged, runningMerged, failedMerged]) {
+      expect(resolveWorkstreamState(ws)).toBe("merged");
+      expect(resolveWorkstreamFilterKey(ws)).toBe("merged");
+    }
+
+    // Non-merged statuses keep derived precedence.
+    expect(
+      resolveWorkstreamFilterKey({ ...needsYouMerged, workstreamStatus: null }),
+    ).toBe("needs_you");
+    expect(
+      resolveWorkstreamFilterKey({ ...runningMerged, workstreamStatus: null }),
+    ).toBe("running");
+    expect(
+      resolveWorkstreamFilterKey({ ...failedMerged, workstreamStatus: "failed" }),
+    ).toBe("failed");
   });
 });

@@ -62,6 +62,7 @@ import {
   processTaskQueueNow,
   restoreCaptainWorkstream,
   resumeAllTaskQueues,
+  setCaptainWorkstreamStatus,
   retryQueuedTask,
   updateProjectTaskQueueConfig,
 } from "../api";
@@ -1225,6 +1226,46 @@ export default function MissionControlView({
           ws.sessionId === sessionId ? { ...ws, dismissedAt: null } : ws,
         ),
       );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
+    }
+  };
+
+  const handleMarkWorkstreamMerged = async (sessionId: string) => {
+    const key = `ws:${sessionId}`;
+    setItemBusy(key, true);
+    setWorkstreams((prev) =>
+      prev.map((ws) =>
+        ws.sessionId === sessionId
+          ? { ...ws, workstreamStatus: "merged", state: "merged" }
+          : ws,
+      ),
+    );
+    try {
+      await setCaptainWorkstreamStatus(sessionId, "merged");
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
+    }
+  };
+
+  const handleReopenWorkstream = async (sessionId: string) => {
+    const key = `ws:${sessionId}`;
+    setItemBusy(key, true);
+    setWorkstreams((prev) =>
+      prev.map((ws) =>
+        ws.sessionId === sessionId
+          ? { ...ws, workstreamStatus: null, state: "ready" }
+          : ws,
+      ),
+    );
+    try {
+      await setCaptainWorkstreamStatus(sessionId, null);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2821,6 +2862,8 @@ export default function MissionControlView({
             onOpenProject={onOpenProject}
             onDismissWorkstream={handleDismissWorkstream}
             onRestoreWorkstream={handleRestoreWorkstream}
+            onMarkWorkstreamMerged={handleMarkWorkstreamMerged}
+            onReopenWorkstream={handleReopenWorkstream}
             onOpenTaskQueue={() => {
               setLayoutMode("list");
               setActiveTab("task_queue");
