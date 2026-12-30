@@ -60,6 +60,8 @@ interface CommandPaletteProps {
   onOpenImportSessions?: () => void;
   onOpenMemory?: () => void;
   onOpenMissionControl?: () => void;
+  onOpenWorkflowLibrary?: () => void;
+  onNewWorkflow?: () => void;
   onOpenInbox?: () => void;
   onOpenPullRequests?: () => void;
   onOpenIssues?: () => void;
@@ -150,6 +152,8 @@ export default function CommandPalette({
   onOpenImportSessions,
   onOpenMemory,
   onOpenMissionControl,
+  onOpenWorkflowLibrary,
+  onNewWorkflow,
   onOpenInbox,
   onOpenPullRequests,
   onOpenIssues,
@@ -438,6 +442,55 @@ export default function CommandPalette({
               keywords: ["mission", "control", "home", "dashboard", "queue", "overview"],
               onSelect: () => {
                 onOpenMissionControl();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenWorkflowLibrary
+        ? [
+            {
+              id: "action-workflow-library",
+              group: "Actions" as const,
+              label: t("commandPalette.actions.openWorkflowLibrary"),
+              subtitle: t("commandPalette.actions.openWorkflowLibrarySubtitle"),
+              icon: "action" as const,
+              keywords: [
+                "workflow",
+                "workflows",
+                "library",
+                "pipeline",
+                "dag",
+                "yaml",
+                "template",
+                "blueprint",
+              ],
+              onSelect: () => {
+                onOpenWorkflowLibrary();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onNewWorkflow
+        ? [
+            {
+              id: "action-new-workflow",
+              group: "Actions" as const,
+              label: t("commandPalette.actions.newWorkflow"),
+              subtitle: t("commandPalette.actions.newWorkflowSubtitle"),
+              icon: "action" as const,
+              keywords: [
+                "new",
+                "create",
+                "workflow",
+                "pipeline",
+                "dag",
+                "yaml",
+                "stage",
+              ],
+              onSelect: () => {
+                onNewWorkflow();
                 onClose();
               },
             },

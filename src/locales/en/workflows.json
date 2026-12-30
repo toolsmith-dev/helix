@@ -249,7 +249,9 @@
       "guidedDag": "Guided DAG",
       "stageCount_one": "{{count}} Stage",
       "stageCount_other": "{{count}} Stages",
-      "losslessYaml": "Lossless YAML"
+      "losslessYaml": "Lossless YAML",
+      "slugLabel": "Workflow Slug",
+      "teamPresetLabel": "Team Preset"
     },
     "destination": {
       "label": "Save destination",
@@ -312,6 +314,7 @@
       "workerLocal": "Local",
       "useWorktree": "Isolated Git Worktree",
       "skills": "Linked Skills",
+      "addSkill": "Skill",
       "prompt": "Prompt",
       "when": "Condition (when)",
       "command": "Shell Command",

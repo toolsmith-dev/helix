@@ -176,6 +176,7 @@ export function createAppApiMock() {
     respondAppControl: vi.fn().mockResolvedValue(undefined),
     listAvailableShells: vi.fn().mockResolvedValue([]),
     listMessagesForSession: vi.fn(),
+    searchSessions: vi.fn().mockResolvedValue([]),
     listMcpServers: vi.fn().mockResolvedValue([]),
     listAgentSkills: vi.fn().mockResolvedValue([]),
     getAgentSkill: vi.fn(),

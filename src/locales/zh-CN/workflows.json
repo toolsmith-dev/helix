@@ -249,7 +249,9 @@
       "guidedDag": "引导 DAG",
       "stageCount_one": "{{count}} 个阶段",
       "stageCount_other": "{{count}} 个阶段",
-      "losslessYaml": "无损 YAML"
+      "losslessYaml": "无损 YAML",
+      "slugLabel": "工作流标识",
+      "teamPresetLabel": "团队预设"
     },
     "destination": {
       "label": "保存位置",
@@ -312,6 +314,7 @@
       "workerLocal": "本地",
       "useWorktree": "独立 Git Worktree",
       "skills": "关联技能",
+      "addSkill": "技能",
       "prompt": "提示词",
       "when": "执行条件 (when)",
       "command": "Shell 命令",

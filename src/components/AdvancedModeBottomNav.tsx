@@ -18,6 +18,7 @@ import {
   Search,
   Settings,
   Sun,
+  Workflow,
   X,
 } from "lucide-react";
 import type { Project, Session } from "../types";
@@ -986,6 +987,7 @@ export interface MobileAdvancedMoreSheetProps {
   onClose: () => void;
   onNewChat: () => void;
   onNewCaptain: () => void;
+  onOpenWorkflows?: () => void;
   onOpenPullRequests: () => void;
   onOpenIssues: () => void;
   onOpenCommandPalette: () => void;
@@ -1003,6 +1005,7 @@ export function MobileAdvancedMoreSheet({
   onClose,
   onNewChat,
   onNewCaptain,
+  onOpenWorkflows,
   onOpenPullRequests,
   onOpenIssues,
   onOpenCommandPalette,
@@ -1088,6 +1091,18 @@ export function MobileAdvancedMoreSheet({
           </button>
 
           <div className="my-1.5 border-t border-border/60" />
+
+          {onOpenWorkflows && (
+            <button
+              type="button"
+              data-testid="mobile-more-workflows"
+              onClick={() => runAndClose(onOpenWorkflows)}
+              className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-foreground hover:bg-accent transition-colors cursor-pointer text-left"
+            >
+              <Workflow className="h-4 w-4 text-primary shrink-0" />
+              <span>Workflows</span>
+            </button>
+          )}
 
           {showPullRequests && (
             <button

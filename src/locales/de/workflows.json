@@ -249,7 +249,9 @@
       "guidedDag": "Geführter DAG",
       "stageCount_one": "{{count}} Phase",
       "stageCount_other": "{{count}} Phasen",
-      "losslessYaml": "Verlustfreies YAML"
+      "losslessYaml": "Verlustfreies YAML",
+      "slugLabel": "Workflow-Slug",
+      "teamPresetLabel": "Team-Vorlage"
     },
     "destination": {
       "label": "Speicherziel",
@@ -312,6 +314,7 @@
       "workerLocal": "Lokal",
       "useWorktree": "Isolierter Git-Worktree",
       "skills": "Verknüpfte Skills",
+      "addSkill": "Skill",
       "prompt": "Prompt",
       "when": "Bedingung (when)",
       "command": "Shell-Befehl",

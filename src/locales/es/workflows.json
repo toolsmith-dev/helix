@@ -249,7 +249,9 @@
       "guidedDag": "DAG guiado",
       "stageCount_one": "{{count}} etapa",
       "stageCount_other": "{{count}} etapas",
-      "losslessYaml": "YAML sin pérdidas"
+      "losslessYaml": "YAML sin pérdidas",
+      "slugLabel": "Slug del flujo",
+      "teamPresetLabel": "Plantilla de equipo"
     },
     "destination": {
       "label": "Destino de guardado",
@@ -312,6 +314,7 @@
       "workerLocal": "Local",
       "useWorktree": "Git Worktree aislado",
       "skills": "Skills vinculados",
+      "addSkill": "Skill",
       "prompt": "Prompt",
       "when": "Condición (when)",
       "command": "Comando Shell",

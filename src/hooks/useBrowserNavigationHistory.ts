@@ -12,9 +12,11 @@ export type HelixRouteSnapshot =
   | { uiMode: "simple"; view: "chat"; sessionId: string | null }
   | { uiMode: "simple"; view: "inbox" }
   | { uiMode: "simple"; view: "mission_control" }
+  | { uiMode: "simple"; view: "workflows" }
   | { uiMode: "simple"; view: "prs"; tabId: string | null }
   | { uiMode: "simple"; view: "issues"; tabId: string | null }
   | { uiMode: "advanced"; view: "mission_control" }
+  | { uiMode: "advanced"; view: "workflows" }
   | { uiMode: "advanced"; view: "inbox" }
   | { uiMode: "advanced"; view: "session"; sessionId: string | null }
   | { uiMode: "advanced"; view: "project"; projectId: string }
@@ -87,6 +89,8 @@ export function routeSnapshotKey(route: HelixRouteSnapshot): string {
         return "simple:inbox";
       case "mission_control":
         return "simple:mission_control";
+      case "workflows":
+        return "simple:workflows";
       case "prs":
         return `simple:prs:${route.tabId ?? ""}`;
       case "issues":
@@ -96,6 +100,8 @@ export function routeSnapshotKey(route: HelixRouteSnapshot): string {
   switch (route.view) {
     case "mission_control":
       return "advanced:mission_control";
+    case "workflows":
+      return "advanced:workflows";
     case "inbox":
       return "advanced:inbox";
     case "session":
