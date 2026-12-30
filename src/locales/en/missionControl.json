@@ -132,7 +132,13 @@
       "restoreTitle": "Restore back to active workstreams",
       "dismiss": "Dismiss",
       "dismissAria": "Dismiss {{title}}",
-      "dismissTitle": "Dismiss from active workstreams (keeps full chat history)"
+      "dismissTitle": "Dismiss from active workstreams (keeps full chat history)",
+      "markDone": "Mark done",
+      "markDoneAria": "Mark {{title}} as done",
+      "markDoneTitle": "Mark as done (moves to Done)",
+      "reopen": "Reopen",
+      "reopenAria": "Reopen {{title}}",
+      "reopenTitle": "Reopen as active workstream"
     }
   },
   "simpleDrawer": {

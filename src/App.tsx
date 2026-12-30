@@ -63,6 +63,7 @@ import {
   onSessionSnoozeUpdated,
   onWorkflowGateAwaiting,
   onWorkflowGateResolved,
+  onWorkstreamQueueUpdated,
   openSessionWindow,
   openWorkspaceWindow,
   removeTagFromSession,
@@ -2261,6 +2262,14 @@ function App() {
 
     register(
       onInterruptedSessionsUpdated?.(() => {
+        void syncInterruptedSessions();
+      }) ?? Promise.resolve(() => {}),
+    );
+
+    // A queued resume can be cancelled from the workstream queue UI; refresh the banner
+    // list so a still-interrupted session reappears as recoverable.
+    register(
+      onWorkstreamQueueUpdated?.(() => {
         void syncInterruptedSessions();
       }) ?? Promise.resolve(() => {}),
     );

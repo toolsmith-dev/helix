@@ -273,7 +273,7 @@ export function WorkflowRunHeaderStrip({
       {/* Top Identity Bar */}
       <div className="px-3.5 sm:px-4 py-2 border-b border-border/60 flex flex-wrap items-center justify-between gap-2 bg-card/90">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase tracking-wide shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-agent/35 bg-agent/12 text-agent text-[10px] font-bold uppercase tracking-wide shrink-0">
             <Layers className="h-3 w-3 shrink-0" />
             {t("workflows:liveRun.header.workflowBadge")}
           </span>
@@ -283,7 +283,7 @@ export function WorkflowRunHeaderStrip({
           {isAwaitingGate ? (
             <span
               data-testid="workflow-header-paused-gate-pill"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-warning/50 bg-warning/15 text-warning text-[10.5px] font-semibold shrink-0"
             >
               <PauseCircle className="h-3 w-3 shrink-0" />
               {t("workflows:liveRun.header.pausedHumanGate")}
@@ -313,7 +313,7 @@ export function WorkflowRunHeaderStrip({
             </span>
           )}
           {runDuration && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono text-[10.5px] tabular-nums shrink-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-success/35 bg-success/10 text-success font-mono text-[10.5px] tabular-nums shrink-0">
               <Clock className="h-3 w-3 shrink-0" />
               <span>{runDuration.formatted}</span>
             </span>
@@ -332,7 +332,7 @@ export function WorkflowRunHeaderStrip({
                 className={cn(
                   "inline-flex items-center px-2 py-0.5 rounded-full border font-mono text-[10.5px] max-w-[200px] truncate",
                   idx === 0
-                    ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                    ? "border-agent/35 bg-agent/10 text-agent"
                     : "border-border/80 bg-background/70 text-foreground/85",
                 )}
                 title={`${key}: ${formatInputChipValue(value)}`}
@@ -343,7 +343,7 @@ export function WorkflowRunHeaderStrip({
             {workerLabel && (
               <span
                 data-testid="workflow-header-worker-pill"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10.5px] font-medium"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-info/35 bg-info/10 text-info text-[10.5px] font-medium"
               >
                 <Server className="h-2.5 w-2.5 shrink-0" />
                 {t("workflows:liveRun.header.worker", { worker: workerLabel })}
@@ -367,7 +367,7 @@ export function WorkflowRunHeaderStrip({
             </span>
             <span
               data-testid="workflow-stage-progress-summary"
-              className="font-mono text-[10.5px] text-emerald-700 dark:text-emerald-400"
+              className="font-mono text-[10.5px] text-success"
             >
               {t("workflows:liveRun.header.stagesCompletedSummary", {
                 completed: completedStageCount,
@@ -375,7 +375,7 @@ export function WorkflowRunHeaderStrip({
               {awaitingGateCount > 0 && (
                 <>
                   {" · "}
-                  <span className="text-amber-700 dark:text-amber-300">
+                  <span className="text-warning">
                     {t("workflows:liveRun.header.awaitingApprovalSummary", {
                       count: awaitingGateCount,
                     })}
@@ -395,15 +395,15 @@ export function WorkflowRunHeaderStrip({
                 type="button"
                 onClick={() => onSelectTask?.(pill.primaryTaskId)}
                 className={cn(
-                  "rounded-xl border px-2.5 py-2 text-left flex flex-col gap-0.5 min-w-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                  "rounded-xl border px-2.5 py-2 text-left flex flex-col gap-0.5 min-w-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   pill.status === "completed"
-                    ? "border-emerald-500/40 bg-emerald-500/[0.10] hover:bg-emerald-500/[0.15]"
+                    ? "border-success/40 bg-success/[0.10] hover:bg-success/[0.15]"
                     : pill.status === "awaiting_gate"
-                      ? "border-amber-500/65 bg-amber-500/[0.14] ring-1 ring-amber-500/25 hover:bg-amber-500/[0.20]"
+                      ? "border-warning/65 bg-warning/[0.14] ring-1 ring-warning/25 hover:bg-warning/[0.20]"
                       : pill.status === "running"
-                        ? "border-violet-500/50 bg-violet-500/[0.10] hover:bg-violet-500/[0.16]"
+                        ? "border-loop/50 bg-loop/[0.10] hover:bg-loop/[0.16]"
                         : pill.status === "failed"
-                          ? "border-red-500/50 bg-red-500/[0.10] hover:bg-red-500/[0.16]"
+                          ? "border-danger/50 bg-danger/[0.10] hover:bg-danger/[0.16]"
                           : "border-border/70 bg-muted/30 hover:bg-muted/50",
                 )}
               >
@@ -411,13 +411,13 @@ export function WorkflowRunHeaderStrip({
                   className={cn(
                     "flex items-center justify-between gap-1 text-[10px] font-bold",
                     pill.status === "completed"
-                      ? "text-emerald-700 dark:text-emerald-300"
+                      ? "text-success"
                       : pill.status === "awaiting_gate"
-                        ? "text-amber-800 dark:text-amber-300"
+                        ? "text-warning"
                         : pill.status === "running"
-                          ? "text-violet-700 dark:text-violet-300"
+                          ? "text-loop"
                           : pill.status === "failed"
-                            ? "text-red-700 dark:text-red-300"
+                            ? "text-danger"
                             : "text-muted-foreground",
                   )}
                 >
@@ -475,7 +475,7 @@ export function WorkflowStructuredOutputsPanel({
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
           {t("workflows:liveRun.outputs.sectionTitle")}
         </span>
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-success/35 bg-success/12 text-success text-[10px] font-semibold shrink-0">
           <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
           {t("workflows:liveRun.outputs.typedContract")}
         </span>
@@ -496,7 +496,7 @@ export function WorkflowStructuredOutputsPanel({
               data-testid={`structured-output-row-${item.taskKey}-${item.entry.key}`}
               onClick={() => onInspectTask?.(item.taskId)}
               className={cn(
-                "flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 dark:bg-slate-950/65 px-2.5 py-1.5 font-mono text-[11px] min-w-0",
+                "flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] min-w-0",
                 onInspectTask && "cursor-pointer hover:border-primary/40 transition-colors",
               )}
             >
@@ -509,7 +509,7 @@ export function WorkflowStructuredOutputsPanel({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-300 font-semibold hover:underline shrink-0 max-w-[45%] truncate"
+                  className="inline-flex items-center gap-1 text-info font-semibold hover:underline shrink-0 max-w-[45%] truncate"
                 >
                   <span className="truncate">{item.entry.formattedValue}</span>
                   <ExternalLink className="h-2.5 w-2.5 shrink-0" />
@@ -521,13 +521,13 @@ export function WorkflowStructuredOutputsPanel({
                     e.stopPropagation();
                     onOpenWorkspaceFile(String(item.entry.value));
                   }}
-                  className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold hover:underline shrink-0 max-w-[45%] truncate"
+                  className="inline-flex items-center gap-1 text-success font-semibold hover:underline shrink-0 max-w-[45%] truncate"
                 >
                   <FileCode2 className="h-3 w-3 shrink-0" />
                   <span className="truncate">{item.entry.formattedValue}</span>
                 </button>
               ) : (
-                <span className="text-emerald-700 dark:text-emerald-400 font-bold shrink-0 max-w-[45%] truncate">
+                <span className="text-success font-bold shrink-0 max-w-[45%] truncate">
                   {displayValue}
                 </span>
               )}
@@ -564,12 +564,12 @@ export function SaveAsWorkflowCard({
     <section
       data-testid="save-as-workflow-card"
       className={cn(
-        "rounded-2xl border border-indigo-500/40 bg-gradient-to-br from-indigo-500/[0.10] via-card to-card p-3.5 flex flex-col justify-between gap-3 min-w-0",
+        "rounded-2xl border border-primary/40 bg-card p-3.5 flex flex-col justify-between gap-3 min-w-0",
         className,
       )}
     >
       <div className="space-y-1">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-primary">
           <Sparkles className="h-3.5 w-3.5 shrink-0" />
           <span>{t("workflows:saveAsWorkflow.cardTitle")}</span>
         </div>
@@ -589,7 +589,7 @@ export function SaveAsWorkflowCard({
           data-testid="dag-save-as-workflow-btn"
           title={t("workflows:saveAsWorkflow.extractTooltip")}
           onClick={() => onSaveAsWorkflow(run, tasks, notes)}
-          className="h-7 px-3 text-[11px] font-semibold border-indigo-500/45 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25"
+          className="h-7 px-3 text-[11px] font-semibold border-primary/45 bg-primary/15 text-primary hover:bg-primary/25"
         >
           <Zap className="h-3 w-3 mr-1" />
           {t("workflows:saveAsWorkflow.buttonLabel")}
@@ -607,7 +607,7 @@ export function WorkflowNodeKindBadge({
   const { t } = useTranslation(["workflows"]);
   if (kind === "check") {
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-success/40 bg-success/12 text-success text-[10px] font-semibold">
         <Terminal className="h-2.5 w-2.5 shrink-0" />
         {t("workflows:liveRun.check.localCheck")}
       </span>
@@ -615,7 +615,7 @@ export function WorkflowNodeKindBadge({
   }
   if (kind === "loop") {
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300 text-[10px] font-semibold">
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop text-[10px] font-semibold">
         <RefreshCw className="h-2.5 w-2.5 shrink-0" />
         {t("workflows:liveRun.loop.badge")}
       </span>
@@ -623,7 +623,7 @@ export function WorkflowNodeKindBadge({
   }
   if (kind === "human_gate") {
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-warning/45 bg-warning/15 text-warning text-[10px] font-semibold">
         <Shield className="h-2.5 w-2.5 shrink-0" />
         {t("workflows:editor.stepKinds.human_gate")}
       </span>

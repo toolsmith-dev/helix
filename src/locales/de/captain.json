@@ -166,7 +166,13 @@
       "copyRefTitle": "Workstream-Referenz kopieren",
       "copiedRef": "Kopiert!",
       "moreActions": "Weitere Aktionen",
-      "moreActionsAria": "Weitere Aktionen für Workstream {{title}}"
+      "moreActionsAria": "Weitere Aktionen für Workstream {{title}}",
+      "markMerged": "Als erledigt markieren",
+      "markMergedAria": "Workstream {{title}} als erledigt markieren",
+      "markMergedTitle": "Als erledigt markieren (verschiebt nach Erledigt)",
+      "reopen": "Wieder öffnen",
+      "reopenAria": "Workstream {{title}} wieder öffnen",
+      "reopenTitle": "Als aktiven Workstream wieder öffnen"
     },
     "stopConfirm": {
       "title": "Workstream stoppen?",

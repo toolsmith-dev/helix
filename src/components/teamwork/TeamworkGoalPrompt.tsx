@@ -119,10 +119,10 @@ export default function TeamworkGoalPrompt({
             expanded ? "Collapse initial prompt" : "Expand initial prompt"
           }
           onClick={() => setExpanded((v) => !v)}
-          className="flex flex-1 items-center gap-1.5 min-w-0 text-left hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 rounded-sm"
+          className="flex flex-1 items-center gap-1.5 min-w-0 text-left hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
         >
           <FileText
-            className="h-3 w-3 text-violet-400/80 shrink-0"
+            className="h-3 w-3 text-loop/80 shrink-0"
             aria-hidden="true"
           />
           <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground shrink-0">
@@ -149,11 +149,11 @@ export default function TeamworkGoalPrompt({
           onClick={() => void handleCopy()}
           aria-label={copied ? "Copied initial prompt" : "Copy initial prompt"}
           title={copied ? "Copied" : "Copy initial prompt"}
-          className="inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/70 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+          className="inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/70 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {copied ? (
             <Check
-              className="h-3 w-3 text-emerald-400"
+              className="h-3 w-3 text-success"
               aria-hidden="true"
             />
           ) : (

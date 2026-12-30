@@ -37,6 +37,7 @@ mod captain_tool_guardrail_tests;
 mod captain_wakeups_tests;
 mod captain_workspace_file_browser_tests;
 mod captain_workspace_tools_tests;
+mod captain_workstream_merged_pr_reconcile_tests;
 mod captain_workstreams_and_milestones_tests;
 mod captain_workstreams_api_tests;
 mod chat_macros_tests;

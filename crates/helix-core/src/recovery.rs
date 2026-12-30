@@ -373,31 +373,26 @@ pub async fn dismiss_interrupted_sessions(
             }
         }
         None => {
-            let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM sessions WHERE completion_state = 'interrupted'",
+            // Single atomic UPDATE ... RETURNING so a session interrupted between a
+            // separate SELECT and UPDATE cannot be cleared without landing in `cleared_ids`
+            // (which drives Captain notification clearing and queued-nudge cancellation).
+            cleared_ids = sqlx::query_scalar(
+                "UPDATE sessions
+                 SET completion_state = NULL,
+                     completion_error = NULL,
+                     failure_category = NULL,
+                     active_turn_started_at = NULL,
+                     interrupted_turn_count = 0,
+                     last_interrupted_at = NULL,
+                     updated_at = ?
+                 WHERE completion_state = 'interrupted'
+                 RETURNING id",
             )
+            .bind(now)
             .fetch_all(db)
             .await
-            .map_err(|e| format!("Failed to list interrupted session IDs: {}", e))?;
-            if !ids.is_empty() {
-                let res = query(
-                    "UPDATE sessions
-                     SET completion_state = NULL,
-                         completion_error = NULL,
-                         failure_category = NULL,
-                         active_turn_started_at = NULL,
-                         interrupted_turn_count = 0,
-                         last_interrupted_at = NULL,
-                         updated_at = ?
-                     WHERE completion_state = 'interrupted'",
-                )
-                .bind(now)
-                .execute(db)
-                .await
-                .map_err(|e| format!("Failed to dismiss interrupted sessions: {}", e))?;
-                dismissed = res.rows_affected();
-                cleared_ids = ids;
-            }
+            .map_err(|e| format!("Failed to dismiss interrupted sessions: {}", e))?;
+            dismissed = cleared_ids.len() as u64;
         }
     }
 

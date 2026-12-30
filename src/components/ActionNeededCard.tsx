@@ -898,41 +898,38 @@ function getSummaryPillStyles(pill: WorkflowGateSummaryPill): {
 
   if (tone === "failed") {
     return {
-      card: "border-rose-500/35 bg-rose-500/[0.06] dark:bg-rose-950/30",
-      badge: "text-rose-700 dark:text-rose-300",
-      value: "text-rose-700 dark:text-rose-300",
+      card: "border-danger/35 bg-danger/[0.06]",
+      badge: "text-danger",
+      value: "text-danger",
       statusTag,
     };
   }
   if (tone === "warning") {
     return {
-      card: "border-amber-500/40 bg-amber-500/[0.07] dark:bg-amber-950/30",
-      badge: "text-amber-700 dark:text-amber-300",
-      value: "text-amber-700 dark:text-amber-300",
+      card: "border-warning/40 bg-warning/[0.07]",
+      badge: "text-warning",
+      value: "text-warning",
       statusTag,
     };
   }
   if (kind === "review" || kind === "loop") {
     return {
-      card: "border-violet-500/35 bg-violet-500/[0.06] dark:bg-slate-950/65",
-      badge: "text-violet-700 dark:text-violet-300",
-      value:
-        tone === "passed"
-          ? "text-emerald-700 dark:text-emerald-300"
-          : "text-violet-700 dark:text-violet-300",
+      card: "border-loop/35 bg-loop/[0.06]",
+      badge: "text-loop",
+      value: tone === "passed" ? "text-success" : "text-loop",
       statusTag,
     };
   }
   if (tone === "passed") {
     return {
-      card: "border-emerald-500/35 bg-emerald-500/[0.06] dark:bg-slate-950/65",
-      badge: "text-emerald-700 dark:text-emerald-300",
-      value: "text-emerald-700 dark:text-emerald-300",
+      card: "border-success/35 bg-success/[0.06]",
+      badge: "text-success",
+      value: "text-success",
       statusTag,
     };
   }
   return {
-    card: "border-border/80 bg-muted/40 dark:bg-slate-950/60",
+    card: "border-border/80 bg-muted/40",
     badge: "text-muted-foreground",
     value: "text-foreground",
     statusTag,
@@ -1072,42 +1069,41 @@ export default function ActionNeededCard({
         return {
           label: t("card.kinds.permission"),
           icon: ShieldAlert,
-          iconClass: "text-amber-500",
-          badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-500",
-          cardBorder: "border-amber-500/30",
+          iconClass: "text-warning",
+          badgeClass: "border-warning/40 bg-warning/15 text-warning",
+          cardBorder: "border-warning/30",
         };
       case "workflow_approval_gate":
         return {
           label: t("card.kinds.workflowGate"),
           icon: Shield,
-          iconClass: "text-amber-600 dark:text-amber-400",
-          badgeClass:
-            "border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300",
-          cardBorder: "border-amber-500/55 dark:border-amber-400/55",
+          iconClass: "text-warning",
+          badgeClass: "border-warning/50 bg-warning/15 text-warning",
+          cardBorder: "border-warning/55",
         };
       case "pending_question":
         return {
           label: t("card.kinds.question"),
           icon: HelpCircle,
-          iconClass: "text-violet-400",
-          badgeClass: "border-violet-500/40 bg-violet-500/15 text-violet-400",
-          cardBorder: "border-violet-500/30",
+          iconClass: "text-loop",
+          badgeClass: "border-loop/40 bg-loop/15 text-loop",
+          cardBorder: "border-loop/30",
         };
       case "teamwork_blocked":
         return {
           label: t("card.kinds.error"),
           icon: Users,
-          iconClass: "text-rose-400",
-          badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-400",
-          cardBorder: "border-rose-500/30",
+          iconClass: "text-danger",
+          badgeClass: "border-danger/40 bg-danger/15 text-danger",
+          cardBorder: "border-danger/30",
         };
       case "task_needs_review":
         return {
           label: t("card.kinds.review"),
           icon: FileDiff,
-          iconClass: "text-emerald-400",
-          badgeClass: "border-emerald-500/40 bg-emerald-500/15 text-emerald-400",
-          cardBorder: "border-emerald-500/30",
+          iconClass: "text-success",
+          badgeClass: "border-success/40 bg-success/15 text-success",
+          cardBorder: "border-success/30",
         };
       case "agent_notification":
       default:
@@ -1115,28 +1111,26 @@ export default function ActionNeededCard({
           return {
             label: t("card.kinds.milestone"),
             icon: CheckCircle2,
-            iconClass: "text-emerald-600 dark:text-emerald-400",
-            badgeClass:
-              "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
-            cardBorder: "border-emerald-500/35",
+            iconClass: "text-success",
+            badgeClass: "border-success/40 bg-success/15 text-success",
+            cardBorder: "border-success/35",
           };
         }
         if (notifPayload?.urgency === "info") {
           return {
             label: t("notifications.badges.info"),
             icon: BellRing,
-            iconClass: "text-sky-500 dark:text-sky-400",
-            badgeClass:
-              "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-            cardBorder: "border-sky-500/30",
+            iconClass: "text-info",
+            badgeClass: "border-info/35 bg-info/12 text-info",
+            cardBorder: "border-info/30",
           };
         }
         return {
           label: t("card.kinds.agentAlert"),
           icon: BellRing,
-          iconClass: "text-sky-400",
-          badgeClass: "border-sky-500/40 bg-sky-500/15 text-sky-400",
-          cardBorder: "border-sky-500/30",
+          iconClass: "text-info",
+          badgeClass: "border-info/40 bg-info/15 text-info",
+          cardBorder: "border-info/30",
         };
     }
   })();
@@ -1403,9 +1397,9 @@ export default function ActionNeededCard({
         data-selected={selected ? "true" : undefined}
         onClick={onSelect}
         className={cn(
-          "group rounded-xl border-[1.5px] border-amber-500/55 dark:border-amber-400/55 bg-gradient-to-br from-amber-500/[0.08] via-card to-card dark:from-amber-500/[0.12] dark:via-card/95 dark:to-card shadow-[0_10px_28px_-18px_rgba(245,158,11,0.42)] transition-colors min-w-0 max-w-full overflow-hidden",
+          "group rounded-xl border border-warning/55 bg-card transition-colors min-w-0 max-w-full overflow-hidden",
           compact ? "p-3 space-y-2.5" : "p-3.5 sm:p-4 space-y-3",
-          selected && "ring-2 ring-amber-500/55 dark:ring-amber-400/65 border-amber-500/80 dark:border-amber-400/85",
+          selected && "ring-2 ring-warning/55 border-warning/80",
         )}
       >
         {/* Top Badge & Metadata Header */}
@@ -1416,7 +1410,7 @@ export default function ActionNeededCard({
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span
               data-testid={`workflow-gate-badge-${item.id}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wide shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-warning/50 bg-warning/15 text-warning text-[10px] font-bold uppercase tracking-wide shrink-0"
             >
               <Shield className="h-3 w-3 shrink-0" />
               <span>
@@ -1430,7 +1424,7 @@ export default function ActionNeededCard({
               <span
                 data-testid={`workflow-gate-stage-${item.id}`}
                 title={workflowStageLabel}
-                className="inline-flex items-center px-2 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-300 text-[10px] font-medium truncate max-w-[210px] sm:max-w-[280px]"
+                className="inline-flex items-center px-2 py-0.5 rounded-full border border-info/35 bg-info/10 text-info text-[10px] font-medium truncate max-w-[210px] sm:max-w-[280px]"
               >
                 {workflowStageLabel}
               </span>
@@ -1563,9 +1557,9 @@ export default function ActionNeededCard({
                       {pill.kind === "check" ? (
                         <Terminal className="h-3 w-3 shrink-0" />
                       ) : pill.tone === "failed" ? (
-                        <XCircle className="h-3 w-3 shrink-0 text-rose-500" />
+                        <XCircle className="h-3 w-3 shrink-0 text-danger" />
                       ) : (
-                        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-success" />
                       )}
                       <span className="truncate">{kindKicker}</span>
                     </span>
@@ -1624,32 +1618,32 @@ export default function ActionNeededCard({
                         )
                       }
                       className={cn(
-                        "rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70",
+                        "rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         isLightThumb
-                          ? "bg-gradient-to-br from-slate-100 to-white border-slate-300/90 text-cyan-800 hover:border-cyan-500/70"
+                          ? "border-border bg-background text-info hover:border-info/60"
                           : isDarkThumb
-                            ? "bg-gradient-to-br from-slate-900 to-slate-800 border-sky-500/35 text-cyan-300 hover:border-cyan-400/70"
-                            : "bg-muted/50 border-border/80 text-foreground hover:border-amber-400/60",
-                        isExpanded && "ring-2 ring-amber-400/70",
+                            ? "border-info/35 bg-muted text-info hover:border-info/60"
+                            : "bg-muted/50 border-border/80 text-foreground hover:border-warning/60",
+                        isExpanded && "ring-2 ring-warning/70",
                       )}
                     >
                       <div className="space-y-1 mb-1.5" aria-hidden="true">
                         <div
                           className={cn(
                             "h-1 rounded-full w-3/4",
-                            isLightThumb ? "bg-cyan-600/65" : "bg-cyan-400/65",
+                            isLightThumb ? "bg-info/70" : "bg-info/60",
                           )}
                         />
                         <div
                           className={cn(
                             "h-1 rounded-full w-11/12 opacity-50",
-                            isLightThumb ? "bg-cyan-600/55" : "bg-cyan-400/55",
+                            isLightThumb ? "bg-info/70" : "bg-info/60",
                           )}
                         />
                         <div
                           className={cn(
                             "h-1 rounded-full w-3/5",
-                            isLightThumb ? "bg-violet-600/70" : "bg-violet-400/75",
+                            isLightThumb ? "bg-loop/70" : "bg-loop/75",
                           )}
                         />
                       </div>
@@ -1689,11 +1683,11 @@ export default function ActionNeededCard({
                       className={cn(
                         "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer max-w-full min-w-0",
                         isExpanded
-                          ? "border-amber-500/55 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                          ? "border-warning/55 bg-warning/15 text-warning"
                           : "border-border/80 bg-background/75 hover:bg-accent text-foreground/90",
                       )}
                     >
-                      <FileText className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <FileText className="h-3 w-3 shrink-0 text-info" />
                       <span className="font-mono truncate">{art.name}</span>
                       {sizeLabel && (
                         <span className="text-[10px] text-muted-foreground shrink-0">
@@ -1718,7 +1712,7 @@ export default function ActionNeededCard({
                     className={cn(
                       "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer shrink-0",
                       outputsExpanded
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                        ? "border-success/50 bg-success/15 text-success"
                         : "border-border/80 bg-background/75 hover:bg-accent text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -1740,12 +1734,12 @@ export default function ActionNeededCard({
             {activeArtifact && (
               <div
                 data-testid={`workflow-gate-artifact-preview-${item.id}`}
-                className="rounded-lg border border-border/80 bg-background/85 dark:bg-slate-950/75 p-2.5 space-y-1.5 min-w-0 overflow-hidden"
+                className="rounded-lg border border-border/80 bg-background/85 p-2.5 space-y-1.5 min-w-0 overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-muted-foreground min-w-0">
                   <span className="truncate">{activeArtifact.path}</span>
                   {activeArtifact.truncated && (
-                    <span className="shrink-0 text-amber-600 dark:text-amber-400">
+                    <span className="shrink-0 text-warning">
                       {t("card.workflowGate.previewTruncated")}
                     </span>
                   )}
@@ -1782,17 +1776,17 @@ export default function ActionNeededCard({
             {outputsExpanded && flattenedOutputs.length > 0 && (
               <div
                 data-testid={`workflow-gate-outputs-${item.id}`}
-                className="rounded-lg border border-border/80 bg-background/85 dark:bg-slate-950/75 p-2 space-y-1 min-w-0"
+                className="rounded-lg border border-border/80 bg-background/85 p-2 space-y-1 min-w-0"
               >
                 {flattenedOutputs.map((entry) => (
                   <div
                     key={entry.key}
-                    className="flex items-center justify-between gap-2 rounded bg-muted/40 dark:bg-slate-900/80 px-2 py-1 font-mono text-[10.5px] min-w-0"
+                    className="flex items-center justify-between gap-2 rounded bg-muted/40 px-2 py-1 font-mono text-[10.5px] min-w-0"
                   >
                     <span className="text-muted-foreground truncate">
                       {entry.key}
                     </span>
-                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold truncate max-w-[55%] text-right">
+                    <span className="text-success font-semibold truncate max-w-[55%] text-right">
                       {entry.value}
                     </span>
                   </div>
@@ -1822,7 +1816,7 @@ export default function ActionNeededCard({
             aria-label={t("card.workflowGate.noteAriaLabel", {
               title: stripMarkdownToPlainText(gateTitle),
             })}
-            className="h-8 text-xs bg-background/80 dark:bg-slate-950/70 border-border/85 focus-visible:border-amber-500/70"
+            className="h-8 text-xs bg-background/80 border-border/85 focus-visible:border-warning/70"
           />
         </div>
 
@@ -1838,7 +1832,7 @@ export default function ActionNeededCard({
                 data-testid={`workflow-gate-approve-${item.id}`}
                 disabled={isBusy}
                 onClick={() => handleWorkflowGateDecision("approve")}
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-success hover:bg-success/90 text-success-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
               >
                 {busyAction === "approve" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1855,7 +1849,7 @@ export default function ActionNeededCard({
                 data-testid={`workflow-gate-rework-${item.id}`}
                 disabled={isBusy}
                 onClick={() => handleWorkflowGateDecision("request_changes")}
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-amber-500/50 bg-amber-500/12 hover:bg-amber-500/22 text-amber-800 dark:text-amber-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-warning/50 bg-warning/12 hover:bg-warning/22 text-warning text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
               >
                 {busyAction === "request_changes" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -2426,7 +2420,7 @@ export default function ActionNeededCard({
           teamworkPayload.reworkFeedback ||
           teamworkPayload.runError ||
           teamworkPayload.resultSummary) && (
-          <div className="flex items-start gap-1.5 text-[11px] text-rose-400/90 bg-rose-500/8 border border-rose-500/20 rounded px-2 py-1.5">
+          <div className="flex items-start gap-1.5 text-[11px] text-danger bg-danger/10 border border-danger/20 rounded px-2 py-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
             <MarkdownMessage
               content={
@@ -2440,7 +2434,7 @@ export default function ActionNeededCard({
               preserveLineBreaks
               stopLinkPropagation
               sessionId={snoozeSessionId ?? undefined}
-              className="text-[11px] text-rose-400/90 line-clamp-3"
+              className="text-[11px] text-danger line-clamp-3"
             />
           </div>
         )}
@@ -2568,7 +2562,7 @@ export default function ActionNeededCard({
                             : "cursor-pointer",
                           opt.recommended
                             ? "border-primary/45 bg-primary/15 hover:bg-primary/25 text-primary"
-                            : "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400",
+                            : "border-info/35 bg-info/10 hover:bg-info/20 text-info",
                         )}
                       >
                         <MarkdownMessage
@@ -2701,7 +2695,7 @@ export default function ActionNeededCard({
                       );
                     });
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-success/35 bg-success/10 hover:bg-success/20 text-success text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {busyAction === actionKey && (
                     <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />

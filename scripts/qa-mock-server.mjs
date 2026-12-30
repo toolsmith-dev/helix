@@ -6093,9 +6093,14 @@ const server = http.createServer((req, res) => {
       try {
         args = body ? JSON.parse(body) : {};
       } catch {}
-      const result = handleRpc(cmd, args);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(result === undefined ? null : result));
+      try {
+        const result = handleRpc(cmd, args);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result === undefined ? null : result));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: String(e?.message || e) }));
+      }
     });
     return;
   }
