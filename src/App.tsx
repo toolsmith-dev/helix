@@ -38,6 +38,7 @@ import {
   getSession,
   getUiPreferences,
   getUiSettings,
+  getWorkflow,
   listActedCaptainCards,
   listActiveSessions,
   listAgentConnections,
@@ -48,6 +49,7 @@ import {
   listSessionsForProject,
   listStandaloneSessions,
   listTags,
+  listTeamPresets,
   listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
@@ -112,8 +114,13 @@ import type {
   Session,
   SessionSearchHit,
   Tag,
+  TeamPreset,
+  TeamworkNote,
   TeamworkRun,
+  TeamworkTask,
   UiPreferencesUpdatedEvent,
+  WorkflowRecord,
+  WorkflowSummary,
 } from "./types";
 import {
   APP_CONTROL_CHANGED_EVENT,
@@ -185,6 +192,9 @@ import MissionControlView, {
   type MissionControlTab,
 } from "./components/MissionControlView";
 import UnifiedInboxView from "./components/UnifiedInboxView";
+import WorkflowLibraryView from "./components/workflows/WorkflowLibraryView";
+import WorkflowEditorModal from "./components/workflows/WorkflowEditorModal";
+import { extractWorkflowFromRun } from "./utils/extractWorkflowFromRun";
 import {
   loadDismissedActionItemIds,
   parseCaptainMilestoneActionPayload,
@@ -343,7 +353,12 @@ function writeLastNewChatProjectId(projectId: string | null) {
 }
 
 function App() {
-  const { t } = useTranslation(["missionControl", "navigation", "common"]);
+  const { t } = useTranslation([
+    "missionControl",
+    "navigation",
+    "common",
+    "workflows",
+  ]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessionsByProject, setSessionsByProject] = useState<
     Record<string, Session[]>
@@ -412,6 +427,32 @@ function App() {
   } | null>(null);
   const [openInboxTab, setOpenInboxTab] = useState<boolean>(false);
   const [showInbox, setShowInbox] = useState<boolean>(false);
+  const [showWorkflows, setShowWorkflows] = useState<boolean>(false);
+  const [workflowsLibraryProjectId, setWorkflowsLibraryProjectId] = useState<
+    string | null
+  >(null);
+  const [workflowsRefreshKey, setWorkflowsRefreshKey] = useState<number>(0);
+  const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
+  const [workflowEditorState, setWorkflowEditorState] = useState<{
+    open: boolean;
+    initialRecord: WorkflowRecord | null;
+    initialYaml: string | null;
+    initialSlug: string | null;
+    initialTitle: string | null;
+    projectId: string | null;
+  }>({
+    open: false,
+    initialRecord: null,
+    initialYaml: null,
+    initialSlug: null,
+    initialTitle: null,
+    projectId: null,
+  });
+  const [pendingWorkflowSelection, setPendingWorkflowSelection] = useState<{
+    sessionId: string;
+    workflow: WorkflowSummary;
+    nonce: number;
+  } | null>(null);
   const [needsAttentionDrawerOpen, setNeedsAttentionDrawerOpen] =
     useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
@@ -2257,6 +2298,7 @@ function App() {
         tagsResult,
         tagAssignmentsResult,
         workerNodesResult,
+        teamPresetsResult,
       ] = await Promise.allSettled([
         listProjects(),
         listAgentConnections(),
@@ -2264,6 +2306,7 @@ function App() {
         safeOptionalCall(() => listTags()),
         safeOptionalCall(() => listAllSessionTags()),
         safeOptionalCall(() => listWorkerNodes?.()),
+        safeOptionalCall(() => listTeamPresets?.()),
       ]);
 
       if (generation !== loadProjectsGenerationRef.current) return;
@@ -2335,6 +2378,13 @@ function App() {
         );
       } else if (isInitialBootstrap) {
         setWorkerNodes([]);
+      }
+      if (teamPresetsResult.status === "fulfilled") {
+        setTeamPresets(
+          Array.isArray(teamPresetsResult.value) ? teamPresetsResult.value : [],
+        );
+      } else if (isInitialBootstrap) {
+        setTeamPresets([]);
       }
 
       if (!hasRestoredWorkspaceRef.current) {
@@ -2551,6 +2601,7 @@ function App() {
     setFocusedIssueTabId(null);
     setShowMissionControl(false);
     setShowInbox(false);
+    setShowWorkflows(false);
     void refreshProjectSessions(projectId);
     if (isMobile) setSidebarOpen(false);
   };
@@ -3162,6 +3213,7 @@ function App() {
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       setFocusedSessionId(session.id);
       if (mode === "focus" || options?.focusComposer) {
         requestComposerFocus(session.id);
@@ -3239,6 +3291,7 @@ function App() {
     setSimpleShowInbox(false);
     setShowMissionControl(false);
     setShowInbox(false);
+    setShowWorkflows(false);
     setFocusedProjectTabId(null);
     setFocusedPrTabId(null);
     setFocusedIssueTabId(null);
@@ -3270,6 +3323,7 @@ function App() {
     setSimpleShowInbox(false);
     setShowMissionControl(false);
     setShowInbox(false);
+    setShowWorkflows(false);
     setFocusedProjectTabId(null);
     setFocusedPrTabId(null);
     setFocusedIssueTabId(null);
@@ -3674,6 +3728,7 @@ function App() {
       setSimpleShowInbox(false);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       setFocusedProjectTabId(null);
       setFocusedPrTabId(null);
       setFocusedIssueTabId(null);
@@ -3843,6 +3898,7 @@ function App() {
       setSimpleShowInbox(false);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       setFocusedProjectTabId(null);
       setFocusedPrTabId(null);
       setFocusedIssueTabId(null);
@@ -4604,6 +4660,7 @@ function App() {
     setFocusedProjectTabId(null);
     setShowMissionControl(false);
     setShowInbox(false);
+    setShowWorkflows(false);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
@@ -4635,6 +4692,7 @@ function App() {
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
@@ -4664,6 +4722,7 @@ function App() {
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
@@ -4698,6 +4757,7 @@ function App() {
       setFocusedProjectTabId(null);
       setShowMissionControl(false);
       setShowInbox(false);
+      setShowWorkflows(false);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
@@ -4776,6 +4836,7 @@ function App() {
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
     setShowInbox(false);
+    setShowWorkflows(false);
     setOpenMissionControlTab(true);
     setShowMissionControl(true);
     if (isMobile) setSidebarOpen(false);
@@ -4796,6 +4857,7 @@ function App() {
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
       setShowInbox(false);
+      setShowWorkflows(false);
       setOpenMissionControlTab(true);
       setShowMissionControl(true);
       if (isMobile) setSidebarOpen(false);
@@ -4810,11 +4872,293 @@ function App() {
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
     setShowMissionControl(false);
+    setShowWorkflows(false);
     setOpenInboxTab(true);
     setShowInbox(true);
     if (isMobile) setSidebarOpen(false);
     refreshInboxSummary();
   }, [isMobile, refreshInboxSummary]);
+
+  const resolveWorkflowProjectId = useCallback(
+    (explicitProjectId?: string | null): string | null => {
+      if (explicitProjectId !== undefined) return explicitProjectId;
+      const focusedSess = openSessions.find((s) => s.id === focusedSessionId);
+      if (focusedSess?.project_id) return focusedSess.project_id;
+      if (focusedProjectTabId) return focusedProjectTabId;
+      if (selectedProjectId) return selectedProjectId;
+      const defaultGitProject = projects.find(
+        (p) => p.lifecycle_status !== "archived" && Boolean(p.working_dir),
+      );
+      if (defaultGitProject) return defaultGitProject.id;
+      const firstActiveProject = projects.find(
+        (p) => p.lifecycle_status !== "archived",
+      );
+      return firstActiveProject?.id ?? projects[0]?.id ?? null;
+    },
+    [
+      openSessions,
+      focusedSessionId,
+      focusedProjectTabId,
+      selectedProjectId,
+      projects,
+    ],
+  );
+
+  const refreshTeamPresetsForEditor = useCallback((projectId?: string | null) => {
+    if (typeof listTeamPresets !== "function") return;
+    void Promise.resolve(listTeamPresets(projectId ?? null))
+      .then((presets) => {
+        if (Array.isArray(presets)) setTeamPresets(presets);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openWorkflowLibrary = useCallback(
+    (projectId?: string | null) => {
+      const resolvedProjectId = resolveWorkflowProjectId(projectId);
+      setWorkflowsLibraryProjectId(resolvedProjectId);
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+      setFocusedProjectTabId(null);
+      setShowMissionControl(false);
+      setShowInbox(false);
+      setShowWorkflows(true);
+      if (isMobile) setSidebarOpen(false);
+    },
+    [isMobile, resolveWorkflowProjectId],
+  );
+
+  const openNewWorkflowEditor = useCallback(
+    (projectId?: string | null) => {
+      const resolvedProjectId = resolveWorkflowProjectId(projectId);
+      refreshTeamPresetsForEditor(resolvedProjectId);
+      setWorkflowEditorState({
+        open: true,
+        initialRecord: null,
+        initialYaml: null,
+        initialSlug: null,
+        initialTitle: null,
+        projectId: resolvedProjectId,
+      });
+    },
+    [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
+  );
+
+  const handleEditWorkflowFromLibrary = useCallback(
+    async (workflow: WorkflowSummary) => {
+      const activeProjId =
+        workflow.projectId ??
+        workflowsLibraryProjectId ??
+        resolveWorkflowProjectId();
+      refreshTeamPresetsForEditor(activeProjId);
+      let record: WorkflowRecord | null = null;
+      try {
+        if (typeof getWorkflow === "function") {
+          record =
+            (await getWorkflow(workflow.workflowId, activeProjId)) ?? null;
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setPopoutError(
+          t("workflows:library.feedback.loadFailed", { error: message }),
+        );
+        return;
+      }
+      if (!record && typeof getWorkflow === "function") {
+        setPopoutError(
+          t("workflows:library.feedback.loadFailed", {
+            error: workflow.name || workflow.slug,
+          }),
+        );
+        return;
+      }
+      setWorkflowEditorState({
+        open: true,
+        initialRecord: record,
+        initialYaml: null,
+        initialSlug: workflow.slug,
+        initialTitle: workflow.name,
+        projectId: activeProjId,
+      });
+    },
+    [
+      workflowsLibraryProjectId,
+      resolveWorkflowProjectId,
+      refreshTeamPresetsForEditor,
+      t,
+    ],
+  );
+
+  const handleImportWorkflowYaml = useCallback(
+    (rawContent: string, suggestedSlug?: string) => {
+      const activeProjId =
+        workflowsLibraryProjectId ?? resolveWorkflowProjectId();
+      refreshTeamPresetsForEditor(activeProjId);
+      setWorkflowEditorState({
+        open: true,
+        initialRecord: null,
+        initialYaml: rawContent,
+        initialSlug: suggestedSlug ?? null,
+        initialTitle: null,
+        projectId: activeProjId,
+      });
+    },
+    [
+      workflowsLibraryProjectId,
+      resolveWorkflowProjectId,
+      refreshTeamPresetsForEditor,
+    ],
+  );
+
+  const handleSaveAsWorkflowFromRun = useCallback(
+    (snapshot: {
+      run: TeamworkRun;
+      tasks: TeamworkTask[];
+      notes: TeamworkNote[];
+      projectId: string | null;
+    }) => {
+      const extracted = extractWorkflowFromRun({
+        run: snapshot.run,
+        tasks: snapshot.tasks,
+        notes: snapshot.notes,
+      });
+      const resolvedProjectId = resolveWorkflowProjectId(snapshot.projectId);
+      refreshTeamPresetsForEditor(resolvedProjectId);
+      setWorkflowEditorState({
+        open: true,
+        initialRecord: null,
+        initialYaml: extracted.rawYaml,
+        initialSlug: extracted.slug,
+        initialTitle: extracted.name,
+        projectId: resolvedProjectId,
+      });
+    },
+    [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
+  );
+
+  const handleRunWorkflowFromLibrary = useCallback(
+    async (workflow: WorkflowSummary) => {
+      const targetProjectId =
+        workflow.sourceKind === "repo"
+          ? (workflowsLibraryProjectId ?? resolveWorkflowProjectId())
+          : (workflowsLibraryProjectId ?? null);
+
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+      setShowWorkflows(false);
+      setShowInbox(false);
+      setShowMissionControl(false);
+      setFocusedProjectTabId(null);
+      setFocusedPrTabId(null);
+      setFocusedIssueTabId(null);
+
+      let targetSession: Session | null = null;
+
+      if (isSimpleMode) {
+        const currentFocused = openSessions.find(
+          (s) => s.id === focusedSessionId && s.session_kind === "captain",
+        );
+        if (
+          currentFocused &&
+          (!targetProjectId || currentFocused.project_id === targetProjectId)
+        ) {
+          targetSession = currentFocused;
+        } else {
+          targetSession =
+            (targetProjectId
+              ? allSessions.find(
+                  (s) =>
+                    s.session_kind === "captain" &&
+                    s.project_id === targetProjectId,
+                )
+              : null) ??
+            currentFocused ??
+            allSessions.find(
+              (s) => s.session_kind === "captain" && !s.project_id,
+            ) ??
+            allSessions.find((s) => s.session_kind === "captain") ??
+            null;
+        }
+        if (!targetSession) {
+          targetSession = await handleCreateCaptainSession(targetProjectId);
+        }
+      } else {
+        const focusedOpen = openSessions.find(
+          (s) => s.id === focusedSessionId && !s.parent_session_id,
+        );
+        if (
+          focusedOpen &&
+          (!targetProjectId || focusedOpen.project_id === targetProjectId)
+        ) {
+          targetSession = focusedOpen;
+        } else {
+          targetSession =
+            (targetProjectId
+              ? openSessions.find(
+                  (s) =>
+                    !s.parent_session_id && s.project_id === targetProjectId,
+                )
+              : null) ??
+            focusedOpen ??
+            openSessions.find((s) => !s.parent_session_id) ??
+            (targetProjectId
+              ? allSessions.find(
+                  (s) =>
+                    !s.parent_session_id && s.project_id === targetProjectId,
+                )
+              : null) ??
+            allSessions.find((s) => !s.parent_session_id) ??
+            null;
+        }
+        if (!targetSession) {
+          const proj = targetProjectId
+            ? projects.find((p) => p.id === targetProjectId)
+            : undefined;
+          try {
+            const created = await createSession(
+              targetProjectId,
+              targetProjectId ? "New chat" : "Quick chat",
+              proj?.default_agent_connection_id ?? undefined,
+            );
+            targetSession = created;
+            if (targetProjectId) {
+              await refreshProjectSessions(targetProjectId).catch(() => {});
+            } else {
+              setStandaloneSessions((prev) => [created, ...prev]);
+            }
+          } catch (err) {
+            console.error("Failed to create session for workflow run:", err);
+            return;
+          }
+        }
+      }
+
+      if (!targetSession) return;
+      openSession(targetSession, "focus", { focusComposer: true });
+      setPendingWorkflowSelection({
+        sessionId: targetSession.id,
+        workflow,
+        nonce: Date.now(),
+      });
+    },
+    [
+      workflowsLibraryProjectId,
+      resolveWorkflowProjectId,
+      isSimpleMode,
+      openSessions,
+      focusedSessionId,
+      allSessions,
+      projects,
+    ],
+  );
+
+  const handleConsumePendingWorkflowSelection = useCallback((nonce: number) => {
+    setPendingWorkflowSelection((prev) =>
+      prev && prev.nonce === nonce ? null : prev,
+    );
+  }, []);
 
   const closeMissionControlTab = useCallback(() => {
     const hasOtherTabs =
@@ -5880,6 +6224,7 @@ function App() {
   const isMissionControlActive =
     showMissionControl ||
     (!showInbox &&
+      !showWorkflows &&
       !focusedPrTab &&
       !focusedIssueTab &&
       !(showProjectDetail && focusedProjectTab) &&
@@ -5896,6 +6241,7 @@ function App() {
     if (
       (isSimpleMode && simpleShowInbox) ||
       showInbox ||
+      showWorkflows ||
       showMissionControl ||
       isMissionControlActive ||
       Boolean(focusedPrTabId) ||
@@ -5946,6 +6292,9 @@ function App() {
       if (simpleShowInbox) {
         return { uiMode: "simple", view: "inbox" };
       }
+      if (showWorkflows) {
+        return { uiMode: "simple", view: "workflows" };
+      }
       if (focusedPrTabId) {
         return { uiMode: "simple", view: "prs", tabId: focusedPrTabId };
       }
@@ -5960,6 +6309,9 @@ function App() {
 
     if (showInbox) {
       return { uiMode: "advanced", view: "inbox" };
+    }
+    if (showWorkflows) {
+      return { uiMode: "advanced", view: "workflows" };
     }
     if (focusedPrTabId) {
       return { uiMode: "advanced", view: "prs", tabId: focusedPrTabId };
@@ -5981,6 +6333,7 @@ function App() {
   }, [
     isSimpleMode,
     simpleShowInbox,
+    showWorkflows,
     focusedPrTabId,
     focusedIssueTabId,
     showMissionControl,
@@ -6003,12 +6356,23 @@ function App() {
             setSimpleShowInbox(true);
             setShowMissionControl(false);
             setShowInbox(false);
+            setShowWorkflows(false);
+            setFocusedPrTabId(null);
+            setFocusedIssueTabId(null);
+            setFocusedProjectTabId(null);
+            return;
+          case "workflows":
+            setSimpleShowInbox(false);
+            setShowMissionControl(false);
+            setShowInbox(false);
+            setShowWorkflows(true);
             setFocusedPrTabId(null);
             setFocusedIssueTabId(null);
             setFocusedProjectTabId(null);
             return;
           case "mission_control":
             setSimpleShowInbox(false);
+            setShowWorkflows(false);
             setFocusedPrTabId(null);
             setFocusedIssueTabId(null);
             setFocusedProjectTabId(null);
@@ -6020,6 +6384,7 @@ function App() {
             setSimpleShowInbox(false);
             setShowMissionControl(false);
             setShowInbox(false);
+            setShowWorkflows(false);
             setFocusedIssueTabId(null);
             setFocusedProjectTabId(null);
             if (
@@ -6035,6 +6400,7 @@ function App() {
             setSimpleShowInbox(false);
             setShowMissionControl(false);
             setShowInbox(false);
+            setShowWorkflows(false);
             setFocusedPrTabId(null);
             setFocusedProjectTabId(null);
             if (
@@ -6050,6 +6416,7 @@ function App() {
             setSimpleShowInbox(false);
             setShowMissionControl(false);
             setShowInbox(false);
+            setShowWorkflows(false);
             setFocusedProjectTabId(null);
             setFocusedPrTabId(null);
             setFocusedIssueTabId(null);
@@ -6084,14 +6451,24 @@ function App() {
           setFocusedIssueTabId(null);
           setFocusedProjectTabId(null);
           setShowInbox(false);
+          setShowWorkflows(false);
           setOpenMissionControlTab(true);
           setShowMissionControl(true);
+          return;
+        case "workflows":
+          setFocusedPrTabId(null);
+          setFocusedIssueTabId(null);
+          setFocusedProjectTabId(null);
+          setShowMissionControl(false);
+          setShowInbox(false);
+          setShowWorkflows(true);
           return;
         case "inbox":
           setFocusedPrTabId(null);
           setFocusedIssueTabId(null);
           setFocusedProjectTabId(null);
           setShowMissionControl(false);
+          setShowWorkflows(false);
           setOpenInboxTab(true);
           setShowInbox(true);
           return;
@@ -6105,10 +6482,12 @@ function App() {
           setFocusedIssueTabId(null);
           setShowMissionControl(false);
           setShowInbox(false);
+          setShowWorkflows(false);
           return;
         case "prs":
           setShowMissionControl(false);
           setShowInbox(false);
+          setShowWorkflows(false);
           setFocusedIssueTabId(null);
           setFocusedProjectTabId(null);
           if (openPrTabs.some((t) => t.id === target.tabId)) {
@@ -6120,6 +6499,7 @@ function App() {
         case "issues":
           setShowMissionControl(false);
           setShowInbox(false);
+          setShowWorkflows(false);
           setFocusedPrTabId(null);
           setFocusedProjectTabId(null);
           if (openIssueTabs.some((t) => t.id === target.tabId)) {
@@ -6131,6 +6511,7 @@ function App() {
         case "session": {
           setShowMissionControl(false);
           setShowInbox(false);
+          setShowWorkflows(false);
           setFocusedProjectTabId(null);
           setFocusedPrTabId(null);
           setFocusedIssueTabId(null);
@@ -6408,7 +6789,11 @@ function App() {
       projectActivityById={reconciledProjectActivityById}
       selectedProjectId={
         focusedProjectTabId ??
-        (focusedPrTabId || focusedIssueTabId || showMissionControl || showInbox
+        (focusedPrTabId ||
+        focusedIssueTabId ||
+        showMissionControl ||
+        showInbox ||
+        showWorkflows
           ? null
           : selectedProjectId)
       }
@@ -6418,7 +6803,8 @@ function App() {
         focusedIssueTabId ||
         focusedProjectTabId ||
         showMissionControl ||
-        showInbox
+        showInbox ||
+        showWorkflows
           ? null
           : focusedSessionId
       }
@@ -6436,6 +6822,15 @@ function App() {
       }
       isMissionControlActive={isMissionControlActive}
       missionControlBadgeCount={missionControlAttentionCount}
+      onOpenWorkflows={
+        settings.showSidebarMissionControl ||
+        settings.showSidebarInbox ||
+        settings.showSidebarPullRequests ||
+        settings.showSidebarIssues
+          ? () => openWorkflowLibrary()
+          : undefined
+      }
+      isWorkflowsActive={showWorkflows}
       onOpenInbox={settings.showSidebarInbox ? openInbox : undefined}
       isInboxActive={showInbox}
       inboxBadgeCount={inboxBadgeCount}
@@ -6561,6 +6956,7 @@ function App() {
           if (openMissionControlTab && isMissionControlActive) {
             return t("navigation:views.missionControl");
           }
+          if (showWorkflows) return t("navigation:views.workflows");
           if (openInboxTab && showInbox) return t("navigation:views.inbox");
           if (focusedPrTabId) {
             const prTab = openPrTabs.find((tab) => tab.id === focusedPrTabId);
@@ -6875,16 +7271,19 @@ function App() {
             activeView={
               simpleShowInbox
                 ? "inbox"
-                : focusedPrTabId
-                  ? "prs"
-                  : focusedIssueTabId
-                    ? "issues"
-                    : showMissionControl || isMissionControlActive
-                      ? "mission_control"
-                      : "chat"
+                : showWorkflows
+                  ? "workflows"
+                  : focusedPrTabId
+                    ? "prs"
+                    : focusedIssueTabId
+                      ? "issues"
+                      : showMissionControl || isMissionControlActive
+                        ? "mission_control"
+                        : "chat"
             }
             prBadgeCount={prReviewBadgeCount}
             showMissionControl={settings.showSidebarMissionControl}
+            showWorkflows={true}
             showInbox={settings.showSidebarInbox}
             showPullRequests={settings.showSidebarPullRequests}
             showIssues={settings.showSidebarIssues}
@@ -6892,10 +7291,16 @@ function App() {
             onSelectView={(view) => {
               setSimpleOverlayStack([]);
               if (view === "inbox") {
+                setShowWorkflows(false);
                 setSimpleShowInbox(true);
                 return;
               }
               setSimpleShowInbox(false);
+              if (view === "workflows") {
+                openWorkflowLibrary();
+                return;
+              }
+              setShowWorkflows(false);
               if (view === "mission_control") {
                 openMissionControl();
                 return;
@@ -6937,6 +7342,7 @@ function App() {
               setSimpleOverlayStack([]);
               setShowMissionControl(false);
               setShowInbox(false);
+              setShowWorkflows(false);
               setFocusedProjectTabId(null);
               setFocusedPrTabId(null);
               setFocusedIssueTabId(null);
@@ -6947,6 +7353,7 @@ function App() {
               setSimpleOverlayStack([]);
               setShowMissionControl(false);
               setShowInbox(false);
+              setShowWorkflows(false);
               setFocusedProjectTabId(null);
               setFocusedPrTabId(null);
               setFocusedIssueTabId(null);
@@ -6954,6 +7361,7 @@ function App() {
             }}
             onToggleInbox={() => {
               setSimpleOverlayStack([]);
+              setShowWorkflows(false);
               setSimpleShowInbox((v) => !v);
             }}
           />
@@ -7008,6 +7416,7 @@ function App() {
                 setFocusedProjectTabId(null);
                 setShowMissionControl(false);
                 setShowInbox(false);
+                setShowWorkflows(false);
                 setFocusedSessionId(s.id);
                 requestComposerFocus(s.id);
               });
@@ -7020,6 +7429,7 @@ function App() {
               setFocusedIssueTabId(null);
               setShowMissionControl(false);
               setShowInbox(false);
+              setShowWorkflows(false);
               void refreshProjectSessions(project.id);
             }}
             onCloseProjectTab={closeProjectTab}
@@ -7030,6 +7440,7 @@ function App() {
               setFocusedProjectTabId(null);
               setShowMissionControl(false);
               setShowInbox(false);
+              setShowWorkflows(false);
             }}
             onClosePrTab={closePrTab}
             onSelectIssueTab={(tab) => {
@@ -7038,6 +7449,7 @@ function App() {
               setFocusedProjectTabId(null);
               setShowMissionControl(false);
               setShowInbox(false);
+              setShowWorkflows(false);
             }}
             onCloseIssueTab={closeIssueTab}
             onCloseManySessions={closeManySessions}
@@ -7092,6 +7504,33 @@ function App() {
               }
               onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
               onInboxSummaryChange={handleInboxSummaryChange}
+            />
+          ) : showWorkflows ? (
+            <WorkflowLibraryView
+              projectId={workflowsLibraryProjectId}
+              projectName={
+                workflowsLibraryProjectId
+                  ? (projects.find((p) => p.id === workflowsLibraryProjectId)
+                      ?.name ?? null)
+                  : null
+              }
+              projects={projects}
+              hasGitProject={Boolean(
+                workflowsLibraryProjectId &&
+                  projects
+                    .find((p) => p.id === workflowsLibraryProjectId)
+                    ?.working_dir?.trim(),
+              )}
+              refreshKey={workflowsRefreshKey}
+              onSelectProject={(pid) => setWorkflowsLibraryProjectId(pid)}
+              onNewWorkflow={() =>
+                openNewWorkflowEditor(workflowsLibraryProjectId)
+              }
+              onEditWorkflow={(wf) => void handleEditWorkflowFromLibrary(wf)}
+              onRunWorkflow={(wf) => void handleRunWorkflowFromLibrary(wf)}
+              onImportYaml={handleImportWorkflowYaml}
+              onWorkflowForked={() => setWorkflowsRefreshKey((k) => k + 1)}
+              onWorkflowDeleted={() => setWorkflowsRefreshKey((k) => k + 1)}
             />
           ) : showMissionControl ? (
             <MissionControlView
@@ -7539,6 +7978,21 @@ function App() {
                       markQuickChatActive(sess.id);
                       setSidebarOpen(false);
                     }}
+                    workflowsRefreshKey={workflowsRefreshKey}
+                    pendingWorkflowToSelect={
+                      pendingWorkflowSelection?.sessionId === sess.id
+                        ? {
+                            workflow: pendingWorkflowSelection.workflow,
+                            nonce: pendingWorkflowSelection.nonce,
+                          }
+                        : null
+                    }
+                    onConsumePendingWorkflowSelection={
+                      handleConsumePendingWorkflowSelection
+                    }
+                    onBrowseWorkflowLibrary={(pid) => openWorkflowLibrary(pid)}
+                    onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
+                    onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
                     isVisible={true}
@@ -8083,6 +8537,24 @@ function App() {
                       }
                       onOpenAgents={() => openSettings("agents")}
                       onOpenUsageReport={() => setShowUsageReport(true)}
+                      workflowsRefreshKey={workflowsRefreshKey}
+                      pendingWorkflowToSelect={
+                        pendingWorkflowSelection?.sessionId ===
+                        topSimpleOverlay.session.id
+                          ? {
+                              workflow: pendingWorkflowSelection.workflow,
+                              nonce: pendingWorkflowSelection.nonce,
+                            }
+                          : null
+                      }
+                      onConsumePendingWorkflowSelection={
+                        handleConsumePendingWorkflowSelection
+                      }
+                      onBrowseWorkflowLibrary={(pid) =>
+                        openWorkflowLibrary(pid)
+                      }
+                      onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
+                      onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
                       onDetachWindow={
                         topSimpleOverlay.session.session_kind === "captain"
                           ? undefined
@@ -8183,13 +8655,15 @@ function App() {
               : null;
           const activeSimpleView: SimpleModeNavView = simpleShowInbox
             ? "inbox"
-            : focusedPrTabId
-              ? "prs"
-              : focusedIssueTabId
-                ? "issues"
-                : showMissionControl || isMissionControlActive
-                  ? "mission_control"
-                  : "chat";
+            : showWorkflows
+              ? "workflows"
+              : focusedPrTabId
+                ? "prs"
+                : focusedIssueTabId
+                  ? "issues"
+                  : showMissionControl || isMissionControlActive
+                    ? "mission_control"
+                    : "chat";
           return (
             <SimpleModeBottomNav
               activeView={activeSimpleView}
@@ -8198,16 +8672,23 @@ function App() {
               prBadgeCount={prReviewBadgeCount}
               unreadCaptainKind={unreadKind}
               showMissionControl={settings.showSidebarMissionControl}
+              showWorkflows={true}
               showInbox={settings.showSidebarInbox}
               showPullRequests={settings.showSidebarPullRequests}
               showIssues={settings.showSidebarIssues}
               onSelectView={(view) => {
                 setSimpleOverlayStack([]);
                 if (view === "inbox") {
+                  setShowWorkflows(false);
                   setSimpleShowInbox(true);
                   return;
                 }
                 setSimpleShowInbox(false);
+                if (view === "workflows") {
+                  openWorkflowLibrary();
+                  return;
+                }
+                setShowWorkflows(false);
                 if (view === "mission_control") {
                   openMissionControl();
                   return;
@@ -8260,7 +8741,8 @@ function App() {
               ? "mission_control"
               : openInboxTab && showInbox
                 ? "inbox"
-                : focusedSessionId &&
+                : !showWorkflows &&
+                    focusedSessionId &&
                     !focusedProjectTabId &&
                     !focusedPrTabId &&
                     !focusedIssueTabId
@@ -8375,6 +8857,7 @@ function App() {
                     setFocusedProjectTabId(null);
                     setShowMissionControl(false);
                     setShowInbox(false);
+                    setShowWorkflows(false);
                     setFocusedSessionId(s.id);
                     requestComposerFocus(s.id);
                   });
@@ -8387,6 +8870,7 @@ function App() {
                   setFocusedIssueTabId(null);
                   setShowMissionControl(false);
                   setShowInbox(false);
+                  setShowWorkflows(false);
                   void refreshProjectSessions(project.id);
                 }}
                 onCloseProjectTab={closeProjectTab}
@@ -8396,6 +8880,7 @@ function App() {
                   setFocusedProjectTabId(null);
                   setShowMissionControl(false);
                   setShowInbox(false);
+                  setShowWorkflows(false);
                 }}
                 onClosePrTab={closePrTab}
                 onSelectIssueTab={(tab) => {
@@ -8404,6 +8889,7 @@ function App() {
                   setFocusedProjectTabId(null);
                   setShowMissionControl(false);
                   setShowInbox(false);
+                  setShowWorkflows(false);
                 }}
                 onCloseIssueTab={closeIssueTab}
                 onCloseTabs={closeTabs}
@@ -8416,6 +8902,7 @@ function App() {
                 onClose={() => setMobileMoreSheetOpen(false)}
                 onNewChat={() => void handleCreateStandaloneSession()}
                 onNewCaptain={() => void handleCreateCaptainSession(null)}
+                onOpenWorkflows={() => openWorkflowLibrary()}
                 onOpenPullRequests={() => openPullRequestInboxTab()}
                 onOpenIssues={() => openIssuesInboxTab()}
                 onOpenCommandPalette={() => setShowPalette(true)}
@@ -8614,6 +9101,7 @@ function App() {
             setShowMissionControl(false);
             setOpenInboxTab(false);
             setShowInbox(false);
+            setShowWorkflows(false);
             setFocusedSessionId(null);
             setSessionActivity({});
             setBtwDrafts({});
@@ -8652,6 +9140,8 @@ function App() {
           onOpenImportSessions={() => setShowImportSessions(true)}
           onOpenMemory={() => setShowMemory(true)}
           onOpenMissionControl={openMissionControl}
+          onOpenWorkflowLibrary={() => openWorkflowLibrary()}
+          onNewWorkflow={() => openNewWorkflowEditor()}
           onOpenInbox={openInbox}
           onOpenPullRequests={openPullRequestInboxTab}
           onOpenIssues={() => openIssuesInboxTab()}
@@ -8721,6 +9211,7 @@ function App() {
           void handleOpenSessionById(sid, pid, opts);
         }}
         onOpenFullInbox={() => {
+          setShowWorkflows(false);
           if (isSimpleMode) {
             setSimpleOverlayStack([]);
             setSimpleShowInbox(true);
@@ -8745,6 +9236,31 @@ function App() {
               }
             : undefined
         }
+      />
+      <WorkflowEditorModal
+        open={workflowEditorState.open}
+        onClose={() =>
+          setWorkflowEditorState((prev) => ({ ...prev, open: false }))
+        }
+        initialRecord={workflowEditorState.initialRecord}
+        initialYaml={workflowEditorState.initialYaml}
+        initialSlug={workflowEditorState.initialSlug}
+        initialTitle={workflowEditorState.initialTitle}
+        projectId={workflowEditorState.projectId}
+        hasGitProject={Boolean(
+          workflowEditorState.projectId &&
+            projects
+              .find((p) => p.id === workflowEditorState.projectId)
+              ?.working_dir?.trim(),
+        )}
+        teamPresets={teamPresets}
+        workerNodes={workerNodes}
+        onSaved={() => {
+          setWorkflowsRefreshKey((k) => k + 1);
+        }}
+        onDeleted={() => {
+          setWorkflowsRefreshKey((k) => k + 1);
+        }}
       />
       <AppContextMenu />
     </div>

@@ -4028,6 +4028,7 @@ export interface WorkflowStep {
   actions?: HumanGateActions | null;
   timeoutHours?: number | null;
   maxIterations?: number | null;
+  passWhen?: string | null;
   onExhausted?: LoopExhaustedPolicy | null;
   evaluator?: LoopAgentSpec | null;
   optimizer?: LoopAgentSpec | null;

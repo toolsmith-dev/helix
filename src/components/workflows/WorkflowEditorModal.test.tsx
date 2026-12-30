@@ -1,0 +1,1012 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type {
+  TeamPreset,
+  WorkflowDefinition,
+  WorkflowRecord,
+  WorkflowValidationResult,
+  WorkerNode,
+} from "../../types";
+import { serializeWorkflowDefinitionToYaml } from "../../utils/extractWorkflowFromRun";
+import {
+  BrowserHistoryProvider,
+  type BrowserHistoryController,
+} from "../../hooks/useBrowserNavigationHistory";
+import WorkflowEditorModal from "./WorkflowEditorModal";
+
+const validateWorkflowMock = vi.fn();
+const saveWorkflowMock = vi.fn();
+const deleteWorkflowMock = vi.fn();
+
+vi.mock("../../api", () => ({
+  validateWorkflow: (...args: unknown[]) => validateWorkflowMock(...args),
+  saveWorkflow: (...args: unknown[]) => saveWorkflowMock(...args),
+  deleteWorkflow: (...args: unknown[]) => deleteWorkflowMock(...args),
+}));
+
+const sampleDefinition: WorkflowDefinition = {
+  apiVersion: "helix.workflow/v1",
+  id: "feature-ship",
+  name: "Feature Ship Pipeline",
+  description: "End-to-end feature delivery",
+  version: 1,
+  category: "shipping",
+  mode: "strict",
+  team: {
+    preset: "preset-fullstack",
+    maxParallelWorkers: 2,
+    autoMergeWorktrees: true,
+    autoApproveWorkers: true,
+  },
+  inputs: {
+    goal: {
+      type: "text",
+      label: "Goal",
+      required: true,
+      primary: true,
+    },
+  },
+  stages: [
+    {
+      id: "spec",
+      name: "Spec",
+      steps: [
+        {
+          id: "spec",
+          kind: "agent",
+          title: "Architect · Spec & Plan",
+          role: "architect",
+          useWorktree: false,
+          prompt: "Draft technical spec for ${{ inputs.goal }}.",
+          outputs: {
+            plan_path: { type: "file_path", required: true },
+          },
+        },
+      ],
+    },
+    {
+      id: "sign_off",
+      name: "Sign-Off",
+      steps: [
+        {
+          id: "approve_plan",
+          kind: "human_gate",
+          title: "Approve Plan",
+          when: "inputs.require_gate == true",
+          prompt: "Preview ${{ steps.spec.outputs.plan_path }} and approve.",
+          actions: {
+            approve: { label: "Approve Plan", next: "continue" },
+            rework: { label: "Revise Spec", routeTo: "spec" },
+            reject: { label: "Abort", next: "cancel" },
+          },
+          timeoutHours: 48,
+        },
+      ],
+    },
+    {
+      id: "parallel_impl",
+      name: "Parallel",
+      steps: [
+        {
+          id: "impl_frontend",
+          kind: "agent",
+          title: "Frontend Impl",
+          role: "frontend_engineer",
+          useWorktree: true,
+          prompt: "Build React UI from ${{ steps.spec.outputs.plan_path }}.",
+        },
+        {
+          id: "impl_backend",
+          kind: "agent",
+          title: "Backend Impl",
+          role: "backend_engineer",
+          useWorktree: true,
+          targetNodeId: "node-linux-1",
+          prompt: "Build Rust API from ${{ steps.spec.outputs.plan_path }}.",
+        },
+      ],
+    },
+    {
+      id: "auto_check",
+      name: "Auto Check",
+      steps: [
+        {
+          id: "verify",
+          kind: "check",
+          title: "Verify Build & Tests",
+          command: "pnpm test && cargo nextest",
+          expect: "exit_0",
+          timeoutSeconds: 300,
+          onFail: {
+            routeTo: "impl_backend",
+            maxIterations: 2,
+          },
+        },
+      ],
+    },
+    {
+      id: "quality_loop",
+      name: "Quality Loop",
+      steps: [
+        {
+          id: "review_fix",
+          kind: "loop",
+          title: "Review ⇄ Fix Loop",
+          maxIterations: 3,
+          onExhausted: "human_gate",
+          evaluator: {
+            kind: "agent",
+            role: "reviewer",
+            skills: ["@code-review"],
+            prompt:
+              "Review merged diff against ${{ steps.spec.outputs.plan_path }}.",
+            outputs: {
+              verdict: {
+                type: "enum",
+                values: ["pass", "needs_rework"],
+                required: true,
+              },
+              findings: { type: "string_array", required: false },
+            },
+          },
+          optimizer: {
+            kind: "agent",
+            role: "backend_engineer",
+            targetNodeId: "node-linux-1",
+            useWorktree: true,
+            prompt: "Patch findings from reviewer.",
+          },
+        },
+      ],
+    },
+    {
+      id: "ship",
+      name: "Ship",
+      steps: [
+        {
+          id: "open_pr",
+          kind: "agent",
+          title: "Open PR & Summary",
+          role: "release",
+          prompt: "Push branch and open pull request.",
+          outputs: {
+            pr_url: { type: "url", required: true },
+          },
+        },
+      ],
+    },
+  ],
+};
+
+const sampleYaml = serializeWorkflowDefinitionToYaml(sampleDefinition);
+
+const repoRecord: WorkflowRecord = {
+  summary: {
+    workflowId: "repo:feature-ship",
+    slug: "feature-ship",
+    name: "Feature Ship Pipeline",
+    description: "End-to-end feature delivery",
+    category: "shipping",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    relativePath: ".helix/workflows/feature-ship.yaml",
+    hasUncommittedChanges: false,
+    stageCount: 6,
+    stepCount: 7,
+    agentCount: 4,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+  },
+  rawContent: sampleYaml,
+  definition: sampleDefinition,
+};
+
+const blueprintRecord: WorkflowRecord = {
+  ...repoRecord,
+  summary: {
+    ...repoRecord.summary,
+    workflowId: "builtin:design-mockup-build",
+    slug: "design-mockup-build",
+    name: "Design Mockup Build",
+    sourceKind: "builtin",
+    isReadOnly: true,
+    projectId: null,
+  },
+};
+
+const samplePresets: TeamPreset[] = [
+  {
+    id: "preset-fullstack",
+    name: "FullStack Eng",
+    description: "Full-stack squad",
+    roles_json: JSON.stringify([
+      { role: "architect", agentConnectionId: "claude" },
+      { role: "reviewer", agentConnectionId: "claude" },
+      { role: "frontend_engineer", agentConnectionId: "gemini" },
+      { role: "backend_engineer", agentConnectionId: "codex" },
+    ]),
+    max_parallel_workers: 2,
+    max_retries: 3,
+    auto_run_plan: false,
+    auto_approve_workers: true,
+    is_default: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleWorkers: WorkerNode[] = [
+  {
+    id: "node-linux-1",
+    name: "Linux Build Box",
+    kind: "remote",
+    url: "https://linux.local:7700",
+    hasToken: true,
+    os: "linux",
+    arch: "x86_64",
+    labels: ["rust", "linux"],
+    configJson: "{}",
+    enabled: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+];
+
+function createMockHistoryController(): {
+  controller: BrowserHistoryController;
+  registered: Map<string, () => void>;
+} {
+  const registered = new Map<string, () => void>();
+  const controller: BrowserHistoryController = {
+    registerOverlay: vi.fn((id: string, onClose: () => void) => {
+      registered.set(id, onClose);
+    }),
+    unregisterOverlay: vi.fn((id: string) => {
+      registered.delete(id);
+    }),
+    updateOverlayCloseHandler: vi.fn((id: string, onClose: () => void) => {
+      if (registered.has(id)) registered.set(id, onClose);
+    }),
+    getActiveOverlayIds: () => Array.from(registered.keys()),
+    isApplyingPopState: () => false,
+  };
+  return { controller, registered };
+}
+
+describe("WorkflowEditorModal", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    validateWorkflowMock.mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: sampleDefinition,
+    } satisfies WorkflowValidationResult);
+    saveWorkflowMock.mockResolvedValue(repoRecord);
+    deleteWorkflowMock.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("returns null when closed and renders portaled at z-[60] into document.body without native <select> when open", async () => {
+    const { container, rerender } = render(
+      <WorkflowEditorModal open={false} onClose={vi.fn()} />,
+    );
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId("workflow-editor-modal")).not.toBeInTheDocument();
+
+    rerender(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={samplePresets}
+        workerNodes={sampleWorkers}
+      />,
+    );
+
+    const backdrop = screen.getByTestId("workflow-editor-backdrop");
+    expect(backdrop.parentElement).toBe(document.body);
+    expect(backdrop.className).toContain("z-[60]");
+    expect(screen.getByTestId("workflow-editor-modal")).toBeInTheDocument();
+
+    // Enforce AGENTS.md convention: zero native <select> elements
+    expect(document.body.querySelectorAll("select").length).toBe(0);
+
+    await waitFor(() => {
+      expect(validateWorkflowMock).toHaveBeenCalled();
+    });
+  });
+
+  it("registers with useHistoryOverlay for mobile Back support and handles Escape dismissal cleanly", async () => {
+    const onClose = vi.fn();
+    const { controller, registered } = createMockHistoryController();
+
+    render(
+      <BrowserHistoryProvider value={controller}>
+        <WorkflowEditorModal
+          open={true}
+          onClose={onClose}
+          initialRecord={repoRecord}
+          hasGitProject={true}
+          workerNodes={sampleWorkers}
+        />
+      </BrowserHistoryProvider>,
+    );
+
+    expect(controller.registerOverlay).toHaveBeenCalledWith(
+      "workflow-editor",
+      expect.any(Function),
+    );
+    expect(registered.has("workflow-editor")).toBe(true);
+
+    // Simulate mobile Back button closing registered overlay
+    act(() => {
+      registered.get("workflow-editor")?.();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Open a SearchableConfigSelect popover: Escape should NOT close modal while popover is open
+    onClose.mockClear();
+    fireEvent.click(screen.getByTestId("workflow-destination-select"));
+    expect(
+      document.querySelector('[data-searchable-select-popover="true"]'),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Close popover by clicking outside, then Escape closes modal
+    fireEvent.mouseDown(document.body);
+    expect(
+      document.querySelector('[data-searchable-select-popover="true"]'),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders all 4 step kinds, parallel lanes, when: badges, and syncs Step Inspector edits bidirectionally to YAML", async () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={samplePresets}
+        workerNodes={sampleWorkers}
+      />,
+    );
+
+    // Verify all 4 step kinds + parallel stack + when badge render on Visual DAG Canvas
+    expect(screen.getByTestId("dag-step-card-spec")).toHaveAttribute(
+      "data-step-kind",
+      "agent",
+    );
+    expect(screen.getByTestId("dag-step-card-approve_plan")).toHaveAttribute(
+      "data-step-kind",
+      "human_gate",
+    );
+    expect(screen.getByTestId("dag-step-when-approve_plan")).toHaveTextContent(
+      "when: inputs.require_gate == true",
+    );
+    expect(
+      screen.getByTestId("dag-parallel-stack-parallel_impl"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("dag-step-card-verify")).toHaveAttribute(
+      "data-step-kind",
+      "check",
+    );
+    expect(screen.getByTestId("dag-step-card-review_fix")).toHaveAttribute(
+      "data-step-kind",
+      "loop",
+    );
+
+    // Select the Bounded Loop step & increment maxIterations via stepper
+    fireEvent.click(screen.getByTestId("dag-step-card-review_fix"));
+    expect(screen.getByTestId("inspector-step-id-badge")).toHaveTextContent(
+      "review_fix",
+    );
+    expect(screen.getByTestId("inspector-loop-max-value")).toHaveTextContent(
+      "3",
+    );
+
+    fireEvent.click(screen.getByTestId("inspector-loop-max-inc"));
+    expect(screen.getByTestId("inspector-loop-max-value")).toHaveTextContent(
+      "4",
+    );
+
+    // Switch to optimizer tab and assign Remote worker via SearchableConfigSelect
+    fireEvent.click(screen.getByTestId("inspector-loop-tab-evaluator"));
+    fireEvent.click(screen.getByTestId("inspector-worker-select"));
+    const listbox = screen.getByRole("listbox", {
+      name: /Worker Target options/i,
+    });
+    fireEvent.click(within(listbox).getByText(/Remote · Linux Build Box/i));
+
+    // Edit title of the Shell Check step
+    fireEvent.click(screen.getByTestId("dag-step-card-verify"));
+    const cmdInput = screen.getByTestId("inspector-check-command-input");
+    fireEvent.change(cmdInput, {
+      target: { value: "pnpm test && cargo test --workspace" },
+    });
+
+    // Switch to YAML tab and verify bidirectional sync persisted every visual edit!
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const yamlArea = screen.getByTestId(
+      "workflow-yaml-textarea",
+    ) as HTMLTextAreaElement;
+    expect(yamlArea.value).toContain("maxIterations: 4");
+    expect(yamlArea.value).toContain("targetNodeId: node-linux-1");
+    expect(yamlArea.value).toContain("pnpm test && cargo test --workspace");
+  });
+
+  it("supports + Add Stage and Remove Step mutations with live YAML sync", async () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-add-stage-btn"));
+
+    // New stage 7 card should appear and become selected in inspector
+    const addedCard = screen.getByTestId("dag-step-card-step_7");
+    expect(addedCard).toHaveAttribute("data-selected", "true");
+    expect(screen.getByTestId("inspector-step-id-badge")).toHaveTextContent(
+      "step_7",
+    );
+
+    // Remove the newly added step
+    fireEvent.click(screen.getByTestId("inspector-remove-step-btn"));
+    expect(
+      screen.queryByTestId("dag-step-card-step_7"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("runs debounced validateWorkflow on YAML edits, shows inline diagnostics, blocks invalid save, and syncs valid definition back to Visual view", async () => {
+    vi.useFakeTimers();
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    // Flush initial validation promise
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch to YAML tab
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    validateWorkflowMock.mockClear();
+
+    // Return schema diagnostic error on next validation call
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: false,
+      diagnostics: [
+        {
+          path: "stages[0].steps[0].command",
+          line: 14,
+          severity: "error",
+          code: "CHECK_COMMAND_EMPTY",
+          message: "Shell check command cannot be empty.",
+        },
+        {
+          path: "team.maxParallelWorkers",
+          line: 8,
+          severity: "warning",
+          code: "HIGH_PARALLELISM",
+          message: "Parallelism above 6 may saturate local CPU.",
+        },
+      ],
+      definition: null,
+    } satisfies WorkflowValidationResult);
+
+    const yamlArea = screen.getByTestId("workflow-yaml-textarea");
+    fireEvent.change(yamlArea, {
+      target: { value: "apiVersion: helix.workflow/v1\nid: broken\nstages: []" },
+    });
+
+    // Should be debounced (not called synchronously)
+    expect(validateWorkflowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+
+    expect(validateWorkflowMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("workflow-diagnostics-list")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-diagnostic-item-0")).toHaveTextContent(
+      "Line 14",
+    );
+    expect(screen.getByTestId("workflow-diagnostic-item-0")).toHaveTextContent(
+      "Shell check command cannot be empty.",
+    );
+    expect(screen.getByTestId("yaml-validation-error-badge")).toHaveTextContent(
+      "1 error",
+    );
+    expect(
+      screen.getByTestId("yaml-validation-warning-badge"),
+    ).toHaveTextContent("1 warning");
+
+    // Save button must be disabled while validation errors exist
+    expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
+
+    // Fix YAML -> returns updated valid definition -> syncs back to Visual view!
+    const updatedDef: WorkflowDefinition = {
+      ...sampleDefinition,
+      name: "Updated From YAML",
+      stages: [
+        {
+          id: "quick_stage",
+          name: "Quick Stage",
+          steps: [
+            {
+              id: "yaml_step",
+              kind: "agent",
+              title: "YAML Synced Step",
+              role: "implementer",
+              prompt: "Run from YAML",
+            },
+          ],
+        },
+      ],
+    };
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: true,
+      diagnostics: [],
+      definition: updatedDef,
+    } satisfies WorkflowValidationResult);
+
+    fireEvent.change(yamlArea, {
+      target: { value: serializeWorkflowDefinitionToYaml(updatedDef) },
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(350);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("workflow-save-btn")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    expect(screen.getByTestId("dag-step-card-yaml_step")).toHaveTextContent(
+      "YAML Synced Step",
+    );
+  });
+
+  it("supports Save Destination split-control (Repo vs Workspace) and calls saveWorkflow + onSaved", async () => {
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        onSaved={onSaved}
+      />,
+    );
+
+    // Defaults to Save to .helix/workflows/ when hasGitProject=true
+    const saveBtn = screen.getByTestId("workflow-save-btn");
+    expect(saveBtn).toHaveTextContent("Save to .helix/workflows/");
+
+    // Switch destination to Workspace via SearchableConfigSelect
+    fireEvent.click(screen.getByTestId("workflow-destination-select"));
+    const listbox = screen.getByRole("listbox", {
+      name: /Save destination options/i,
+    });
+    fireEvent.click(within(listbox).getByText("Workspace"));
+    expect(saveBtn).toHaveTextContent("Save to Workspace");
+
+    // Click Save -> calls saveWorkflow with targetScope: "workspace" and omits repo workflowId
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(saveWorkflowMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetScope: "workspace",
+          projectId: "proj-1",
+          slug: "feature-ship",
+          workflowId: null,
+          format: "yaml",
+        }),
+      );
+    });
+    expect(onSaved).toHaveBeenCalledWith(repoRecord);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("defaults to Workspace when hasGitProject is false and disables Repo destination", async () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialTitle="Personal Flow"
+        hasGitProject={false}
+      />,
+    );
+
+    expect(screen.getByTestId("workflow-save-btn")).toHaveTextContent(
+      "Save to Workspace",
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-destination-select"));
+    const listbox = screen.getByRole("listbox", {
+      name: /Save destination options/i,
+    });
+    const repoOption = within(listbox)
+      .getByText("Repo (.helix/workflows/)")
+      .closest("button");
+    expect(repoOption).toBeDisabled();
+  });
+
+  it("handles read-only Built-in Blueprints by showing fork notice, hiding Delete, and saving an editable copy", async () => {
+    const onSaved = vi.fn();
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={blueprintRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        onSaved={onSaved}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("workflow-editor-readonly-notice"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-delete-btn")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("workflow-save-btn"));
+    await waitFor(() => {
+      expect(saveWorkflowMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetScope: "repo",
+          projectId: "proj-1",
+          slug: "design-mockup-build",
+          workflowId: null,
+        }),
+      );
+    });
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("supports inline Delete confirmation for existing non-readonly workflows", async () => {
+    const onDeleted = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+        onDeleted={onDeleted}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-delete-btn"));
+    expect(
+      screen.getByTestId("workflow-confirm-delete-btn"),
+    ).toBeInTheDocument();
+
+    // Cancel hides confirmation
+    fireEvent.click(screen.getByTestId("workflow-cancel-delete-btn"));
+    expect(
+      screen.queryByTestId("workflow-confirm-delete-btn"),
+    ).not.toBeInTheDocument();
+
+    // Re-open and confirm delete
+    fireEvent.click(screen.getByTestId("workflow-delete-btn"));
+    fireEvent.click(screen.getByTestId("workflow-confirm-delete-btn"));
+
+    await waitFor(() => {
+      expect(deleteWorkflowMock).toHaveBeenCalledWith(
+        "repo:feature-ship",
+        "proj-1",
+      );
+    });
+    expect(onDeleted).toHaveBeenCalledWith("repo:feature-ship");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrates Visual DAG from initialYaml (Import YAML / Save as Workflow flow) and edits workflow slug via metadata bar", async () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialYaml={sampleYaml}
+        initialSlug="extracted-ship"
+        initialTitle="Extracted Ship"
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(validateWorkflowMock).toHaveBeenCalledWith(sampleYaml, "yaml");
+    });
+
+    // Hydrated stages appear in Visual canvas
+    expect(screen.getByTestId("dag-step-card-spec")).toBeInTheDocument();
+
+    // Open metadata bar and update slug
+    fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
+    const slugInput = screen.getByTestId("workflow-editor-slug-input");
+    fireEvent.change(slugInput, { target: { value: "custom-release-flow" } });
+
+    expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
+      ".helix/workflows/custom-release-flow.yaml",
+    );
+  });
+
+  it("converts step kind via SearchableConfigSelect and switches mobile tabs cleanly", async () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        workerNodes={sampleWorkers}
+      />,
+    );
+
+    // Select first agent step and convert kind to Shell Check via SearchableConfigSelect
+    fireEvent.click(screen.getByTestId("dag-step-card-spec"));
+    fireEvent.click(screen.getByTestId("inspector-step-kind-select"));
+    const listbox = screen.getByRole("listbox", {
+      name: /Step Kind options/i,
+    });
+    fireEvent.click(within(listbox).getByText("Shell Check"));
+
+    expect(screen.getByTestId("dag-step-card-spec")).toHaveAttribute(
+      "data-step-kind",
+      "check",
+    );
+    expect(
+      screen.getByTestId("inspector-check-command-input"),
+    ).toBeInTheDocument();
+
+    // Mobile tab switching (Visual -> Inspector -> YAML)
+    fireEvent.click(screen.getByTestId("workflow-mobile-tab-inspector"));
+    expect(screen.getByTestId("workflow-mobile-tab-inspector")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("workflow-mobile-tab-yaml"));
+    expect(screen.getByTestId("workflow-mobile-tab-yaml")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const yamlArea = screen.getByTestId(
+      "workflow-yaml-textarea",
+    ) as HTMLTextAreaElement;
+    expect(yamlArea.value).toContain("kind: check");
+  });
+
+  it("prevents clobbering unsynced invalid YAML, flushes validation on YAML -> Split & Mobile Inspector, respects markdown format, and guards unsaved changes", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+
+    const markdownRecord: WorkflowRecord = {
+      ...repoRecord,
+      summary: {
+        ...repoRecord.summary,
+        format: "markdown",
+        relativePath: ".helix/workflows/feature-ship.md",
+      },
+      rawContent: "---\napiVersion: helix.workflow/v1\nid: feature-ship\n---\n## Step\n",
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={markdownRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Respects markdown format in validation and path chip
+    expect(validateWorkflowMock).toHaveBeenCalledWith(
+      markdownRecord.rawContent,
+      "markdown",
+    );
+    expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
+      ".helix/workflows/feature-ship.md",
+    );
+
+    // Switch to YAML and enter invalid content
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    validateWorkflowMock.mockClear();
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: false,
+      diagnostics: [
+        {
+          path: "root",
+          line: 2,
+          severity: "error",
+          code: "SYNTAX_ERROR",
+          message: "Unexpected token",
+        },
+      ],
+      definition: null,
+    } satisfies WorkflowValidationResult);
+
+    const brokenText = "---\nbad: [yaml\n";
+    fireEvent.change(screen.getByTestId("workflow-yaml-textarea"), {
+      target: { value: brokenText },
+    });
+
+    // Switching YAML -> Split flushes pending debounced validation immediately
+    fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(validateWorkflowMock).toHaveBeenCalledWith(brokenText, "markdown");
+
+    // Out-of-sync banner shown, Format YAML disabled, rawYaml preserved intact
+    expect(
+      screen.getByTestId("workflow-editor-yaml-out-of-sync-banner"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-format-yaml-btn")).toBeDisabled();
+    expect(
+      (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe(brokenText);
+
+    // Editing again and tapping Mobile Inspector tab also flushes validation
+    validateWorkflowMock.mockClear();
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: true,
+      diagnostics: [],
+      definition: sampleDefinition,
+    } satisfies WorkflowValidationResult);
+
+    const fixedMd = "---\napiVersion: helix.workflow/v1\nid: feature-ship\n---\n";
+    fireEvent.change(screen.getByTestId("workflow-yaml-textarea"), {
+      target: { value: fixedMd },
+    });
+    fireEvent.click(screen.getByTestId("workflow-mobile-tab-inspector"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(validateWorkflowMock).toHaveBeenCalledWith(fixedMd, "markdown");
+
+    // Saving preserves markdown format
+    fireEvent.click(screen.getByTestId("workflow-save-btn"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(saveWorkflowMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        format: "markdown",
+        rawContent: fixedMd,
+      }),
+    );
+
+    vi.useRealTimers();
+  });
+
+  it("shows unsaved-changes discard confirmation when closing a dirty editor and keeps Step Inspector mounted when clearing Step ID", async () => {
+    const onClose = vi.fn();
+
+    const loopWithPostFix: WorkflowDefinition = {
+      ...sampleDefinition,
+      stages: sampleDefinition.stages.map((stage) => ({
+        ...stage,
+        steps: stage.steps.map((step) =>
+          step.id === "review_fix"
+            ? {
+                ...step,
+                postFixCheck: {
+                  kind: "check",
+                  title: "Post-Fix Check",
+                  command: "pnpm test",
+                  expect: "output_matches",
+                  pattern: "PASS",
+                  timeoutSeconds: 180,
+                  targetNodeId: "node-linux-1",
+                },
+              }
+            : step,
+        ),
+      })),
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={onClose}
+        initialRecord={{
+          ...repoRecord,
+          definition: loopWithPostFix,
+          rawContent: serializeWorkflowDefinitionToYaml(loopWithPostFix),
+        }}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    // Select loop step & edit postFixCheck command -> preserves pattern & targetNodeId
+    fireEvent.click(screen.getByTestId("dag-step-card-review_fix"));
+    const postFixInput = screen.getByTestId("inspector-loop-postfix-input");
+    fireEvent.change(postFixInput, { target: { value: "pnpm test --run" } });
+
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const yamlVal = (
+      screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement
+    ).value;
+    expect(yamlVal).toContain("command: pnpm test --run");
+    expect(yamlVal).toContain("pattern: PASS");
+    expect(yamlVal).toContain("targetNodeId: node-linux-1");
+
+    // Switch back to Visual and temporarily clear Step ID -> inspector stays mounted!
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    const stepIdInput = screen.getByTestId(
+      "inspector-step-id-input",
+    ) as HTMLInputElement;
+    fireEvent.change(stepIdInput, { target: { value: "" } });
+    expect(screen.getByTestId("inspector-step-id-input")).toBeInTheDocument();
+    expect(stepIdInput.value).toBe("");
+    fireEvent.change(stepIdInput, { target: { value: "quality_gate_loop" } });
+    expect(stepIdInput.value).toBe("quality_gate_loop");
+
+    // Editor is dirty -> clicking Close prompts discard confirmation instead of closing immediately
+    fireEvent.click(screen.getByTestId("workflow-editor-close-btn"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId("workflow-editor-unsaved-banner"),
+    ).toBeInTheDocument();
+
+    // Keep Editing dismisses banner without closing
+    fireEvent.click(screen.getByTestId("workflow-cancel-discard-btn"));
+    expect(
+      screen.queryByTestId("workflow-editor-unsaved-banner"),
+    ).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Pressing Escape prompts again, then Discard closes
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.getByTestId("workflow-editor-unsaved-banner"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-confirm-discard-btn"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

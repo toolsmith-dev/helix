@@ -47,6 +47,7 @@ import {
   Trash2,
   UnfoldVertical,
   Users,
+  Workflow,
   X,
 } from "lucide-react";
 import type {
@@ -293,6 +294,8 @@ interface ProjectSidebarProps {
   onOpenMissionControl?: () => void;
   isMissionControlActive?: boolean;
   missionControlBadgeCount?: number;
+  onOpenWorkflows?: () => void;
+  isWorkflowsActive?: boolean;
   onOpenInbox?: () => void;
   isInboxActive?: boolean;
   inboxBadgeCount?: number;
@@ -363,6 +366,8 @@ export default function ProjectSidebar({
   onOpenMissionControl,
   isMissionControlActive = false,
   missionControlBadgeCount = 0,
+  onOpenWorkflows,
+  isWorkflowsActive = false,
   onOpenInbox,
   isInboxActive = false,
   inboxBadgeCount = 0,
@@ -2594,8 +2599,9 @@ export default function ProjectSidebar({
           )}
         </div>
 
-        {/* Workspace Navigation (Mission Control, Inbox, Pull Requests, Issues) */}
+        {/* Workspace Navigation (Mission Control, Workflows, Inbox, Pull Requests, Issues) */}
         {(onOpenMissionControl ||
+          onOpenWorkflows ||
           onOpenInbox ||
           onOpenPullRequests ||
           onOpenIssues) && (
@@ -2643,6 +2649,27 @@ export default function ProjectSidebar({
                       : missionControlBadgeCount}
                   </span>
                 )}
+              </button>
+            )}
+            {onOpenWorkflows && (
+              <button
+                type="button"
+                data-testid="sidebar-nav-workflows"
+                aria-label={t("views.workflows")}
+                aria-current={isWorkflowsActive ? "page" : undefined}
+                title={t("views.workflows")}
+                onClick={onOpenWorkflows}
+                className={cn(
+                  "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  isWorkflowsActive
+                    ? "bg-primary/15 text-primary"
+                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Workflow className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{t("views.workflows")}</span>
+                </span>
               </button>
             )}
             {onOpenInbox && (

@@ -188,17 +188,22 @@
     "resolving": "Resolving...",
     "resolveMerge": "Resolve / Merge",
     "merging": "Merging...",
-    "mergeBranch": "Merge Branch"
+    "mergeBranch": "Merge Branch",
+    "saveAsWorkflow": "Save as Workflow",
+    "workflowRun": "Workflow",
+    "awaitingHumanGate": "Paused at Human Approval Gate"
   },
   "drawer": {
     "ariaLabel": "Teamwork drawer",
     "title": "Teamwork Board",
     "closeAria": "Close teamwork drawer",
+    "saveAsWorkflow": "Save as Workflow",
     "tabsAria": "Teamwork board tabs",
     "tabs": {
       "tasks": "Tasks ({{count}})",
       "workers": "Workers ({{count}})",
-      "feed": "Feed ({{count}})"
+      "feed": "Feed ({{count}})",
+      "outputs": "Outputs ({{count}})"
     },
     "noWorkersTitle": "No worker sessions yet",
     "noWorkersDescription": "Workers appear here once the Planner dispatches tasks to the team."

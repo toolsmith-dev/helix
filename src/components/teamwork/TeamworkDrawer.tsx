@@ -18,17 +18,22 @@ import {
   MessageSquare,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Server,
+  Shield,
   SkipForward,
   Sparkles,
   Square,
+  Terminal,
   Trash2,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   AgentConnection,
+  ResolveWorkflowGateResult,
   TeamRoleConfig,
   TeamworkNote,
   TeamworkRun,
@@ -48,6 +53,12 @@ import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import {
+  collectRunStructuredOutputs,
+  getTaskNodeKind,
+  parseLoopExecutionSummary,
+  parseShellCheckSummary,
+} from "../../utils/workflowTaskMeta";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
@@ -65,6 +76,8 @@ import TeamworkTaskModal, {
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import { subscribeWorkerStreamStore } from "./workerStreamStore";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
+import WorkflowHumanGateHeroCard from "./WorkflowHumanGateHeroCard";
+import { WorkflowStructuredOutputsPanel } from "./WorkflowLiveRunSections";
 
 interface TeamworkDrawerProps {
   run: TeamworkRun;
@@ -76,7 +89,7 @@ interface TeamworkDrawerProps {
   embedded?: boolean;
   hideNoteInput?: boolean;
   initialTab?: DrawerTab;
-  onTabChange?: (tab: DrawerTab) => void;
+  onTabChange?: (tab: "board" | "workers" | "feed") => void;
   selectedWorkerTaskId?: string | null;
   onSelectWorkerTaskId?: (taskId: string | null) => void;
   onClose: () => void;
@@ -107,9 +120,15 @@ interface TeamworkDrawerProps {
     name: string,
     roles: TeamRoleConfig[],
   ) => Promise<void> | void;
+  onSaveAsWorkflow?: (
+    run: TeamworkRun,
+    tasks: TeamworkTask[],
+    notes: TeamworkNote[],
+  ) => void;
+  onGateResolved?: (result: ResolveWorkflowGateResult) => void;
 }
 
-type DrawerTab = "board" | "workers" | "feed";
+type DrawerTab = "board" | "workers" | "feed" | "outputs";
 
 export default function TeamworkDrawer({
   run,
@@ -143,15 +162,31 @@ export default function TeamworkDrawer({
   autoScrollChat,
   onUpdateRunRoles,
   onSaveRunTeamAsPreset,
+  onSaveAsWorkflow,
+  onGateResolved,
 }: TeamworkDrawerProps) {
-  const { t } = useTranslation(["teamwork", "common", "chat"]);
+  const { t } = useTranslation(["teamwork", "workflows", "common", "chat"]);
   const [tab, setTab] = useState<DrawerTab>(initialTab);
+  const runOutputs = useMemo(
+    () => collectRunStructuredOutputs(tasks),
+    [tasks],
+  );
+  const awaitingGateTask = useMemo(
+    () =>
+      tasks.find((item) => item.status === "awaiting_gate") ??
+      (run.status === "awaiting_gate"
+        ? (tasks.find((item) => getTaskNodeKind(item) === "human_gate") ?? null)
+        : null),
+    [tasks, run.status],
+  );
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
   const changeTab = (next: DrawerTab) => {
     setTab(next);
-    onTabChange?.(next);
+    if (next !== "outputs") {
+      onTabChange?.(next);
+    }
   };
   const [internalWorkerTaskId, setInternalWorkerTaskId] = useState<
     string | null
@@ -354,14 +389,30 @@ export default function TeamworkDrawer({
               {t("teamwork:drawer.title")}
             </span>
           </div>
-          <button
-            type="button"
-            aria-label={t("teamwork:drawer.closeAria")}
-            onClick={onClose}
-            className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 shrink-0"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {run.status === "completed" && onSaveAsWorkflow && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="drawer-save-as-workflow-btn"
+                title={t("workflows:saveAsWorkflow.extractTooltip")}
+                onClick={() => onSaveAsWorkflow(run, tasks, notes)}
+                className="h-7 px-2 text-[10.5px] font-medium border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/20"
+              >
+                <Zap className="h-3 w-3 mr-1" />
+                {t("teamwork:drawer.saveAsWorkflow")}
+              </Button>
+            )}
+            <button
+              type="button"
+              aria-label={t("teamwork:drawer.closeAria")}
+              onClick={onClose}
+              className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -375,6 +426,16 @@ export default function TeamworkDrawer({
             ["board", t("teamwork:drawer.tabs.tasks", { count: tasks.length })],
             ["workers", t("teamwork:drawer.tabs.workers", { count: workerTasks.length })],
             ["feed", t("teamwork:drawer.tabs.feed", { count: notes.length })],
+            ...(runOutputs.length > 0
+              ? ([
+                  [
+                    "outputs",
+                    t("teamwork:drawer.tabs.outputs", {
+                      count: runOutputs.length,
+                    }),
+                  ],
+                ] as Array<[DrawerTab, string]>)
+              : []),
           ] as Array<[DrawerTab, string]>
         ).map(([id, label]) => (
           <button
@@ -465,6 +526,39 @@ export default function TeamworkDrawer({
           {tab === "board" && (
             <>
               <TeamworkGoalPrompt goalPrompt={run.goal_prompt} runId={run.id} />
+
+              {embedded && run.status === "completed" && onSaveAsWorkflow && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-2">
+                  <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-200 truncate">
+                    {t("workflows:saveAsWorkflow.cardTitle")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="drawer-save-as-workflow-btn"
+                    title={t("workflows:saveAsWorkflow.extractTooltip")}
+                    onClick={() => onSaveAsWorkflow(run, tasks, notes)}
+                    className="h-7 px-2.5 text-[11px] font-medium border-indigo-500/45 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/25 shrink-0"
+                  >
+                    <Zap className="h-3 w-3 mr-1" />
+                    {t("teamwork:drawer.saveAsWorkflow")}
+                  </Button>
+                </div>
+              )}
+
+              {awaitingGateTask && (
+                <WorkflowHumanGateHeroCard
+                  key={awaitingGateTask.id}
+                  run={run}
+                  gateTask={awaitingGateTask}
+                  tasks={tasks}
+                  notes={notes}
+                  variant="compact"
+                  onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  onGateResolved={onGateResolved}
+                />
+              )}
               {stats &&
                 (stats.totalTokens > 0 ||
                   stats.totalLlmMs + stats.totalToolMs > 0) && (
@@ -815,6 +909,15 @@ export default function TeamworkDrawer({
               )}
 
               {tasks.map((task) => {
+                const nodeKind = getTaskNodeKind(task);
+                const shellCheck =
+                  nodeKind === "check"
+                    ? parseShellCheckSummary(task, notes)
+                    : null;
+                const loopSummary =
+                  nodeKind === "loop"
+                    ? parseLoopExecutionSummary(task, notes)
+                    : null;
                 const deps: string[] = (() => {
                   try {
                     return JSON.parse(task.depends_on_json);
@@ -964,14 +1067,78 @@ export default function TeamworkDrawer({
                         </>
                       ) : (
                         <>
-                          <span
-                            className={cn(
-                              "px-2 py-0.5 rounded-full border font-medium",
-                              roleMeta.activePillClass,
-                            )}
-                          >
-                            {resolveRoleLabel(task.assigned_role, run.config_json)}
-                          </span>
+                          {nodeKind === "check" ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-medium">
+                                <Terminal className="h-2.5 w-2.5" />
+                                {t("workflows:liveRun.check.localCheck")}
+                              </span>
+                              {shellCheck?.exitCode !== null &&
+                                shellCheck?.exitCode !== undefined && (
+                                  <span
+                                    className={cn(
+                                      "px-1.5 py-0.5 rounded border font-mono font-bold",
+                                      shellCheck.passed
+                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "border-red-500/40 bg-red-500/15 text-red-700 dark:text-red-300",
+                                    )}
+                                  >
+                                    {shellCheck.expectedFailure
+                                      ? t(
+                                          "workflows:liveRun.check.exitCodeExpected",
+                                          { code: shellCheck.exitCode },
+                                        )
+                                      : t("workflows:liveRun.check.exitCode", {
+                                          code: shellCheck.exitCode,
+                                        })}
+                                  </span>
+                                )}
+                            </>
+                          ) : nodeKind === "loop" ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300 font-medium">
+                                <RefreshCw className="h-2.5 w-2.5" />
+                                {loopSummary && loopSummary.maxIterations > 0
+                                  ? t("workflows:liveRun.loop.passBadge", {
+                                      current: Math.max(
+                                        1,
+                                        loopSummary.currentIteration,
+                                      ),
+                                      max: loopSummary.maxIterations,
+                                    })
+                                  : t("workflows:liveRun.loop.badge")}
+                              </span>
+                              {loopSummary?.verdict && (
+                                <span
+                                  className={cn(
+                                    "px-1.5 py-0.5 rounded border font-mono uppercase",
+                                    loopSummary.passed === false
+                                      ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                                      : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                                  )}
+                                >
+                                  {loopSummary.verdict}
+                                </span>
+                              )}
+                            </>
+                          ) : nodeKind === "human_gate" ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300 font-medium">
+                              <Shield className="h-2.5 w-2.5" />
+                              {t("workflows:editor.stepKinds.human_gate")}
+                            </span>
+                          ) : (
+                            <span
+                              className={cn(
+                                "px-2 py-0.5 rounded-full border font-medium",
+                                roleMeta.activePillClass,
+                              )}
+                            >
+                              {resolveRoleLabel(
+                                task.assigned_role,
+                                run.config_json,
+                              )}
+                            </span>
+                          )}
                           {task.retry_count > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
                               retry {task.retry_count}/
@@ -1246,6 +1413,23 @@ export default function TeamworkDrawer({
                 </form>
               )}
             </>
+          )}
+
+          {tab === "outputs" && (
+            <div data-testid="drawer-outputs-tab-panel" className="space-y-2.5">
+              {runOutputs.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic py-4 text-center">
+                  {t("workflows:liveRun.outputs.emptyOutputs")}
+                </p>
+              ) : (
+                <WorkflowStructuredOutputsPanel
+                  items={runOutputs}
+                  maxVisible={50}
+                  onInspectTask={(taskId) => setInspectedTaskId(taskId)}
+                  onOpenWorkspaceFile={onOpenWorkspaceFile}
+                />
+              )}
+            </div>
           )}
 
           {tab === "feed" && (

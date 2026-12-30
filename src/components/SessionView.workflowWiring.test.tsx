@@ -994,4 +994,248 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       });
     }
   });
+
+  it("wires onBrowseWorkflowLibrary, onCreateNewWorkflow, workflowsRefreshKey, and pendingWorkflowToSelect directly", async () => {
+    const onBrowseWorkflowLibrary = vi.fn();
+    const onCreateNewWorkflow = vi.fn();
+    const onConsumePendingWorkflowSelection = vi.fn();
+
+    const { rerender } = render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        workflowsRefreshKey={0}
+        onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+        onCreateNewWorkflow={onCreateNewWorkflow}
+        onConsumePendingWorkflowSelection={onConsumePendingWorkflowSelection}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledTimes(1);
+    });
+
+    // Click Browse Library in Orchestration Picker -> invokes callback directly
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("orchestration-browse-library"));
+    expect(onBrowseWorkflowLibrary).toHaveBeenCalledWith("proj-helix");
+
+    // Click + New in Orchestration Picker -> invokes callback directly
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("orchestration-new-workflow"));
+    expect(onCreateNewWorkflow).toHaveBeenCalledWith("proj-helix");
+
+    // Incrementing workflowsRefreshKey triggers a fresh listWorkflows reload
+    rerender(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        workflowsRefreshKey={1}
+        pendingWorkflowToSelect={{ workflow: prReviewWorkflow, nonce: 42 }}
+        onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+        onCreateNewWorkflow={onCreateNewWorkflow}
+        onConsumePendingWorkflowSelection={onConsumePendingWorkflowSelection}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      await screen.findByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("PR Review & Fix Loop");
+    expect(onConsumePendingWorkflowSelection).toHaveBeenCalledWith(42);
+  });
+
+  it("wires onSaveAsWorkflow and onGateResolved (snapshot + inbox refresh) from Live Teamwork UI", async () => {
+    const onSaveAsWorkflow = vi.fn();
+    const onInboxSummaryNeedsRefresh = vi.fn();
+
+    const standardRunSession: Session = {
+      ...projectSession,
+      id: "sess-wf-gate-1",
+      session_kind: "standard",
+    };
+
+    const pausedRun = {
+      id: "run-gate-1",
+      session_id: "sess-wf-gate-1",
+      preset_id: null,
+      goal_prompt: "Feature ship with gate",
+      status: "awaiting_gate" as const,
+      config_json: "{}",
+      error: null,
+      workflow_id: "repo:feature-ship",
+      workflow_slug: "feature-ship",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:03:00Z",
+    };
+    const gateTask = {
+      id: "task-gate-1",
+      run_id: "run-gate-1",
+      task_key: "approve_pr",
+      title: "Ready to Merge PR #371?",
+      description: "Approve to merge and ship",
+      acceptance_criteria: "Human approval",
+      assigned_role: "human",
+      status: "awaiting_gate" as const,
+      depends_on_json: "[]",
+      use_worktree: false,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 0,
+      position: 0,
+      node_kind: "human_gate" as const,
+      node_config_json: JSON.stringify({
+        approveLabel: "Approve & Merge",
+        reworkRouteTo: "impl",
+      }),
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:03:00Z",
+    };
+
+    const completedRun = { ...pausedRun, status: "completed" as const };
+    const completedTask = { ...gateTask, status: "completed" as const };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([pausedRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+      run: pausedRun,
+      tasks: [gateTask],
+      notes: [],
+      stats: undefined,
+      artifacts: [],
+    });
+    vi.mocked(api.resolveWorkflowGate).mockResolvedValue({
+      runId: "run-gate-1",
+      taskId: "task-gate-1",
+      taskKey: "approve_pr",
+      decision: "approve",
+      resetTaskKeys: [],
+      alreadyResolved: false,
+      taskStatus: "completed",
+      runStatus: "running",
+      run: completedRun,
+      task: completedTask,
+    });
+
+    render(
+      <SessionView
+        session={standardRunSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onSaveAsWorkflow={onSaveAsWorkflow}
+        onInboxSummaryNeedsRefresh={onInboxSummaryNeedsRefresh}
+        onBack={vi.fn()}
+      />,
+    );
+
+    // Resolve gate from MissionCard compact gate hero -> triggers snapshot & inbox refresh
+    const approveBtn = await screen.findByTestId("gate-approve-btn");
+    const snapCallsBefore = vi.mocked(api.getTeamworkRunSnapshot).mock.calls.length;
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: completedRun,
+      tasks: [completedTask],
+      notes: [],
+      stats: undefined,
+      artifacts: [],
+    });
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      expect(api.resolveWorkflowGate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: "run-gate-1",
+          taskId: "task-gate-1",
+          decision: "approve",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(onInboxSummaryNeedsRefresh).toHaveBeenCalled();
+      expect(
+        vi.mocked(api.getTeamworkRunSnapshot).mock.calls.length,
+      ).toBeGreaterThan(snapCallsBefore);
+    });
+
+    // Save as Workflow button appears once run is completed and invokes onSaveAsWorkflow
+    const saveBtn = await screen.findByTestId("mission-card-save-as-workflow-btn");
+    fireEvent.click(saveBtn);
+    expect(onSaveAsWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        run: completedRun,
+        tasks: [completedTask],
+        notes: [],
+        projectId: "proj-helix",
+      }),
+    );
+  });
+
+  it("switches teamworkCanvasTab from dag back to chat when pendingWorkflowToSelect pre-selects a workflow", async () => {
+    const standardRunSession: Session = {
+      ...projectSession,
+      id: "sess-dag-switch",
+      title: "Active DAG Session",
+    };
+    const runningRun = {
+      id: "run-active-dag",
+      session_id: "sess-dag-switch",
+      preset_id: null,
+      goal_prompt: "Run active DAG",
+      status: "running" as const,
+      config_json: JSON.stringify({ maxParallelWorkers: 2 }),
+      error: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:01:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([runningRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+      stats: undefined,
+      artifacts: [],
+    });
+
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <SessionView
+        session={standardRunSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onConsumePendingWorkflowSelection={onConsume}
+        onBack={vi.fn()}
+      />,
+    );
+
+    // Switch session to the DAG canvas tab (hides composer)
+    const dagTabBtn = await screen.findByRole("button", { name: /dag/i });
+    fireEvent.click(dagTabBtn);
+
+    // Now pre-select a workflow from the Library -> must switch back to Chat so composer & chip are visible
+    rerender(
+      <SessionView
+        session={standardRunSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        pendingWorkflowToSelect={{
+          workflow: featureShipWorkflow,
+          nonce: 42,
+        }}
+        onConsumePendingWorkflowSelection={onConsume}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledWith(42);
+      expect(
+        screen.getByTestId("composer-workflow-active-chip"),
+      ).toHaveTextContent("Feature Ship Pipeline");
+    });
+  });
 });

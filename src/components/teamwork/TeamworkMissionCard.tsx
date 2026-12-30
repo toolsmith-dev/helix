@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   GitBranch,
   GitFork,
   GitMerge,
+  Layers,
   LayoutGrid,
   Loader2,
   MessageSquare,
@@ -19,10 +20,13 @@ import {
   Square,
   Users,
   XCircle,
+  Zap,
 } from "lucide-react";
 import type {
   Message,
+  ResolveWorkflowGateResult,
   TeamworkArtifactFile,
+  TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
@@ -37,11 +41,18 @@ import {
   computeTeamworkRunDuration,
   useTeamworkDurationClock,
 } from "../../utils/teamworkDuration";
+import {
+  getTaskNodeKind,
+  isWorkflowRun,
+  parseWorkflowInputs,
+} from "../../utils/workflowTaskMeta";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./roleVisualMeta";
 import { isTaskRunning } from "./TeamworkTaskModal";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
+import WorkflowHumanGateHeroCard from "./WorkflowHumanGateHeroCard";
+import { resolveWorkflowDisplayName } from "./WorkflowLiveRunSections";
 
 export interface PlannerLivePreview {
   streamingText: string;
@@ -52,6 +63,7 @@ export interface PlannerLivePreview {
 interface TeamworkMissionCardProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
+  notes?: TeamworkNote[];
   stats?: TeamworkRunStats | null;
   artifacts?: TeamworkArtifactFile[];
   isBoardOpen?: boolean;
@@ -67,6 +79,12 @@ interface TeamworkMissionCardProps {
   onMergeWorktree: (taskId: string) => Promise<void> | void;
   mergingTaskIds?: ReadonlySet<string>;
   mergeErrorsByTaskId?: Readonly<Record<string, string>>;
+  onSaveAsWorkflow?: (
+    run: TeamworkRun,
+    tasks: TeamworkTask[],
+    notes: TeamworkNote[],
+  ) => void;
+  onGateResolved?: (result: ResolveWorkflowGateResult) => void;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -115,6 +133,7 @@ function formatBytes(bytes: number): string {
 export default function TeamworkMissionCard({
   run,
   tasks,
+  notes = [],
   stats,
   artifacts = [],
   isBoardOpen = false,
@@ -130,8 +149,27 @@ export default function TeamworkMissionCard({
   onMergeWorktree,
   mergingTaskIds,
   mergeErrorsByTaskId,
+  onSaveAsWorkflow,
+  onGateResolved,
 }: TeamworkMissionCardProps) {
-  const { t } = useTranslation(["teamwork", "common"]);
+  const { t } = useTranslation(["teamwork", "workflows", "common"]);
+  const workflowRun = useMemo(() => isWorkflowRun(run, tasks), [run, tasks]);
+  const workflowName = useMemo(
+    () => (workflowRun ? resolveWorkflowDisplayName(run, tasks) : null),
+    [workflowRun, run, tasks],
+  );
+  const workflowInputs = useMemo(
+    () => Object.entries(parseWorkflowInputs(run.workflow_inputs_json)),
+    [run.workflow_inputs_json],
+  );
+  const awaitingGateTask = useMemo(
+    () =>
+      tasks.find((item) => item.status === "awaiting_gate") ??
+      (run.status === "awaiting_gate"
+        ? (tasks.find((item) => getTaskNodeKind(item) === "human_gate") ?? null)
+        : null),
+    [tasks, run.status],
+  );
   const { isMerging, getMergeError, triggerMerge } = useWorktreeMergeState({
     onMergeWorktree,
     mergingTaskIds,
@@ -221,8 +259,17 @@ export default function TeamworkMissionCard({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Users className="h-4 w-4 text-violet-400 shrink-0" />
           <span className="font-semibold text-foreground truncate">
-            {t("teamwork:missionCard.title")}
+            {workflowName ?? t("teamwork:missionCard.title")}
           </span>
+          {workflowRun && (
+            <span
+              data-testid="mission-card-workflow-badge"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold shrink-0"
+            >
+              <Layers className="h-2.5 w-2.5 shrink-0" />
+              {t("teamwork:missionCard.workflowRun")}
+            </span>
+          )}
           <span
             className={cn(
               "px-2 py-0.5 rounded-full border text-[10px] font-medium uppercase tracking-wide",
@@ -310,7 +357,21 @@ export default function TeamworkMissionCard({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {run.status === "completed" && onSaveAsWorkflow && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="mission-card-save-as-workflow-btn"
+              title={t("workflows:saveAsWorkflow.extractTooltip")}
+              className="h-7 rounded-lg px-2.5 text-[11px] font-medium border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/20 transition-colors"
+              onClick={() => onSaveAsWorkflow(run, tasks, notes)}
+            >
+              <Zap className="h-3 w-3 mr-1" />
+              {t("teamwork:missionCard.saveAsWorkflow")}
+            </Button>
+          )}
           {onOpenDag && (
             <Button
               type="button"
@@ -364,7 +425,7 @@ export default function TeamworkMissionCard({
                 ? "bg-emerald-500"
                 : run.status === "failed"
                   ? "bg-red-500"
-                  : run.status === "paused"
+                  : run.status === "paused" || run.status === "awaiting_gate"
                     ? "bg-amber-500"
                     : "bg-violet-500",
             )}
@@ -373,7 +434,42 @@ export default function TeamworkMissionCard({
         </div>
       )}
 
+      {workflowRun && (workflowInputs.length > 0 || run.integration_branch) && (
+        <div
+          data-testid="mission-card-workflow-meta"
+          className="flex flex-wrap items-center gap-1.5 text-[10px]"
+        >
+          {workflowInputs.slice(0, 4).map(([key, val]) => (
+            <span
+              key={key}
+              className="inline-flex items-center px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono max-w-[160px] truncate"
+            >
+              {key}: {typeof val === "string" ? val : JSON.stringify(val)}
+            </span>
+          ))}
+          {run.integration_branch && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono max-w-[180px] truncate">
+              <GitBranch className="h-2.5 w-2.5 shrink-0" />
+              {run.integration_branch}
+            </span>
+          )}
+        </div>
+      )}
+
       <TeamworkGoalPrompt goalPrompt={run.goal_prompt} runId={run.id} />
+
+      {awaitingGateTask && (
+        <WorkflowHumanGateHeroCard
+          key={awaitingGateTask.id}
+          run={run}
+          gateTask={awaitingGateTask}
+          tasks={tasks}
+          notes={notes}
+          variant="compact"
+          onOpenWorkspaceFile={onOpenArtifact}
+          onGateResolved={onGateResolved}
+        />
+      )}
 
       {run.error && run.status !== "paused" && (
         <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">

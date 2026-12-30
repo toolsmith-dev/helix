@@ -46,6 +46,15 @@ export function createAppApiMock() {
     deleteTeamPreset: vi.fn(),
     startTeamworkRun: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
+    getWorkflow: vi.fn().mockResolvedValue(null),
+    validateWorkflow: vi.fn().mockResolvedValue({
+      valid: true,
+      diagnostics: [],
+      definition: null,
+    }),
+    saveWorkflow: vi.fn(),
+    deleteWorkflow: vi.fn().mockResolvedValue(undefined),
+    forkWorkflow: vi.fn(),
     startWorkflowRun: vi.fn(),
     resolveWorkflowGate: vi.fn().mockResolvedValue({
       runId: "",
@@ -167,6 +176,7 @@ export function createAppApiMock() {
     respondAppControl: vi.fn().mockResolvedValue(undefined),
     listAvailableShells: vi.fn().mockResolvedValue([]),
     listMessagesForSession: vi.fn(),
+    searchSessions: vi.fn().mockResolvedValue([]),
     listMcpServers: vi.fn().mockResolvedValue([]),
     listAgentSkills: vi.fn().mockResolvedValue([]),
     getAgentSkill: vi.fn(),

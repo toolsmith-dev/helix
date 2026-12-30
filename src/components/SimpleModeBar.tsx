@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   MessageSquare,
   Plus,
+  Workflow,
 } from "lucide-react";
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
@@ -41,6 +42,7 @@ export function formatCompactRelativeTime(
 export type SimpleModeNavView =
   | "chat"
   | "mission_control"
+  | "workflows"
   | "inbox"
   | "prs"
   | "issues";
@@ -60,6 +62,7 @@ export interface SimpleModeBarProps {
   activeView?: SimpleModeActiveView;
   prBadgeCount?: number;
   showMissionControl?: boolean;
+  showWorkflows?: boolean;
   showInbox?: boolean;
   showPullRequests?: boolean;
   showIssues?: boolean;
@@ -84,6 +87,7 @@ export default function SimpleModeBar({
   activeView = showingInbox ? "inbox" : "chat",
   prBadgeCount = 0,
   showMissionControl = true,
+  showWorkflows = true,
   showInbox = true,
   showPullRequests = true,
   showIssues = true,
@@ -216,6 +220,16 @@ export default function SimpleModeBar({
                 label: t("navigation:views.missionControl"),
                 testId: "simple-view-mission-control",
                 icon: LayoutGrid,
+              },
+            ]
+          : []),
+        ...(showWorkflows
+          ? [
+              {
+                id: "workflows" as const,
+                label: t("navigation:views.workflows"),
+                testId: "simple-view-workflows",
+                icon: Workflow,
               },
             ]
           : []),
@@ -605,6 +619,7 @@ export interface SimpleModeBottomNavProps {
   prBadgeCount?: number;
   unreadCaptainKind?: CaptainUnreadKind | null;
   showMissionControl?: boolean;
+  showWorkflows?: boolean;
   showInbox?: boolean;
   showPullRequests?: boolean;
   showIssues?: boolean;
@@ -618,6 +633,7 @@ export function SimpleModeBottomNav({
   prBadgeCount = 0,
   unreadCaptainKind = null,
   showMissionControl = true,
+  showWorkflows = true,
   showInbox = true,
   showPullRequests = true,
   showIssues = true,
@@ -646,6 +662,16 @@ export function SimpleModeBottomNav({
             label: t("views.board"),
             testId: "simple-bottom-mission-control",
             icon: LayoutGrid,
+          },
+        ]
+      : []),
+    ...(showWorkflows
+      ? [
+          {
+            id: "workflows" as const,
+            label: t("views.workflows"),
+            testId: "simple-bottom-workflows",
+            icon: Workflow,
           },
         ]
       : []),

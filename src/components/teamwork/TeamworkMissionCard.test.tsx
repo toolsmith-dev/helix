@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as api from "../../api";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
   DEFAULT_VISIBLE_ARTIFACTS,
@@ -844,6 +845,115 @@ describe("TeamworkMissionCard", () => {
       "2 branches merged",
     );
     expect(screen.queryByTestId("worktree-merge-error")).toBeNull();
+  });
+
+  it("renders workflow badge, compact Human Gate card wired to resolveWorkflowGate, and Save as Workflow on completed runs", async () => {
+    const resolveSpy = vi.spyOn(api, "resolveWorkflowGate").mockResolvedValue({
+      runId: "wf-run-1",
+      taskId: "t-gate",
+      taskKey: "merge_gate",
+      decision: "approve",
+      note: null,
+      routedToTaskKey: null,
+      resetTaskKeys: [],
+      alreadyResolved: false,
+      taskStatus: "completed",
+      runStatus: "running",
+      run: { ...baseRun, id: "wf-run-1", status: "running" },
+      task: { ...baseTasks[0], id: "t-gate", status: "completed" },
+    });
+    const onGateResolved = vi.fn();
+    const onSaveAsWorkflow = vi.fn();
+
+    const gateRun: TeamworkRun = {
+      ...baseRun,
+      id: "wf-run-1",
+      status: "awaiting_gate",
+      workflow_id: "repo:feature-ship",
+      workflow_slug: "feature-ship",
+      integration_branch: "helix/wf-368",
+      workflow_inputs_json: JSON.stringify({ issue: "#364" }),
+    };
+
+    const gateTask: TeamworkTask = {
+      ...baseTasks[0],
+      id: "t-gate",
+      run_id: "wf-run-1",
+      task_key: "merge_gate",
+      title: "Ready to Merge PR #368?",
+      status: "awaiting_gate",
+      node_kind: "human_gate",
+      gate_payload_json: JSON.stringify({
+        runId: "wf-run-1",
+        taskId: "t-gate",
+        taskKey: "merge_gate",
+        title: "Ready to Merge PR #368?",
+        prompt: "Review checks before merge.",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: { enabled: true, label: "Request Changes" },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-30T00:00:00Z",
+      }),
+    };
+
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={gateRun}
+        tasks={[gateTask]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onGateResolved={onGateResolved}
+        onSaveAsWorkflow={onSaveAsWorkflow}
+      />,
+    );
+
+    expect(screen.getByTestId("mission-card-workflow-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("mission-card-workflow-meta")).toHaveTextContent(
+      "issue: #364",
+    );
+    expect(screen.getByTestId("workflow-human-gate-compact-card")).toBeInTheDocument();
+    // Save as Workflow only shows on completed runs in mission card
+    expect(screen.queryByTestId("mission-card-save-as-workflow-btn")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("gate-approve-btn"));
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith({
+        runId: "wf-run-1",
+        taskId: "t-gate",
+        decision: "approve",
+        note: undefined,
+        routeTo: undefined,
+      });
+    });
+    expect(onGateResolved).toHaveBeenCalled();
+
+    // Rerender as completed run -> Save as Workflow button appears
+    const completedRun: TeamworkRun = { ...gateRun, status: "completed" };
+    const completedTasks: TeamworkTask[] = [{ ...gateTask, status: "completed" }];
+    rerender(
+      <TeamworkMissionCard
+        run={completedRun}
+        tasks={completedTasks}
+        notes={[]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onSaveAsWorkflow={onSaveAsWorkflow}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("mission-card-save-as-workflow-btn"));
+    expect(onSaveAsWorkflow).toHaveBeenCalledWith(completedRun, completedTasks, []);
+
+    resolveSpy.mockRestore();
   });
 });
 
