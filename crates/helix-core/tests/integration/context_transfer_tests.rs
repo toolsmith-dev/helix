@@ -1431,6 +1431,11 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Quota exceeded handling now retries with exponential backoff.",
         "Quota exceeded: fixed by resetting the counter.",
         "Rate limit exceeded: added exponential backoff.",
+        "Request failed handling was improved with retries.",
+        "Failed to generate handling was improved with retries.",
+        "Credits exhausted handling was improved with retries.",
+        "Insufficient credits handling was improved with retry logic.",
+        "Request failed due to a missing env var; I fixed it and reran the tests.",
     ] {
         assert!(
             validate_handoff_summary(legit, Some("end_turn"), None).is_ok(),
@@ -1479,6 +1484,66 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         .expect_err("degraded summary reason containing a banner must be rejected");
     assert_eq!(err.code, "failure_text");
     assert_eq!(err.category, Some("credits"));
+
+    // Generated degraded summaries may legitimately quote banner-like text inside the
+    // transcript excerpt or the pending user request; only metadata/unlabelled header
+    // content is scanned for banners.
+    let excerpt_with_banner = vec![
+        make_msg(
+            "user",
+            "Please debug this:\n⚠ Your AI credits balance is too low to continue.",
+        ),
+        make_msg("assistant", "Earlier healthy reply."),
+        make_msg("user", "Follow up request"),
+        make_msg("assistant", "⚠ Your AI credits balance is too low to continue."),
+    ];
+    let degraded = build_degraded_handoff_summary(
+        &excerpt_with_banner,
+        "Outgoing agent returned an error instead of a handoff summary (credits)",
+    );
+    assert!(degraded.contains("credits balance is too low"));
+    assert!(
+        validate_handoff_summary(&degraded, None, None).is_ok(),
+        "generated degraded summary with banner in excerpt was self-rejected: {}",
+        degraded
+    );
+    let pending_with_banner = vec![
+        make_msg("user", "Earlier request"),
+        make_msg("assistant", "Earlier reply."),
+        make_msg(
+            "user",
+            "Please debug this:\n⚠ Your AI credits balance is too low to continue.",
+        ),
+    ];
+    let degraded_pending = build_degraded_handoff_summary(
+        &pending_with_banner,
+        "Outgoing agent returned an error instead of a handoff summary (credits)",
+    );
+    assert!(degraded_pending.contains("[Pending User Request]"));
+    assert!(degraded_pending.contains("credits balance is too low"));
+    assert!(
+        validate_handoff_summary(&degraded_pending, None, None).is_ok(),
+        "generated degraded summary with banner in pending request was self-rejected: {}",
+        degraded_pending
+    );
+
+    // The generated summary remains usable as a recent/full handoff anchor.
+    let anchor_msgs = vec![
+        make_handoff_message(Some(&degraded_pending)),
+        make_msg("user", "Recent message after degraded handoff"),
+        make_msg("assistant", "Recent reply."),
+    ];
+    for mode in [ContextTransferMode::Recent, ContextTransferMode::Full] {
+        let out = build_transfer_context(&anchor_msgs, "Next prompt", mode, None);
+        assert!(
+            out.contains("[Prior Context Summary]\n"),
+            "mode {:?} skipped valid degraded anchor: {}",
+            mode,
+            out
+        );
+        assert!(out.contains("Automatic handoff summary was unavailable:"));
+        assert!(out.contains("Recent message after degraded handoff"));
+    }
 }
 
 #[test]
@@ -4864,6 +4929,8 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Quota exceeded: fixed by resetting the counter.",
         "Quota exceeded handling now retries with exponential backoff.",
         "Request failed handling was improved with retries.",
+        "Request failed due to a missing env var; I fixed it and reran the tests.",
+        "Rate limit exceeded for 3 requests; I added backoff.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
         assert_eq!(classify_terminal_content(reply), None, "healthy reply: {}", reply);
@@ -4927,15 +4994,29 @@ fn pending_detection_handles_tool_then_banner_and_completed_tool_only_turns() {
     assert!(!summary.contains("credits balance is too low"));
 
     // A non-ask completed tool-only turn is not a pending request.
-    let tool_only = vec![make_msg("user", "Run tests"), completed_tool];
+    let tool_only = vec![make_msg("user", "Run tests"), completed_tool.clone()];
     let summary = build_degraded_handoff_summary(&tool_only, "test fallback");
     assert!(!summary.contains("[Pending User Request]"));
     assert!(summary.contains("User: Run tests"));
 
     // A failed tool-only turn remains pending.
-    let failed_tool_only = vec![make_msg("user", "Run tests"), failed_tool];
+    let failed_tool_only = vec![make_msg("user", "Run tests"), failed_tool.clone()];
     let summary = build_degraded_handoff_summary(&failed_tool_only, "test fallback");
     assert!(summary.contains("[Pending User Request]\nRun tests"));
+
+    // A turn with one failed and one completed tool has a tool-shaped answer, so only
+    // an all-failed tool turn is pending.
+    let mixed_tools = vec![
+        make_msg("user", "Run tests"),
+        failed_tool,
+        completed_tool.clone(),
+    ];
+    let summary = build_degraded_handoff_summary(&mixed_tools, "test fallback");
+    assert!(
+        !summary.contains("[Pending User Request]"),
+        "mixed failed+completed tool turn should not be pending: {}",
+        summary
+    );
 
     // Older assistant banners are filtered from excerpts, while a healthy reply that
     // merely mentions rate limits is preserved.
@@ -5254,4 +5335,147 @@ async fn raw_compact_persistence_drops_non_completed_poisoned_summary() {
         compaction.summary
     );
     assert!(!compaction_msgs[0].content.contains("credits balance is too low"));
+}
+
+#[tokio::test]
+async fn raw_compact_persistence_sanitizes_banner_error_without_summary() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let agent = create_agent_connection(
+        &db,
+        "Agent Sanitize".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-sanitize" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let session = create_session(
+        &db,
+        None,
+        "Raw compact failed error sanitize".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Earlier request").await;
+    seed_message(&db, &session.id, "assistant", "Earlier reply.").await;
+
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let transport = MockTransferTransport::build("", "end_turn", None, Some(poison), false);
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent.id.clone(), transport.clone(), true, Vec::new()),
+    );
+
+    send_prompt(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        "/compact".to_string(),
+        None,
+    )
+    .await
+    .expect("send /compact");
+
+    let msgs = list_messages_for_session(&db, session.id.clone())
+        .await
+        .expect("list messages");
+    let compaction_msgs: Vec<&Message> = msgs.iter().filter(|m| m.role == "compaction").collect();
+    assert_eq!(compaction_msgs.len(), 1);
+    let compaction: PersistedCompaction =
+        serde_json::from_str(&compaction_msgs[0].content).expect("parse persisted compaction");
+    assert_eq!(compaction.status, "failed");
+    assert!(compaction.summary.is_none());
+    assert!(
+        compaction
+            .error
+            .as_deref()
+            .is_none_or(|error| !error.contains("credits balance is too low")),
+        "banner error text persisted: {:?}",
+        compaction.error
+    );
+    assert!(compaction.error.is_some(), "failed compaction keeps a sanitized error");
+    assert!(!compaction_msgs[0].content.contains("credits balance is too low"));
+}
+
+#[tokio::test]
+async fn switch_session_context_ask_question_with_failed_state_is_not_pending() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+
+    let session = create_session(
+        &db,
+        None,
+        "Ask question with failed state".to_string(),
+        Some(agent_a.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Should we deploy the workflow scheduler?").await;
+    seed_message(
+        &db,
+        &session.id,
+        "tool",
+        &ask_question_tool_content("Deploy the workflow scheduler to staging?", "in_progress"),
+    )
+    .await;
+    record_session_completion(
+        &acp_manager,
+        &db,
+        &session.id,
+        "failed",
+        Some("provider_error"),
+        Some("earlier unrelated failure"),
+    )
+    .await;
+
+    let source_transport = MockTransferTransport::new("Source summary must not be used.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
+    );
+    let target_transport = MockTransferTransport::new("Target question summary.");
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), target_transport.clone());
+    let replay_transport = MockTransferTransport::new("Must not replay.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_transport.clone());
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        None,
+    )
+    .await
+    .expect("switch ask_question with failed state");
+
+    assert!(!switch_res.pending_request_detected);
+    assert!(!switch_res.pending_request_replayed);
+    assert_eq!(switch_res.pending_request_message_id, None);
+    assert_eq!(switch_res.pending_request_replay_reason, None);
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+    assert_eq!(target_transport.prompts_received.lock().unwrap().len(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(replay_transport.prompts_received.lock().unwrap().is_empty());
 }

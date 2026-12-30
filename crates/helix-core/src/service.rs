@@ -1366,9 +1366,11 @@ fn truncate_completion_error(text: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BannerMatchMode {
-    /// Handoff/compaction summary validation: unambiguous banner anchors reject
-    /// regardless of trailing natural text, while short title-style remediation
-    /// summaries such as `Quota exceeded: fixed by resetting the counter.` pass.
+    /// Handoff/compaction summary validation: strict credit/quota notices reject
+    /// regardless of trailing text; ambiguous error prefixes and weak anchors only
+    /// reject when followed by a banner-like tail, so title-style remediation
+    /// summaries such as `Quota exceeded: fixed by resetting the counter.` and
+    /// `Request failed handling was improved with retries.` pass.
     Summary,
     /// Ordinary assistant content: a message is only a failure banner when it
     /// starts with an anchored banner and the rest is banner-like (punctuation,
@@ -1399,6 +1401,16 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "retried",
     "retries",
     "retrying",
+    "have been fixed",
+    "has been fixed",
+    "have been added",
+    "has been added",
+    "have been handled",
+    "has been handled",
+    "have been implemented",
+    "has been implemented",
+    "have been resolved",
+    "has been resolved",
     "was fixed",
     "were fixed",
     "was handled",
@@ -1426,7 +1438,39 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "removed",
     "replaced",
     "improved",
+    "updated",
     "middleware",
+];
+
+/// Terminal credit/quota notices that are never legitimate handoff summaries.
+/// In summary mode these reject regardless of trailing upgrade text.
+const STRICT_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("ai credits balance is too low to continue", "credits"),
+    ("credit balance is too low to continue", "credits"),
+    ("credits balance is too low to continue", "credits"),
+    ("credit balance is too low", "credits"),
+    ("credits balance is too low", "credits"),
+    ("you have exceeded your quota", "quota"),
+    ("you've exceeded your quota", "quota"),
+    ("you have reached your usage limit", "quota"),
+    ("you've reached your usage limit", "quota"),
+    ("you have reached your limit", "quota"),
+    ("you've reached your limit", "quota"),
+];
+
+/// Failure prefixes that can also begin legitimate remediation summaries
+/// (for example "Request failed handling was improved with retries."). These always
+/// require a banner-like tail in both summary and assistant modes.
+const AMBIGUOUS_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("failed to generate", "provider_error"),
+    ("request failed", "provider_error"),
+    ("insufficient credits", "credits"),
+    ("out of credits", "credits"),
+    ("credits exhausted", "credits"),
+    ("insufficient quota", "quota"),
+    ("out of quota", "quota"),
+    ("you have no credits", "credits"),
+    ("credit limit exceeded", "credits"),
 ];
 
 /// Words that turn an anchored phrase into a banner tail (error detail, upgrade or
@@ -1479,32 +1523,6 @@ const BANNER_TAIL_WORDS: &[&str] = &[
     "could",
     "cannot",
     "can't",
-];
-
-/// Unambiguous terminal failure phrases: when the text starts with one of these, it is
-/// a failure banner. In summary mode the trailing text is ignored (upgrade instructions
-/// may follow); in assistant mode the trailing text must still look banner-like.
-const STRONG_BANNER_ANCHORS: &[(&str, &str)] = &[
-    ("ai credits balance is too low to continue", "credits"),
-    ("credit balance is too low to continue", "credits"),
-    ("credits balance is too low to continue", "credits"),
-    ("credit balance is too low", "credits"),
-    ("credits balance is too low", "credits"),
-    ("you have exceeded your quota", "quota"),
-    ("you've exceeded your quota", "quota"),
-    ("you have reached your usage limit", "quota"),
-    ("you've reached your usage limit", "quota"),
-    ("you have reached your limit", "quota"),
-    ("you've reached your limit", "quota"),
-    ("failed to generate", "provider_error"),
-    ("request failed", "provider_error"),
-    ("insufficient credits", "credits"),
-    ("out of credits", "credits"),
-    ("credits exhausted", "credits"),
-    ("insufficient quota", "quota"),
-    ("out of quota", "quota"),
-    ("you have no credits", "credits"),
-    ("credit limit exceeded", "credits"),
 ];
 
 /// Anchors that may also begin a legitimate title-style summary, so they only count as
@@ -1572,11 +1590,53 @@ const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
     ("mcp tool failed", "provider_error"),
 ];
 
+/// True when `rest` starts a remediation clause, optionally preceded by a conjunction
+/// ("and", "then", ...) and/or a subject ("I", "we", "it", ...), e.g. "handling was
+/// improved" or "I fixed it and reran the tests".
 fn is_banner_remediation_continuation(rest: &str) -> bool {
-    let lower = rest.trim_start().to_ascii_lowercase();
+    let mut candidate = rest.trim_start().to_ascii_lowercase();
+    for _ in 0..4 {
+        let mut changed = false;
+        for conjunction in ["and ", "then ", "but ", "so ", "plus ", "afterward "] {
+            if let Some(next) = candidate.strip_prefix(conjunction) {
+                candidate = next.trim_start().to_string();
+                changed = true;
+            }
+        }
+        for subject in [
+            "i ",
+            "we ",
+            "they ",
+            "it ",
+            "this ",
+            "that ",
+            "the agent ",
+            "the assistant ",
+            "the team ",
+            "the tests ",
+        ] {
+            if let Some(next) = candidate.strip_prefix(subject) {
+                candidate = next.trim_start().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     BANNER_REMEDIATION_PREFIXES
         .iter()
-        .any(|prefix| lower.starts_with(prefix))
+        .any(|prefix| candidate.starts_with(prefix))
+}
+
+/// True when any clause of the remainder after an anchor reads like remediation work
+/// (for example "; I fixed it and reran the tests" or ", added backoff"). This keeps
+/// assistant replies that merely mention a failure phrase from being classified as
+/// banners while real instruction-only banners still match.
+fn contains_banner_remediation_clause(rest: &str) -> bool {
+    rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '\n'))
+        .chain(rest.split(". "))
+        .any(is_banner_remediation_continuation)
 }
 
 fn is_banner_anchor_boundary(rest: &str) -> bool {
@@ -1597,18 +1657,20 @@ fn banner_rest_looks_like_banner(rest: &str) -> bool {
     let first = trimmed.chars().next().unwrap_or_default();
     if first == ':' {
         let after = trimmed[1..].trim_start();
-        return !is_banner_remediation_continuation(after);
+        return !is_banner_remediation_continuation(after)
+            && !contains_banner_remediation_clause(after);
     }
     if matches!(first, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-') {
         let after = trimmed.trim_start_matches(|c: char| {
             matches!(c, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t')
         });
-        return !is_banner_remediation_continuation(after);
+        return !is_banner_remediation_continuation(after)
+            && !contains_banner_remediation_clause(after);
     }
     if matches!(first, '(' | '[') {
         return true;
     }
-    if is_banner_remediation_continuation(trimmed) {
+    if is_banner_remediation_continuation(trimmed) || contains_banner_remediation_clause(trimmed) {
         return false;
     }
     let first_word = trimmed
@@ -1633,7 +1695,7 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
     let candidates = [cleaned_lower.as_str(), undecorated_lower];
 
     for candidate in candidates {
-        for (anchor, category) in STRONG_BANNER_ANCHORS {
+        for (anchor, category) in STRICT_BANNER_ANCHORS {
             if let Some(rest) = candidate.strip_prefix(anchor)
                 && is_banner_anchor_boundary(rest)
             {
@@ -1646,6 +1708,19 @@ fn classify_banner_line(line: &str, mode: BannerMatchMode) -> Option<&'static st
                         return None;
                     }
                 }
+            }
+        }
+    }
+
+    for candidate in candidates {
+        for (anchor, category) in AMBIGUOUS_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                if banner_rest_looks_like_banner(rest) {
+                    return Some(category);
+                }
+                return None;
             }
         }
     }
@@ -11357,6 +11432,17 @@ async fn persist_turn_compactions_with_visibility(
                 }
             }
         }
+        // Completed/failed compaction entries can still carry a raw provider banner in
+        // `error`; never persist that banner text either.
+        if let Some(error) = sanitized.error.as_deref()
+            && classify_summary_error_banner(error).is_some()
+        {
+            sanitized.error = if sanitized.status.eq_ignore_ascii_case("completed") {
+                None
+            } else {
+                Some("Compaction failed; error details omitted".to_string())
+            };
+        }
         if let Ok(json) = serde_json::to_string(&sanitized) {
             let _ = create_message_with_visibility(
                 db,
@@ -11562,14 +11648,51 @@ fn validate_degraded_handoff_summary(text: &str) -> Result<String, &'static str>
     if classify_summary_error_banner(reason).is_some() {
         return Err("degraded summary reason contained an error banner");
     }
-    let has_excerpt_header = lines.any(|line| line.trim() == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER);
-    if !has_excerpt_header {
+    // Only unlabelled content before the excerpt/pending body is structural metadata.
+    // Transcript quotes and pending user requests after the excerpt header may legitimately
+    // contain error-banner text and must not invalidate the generated summary.
+    let mut found_excerpt_header = false;
+    let mut pre_excerpt_lines: Vec<&str> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER {
+            found_excerpt_header = true;
+            break;
+        }
+        if !line.is_empty() {
+            pre_excerpt_lines.push(line);
+        }
+    }
+    if !found_excerpt_header {
         return Err("missing degraded summary excerpt header");
     }
-    if classify_summary_error_banner(trimmed).is_some() {
+    if !pre_excerpt_lines.is_empty()
+        && classify_summary_error_banner(&pre_excerpt_lines.join("\n")).is_some()
+    {
         return Err("degraded summary contained an error banner");
     }
     Ok(reason.trim().to_string())
+}
+
+/// Find a banner category in the metadata/unlabelled header of a malformed degraded
+/// summary, without scanning transcript/pending body sections.
+fn degraded_summary_pre_excerpt_banner_category(text: &str) -> Option<&'static str> {
+    let mut lines = text.trim().lines();
+    let _header = lines.next();
+    let mut pre_excerpt_lines: Vec<&str> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER {
+            break;
+        }
+        if !line.is_empty() {
+            pre_excerpt_lines.push(line);
+        }
+    }
+    if pre_excerpt_lines.is_empty() {
+        return None;
+    }
+    classify_summary_error_banner(&pre_excerpt_lines.join("\n"))
 }
 
 /// Recover the sanitized reason embedded in a degraded summary persisted earlier.
@@ -11724,7 +11847,8 @@ pub fn validate_handoff_summary(
                 .and_then(|line| line.strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX))
                 .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
                 .and_then(classify_summary_error_banner);
-            let category = text_category.or(reason_category);
+            let category =
+                degraded_summary_pre_excerpt_banner_category(trimmed).or(reason_category);
             let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
             return Err(SummaryValidationError {
                 code: if category.is_some() {
@@ -11987,9 +12111,10 @@ fn message_transcript_text(msg: &Message) -> Option<(&'static str, String)> {
 
 /// Find the most recent user message whose turn has no successful assistant reply:
 /// either the last trailing assistant message is a terminal error banner (for example the
-/// credits-exhausted reply), there is no assistant/tool response, or every trailing tool
-/// failed. A pending `ask_question` tool message or a completed tool-only turn means the
-/// agent is waiting for / finished a normal tool turn, not that the user failed unanswered.
+/// credits-exhausted reply), there is no response at all, or every trailing tool failed
+/// (a turn with any non-failed tool has a tool-shaped answer). A pending `ask_question`
+/// tool message or any completed tool-only turn means the agent is waiting for / finished
+/// a normal tool turn, not that the user failed unanswered.
 ///
 /// The whole turn after the last user message is evaluated together so a completed tool
 /// followed by a trailing credit banner still reports the user request as pending.
@@ -12013,7 +12138,7 @@ fn find_pending_user_message(messages: &[Message]) -> Option<&Message> {
     {
         return None;
     }
-    if trailing_tools.is_empty() || trailing_tools.iter().any(|m| tool_message_failed(m)) {
+    if trailing_tools.is_empty() || trailing_tools.iter().all(|m| tool_message_failed(m)) {
         return Some(pending_msg);
     }
     None
@@ -12174,8 +12299,9 @@ fn find_pending_user_request(
     let pending_ask_question = trailing_tools
         .iter()
         .any(|m| is_pending_ask_question_tool_message(m));
-    let tool_only_answered = !trailing_tools.is_empty()
-        && !trailing_tools.iter().any(|m| tool_message_failed(m));
+    // Any non-failed tool counts as a tool-shaped answer; the request is only pending
+    // when every trailing tool failed (matching `find_pending_user_message`).
+    let tool_only_answered = trailing_tools.iter().any(|m| !tool_message_failed(m));
 
     let cancelled = completion_state_cancelled(session, acp_manager);
     let state_failed = completion_state_failed(session, acp_manager);

@@ -64,6 +64,16 @@ describe("contextTransfer preflight detection", () => {
     ).toBeNull();
     expect(
       classifyTerminalFailureBanner(
+        "Request failed due to a missing env var; I fixed it and reran the tests.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
+        "Rate limit exceeded for 3 requests; I added backoff.",
+      ),
+    ).toBeNull();
+    expect(
+      classifyTerminalFailureBanner(
         "Quota exceeded: fixed by resetting the counter.",
       ),
     ).toBeNull();
@@ -99,23 +109,23 @@ describe("contextTransfer preflight detection", () => {
   });
 
   it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
-    expect(
-      detectPendingTurnPreflight(
-        {
-          completion_state: "completed",
-          failure_category: null,
-          completion_error: null,
-        },
-        [
+    const completed = {
+      completion_state: "completed",
+      failure_category: null,
+      completion_error: null,
+    };
+    for (const reply of [
+      "Rate limit exceeded handling was added with backoff.",
+      "Request failed due to a missing env var; I fixed it and reran the tests.",
+      "Rate limit exceeded for 3 requests; I added backoff.",
+    ]) {
+      expect(
+        detectPendingTurnPreflight(completed, [
           message("u1", "user", "Add retry/backoff for rate limits"),
-          message(
-            "a1",
-            "assistant",
-            "Rate limit exceeded handling was added with backoff.",
-          ),
-        ],
-      ),
-    ).toBeNull();
+          message("a1", "assistant", reply),
+        ]),
+      ).toBeNull();
+    }
   });
 
   it("detects the exact credit-banner scenario as a pending credits failure even without completion_state", () => {
@@ -215,6 +225,44 @@ describe("contextTransfer preflight detection", () => {
           JSON.stringify({ name: "bash", title: "Run tests", status: "completed" }),
         ),
       ]),
+    ).toBeNull();
+    // A mixed failed+completed tool turn has a tool-shaped answer and is not pending.
+    expect(
+      detectPendingTurnPreflight(
+        { completion_state: null, failure_category: null, completion_error: null },
+        [
+          message("u1", "user", "Run the test suite"),
+          message(
+            "t2",
+            "tool",
+            JSON.stringify({ name: "bash", status: "failed" }),
+          ),
+          message(
+            "t3",
+            "tool",
+            JSON.stringify({ name: "bash", status: "completed" }),
+          ),
+        ],
+      ),
+    ).toBeNull();
+  });
+
+  it("matches backend parity for pending ask_question with a recorded failed completion state", () => {
+    expect(
+      detectPendingTurnPreflight(
+        {
+          completion_state: "failed",
+          failure_category: "provider_unavailable",
+          completion_error: "earlier unrelated failure",
+        },
+        [
+          message("u1", "user", "Add workflow scheduling"),
+          askQuestionToolMessage(
+            "t1",
+            "Deploy the workflow scheduler to staging?",
+          ),
+        ],
+      ),
     ).toBeNull();
   });
 

@@ -21,7 +21,7 @@ type CompletionFields = Pick<
   "completion_state" | "failure_category" | "completion_error"
 >;
 
-const STRONG_BANNER_ANCHORS: ReadonlyArray<
+const STRICT_BANNER_ANCHORS: ReadonlyArray<
   [string, PendingTurnFailureCategory]
 > = [
   ["ai credits balance is too low to continue", "credits"],
@@ -35,6 +35,13 @@ const STRONG_BANNER_ANCHORS: ReadonlyArray<
   ["you've reached your usage limit", "quota"],
   ["you have reached your limit", "quota"],
   ["you've reached your limit", "quota"],
+];
+
+// Failure prefixes that can also begin healthy remediation sentences, so they
+// only count as banners when followed by a banner-like tail.
+const AMBIGUOUS_BANNER_ANCHORS: ReadonlyArray<
+  [string, PendingTurnFailureCategory]
+> = [
   ["failed to generate", "provider_unavailable"],
   ["request failed", "provider_unavailable"],
   ["insufficient credits", "credits"],
@@ -132,6 +139,16 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "retried",
   "retries",
   "retrying",
+  "have been fixed",
+  "has been fixed",
+  "have been added",
+  "has been added",
+  "have been handled",
+  "has been handled",
+  "have been implemented",
+  "has been implemented",
+  "have been resolved",
+  "has been resolved",
   "was fixed",
   "were fixed",
   "was handled",
@@ -159,6 +176,7 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "removed",
   "replaced",
   "improved",
+  "updated",
   "middleware",
 ];
 
@@ -289,8 +307,46 @@ function isFailedToolMessage(message: Message): boolean {
 }
 
 function isBannerRemediationContinuation(rest: string): boolean {
-  const lower = rest.trimStart().toLowerCase();
-  return BANNER_REMEDIATION_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  let candidate = rest.trimStart().toLowerCase();
+  const conjunctions = ["and ", "then ", "but ", "so ", "plus ", "afterward "];
+  const subjects = [
+    "i ",
+    "we ",
+    "they ",
+    "it ",
+    "this ",
+    "that ",
+    "the agent ",
+    "the assistant ",
+    "the team ",
+    "the tests ",
+  ];
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const conjunction of conjunctions) {
+      if (candidate.startsWith(conjunction)) {
+        candidate = candidate.slice(conjunction.length).trimStart();
+        changed = true;
+      }
+    }
+    for (const subject of subjects) {
+      if (candidate.startsWith(subject)) {
+        candidate = candidate.slice(subject.length).trimStart();
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return BANNER_REMEDIATION_PREFIXES.some((prefix) =>
+    candidate.startsWith(prefix),
+  );
+}
+
+function containsBannerRemediationClause(rest: string): boolean {
+  const clauses = rest
+    .split(/[;,—–\n]/u)
+    .concat(rest.split(". "));
+  return clauses.some(isBannerRemediationContinuation);
 }
 
 function isBannerAnchorBoundary(rest: string): boolean {
@@ -304,14 +360,26 @@ function bannerRestLooksLikeBanner(rest: string): boolean {
   if (!trimmed) return true;
   const first = trimmed[0];
   if (first === ":") {
-    return !isBannerRemediationContinuation(trimmed.slice(1).trimStart());
+    const after = trimmed.slice(1).trimStart();
+    return (
+      !isBannerRemediationContinuation(after) &&
+      !containsBannerRemediationClause(after)
+    );
   }
   if (".!?;,—–-".includes(first)) {
     const after = trimmed.replace(/^[.!?;,—–\-\s]+/u, "");
-    return !isBannerRemediationContinuation(after);
+    return (
+      !isBannerRemediationContinuation(after) &&
+      !containsBannerRemediationClause(after)
+    );
   }
   if (first === "(" || first === "[") return true;
-  if (isBannerRemediationContinuation(trimmed)) return false;
+  if (
+    isBannerRemediationContinuation(trimmed) ||
+    containsBannerRemediationClause(trimmed)
+  ) {
+    return false;
+  }
   const firstWord =
     trimmed
       .split(/\s+/)[0]
@@ -332,7 +400,16 @@ function classifyBannerLine(
   const candidates = [lower, undecorated];
 
   for (const candidate of candidates) {
-    for (const [anchor, category] of STRONG_BANNER_ANCHORS) {
+    for (const [anchor, category] of STRICT_BANNER_ANCHORS) {
+      if (!candidate.startsWith(anchor)) continue;
+      const rest = candidate.slice(anchor.length);
+      if (!isBannerAnchorBoundary(rest)) continue;
+      return bannerRestLooksLikeBanner(rest) ? category : null;
+    }
+  }
+
+  for (const candidate of candidates) {
+    for (const [anchor, category] of AMBIGUOUS_BANNER_ANCHORS) {
       if (!candidate.startsWith(anchor)) continue;
       const rest = candidate.slice(anchor.length);
       if (!isBannerAnchorBoundary(rest)) continue;
@@ -516,20 +593,23 @@ export function detectPendingTurnPreflight(
   const pendingAskQuestion = trailingTools.some(
     isPendingAskQuestionToolMessage,
   );
-  const toolOnlyAnswered =
-    trailingTools.length > 0 && !trailingTools.some(isFailedToolMessage);
+  const toolOnlyAnswered = trailingTools.some(
+    (message) => !isFailedToolMessage(message),
+  );
   const stateFailure = completionStateFailureCategory(session);
 
   let failureCategory: PendingTurnFailureCategory | null = null;
   if (trailingAssistants.length === 0) {
-    if (completionStateIsCancelled(session)) return null;
+    // A pending ask_question card (or cancelled turn) is waiting for the user's
+    // answer, not an unanswered failed request — even if completion_state says failed.
+    if (completionStateIsCancelled(session) || pendingAskQuestion) return null;
     if (stateFailure) {
       failureCategory = stateFailure;
     } else if (completionStateIsCompletedOrRunning(session)) {
       // A normal completed/running turn can be tool-only (including a pending
       // ask_question card) without any assistant chat message; it is not pending.
       return null;
-    } else if (pendingAskQuestion || toolOnlyAnswered) {
+    } else if (toolOnlyAnswered) {
       return null;
     } else {
       failureCategory = "unknown";
