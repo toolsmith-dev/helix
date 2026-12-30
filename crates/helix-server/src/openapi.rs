@@ -440,7 +440,7 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
                         }
                     },
                     "422": {
-                        "description": "Mapped inputs failed required workflow input validation.",
+                        "description": "Mapped inputs failed required workflow input validation, or strict workflow binding resolution failed (`code: BINDING_UNRESOLVED` with per-actor `details`, delivery status `rejected_bindings`; no run is created).",
                         "content": {
                             "application/json": {
                                 "schema": { "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome" }
@@ -609,6 +609,24 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             }),
             "Started workflow run",
             json!({ "$ref": "#/components/schemas/TeamworkRun" }),
+        ),
+    );
+    paths.insert(
+        "/api/rpc/preview_workflow_run".to_string(),
+        rpc_post_operation(
+            "Workflow Runs & Gates",
+            "previewWorkflowRun",
+            "Preview a workflow run's binding resolution",
+            "Dry-run launch preflight: resolves agent/model bindings for every actor under the effective binding policy without persisting a run. For strict workflows that fail strict resolution but resolve under fallback, returns the fallback binding report/warnings with `requiresFallbackConfirmation: true` and the strict failure details in `errors`.",
+            json!({
+                "type": "object",
+                "required": ["input"],
+                "properties": {
+                    "input": { "$ref": "#/components/schemas/StartWorkflowRunInput" }
+                }
+            }),
+            "Workflow binding preview",
+            json!({ "$ref": "#/components/schemas/WorkflowBindingPreview" }),
         ),
     );
     paths.insert(
@@ -1186,6 +1204,104 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
         }),
     );
     schemas.insert(
+        "WorkflowLaunchErrorDetail".to_string(),
+        json!({
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+                "code": { "type": "string" },
+                "path": { "type": ["string", "null"] },
+                "actor": { "type": ["string", "null"] },
+                "message": { "type": "string" },
+                "details": { "type": ["object", "array", "string", "number", "boolean", "null"] }
+            }
+        }),
+    );
+    schemas.insert(
+        "BindingWarning".to_string(),
+        json!({
+            "type": "object",
+            "required": ["code", "layer", "reference", "reason"],
+            "properties": {
+                "code": { "type": "string" },
+                "layer": { "type": "string" },
+                "reference": { "type": "string" },
+                "reason": { "type": "string" }
+            }
+        }),
+    );
+    schemas.insert(
+        "AgentBindingReport".to_string(),
+        json!({
+            "type": "object",
+            "required": ["refKind", "ref", "source", "pinned", "status"],
+            "properties": {
+                "refKind": { "type": "string", "enum": ["id", "kind", "name", "default"] },
+                "ref": { "type": "string" },
+                "resolvedId": { "type": ["string", "null"] },
+                "resolvedName": { "type": ["string", "null"] },
+                "resolvedKind": { "type": ["string", "null"] },
+                "source": { "type": "string" },
+                "pinned": { "type": "boolean" },
+                "status": { "type": "string" }
+            }
+        }),
+    );
+    schemas.insert(
+        "ModelBindingReport".to_string(),
+        json!({
+            "type": "object",
+            "required": ["ref", "status"],
+            "properties": {
+                "ref": { "type": ["string", "null"] },
+                "resolvedValue": { "type": ["string", "null"] },
+                "displayName": { "type": ["string", "null"] },
+                "source": { "type": ["string", "null"] },
+                "status": { "type": "string" }
+            }
+        }),
+    );
+    schemas.insert(
+        "BindingReportEntry".to_string(),
+        json!({
+            "type": "object",
+            "required": ["actor", "agent", "model"],
+            "properties": {
+                "actor": { "type": "string" },
+                "role": { "type": ["string", "null"] },
+                "agent": { "$ref": "#/components/schemas/AgentBindingReport" },
+                "model": { "$ref": "#/components/schemas/ModelBindingReport" },
+                "warnings": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/BindingWarning" }
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowBindingPreview".to_string(),
+        json!({
+            "type": "object",
+            "required": ["policy", "requiresFallbackConfirmation"],
+            "properties": {
+                "policy": { "type": "string", "enum": ["strict", "fallback"] },
+                "bindingReport": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/BindingReportEntry" }
+                },
+                "bindingWarnings": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/BindingWarning" }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/WorkflowLaunchErrorDetail" }
+                },
+                "requiresFallbackConfirmation": { "type": "boolean" }
+            }
+        }),
+    );
+    schemas.insert(
         "ResolveWorkflowGateInput".to_string(),
         json!({
             "type": "object",
@@ -1494,6 +1610,7 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
                         "rejected_replay",
                         "rejected_payload",
                         "rejected_inputs",
+                        "rejected_bindings",
                         "failed"
                     ]
                 },
@@ -1541,6 +1658,11 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 },
                 "replayedFromId": { "type": ["string", "null"] },
                 "error": { "type": ["string", "null"] },
+                "code": { "type": ["string", "null"] },
+                "details": {
+                    "type": ["array", "null"],
+                    "items": { "$ref": "#/components/schemas/WorkflowLaunchErrorDetail" }
+                },
                 "duplicate": { "type": "boolean" }
             }
         }),

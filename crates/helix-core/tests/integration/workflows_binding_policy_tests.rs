@@ -7,13 +7,15 @@ use serde_json::{json, Value};
 use sqlx::query;
 
 use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
+use helix_core::app_control::workspace::{call_workspace_tool, WorkspaceContext};
+use helix_core::app_control::AppControlManager;
 use helix_core::db::{init_memory_db, Db};
 use helix_core::models::{AgentConnection, Project, Session};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::{
     create_team_preset, find_role_config, get_teamwork_run, list_teamwork_notes,
-    TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
+    list_teamwork_tasks, TeamPresetInput, TeamRoleConfig, TeamworkRunConfig,
 };
 use helix_core::worker_nodes::UpsertWorkerNodeInput;
 use helix_core::workflows::{
@@ -2095,5 +2097,344 @@ async fn preview_workflow_run_strict_then_fallback_confirmation() {
         preview.errors.iter().any(|e| e.code == "NO_LOCAL_AGENT"),
         "errors={:?}",
         preview.errors
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 13. app_start_workflow: binding audit result + explicit-only RunDefaults
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn app_start_workflow_returns_binding_audit_and_never_injects_ambient_run_defaults() {
+    let fx = setup_policy_fixture().await;
+    let acp = test_acp_manager();
+    let app_control = AppControlManager::default();
+
+    // Ambient session state: launching session has its own model/config overrides.
+    query("UPDATE sessions SET resolved_model = ?, config_overrides = ? WHERE id = ?")
+        .bind("claude-sonnet-4-5")
+        .bind(json!({"model": "claude-sonnet-4-5", "thought_level": "low"}).to_string())
+        .bind(&fx.session.id)
+        .execute(&fx.db)
+        .await
+        .expect("set ambient session config");
+
+    let workflow_yaml = r#"apiVersion: helix.workflow/v1
+id: app-start-binding-test
+name: App Start Binding Test
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentKind: claude-code
+    agentName: Claude Code Two
+    model: Claude Opus 4.5
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        role: reviewer
+        prompt: "Do the work"
+"#;
+    let saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: workflow_yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save app-start binding workflow");
+
+    let ctx = WorkspaceContext {
+        db: &fx.db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: Some(fx.session.id.as_str()),
+    };
+
+    // 1. No explicit launch selections: ambient session agent/config must NOT become
+    //    RunDefaults; workflow role binding wins (claude-code + Claude Code Two -> claude_b).
+    let args = json!({
+        "workflowId": saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+    });
+    let result = call_workspace_tool(&ctx, "app_start_workflow", args.as_object().unwrap())
+        .await
+        .expect("app_start_workflow without explicit selections");
+    assert_eq!(result["ok"], json!(true));
+    let run_id = result["runId"].as_str().expect("runId").to_string();
+    let report = result["bindingReport"]
+        .as_array()
+        .expect("bindingReport array");
+    assert_eq!(report.len(), 1, "report={}", result);
+    assert_eq!(report[0]["agent"]["source"], json!("workflowRole:reviewer"));
+    assert_eq!(
+        report[0]["agent"]["resolvedId"],
+        json!(fx.claude_b.id),
+        "report={}",
+        result
+    );
+    assert_eq!(report[0]["model"]["source"], json!("workflowRole:reviewer"));
+    assert_eq!(report[0]["model"]["status"], json!("canonical"));
+    assert_eq!(
+        report[0]["model"]["resolvedValue"],
+        json!("claude-opus-4-5")
+    );
+    assert!(result["bindingWarnings"].as_array().is_some());
+
+    let tasks = list_teamwork_tasks(&fx.db, &run_id)
+        .await
+        .expect("list run tasks");
+    assert_eq!(
+        tasks[0].agent_connection_id.as_deref(),
+        Some(fx.claude_b.id.as_str())
+    );
+    let task_opts: BTreeMap<String, String> =
+        serde_json::from_str(&tasks[0].config_options_json).expect("parse task config options");
+    assert_eq!(
+        task_opts,
+        BTreeMap::from([("model".to_string(), "claude-opus-4-5".to_string())]),
+        "ambient session config must not leak into workflow tasks"
+    );
+    let run = get_teamwork_run(&fx.db, &run_id).await.expect("run row");
+    let run_cfg: TeamworkRunConfig =
+        serde_json::from_str(&run.config_json).expect("parse run config");
+    assert_eq!(run_cfg.binding_report.len(), 1);
+    assert_eq!(run_cfg.binding_report[0].agent.source, "workflowRole:reviewer");
+
+    // For explicit launch selections to be the winning layer, the workflow must not
+    // declare a higher-layer agent/model (role/step/team) for the actor.
+    let run_defaults_workflow_yaml = r#"apiVersion: helix.workflow/v1
+id: app-start-run-defaults-test
+name: App Start Run Defaults Test
+version: 1
+mode: strict
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        prompt: "Do the work"
+"#;
+    let run_defaults_saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: run_defaults_workflow_yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save run-defaults workflow");
+
+    // 2. No explicit launch selections on a workflow with no higher-layer binding:
+    //    runtime session agent wins (claude_a), ambient session config is not injected.
+    let implicit_args = json!({
+        "workflowId": run_defaults_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+    });
+    let implicit_result =
+        call_workspace_tool(&ctx, "app_start_workflow", implicit_args.as_object().unwrap())
+            .await
+            .expect("app_start_workflow implicit runtime defaults");
+    let implicit_report = implicit_result["bindingReport"]
+        .as_array()
+        .expect("bindingReport array");
+    assert_eq!(implicit_report[0]["agent"]["source"], json!("runtimeDefaults"));
+    assert_eq!(
+        implicit_report[0]["agent"]["resolvedId"],
+        json!(fx.claude_a.id)
+    );
+    assert_eq!(implicit_report[0]["model"]["status"], json!("default"));
+    let implicit_run_id = implicit_result["runId"].as_str().expect("runId");
+    let implicit_tasks = list_teamwork_tasks(&fx.db, implicit_run_id)
+        .await
+        .expect("list implicit run tasks");
+    let implicit_task_opts: BTreeMap<String, String> = serde_json::from_str(
+        &implicit_tasks[0].config_options_json,
+    )
+    .expect("parse implicit task config options");
+    assert!(
+        implicit_task_opts.is_empty(),
+        "ambient session config must not be injected: {:?}",
+        implicit_task_opts
+    );
+
+    // 3. Explicit launch selections form RunDefaults and resolve via the shared resolver
+    //    (agent name normalization + model display-name canonicalization).
+    let explicit_args = json!({
+        "workflowId": run_defaults_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+        "agentConnectionId": "Claude Code Two",
+        "model": "Claude Sonnet 4.5",
+    });
+    let explicit_result =
+        call_workspace_tool(&ctx, "app_start_workflow", explicit_args.as_object().unwrap())
+            .await
+            .expect("app_start_workflow with explicit selections");
+    let explicit_report = explicit_result["bindingReport"]
+        .as_array()
+        .expect("bindingReport array");
+    assert_eq!(
+        explicit_report[0]["agent"]["source"],
+        json!("runDefaults"),
+        "result={}",
+        explicit_result
+    );
+    assert_eq!(
+        explicit_report[0]["agent"]["resolvedId"],
+        json!(fx.claude_b.id)
+    );
+    assert_eq!(explicit_report[0]["model"]["source"], json!("runDefaults"));
+    assert_eq!(
+        explicit_report[0]["model"]["resolvedValue"],
+        json!("claude-sonnet-4-5")
+    );
+    let explicit_run_id = explicit_result["runId"].as_str().expect("runId");
+    let explicit_tasks = list_teamwork_tasks(&fx.db, explicit_run_id)
+        .await
+        .expect("list explicit run tasks");
+    let explicit_task_opts: BTreeMap<String, String> = serde_json::from_str(
+        &explicit_tasks[0].config_options_json,
+    )
+    .expect("parse explicit task config options");
+    assert_eq!(
+        explicit_task_opts,
+        BTreeMap::from([("model".to_string(), "claude-sonnet-4-5".to_string())]),
+        "ambient session thought_level/config must not be injected"
+    );
+
+    // 4. Explicit UUID pin that does not exist on this machine -> structured
+    //    BINDING_UNRESOLVED error with runDefaults details (no first-match rewrite).
+    let bad_args = json!({
+        "workflowId": run_defaults_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+        "agentConnectionId": "00000000-0000-4000-8000-000000000000",
+    });
+    let err = call_workspace_tool(&ctx, "app_start_workflow", bad_args.as_object().unwrap())
+        .await
+        .expect_err("unresolved explicit pin must fail");
+    assert_eq!(err.code, "BINDING_UNRESOLVED");
+    let details = err.details.as_ref().expect("structured details");
+    let details_arr = details.as_array().expect("details array");
+    assert!(
+        details_arr.iter().any(|d| {
+            d["code"] == json!("UNKNOWN_AGENT_CONNECTION")
+                && d["path"] == json!("runDefaults.agentConnectionId")
+                && d["actor"].is_string()
+                && d["details"]["layer"] == json!("runDefaults")
+        }),
+        "details={}",
+        details
+    );
+    let err_payload = err.to_json_value();
+    assert_eq!(err_payload["error"]["code"], json!("BINDING_UNRESOLVED"));
+    assert!(err_payload["error"]["details"].is_array());
+
+    // 4b. Explicit ambiguous model display name surfaces as structured
+    //     BINDING_UNRESOLVED (AMBIGUOUS_MODEL, never a first-match pick).
+    let ambiguous_model_args = json!({
+        "workflowId": run_defaults_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+        "agentConnectionId": fx.dup_models.id.clone(),
+        "model": "Same Name",
+    });
+    let model_err = call_workspace_tool(
+        &ctx,
+        "app_start_workflow",
+        ambiguous_model_args.as_object().unwrap(),
+    )
+    .await
+    .expect_err("ambiguous model must fail");
+    assert_eq!(model_err.code, "BINDING_UNRESOLVED");
+    let model_details = model_err.details.as_ref().expect("model details");
+    assert!(
+        model_details.as_array().is_some_and(|arr| arr.iter().any(|d| {
+            d["code"] == json!("AMBIGUOUS_MODEL")
+                && d["path"] == json!("runDefaults.configOptions.model")
+        })),
+        "details={}",
+        model_details
+    );
+
+    // 5. Preset override semantics: YAML team.preset soft-warns and still runs,
+    //    explicit missing presetId is a hard error.
+    let preset_workflow_yaml = r#"apiVersion: helix.workflow/v1
+id: app-start-preset-soft
+name: App Start Preset Soft
+version: 1
+mode: strict
+team:
+  preset: missing-app-start-preset
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: review_gate
+        kind: human_gate
+        title: Review Gate
+        prompt: "Review"
+"#;
+    let soft_saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: preset_workflow_yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save preset-soft workflow");
+    let soft_args = json!({
+        "workflowId": soft_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+    });
+    let soft_result = call_workspace_tool(&ctx, "app_start_workflow", soft_args.as_object().unwrap())
+        .await
+        .expect("YAML preset missing is soft");
+    assert!(
+        soft_result["bindingWarnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNRESOLVED_TEAM_PRESET"))),
+        "result={}",
+        soft_result
+    );
+
+    let hard_args = json!({
+        "workflowId": soft_saved.summary.workflow_id.clone(),
+        "sessionId": fx.session.id.clone(),
+        "projectId": fx.project.id.clone(),
+        "presetId": "does-not-exist",
+    });
+    let hard_err = call_workspace_tool(&ctx, "app_start_workflow", hard_args.as_object().unwrap())
+        .await
+        .expect_err("explicit missing preset override must fail");
+    assert!(
+        hard_err.message.contains("Team preset 'does-not-exist' not found"),
+        "message={}",
+        hard_err.message
     );
 }

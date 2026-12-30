@@ -595,6 +595,8 @@ async fn inbound_workflow_webhook_handler(
                 "Rate limit exceeded (max {} deliveries/minute)",
                 rate_limit
             )),
+            code: None,
+            details: None,
             duplicate: false,
         };
         return (StatusCode::TOO_MANY_REQUESTS, Json(outcome)).into_response();
@@ -5490,6 +5492,13 @@ async fn dispatch_command_extended(
                 input,
             ))
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_workflow_run" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::StartWorkflowRunInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::preview_workflow_run(db, &input).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "resolve_workflow_gate" => {

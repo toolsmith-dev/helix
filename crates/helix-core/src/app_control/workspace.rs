@@ -7351,6 +7351,75 @@ pub async fn handle_manage_workflow(
     }
 }
 
+fn raw_explicit_run_config_options(
+    model_arg: Option<&str>,
+    mode_arg: Option<&str>,
+    reasoning_arg: Option<&str>,
+    extra: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut opts: BTreeMap<String, String> = extra
+        .iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim();
+            let value = v.trim();
+            (!key.is_empty() && !value.is_empty()).then(|| (key.to_string(), value.to_string()))
+        })
+        .collect();
+    if let Some(model) = model_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        opts.insert("model".to_string(), model.to_string());
+    }
+    if let Some(mode) = mode_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        opts.insert("mode".to_string(), mode.to_string());
+    }
+    if let Some(reasoning) = reasoning_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        opts.insert("thought_level".to_string(), reasoning.to_string());
+    }
+    opts
+}
+
+/// Resolves an explicit launch-time agent ref through the shared workflow binding
+/// resolver so the session agent and the workflow RunDefaults layer agree. Returns
+/// `None` when the ref does not resolve (the workflow compile then reports the
+/// structured `BINDING_UNRESOLVED` failure, or fallback skips the layer).
+async fn resolve_explicit_workflow_agent_local(
+    db: &Db,
+    project_id: Option<&str>,
+    raw_ref: &str,
+) -> Option<String> {
+    let project_default = match project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pid) => service::get_project(db, pid.to_string())
+            .await
+            .ok()
+            .and_then(|project| project.default_agent_connection_id),
+        None => None,
+    };
+    let agent_ctx = crate::workflows::AgentResolutionContext::load(
+        db,
+        project_default.as_deref(),
+        None,
+    )
+    .await
+    .ok()?;
+    match crate::workflows::resolve_agent_ref_fields(Some(raw_ref), None, None, &agent_ctx) {
+        Ok(Some(resolved)) => Some(resolved.agent.id),
+        _ => None,
+    }
+}
+
+fn workflow_launch_error_to_app_control(
+    err: crate::workflows::WorkflowLaunchError,
+) -> AppControlError {
+    if err.is_binding_unresolved() {
+        let mut app_err = AppControlError::from_code(err.code, err.message);
+        if let Ok(details) = serde_json::to_value(&err.details) {
+            app_err = app_err.with_details(details);
+        }
+        app_err
+    } else {
+        AppControlError::action_failed(err.message)
+    }
+}
+
 pub async fn handle_start_workflow(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7374,6 +7443,11 @@ pub async fn handle_start_workflow(
     let goal_override = opt_str(args, "goalOverride").map(String::from);
     let agent_id_arg = opt_str(args, "agentConnectionId").or_else(|| opt_str(args, "agentId"));
     let agent_name_arg = opt_str(args, "agentName");
+    let explicit_agent_ref: Option<String> = agent_id_arg
+        .or(agent_name_arg)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let model_arg = opt_str(args, "model");
     let mode_arg = opt_str(args, "mode");
     let thought_level_arg = opt_str(args, "thoughtLevel");
@@ -7444,114 +7518,116 @@ pub async fn handle_start_workflow(
         (None, None)
     };
 
-    let (session, effective_project_id, effective_agent_id, mut merged_config_options) =
-        if let Some(sid) = existing_session_id {
-            let existing = service::get_session(ctx.db, sid.to_string())
-                .await
-                .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
+    let (
+        session,
+        effective_project_id,
+        run_agent_connection_id,
+        explicit_run_config_options,
+    ) = if let Some(sid) = existing_session_id {
+        let existing = service::get_session(ctx.db, sid.to_string())
+            .await
+            .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
 
-            let explicit_project_id = if project_id_arg.is_some() || project_name_arg.is_some() {
-                resolve_optional_workflow_project_id(ctx, args).await?
-            } else {
-                existing.project_id.clone()
-            };
-
-            let is_remote = worker_node_override
-                .as_deref()
-                .map(|w| !w.eq_ignore_ascii_case("local"))
-                .unwrap_or_else(|| {
-                    existing
-                        .worker_node_id
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|w| !w.is_empty())
-                });
-
-            let explicit_agent_id = if let Some(aid) = agent_id_arg {
-                if is_remote {
-                    match resolve_agent_connection(ctx.db, aid).await {
-                        Ok(agent) => Some(agent.id),
-                        Err(_) => Some(aid.to_string()),
-                    }
-                } else {
-                    Some(resolve_agent_connection(ctx.db, aid).await?.id)
-                }
-            } else if let Some(aname) = agent_name_arg {
-                if is_remote {
-                    match resolve_agent_connection(ctx.db, aname).await {
-                        Ok(agent) => Some(agent.id),
-                        Err(_) => Some(aname.to_string()),
-                    }
-                } else {
-                    Some(resolve_agent_connection(ctx.db, aname).await?.id)
-                }
-            } else {
-                None
-            };
-
-            let mut opts: BTreeMap<String, String> = extra_config_options.clone();
-            if model_arg.is_some()
-                || mode_arg.is_some()
-                || reasoning_arg.is_some()
-                || !extra_config_options.is_empty()
-            {
-                if is_remote {
-                    if let Some(m) = model_arg {
-                        opts.insert("model".to_string(), m.to_string());
-                    }
-                    if let Some(mode) = mode_arg {
-                        opts.insert("mode".to_string(), mode.to_string());
-                    }
-                    if let Some(reasoning) = reasoning_arg {
-                        opts.insert("thought_level".to_string(), reasoning.to_string());
-                    }
-                } else {
-                    let existing_project = match explicit_project_id.as_deref() {
-                        Some(pid) => resolve_project(ctx.db, pid).await.ok(),
-                        None => None,
-                    };
-                    let target_agent_for_cfg = explicit_agent_id
-                        .as_deref()
-                        .or(existing.agent_connection_id.as_deref());
-                    if target_agent_for_cfg.is_some()
-                        || existing_project
-                            .as_ref()
-                            .and_then(|p| p.default_agent_connection_id.as_ref())
-                            .is_some()
-                    {
-                        let resolved_cfg = resolve_child_spawn_agent_and_config(
-                            ctx,
-                            false,
-                            None,
-                            existing_project.as_ref(),
-                            None,
-                            target_agent_for_cfg,
-                            None,
-                            model_arg,
-                            mode_arg,
-                            reasoning_arg,
-                            &extra_config_options,
-                        )
-                        .await?;
-                        for (k, v) in resolved_cfg.config_overrides {
-                            opts.insert(k, v);
-                        }
-                    } else {
-                        if let Some(m) = model_arg {
-                            opts.insert("model".to_string(), m.to_string());
-                        }
-                        if let Some(mode) = mode_arg {
-                            opts.insert("mode".to_string(), mode.to_string());
-                        }
-                        if let Some(reasoning) = reasoning_arg {
-                            opts.insert("thought_level".to_string(), reasoning.to_string());
-                        }
-                    }
-                }
-            }
-
-            (existing, explicit_project_id, explicit_agent_id, opts)
+        let explicit_project_id = if project_id_arg.is_some() || project_name_arg.is_some() {
+            resolve_optional_workflow_project_id(ctx, args).await?
         } else {
+            existing.project_id.clone()
+        };
+
+        let is_remote = worker_node_override
+            .as_deref()
+            .map(|w| !w.eq_ignore_ascii_case("local"))
+            .unwrap_or_else(|| {
+                existing
+                    .worker_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|w| !w.is_empty())
+            });
+
+        // Only explicit tool args form RunDefaults. The declared agent ref is passed
+        // through raw so the shared workflow resolver handles it (exact id -> normalized
+        // name -> structured BINDING_UNRESOLVED); the local lookup below only picks the
+        // catalog used to canonicalize explicit model/mode/reasoning values.
+        let explicit_agent_resolved_local = match explicit_agent_ref.as_deref() {
+            Some(raw) if !is_remote => {
+                resolve_explicit_workflow_agent_local(
+                    ctx.db,
+                    explicit_project_id.as_deref(),
+                    raw,
+                )
+                .await
+            }
+            _ => None,
+        };
+
+        let has_explicit_config = model_arg.is_some()
+            || mode_arg.is_some()
+            || reasoning_arg.is_some()
+            || !extra_config_options.is_empty();
+        let opts: BTreeMap<String, String> = if !has_explicit_config {
+            BTreeMap::new()
+        } else if is_remote {
+            raw_explicit_run_config_options(
+                model_arg,
+                mode_arg,
+                reasoning_arg,
+                &extra_config_options,
+            )
+        } else {
+            let existing_project = match explicit_project_id.as_deref() {
+                Some(pid) => resolve_project(ctx.db, pid).await.ok(),
+                None => None,
+            };
+            let target_agent_for_cfg = explicit_agent_resolved_local
+                .as_deref()
+                .or(existing.agent_connection_id.as_deref());
+            let has_target_agent = target_agent_for_cfg.is_some()
+                || existing_project
+                    .as_ref()
+                    .and_then(|p| p.default_agent_connection_id.as_ref())
+                    .is_some();
+            if has_target_agent {
+                match resolve_child_spawn_agent_and_config(
+                    ctx,
+                    false,
+                    None,
+                    existing_project.as_ref(),
+                    None,
+                    target_agent_for_cfg,
+                    None,
+                    model_arg,
+                    mode_arg,
+                    reasoning_arg,
+                    &extra_config_options,
+                )
+                .await
+                {
+                    Ok(resolved_cfg) => resolved_cfg.config_overrides.into_iter().collect(),
+                    Err(_) => raw_explicit_run_config_options(
+                        model_arg,
+                        mode_arg,
+                        reasoning_arg,
+                        &extra_config_options,
+                    ),
+                }
+            } else {
+                raw_explicit_run_config_options(
+                    model_arg,
+                    mode_arg,
+                    reasoning_arg,
+                    &extra_config_options,
+                )
+            }
+        };
+
+        (
+            existing,
+            explicit_project_id,
+            explicit_agent_ref.clone(),
+            opts,
+        )
+    } else {
             let resolved_project: Option<Project> = if let Some(pid) = project_id_arg {
                 Some(resolve_project(ctx.db, pid).await?)
             } else if let Some(pname) = project_name_arg {
@@ -7581,6 +7657,25 @@ pub async fn handle_start_workflow(
             .await
             .map_err(AppControlError::action_failed)?;
 
+            let is_remote_session = create_worker_opts.is_some();
+            let explicit_agent_resolved_local = match explicit_agent_ref.as_deref() {
+                Some(raw) if !is_remote_session => {
+                    resolve_explicit_workflow_agent_local(
+                        ctx.db,
+                        resolved_project.as_ref().map(|p| p.id.as_str()),
+                        raw,
+                    )
+                    .await
+                }
+                _ => None,
+            };
+            let spawn_agent_arg: Option<&str> = if is_remote_session {
+                explicit_agent_ref.as_deref()
+            } else {
+                explicit_agent_resolved_local.as_deref()
+            };
+            // Ambient session state only: explicit launch selections are resolved
+            // separately below and must not be injected into RunDefaults as ambient config.
             let resolved_spawn = resolve_child_spawn_agent_and_config(
                 ctx,
                 caller_is_captain,
@@ -7589,14 +7684,60 @@ pub async fn handle_start_workflow(
                 create_worker_opts
                     .as_ref()
                     .and_then(|o| o.worker_node_id.as_deref()),
-                agent_id_arg,
-                agent_name_arg,
-                model_arg,
-                mode_arg,
-                reasoning_arg,
-                &extra_config_options,
+                spawn_agent_arg,
+                None,
+                None,
+                None,
+                None,
+                &BTreeMap::new(),
             )
             .await?;
+
+            let has_explicit_config = model_arg.is_some()
+                || mode_arg.is_some()
+                || reasoning_arg.is_some()
+                || !extra_config_options.is_empty();
+            let mut explicit_resolved_options: Option<Vec<SessionConfigOption>> = None;
+            let explicit_run_config_options: BTreeMap<String, String> = if !has_explicit_config {
+                BTreeMap::new()
+            } else if is_remote_session {
+                raw_explicit_run_config_options(
+                    model_arg,
+                    mode_arg,
+                    reasoning_arg,
+                    &extra_config_options,
+                )
+            } else {
+                let target_agent_for_cfg = explicit_agent_resolved_local
+                    .as_deref()
+                    .or(resolved_spawn.agent_id.as_deref());
+                match resolve_child_spawn_agent_and_config(
+                    ctx,
+                    false,
+                    None,
+                    resolved_project.as_ref(),
+                    None,
+                    target_agent_for_cfg,
+                    None,
+                    model_arg,
+                    mode_arg,
+                    reasoning_arg,
+                    &extra_config_options,
+                )
+                .await
+                {
+                    Ok(resolved_cfg) => {
+                        explicit_resolved_options = resolved_cfg.resolved_options;
+                        resolved_cfg.config_overrides.into_iter().collect()
+                    }
+                    Err(_) => raw_explicit_run_config_options(
+                        model_arg,
+                        mode_arg,
+                        reasoning_arg,
+                        &extra_config_options,
+                    ),
+                }
+            };
 
             let title = title_arg
                 .map(str::to_string)
@@ -7626,7 +7767,23 @@ pub async fn handle_start_workflow(
                 )
                 .await;
             }
-            if let Some(options) = &resolved_spawn.resolved_options {
+            if !explicit_run_config_options.is_empty() {
+                let explicit_pairs: Vec<(String, String)> = explicit_run_config_options
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                service::merge_session_config_overrides(
+                    ctx.db,
+                    &ctx.acp_manager,
+                    &created.id,
+                    &explicit_pairs,
+                )
+                .await;
+            }
+            if let Some(options) = explicit_resolved_options
+                .as_ref()
+                .or(resolved_spawn.resolved_options.as_ref())
+            {
                 let resolved = service::resolved_config_from_options(options);
                 service::persist_session_resolved_config(ctx.db, &created.id, &resolved).await;
                 created.resolved_model = resolved.model;
@@ -7669,19 +7826,14 @@ pub async fn handle_start_workflow(
             }
             emit_app_control_changed(ctx.sink, "sessions");
 
-            let mut inherited: BTreeMap<String, String> = extra_config_options;
-            for (k, v) in resolved_spawn.config_overrides {
-                inherited.insert(k, v);
-            }
             let effective_pid = resolved_project.map(|p| p.id);
-            (created, effective_pid, resolved_spawn.agent_id, inherited)
+            (
+                created,
+                effective_pid,
+                explicit_agent_ref.clone(),
+                explicit_run_config_options,
+            )
         };
-
-    if let Some(m) = model_arg {
-        merged_config_options
-            .entry("model".to_string())
-            .or_insert_with(|| m.to_string());
-    }
 
     let input = crate::workflows::StartWorkflowRunInput {
         session_id: session.id.clone(),
@@ -7691,23 +7843,29 @@ pub async fn handle_start_workflow(
         preset_id,
         worker_node_id: worker_node_override,
         goal_override,
-        agent_connection_id: effective_agent_id,
-        config_options: if merged_config_options.is_empty() {
+        agent_connection_id: run_agent_connection_id,
+        config_options: if explicit_run_config_options.is_empty() {
             None
         } else {
-            Some(merged_config_options)
+            Some(explicit_run_config_options)
         },
         binding_policy_override: None,
     };
 
-    let run = crate::workflows::start_workflow_run(
+    let started = crate::workflows::start_workflow_run_detailed(
         ctx.sink.cloned(),
         ctx.db.clone(),
         Arc::clone(&ctx.acp_manager),
         input,
     )
     .await
-    .map_err(AppControlError::action_failed)?;
+    .map_err(workflow_launch_error_to_app_control)?;
+    let crate::workflows::StartedWorkflowRun {
+        run,
+        binding_report,
+        binding_warnings,
+        ..
+    } = started;
 
     let task_count = crate::teamwork::list_teamwork_tasks(ctx.db, &run.id)
         .await
@@ -7740,6 +7898,8 @@ pub async fn handle_start_workflow(
         "executionMode": run.execution_mode,
         "taskCount": task_count,
         "workerNodeId": run.worker_node_id,
+        "bindingReport": binding_report,
+        "bindingWarnings": binding_warnings,
     }))
 }
 

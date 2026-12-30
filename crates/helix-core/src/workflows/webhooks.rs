@@ -22,7 +22,7 @@ use crate::webhooks::{
     validate_event_filter_json, WebhookEventFilter, WEBHOOK_PROVIDER_GENERIC,
 };
 
-use super::compiler::start_workflow_run;
+use super::compiler::start_workflow_run_detailed;
 use super::schema::{StartWorkflowRunInput, WorkflowDefinition, WorkflowInputType};
 use super::store::get_workflow;
 use super::template::validate_and_resolve_inputs;
@@ -51,6 +51,7 @@ pub const WORKFLOW_DELIVERY_STATUS_REJECTED_RATE_LIMITED: &str = "rejected_rate_
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY: &str = "rejected_replay";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_PAYLOAD: &str = "rejected_payload";
 pub const WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS: &str = "rejected_inputs";
+pub const WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS: &str = "rejected_bindings";
 pub const WORKFLOW_DELIVERY_STATUS_FAILED: &str = "failed";
 
 pub const SIGNATURE_STATUS_VALID_HMAC: &str = "valid_hmac";
@@ -313,6 +314,13 @@ pub struct InboundWorkflowWebhookOutcome {
     pub replayed_from_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Structured error code for non-retryable rejections (e.g. `BINDING_UNRESOLVED`
+    /// on HTTP 422 with delivery status `rejected_bindings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Structured per-actor binding failure details when `code` is `BINDING_UNRESOLVED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Vec<super::binding_policy::WorkflowLaunchErrorDetail>>,
     #[serde(default)]
     pub duplicate: bool,
 }
@@ -2057,6 +2065,8 @@ pub async fn process_inbound_workflow_webhook(
                     "No enabled webhook endpoint found for workflow '{}'",
                     workflow_slug.trim()
                 )),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2075,6 +2085,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(err),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2123,6 +2135,8 @@ pub async fn process_inbound_workflow_webhook(
                     mapped_inputs: None,
                     replayed_from_id: None,
                     error: Some(reason),
+                    code: None,
+                    details: None,
                     duplicate: false,
                 };
             }
@@ -2159,6 +2173,8 @@ pub async fn process_inbound_workflow_webhook(
                     mapped_inputs: None,
                     replayed_from_id: None,
                     error: Some(reason),
+                    code: None,
+                    details: None,
                     duplicate: false,
                 };
             }
@@ -2196,6 +2212,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(reason),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2239,6 +2257,8 @@ pub async fn process_inbound_workflow_webhook(
                     mapped_inputs: None,
                     replayed_from_id: None,
                     error: Some(reason),
+                    code: None,
+                    details: None,
                     duplicate: false,
                 };
             }
@@ -2281,6 +2301,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(err),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2324,6 +2346,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(err),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2373,6 +2397,8 @@ pub async fn process_inbound_workflow_webhook(
             mapped_inputs: None,
             replayed_from_id: None,
             error: Some(reason),
+            code: None,
+            details: None,
             duplicate: false,
         };
     }
@@ -2413,6 +2439,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(reason),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2478,6 +2506,8 @@ pub async fn process_inbound_workflow_webhook(
                     mapped_inputs: orig_mapped,
                     replayed_from_id: None,
                     error: None,
+                    code: None,
+                    details: None,
                     duplicate: true,
                 };
             }
@@ -2495,6 +2525,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(format!("Failed to record webhook delivery: {}", err)),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2513,6 +2545,8 @@ pub async fn process_inbound_workflow_webhook(
                 mapped_inputs: None,
                 replayed_from_id: None,
                 error: Some(format!("Failed to record webhook delivery: {}", err)),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2557,6 +2591,8 @@ pub async fn process_inbound_workflow_webhook(
             mapped_inputs: None,
             replayed_from_id: None,
             error: Some(filter_reason),
+            code: None,
+            details: None,
             duplicate: false,
         };
     }
@@ -2641,6 +2677,8 @@ async fn launch_workflow_for_delivery(
                     mapped_inputs: None,
                     replayed_from_id,
                     error: Some(err),
+                    code: None,
+                    details: None,
                     duplicate: false,
                 };
             }
@@ -2674,6 +2712,8 @@ async fn launch_workflow_for_delivery(
                 mapped_inputs: Some(raw_mapped),
                 replayed_from_id,
                 error: Some(err),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2721,6 +2761,8 @@ async fn launch_workflow_for_delivery(
                 mapped_inputs: Some(resolved_inputs),
                 replayed_from_id,
                 error: Some(reason),
+                code: None,
+                details: None,
                 duplicate: false,
             };
         }
@@ -2739,8 +2781,9 @@ async fn launch_workflow_for_delivery(
         binding_policy_override: None,
     };
 
-    match start_workflow_run(sink, db.clone(), acp_manager, launch_input).await {
-        Ok(run) => {
+    match start_workflow_run_detailed(sink, db.clone(), acp_manager, launch_input).await {
+        Ok(started) => {
+            let run = started.run;
             let _ = update_inbound_delivery_row(
                 &db,
                 delivery_record_id,
@@ -2765,6 +2808,42 @@ async fn launch_workflow_for_delivery(
                 mapped_inputs: Some(resolved_inputs),
                 replayed_from_id,
                 error: None,
+                code: None,
+                details: None,
+                duplicate: false,
+            }
+        }
+        Err(err) if err.is_binding_unresolved() => {
+            // Headless triggers are strict by default: unresolved bindings are a
+            // non-retryable 422 (`rejected_bindings`) with structured per-actor details,
+            // and no workflow run row is persisted.
+            let delivery_error = format!("{}: {}", err.code, err.message);
+            let _ = update_inbound_delivery_row(
+                &db,
+                delivery_record_id,
+                WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS,
+                resolved_inputs_json.as_deref(),
+                None,
+                Some(&session.id),
+                Some(&delivery_error),
+            )
+            .await;
+            InboundWorkflowWebhookOutcome {
+                http_status: 422,
+                status: WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS.to_string(),
+                signature_status: signature_status.to_string(),
+                delivery_record_id: Some(delivery_record_id.to_string()),
+                endpoint_id: Some(endpoint.id.clone()),
+                workflow_id: Some(endpoint.workflow_id.clone()),
+                workflow_slug: endpoint.workflow_slug.clone(),
+                delivery_id,
+                run_id: None,
+                session_id: Some(session.id),
+                mapped_inputs: Some(resolved_inputs),
+                replayed_from_id,
+                error: Some(err.message),
+                code: Some(err.code),
+                details: Some(err.details),
                 duplicate: false,
             }
         }
@@ -2794,6 +2873,8 @@ async fn launch_workflow_for_delivery(
                 mapped_inputs: Some(resolved_inputs),
                 replayed_from_id,
                 error: Some(reason),
+                code: None,
+                details: None,
                 duplicate: false,
             }
         }
