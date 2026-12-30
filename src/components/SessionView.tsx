@@ -16518,7 +16518,7 @@ export default function SessionView({
               isCaptainSession && activeCaptainDispatchOverride
                 ? t("captain:dispatchTarget.captainBrainTag")
                 : null,
-            align: "left",
+            align: "right",
             open:
               openMenu === "model-picker" ||
               (activeWorkerNode ? remoteConfigOptions : configOptions).some(

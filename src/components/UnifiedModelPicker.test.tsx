@@ -87,6 +87,11 @@ describe("UnifiedModelPicker", () => {
     const trigger = screen.getByRole("button", { name: "Model" });
     expect(trigger).toHaveTextContent("Gemini 4 Neon");
     expect(trigger).toHaveTextContent("Medium");
+    expect(trigger).toHaveAttribute(
+      "data-testid",
+      "unified-model-picker-trigger",
+    );
+    expect(trigger.querySelector("svg.lucide-chevron-down")).toBeNull();
 
     // Left rail shows full agent names and switches agents
     expect(screen.getByText("Antigravity")).toBeInTheDocument();
@@ -435,6 +440,106 @@ describe("UnifiedModelPicker", () => {
     expect(onChangeConfigOption).toHaveBeenCalledWith("model", "claude-opus-5-5");
     expect(onChangeConfigOption).toHaveBeenCalledWith("thought_level", "high");
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("clamps the right-aligned desktop popover inside the viewport at 1280 and keeps the mobile sheet layout at 390", () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalInnerWidth = window.innerWidth;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+
+    const mockMatchMedia = (mobile: boolean) => {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: mobile ? query.includes("767px") : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    };
+
+    try {
+      mockMatchMedia(false);
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      });
+
+      // Trigger near the right edge: right=1275, popover width=640
+      // Unclamped left=635, maxLeft=1280-12-640=628 -> clamped 628, shift=-7px
+      rectSpy.mockReturnValue({
+        x: 1115,
+        y: 700,
+        left: 1115,
+        top: 700,
+        right: 1275,
+        bottom: 728,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      const { rerender } = render(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          align="right"
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+
+      let dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.className).toContain("md:right-0");
+      expect(dialog.style.transform).toBe("translateX(-7px)");
+
+      // At 390px the right-anchored picker still uses the fixed mobile sheet and
+      // clears the desktop clamp so it stays inside the viewport edges.
+      mockMatchMedia(true);
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 390,
+      });
+      rerender(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          align="right"
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+      fireEvent(window, new Event("resize"));
+      dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.className).toContain("fixed");
+      expect(dialog.className).toContain("inset-x-2");
+      expect(dialog.className).toContain("md:right-0");
+      expect(dialog.style.transform).toBe("");
+    } finally {
+      rectSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
   });
 
   it("clamps the desktop popover horizontally within the viewport when anchored near the right or left edge and on resize", () => {
