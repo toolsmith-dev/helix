@@ -229,6 +229,8 @@
     "subtitleBlueprint": "内置蓝图（只读）— 保存到仓库或工作区即可创建可编辑副本。",
     "backToLibrary": "工作流",
     "closeAria": "关闭工作流编辑器",
+    "maximizeAria": "最大化工作流编辑器",
+    "restoreAria": "退出全屏",
     "modeToggle": {
       "ariaLabel": "编辑器视图模式",
       "visual": "可视化",

@@ -169,44 +169,61 @@ export function WorkflowEditorDagCanvas({
         )}
       >
         {/* Top Row: Kind Pill + Secondary Chip */}
-        <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider shrink-0",
-              step.kind === "human_gate" &&
-                "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-              step.kind === "check" &&
-                "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-mono",
-              step.kind === "loop" &&
-                "bg-violet-500/15 text-violet-800 dark:text-violet-300",
-              step.kind === "agent" &&
-                (isLastStageShip
-                  ? "bg-cyan-500/15 text-cyan-800 dark:text-cyan-300"
-                  : "bg-indigo-500/15 text-indigo-800 dark:text-indigo-300"),
-            )}
-          >
-            {step.kind === "human_gate" && (
-              <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            )}
-            {step.kind === "check" && (
-              <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            )}
-            {step.kind === "loop" && (
-              <RefreshCw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            )}
-            <span className="truncate">
-              {isParallelLane && step.kind === "agent"
-                ? step.title || t("editor.stepKinds.agent")
-                : step.kind === "agent" && isLastStageShip
-                  ? `${t("editor.stepKinds.agent")} · PR`
-                  : t(`editor.stepKinds.${step.kind}`)}
+        <div
+          data-testid={`dag-step-header-${step.id}`}
+          className="flex items-start justify-between gap-2 min-w-0 w-full"
+        >
+          <div className="min-w-0 flex-1 flex">
+            <span
+              title={
+                isParallelLane && step.kind === "agent"
+                  ? step.title || t("editor.stepKinds.agent")
+                  : undefined
+              }
+              className={cn(
+                "inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider min-w-0 max-w-full overflow-hidden",
+                step.kind === "human_gate" &&
+                  "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                step.kind === "check" &&
+                  "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-mono",
+                step.kind === "loop" &&
+                  "bg-violet-500/15 text-violet-800 dark:text-violet-300",
+                step.kind === "agent" &&
+                  (isLastStageShip
+                    ? "bg-cyan-500/15 text-cyan-800 dark:text-cyan-300"
+                    : "bg-indigo-500/15 text-indigo-800 dark:text-indigo-300"),
+              )}
+            >
+              {step.kind === "human_gate" && (
+                <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              )}
+              {step.kind === "check" && (
+                <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              )}
+              {step.kind === "loop" && (
+                <RefreshCw
+                  className="h-2.5 w-2.5 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">
+                {isParallelLane && step.kind === "agent"
+                  ? step.title || t("editor.stepKinds.agent")
+                  : step.kind === "agent" && isLastStageShip
+                    ? `${t("editor.stepKinds.agent")} · PR`
+                    : t(`editor.stepKinds.${step.kind}`)}
+              </span>
             </span>
-          </span>
+          </div>
 
           {/* Right Badge per Step Kind */}
           {step.kind === "agent" && step.role && (
-            <span className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/70 dark:border-[#385c8a]/50 dark:bg-[#192642]/90 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/85 truncate max-w-[110px]">
-              {humanizeRoleLabel(step.role)}
+            <span
+              data-testid={`dag-step-role-${step.id}`}
+              title={humanizeRoleLabel(step.role)}
+              className="inline-flex items-center rounded-[5px] border border-border/80 bg-muted/70 dark:border-[#385c8a]/50 dark:bg-[#192642]/90 px-1.5 py-0.5 text-[10px] font-semibold text-foreground/85 shrink-0 max-w-[45%] overflow-hidden"
+            >
+              <span className="truncate">{humanizeRoleLabel(step.role)}</span>
             </span>
           )}
           {step.kind === "human_gate" && (

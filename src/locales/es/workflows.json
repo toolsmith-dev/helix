@@ -229,6 +229,8 @@
     "subtitleBlueprint": "Plantilla integrada (solo lectura) — guarda una copia en el repo o espacio para personalizarla.",
     "backToLibrary": "Flujos",
     "closeAria": "Cerrar editor de flujos",
+    "maximizeAria": "Maximizar editor de flujos",
+    "restoreAria": "Salir de pantalla completa",
     "modeToggle": {
       "ariaLabel": "Modo de vista del editor",
       "visual": "Visual",

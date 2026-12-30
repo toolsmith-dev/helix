@@ -229,6 +229,8 @@
     "subtitleBlueprint": "Modèle intégré (lecture seule) — enregistrez une copie dans le dépôt ou l'espace pour le personnaliser.",
     "backToLibrary": "Workflows",
     "closeAria": "Fermer l'éditeur de workflow",
+    "maximizeAria": "Agrandir l'éditeur de workflow",
+    "restoreAria": "Quitter le plein écran",
     "modeToggle": {
       "ariaLabel": "Mode d'affichage de l'éditeur",
       "visual": "Visuel",

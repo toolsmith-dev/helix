@@ -1339,4 +1339,121 @@ describe("WorkflowEditorModal", () => {
         .value,
     ).toBe(sampleYaml);
   });
+
+  it("toggles full-screen maximized mode via the header button with accessible aria-pressed and aria-label", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const backdrop = screen.getByTestId("workflow-editor-backdrop");
+    const modal = screen.getByTestId("workflow-editor-modal");
+    const maxBtn = screen.getByTestId("workflow-editor-maximize-btn");
+
+    // Default centered modal state
+    expect(maxBtn).toHaveAttribute("aria-pressed", "false");
+    expect(maxBtn).toHaveAttribute("aria-label", "Maximize workflow editor");
+    expect(maxBtn).toHaveAttribute("title", "Maximize workflow editor");
+    expect(modal).toHaveAttribute("data-maximized", "false");
+    expect(modal.className).toContain("sm:max-w-[1380px]");
+    expect(modal.className).toContain("sm:rounded-2xl");
+    expect(backdrop.className).toContain("sm:p-3");
+
+    // Maximize -> full viewport, no backdrop padding
+    fireEvent.click(maxBtn);
+    expect(maxBtn).toHaveAttribute("aria-pressed", "true");
+    expect(maxBtn).toHaveAttribute("aria-label", "Exit full screen");
+    expect(maxBtn).toHaveAttribute("title", "Exit full screen");
+    expect(modal).toHaveAttribute("data-maximized", "true");
+    expect(modal.className).toContain("w-screen");
+    expect(modal.className).toContain("h-screen");
+    expect(modal.className).toContain("max-w-none");
+    expect(modal.className).toContain("max-h-none");
+    expect(modal.className).toContain("rounded-none");
+    expect(modal.className).toContain("border-0");
+    expect(backdrop.className).not.toContain("sm:p-3");
+
+    // Click again -> restores centered sizing
+    fireEvent.click(maxBtn);
+    expect(maxBtn).toHaveAttribute("aria-pressed", "false");
+    expect(maxBtn).toHaveAttribute("aria-label", "Maximize workflow editor");
+    expect(modal).toHaveAttribute("data-maximized", "false");
+    expect(modal.className).toContain("sm:max-w-[1380px]");
+    expect(backdrop.className).toContain("sm:p-3");
+  });
+
+  it("prevents long parallel lane titles from clipping the right-hand role badge", () => {
+    const longParallelDef: WorkflowDefinition = {
+      ...sampleDefinition,
+      stages: [
+        {
+          id: "parallel_impl",
+          name: "Parallel Implementation",
+          steps: [
+            {
+              id: "impl_rust_backend",
+              kind: "agent",
+              title: "Implement Rust Backend & Integration Tests",
+              role: "backend_engineer",
+              useWorktree: true,
+              prompt: "Implement backend and tests.",
+            },
+            {
+              id: "impl_react_frontend",
+              kind: "agent",
+              title: "Implement React Frontend & Vitest Coverage",
+              role: "frontend_engineer",
+              useWorktree: true,
+              prompt: "Implement frontend and tests.",
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={{
+          ...repoRecord,
+          definition: longParallelDef,
+          rawContent: serializeWorkflowDefinitionToYaml(longParallelDef),
+        }}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const headerRow = screen.getByTestId("dag-step-header-impl_rust_backend");
+    expect(headerRow.className).toContain("flex");
+    expect(headerRow.className).toContain("justify-between");
+    expect(headerRow.className).toContain("min-w-0");
+
+    const titleWrapper = headerRow.firstElementChild as HTMLElement;
+    expect(titleWrapper.className).toContain("min-w-0");
+    expect(titleWrapper.className).toContain("flex-1");
+
+    const titlePill = titleWrapper.firstElementChild as HTMLElement;
+    expect(titlePill).toHaveAttribute(
+      "title",
+      "Implement Rust Backend & Integration Tests",
+    );
+    expect(titlePill.className).toContain("min-w-0");
+    expect(titlePill.className).toContain("overflow-hidden");
+    expect(titlePill.className).not.toContain("shrink-0");
+
+    const roleBadge = screen.getByTestId("dag-step-role-impl_rust_backend");
+    expect(roleBadge).toHaveTextContent("Backend Engineer");
+    expect(roleBadge).toHaveAttribute("title", "Backend Engineer");
+    expect(roleBadge.className).toContain("shrink-0");
+    expect(roleBadge.className).toContain("max-w-[45%]");
+    expect(roleBadge.className).toContain("overflow-hidden");
+    expect(roleBadge.firstElementChild?.className).toContain("truncate");
+  });
 });

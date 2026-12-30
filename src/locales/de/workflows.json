@@ -229,6 +229,8 @@
     "subtitleBlueprint": "Integrierte Blaupause (schreibgeschützt) — speichere eine Kopie im Repo oder Workspace zum Anpassen.",
     "backToLibrary": "Workflows",
     "closeAria": "Workflow-Editor schließen",
+    "maximizeAria": "Workflow-Editor maximieren",
+    "restoreAria": "Vollbild beenden",
     "modeToggle": {
       "ariaLabel": "Editor-Ansichtsmodus",
       "visual": "Visuell",

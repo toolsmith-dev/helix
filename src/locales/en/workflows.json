@@ -229,6 +229,8 @@
     "subtitleBlueprint": "Built-in Blueprint (read-only) — save a copy to Repo or Workspace to customize.",
     "backToLibrary": "Workflows",
     "closeAria": "Close workflow editor",
+    "maximizeAria": "Maximize workflow editor",
+    "restoreAria": "Exit full screen",
     "modeToggle": {
       "ariaLabel": "Editor view mode",
       "visual": "Visual",

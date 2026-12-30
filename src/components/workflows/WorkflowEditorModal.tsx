@@ -10,6 +10,8 @@ import {
   Info,
   LayoutGrid,
   Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
   Play,
   Plus,
@@ -143,6 +145,7 @@ export function WorkflowEditorModal({
 
   const [viewMode, setViewMode] = useState<DesktopViewMode>("visual");
   const [mobileTab, setMobileTab] = useState<MobilePaneTab>("visual");
+  const [isMaximized, setIsMaximized] = useState(false);
   const [showMetaBar, setShowMetaBar] = useState(false);
   const [aiBuilderOpen, setAiBuilderOpen] = useState(false);
   const [aiFocusToken, setAiFocusToken] = useState(0);
@@ -368,6 +371,7 @@ export function WorkflowEditorModal({
     setConfirmingDiscard(false);
     setIsDirty(false);
     setYamlOutOfSync(false);
+    setIsMaximized(false);
     setShowMetaBar(false);
     setAiBuilderOpen(Boolean(initialAiBuilderOpen));
     if (initialAiBuilderOpen) {
@@ -946,7 +950,10 @@ export function WorkflowEditorModal({
   const modalContent = (
     <div
       data-testid="workflow-editor-backdrop"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-3 md:p-5 overflow-hidden"
+      className={cn(
+        "fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm overflow-hidden",
+        isMaximized ? "p-0" : "p-0 sm:p-3 md:p-5",
+      )}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           handleClose();
@@ -960,7 +967,13 @@ export function WorkflowEditorModal({
           initialRecord ? t("editor.titleEdit") : t("editor.titleNew")
         }
         data-testid="workflow-editor-modal"
-        className="relative flex flex-col w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a] bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0"
+        data-maximized={isMaximized ? "true" : "false"}
+        className={cn(
+          "relative flex flex-col bg-background dark:bg-[#091121] text-foreground shadow-2xl overflow-hidden min-w-0",
+          isMaximized
+            ? "w-screen h-screen max-w-none max-h-none rounded-none border-0"
+            : "w-full h-full sm:h-[min(92vh,860px)] sm:max-w-[1380px] sm:rounded-2xl border-0 sm:border border-border dark:border-[#1e2e4a]",
+        )}
       >
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
         <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border dark:border-[#1e2e4a] bg-card dark:bg-[#0c1425] shrink-0 min-w-0">
@@ -1241,6 +1254,26 @@ export function WorkflowEditorModal({
                 </button>
               </div>
             )}
+
+            <button
+              type="button"
+              data-testid="workflow-editor-maximize-btn"
+              aria-pressed={isMaximized}
+              aria-label={
+                isMaximized ? t("editor.restoreAria") : t("editor.maximizeAria")
+              }
+              title={
+                isMaximized ? t("editor.restoreAria") : t("editor.maximizeAria")
+              }
+              onClick={() => setIsMaximized((prev) => !prev)}
+              className="hidden sm:inline-flex items-center justify-center h-8 w-8 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {isMaximized ? (
+                <Minimize2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
 
             <button
               type="button"
