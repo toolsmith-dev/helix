@@ -267,6 +267,42 @@ pub async fn prepare_local_worker_workspace(
 
 pub struct LocalWorkerExecutor;
 
+const WORKER_WAKEUP_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeupWaitOutcome {
+    ReCheck,
+    Cancelled,
+}
+
+async fn wait_for_wakeup_or_cancel(
+    notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    run_cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    poll_interval: Duration,
+) -> WakeupWaitOutcome {
+    if let Some(rx) = run_cancel_rx {
+        if *rx.borrow() {
+            return WakeupWaitOutcome::Cancelled;
+        }
+        tokio::select! {
+            _ = notified => WakeupWaitOutcome::ReCheck,
+            changed = rx.changed() => {
+                if changed.is_ok() && *rx.borrow() {
+                    WakeupWaitOutcome::Cancelled
+                } else {
+                    WakeupWaitOutcome::ReCheck
+                }
+            }
+            _ = tokio::time::sleep(poll_interval) => WakeupWaitOutcome::ReCheck,
+        }
+    } else {
+        tokio::select! {
+            _ = notified => WakeupWaitOutcome::ReCheck,
+            _ = tokio::time::sleep(poll_interval) => WakeupWaitOutcome::ReCheck,
+        }
+    }
+}
+
 #[async_trait]
 impl WorkerExecutor for LocalWorkerExecutor {
     async fn execute(&self, ctx: WorkerExecContext) -> WorkerExecOutcome {
@@ -404,6 +440,12 @@ impl WorkerExecutor for LocalWorkerExecutor {
         let prompt = match build_worker_prompt_checked(&db, &run, &task, role_cfg).await {
             Ok(p) => p,
             Err(err) => {
+                let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+                    &db,
+                    sink.as_ref(),
+                    std::slice::from_ref(&child_session.id),
+                )
+                .await;
                 acp_manager
                     .teamwork_session_bindings
                     .lock()
@@ -437,19 +479,89 @@ impl WorkerExecutor for LocalWorkerExecutor {
         )
         .await;
 
+        let mut cancelled_while_waiting = false;
         if prompt_res.is_ok() {
             let max_continuations = if task.max_retries < 0 {
                 10
             } else {
                 task.max_retries.clamp(0, 10)
             } as usize;
-            for _ in 0..max_continuations {
+            let mut continuations_used: usize = 0;
+            let mut run_cancel_rx = acp_manager
+                .teamwork_cancel_tokens
+                .lock()
+                .await
+                .get(&run.id)
+                .map(|tx| tx.subscribe());
+
+            loop {
+                if run_cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    cancelled_while_waiting = true;
+                    break;
+                }
                 let Ok(current) = get_teamwork_task(&db, &task.id).await else {
                     break;
                 };
                 if current.status != "in_progress" {
                     break;
                 }
+                if let Ok(current_run) = get_teamwork_run(&db, &run.id).await {
+                    if current_run.status == "cancelled" {
+                        cancelled_while_waiting = true;
+                        break;
+                    }
+                }
+
+                // Wakeup-aware pause: while the worker has a pending scheduled
+                // wakeup or a wakeup-dispatched/active turn running, wait
+                // reactively without consuming `max_continuations`, keeping
+                // `teamwork_session_bindings` and the ACP session alive.
+                let has_pending =
+                    crate::captain_wakeups::has_pending_wakeup(&db, &child_session.id)
+                        .await
+                        .unwrap_or(false);
+                let wakeup_in_flight =
+                    acp_manager.has_in_flight_wakeup_dispatch(&child_session.id);
+                let turn_active = acp_manager.has_active_turn(&child_session.id);
+
+                if has_pending || wakeup_in_flight || turn_active {
+                    let session_notify = acp_manager.session_wakeup_notifier(&child_session.id);
+                    let notified = session_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+
+                    // Re-check after enabling notification so we cannot miss a
+                    // wakeup completion that raced with registration.
+                    let still_pending =
+                        crate::captain_wakeups::has_pending_wakeup(&db, &child_session.id)
+                            .await
+                            .unwrap_or(false);
+                    let still_in_flight =
+                        acp_manager.has_in_flight_wakeup_dispatch(&child_session.id);
+                    let still_active = acp_manager.has_active_turn(&child_session.id);
+                    if !still_pending && !still_in_flight && !still_active {
+                        continue;
+                    }
+
+                    if wait_for_wakeup_or_cancel(
+                        notified,
+                        run_cancel_rx.as_mut(),
+                        WORKER_WAKEUP_WAIT_POLL_INTERVAL,
+                    )
+                    .await
+                        == WakeupWaitOutcome::Cancelled
+                    {
+                        cancelled_while_waiting = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                if continuations_used >= max_continuations {
+                    break;
+                }
+                continuations_used += 1;
+
                 let nudge = if let Some(val_err) =
                     super::mcp::take_output_validation_error(&task.id)
                 {
@@ -458,7 +570,7 @@ impl WorkerExecutor for LocalWorkerExecutor {
                         val_err
                     )
                 } else {
-                    "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or wait for any running command/build/test to finish), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string()
+                    "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or schedule a wakeup with `app_schedule_wakeup` if waiting on a long-running command or external condition), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string()
                 };
                 prompt_res = service::send_prompt(
                     sink.clone(),
@@ -474,6 +586,15 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 }
             }
         }
+
+        // Cancel any lingering pending wakeups for this worker session so
+        // orphaned timers never fire after the task exits or is cancelled.
+        let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+            &db,
+            sink.as_ref(),
+            std::slice::from_ref(&child_session.id),
+        )
+        .await;
 
         acp_manager
             .teamwork_session_bindings
@@ -500,7 +621,9 @@ impl WorkerExecutor for LocalWorkerExecutor {
             if current.status == "in_progress" {
                 match prompt_res {
                     Ok(()) => {
-                        let msg = if let Some(val_err) = remaining_validation_err {
+                        let msg = if cancelled_while_waiting {
+                            "Worker cancelled while waiting on scheduled wakeup.".to_string()
+                        } else if let Some(val_err) = remaining_validation_err {
                             format!(
                                 "Worker finished without satisfying structured output contract: {}",
                                 val_err
@@ -542,6 +665,13 @@ impl WorkerExecutor for LocalWorkerExecutor {
     ) -> Result<(), String> {
         let task = get_teamwork_task(db, task_id).await?;
         if let Some(wsid) = task.worker_session_id {
+            let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+                db,
+                None,
+                std::slice::from_ref(&wsid),
+            )
+            .await;
+            acp_manager.notify_session_wakeup(&wsid);
             acp_manager
                 .teamwork_session_bindings
                 .lock()

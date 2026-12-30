@@ -303,6 +303,41 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
+/// RAII guard tracking an in-flight wakeup dispatch/turn for a session.
+///
+/// Acquired right before a due wakeup row transitions from `pending` to `fired`
+/// in SQLite and held until the dispatched `send_prompt` turn completes (or is
+/// dropped if the session is skipped/Captain-routed). Dropping the guard
+/// decrements the in-flight counter and notifies any reactive waiters (such as
+/// Teamwork `LocalWorkerExecutor`).
+pub struct WakeupDispatchGuard {
+    in_flight: Arc<StdMutex<HashMap<String, usize>>>,
+    notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+    session_id: String,
+}
+
+impl Drop for WakeupDispatchGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.in_flight.lock() {
+            if let Some(count) = map.get_mut(&self.session_id) {
+                if *count <= 1 {
+                    map.remove(&self.session_id);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+        let notify = self
+            .notifiers
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&self.session_id).cloned());
+        if let Some(n) = notify {
+            n.notify_waiters();
+        }
+    }
+}
+
 /// Test seam allowing integration tests to pause `ensure_acp_session` after
 /// inserting a freshly opened client and before its post-insert commit.
 #[derive(Clone)]
@@ -359,6 +394,8 @@ pub struct AcpSessionManager {
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub session_completion_state: Arc<StdMutex<HashMap<String, CompletionRecord>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    pub in_flight_wakeup_dispatches: Arc<StdMutex<HashMap<String, usize>>>,
+    pub session_wakeup_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     pub session_console_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     pub session_acp_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
@@ -454,6 +491,8 @@ impl Default for AcpSessionManager {
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
+            in_flight_wakeup_dispatches: Arc::new(StdMutex::new(HashMap::new())),
+            session_wakeup_notifiers: Arc::new(StdMutex::new(HashMap::new())),
             session_console_logs: Arc::new(StdMutex::new(HashMap::new())),
             session_acp_logs: Arc::new(StdMutex::new(HashMap::new())),
             memory_mcp: TokioMutex::new(None),
@@ -547,6 +586,63 @@ impl AcpSessionManager {
     ) -> Self {
         self.desktop_manager = desktop_manager;
         self
+    }
+
+    /// Begin tracking an in-flight wakeup dispatch for `session_id`.
+    /// The returned RAII guard decrements the counter and notifies reactive
+    /// waiters when dropped.
+    pub(crate) fn begin_wakeup_dispatch(&self, session_id: &str) -> WakeupDispatchGuard {
+        if let Ok(mut map) = self.in_flight_wakeup_dispatches.lock() {
+            *map.entry(session_id.to_string()).or_insert(0) += 1;
+        }
+        WakeupDispatchGuard {
+            in_flight: Arc::clone(&self.in_flight_wakeup_dispatches),
+            notifiers: Arc::clone(&self.session_wakeup_notifiers),
+            session_id: session_id.to_string(),
+        }
+    }
+
+    /// Returns `true` if `session_id` currently has an in-flight wakeup
+    /// evaluation or dispatched wakeup turn.
+    pub fn has_in_flight_wakeup_dispatch(&self, session_id: &str) -> bool {
+        self.in_flight_wakeup_dispatches
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).copied())
+            .is_some_and(|count| count > 0)
+    }
+
+    /// Returns `true` if `session_id` currently has an active ACP turn running.
+    pub fn has_active_turn(&self, session_id: &str) -> bool {
+        self.active_turns
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(session_id))
+    }
+
+    /// Returns (or creates) the reactive `Notify` handle for wakeup state
+    /// changes on `session_id`.
+    pub fn session_wakeup_notifier(&self, session_id: &str) -> Arc<tokio::sync::Notify> {
+        let mut map = self
+            .session_wakeup_notifiers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(session_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
+        )
+    }
+
+    /// Signal any reactive waiters observing wakeup state on `session_id`.
+    pub fn notify_session_wakeup(&self, session_id: &str) {
+        let notify = self
+            .session_wakeup_notifiers
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned());
+        if let Some(n) = notify {
+            n.notify_waiters();
+        }
     }
 
     /// Returns the runtime screenshot subdirectories (`desktop-screenshots` and
@@ -790,6 +886,14 @@ impl AcpSessionManager {
         if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
             attachments.remove(session_id);
         }
+        if let Some(notify) = self
+            .session_wakeup_notifiers
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id))
+        {
+            notify.notify_waiters();
+        }
         self.browser_pool.close_session(session_id).await;
         self.desktop_manager.destroy_session_if_active(session_id).await;
         if let Some(cached) = self.sessions.lock().await.remove(session_id) {
@@ -812,6 +916,11 @@ impl AcpSessionManager {
         }
         if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
             attachments.clear();
+        }
+        if let Ok(mut notifiers) = self.session_wakeup_notifiers.lock() {
+            for (_, notify) in notifiers.drain() {
+                notify.notify_waiters();
+            }
         }
         if count == 0 {
             self.desktop_manager.destroy_all_active().await;
@@ -866,6 +975,16 @@ impl AcpSessionManager {
                 {
                     if !parent_id.is_empty() {
                         protected_sessions.insert(parent_id.to_string());
+                    }
+                }
+            }
+        }
+
+        {
+            if let Ok(dispatches) = self.in_flight_wakeup_dispatches.lock() {
+                for (session_id, &count) in dispatches.iter() {
+                    if count > 0 {
+                        protected_sessions.insert(session_id.clone());
                     }
                 }
             }

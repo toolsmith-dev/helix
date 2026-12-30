@@ -123,6 +123,7 @@ mod teamwork_queued_task_lifecycle_tests;
 mod teamwork_recovery_tests;
 mod teamwork_remote_executor_tests;
 mod teamwork_wall_clock_timing_tests;
+mod teamwork_worker_wakeups_tests;
 mod teamwork_worktree_auto_merge_tests;
 mod telegram_connector_and_router_tests;
 mod telegram_media_permissions_sync_tests;
