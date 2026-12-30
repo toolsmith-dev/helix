@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   BrowserHistoryProvider,
@@ -114,30 +121,168 @@ describe("TitleBar", () => {
     expect(maxBtn).not.toHaveClass("bg-accent");
   });
 
-  it("renders update notification button in chrome when an update is available", async () => {
+  it("renders an update pill that opens a release-notes popover without starting the update", async () => {
     const user = userEvent.setup();
     const onInstallUpdate = vi.fn();
     const updateInfo = {
       version: "0.2.0",
       currentVersion: "0.1.1",
+      notes: "Highlights:\n- Faster startup\n- Fixed sync bug",
       install: vi.fn(),
     };
 
-    const { rerender } = render(
+    render(
       <TitleBar
         availableUpdate={updateInfo}
         onInstallUpdate={onInstallUpdate}
       />,
     );
 
-    const updateBtn = screen.getByRole("button", {
-      name: "Install update v0.2.0",
-    });
+    const updateBtn = screen.getByRole("button", { name: "Update v0.2.0" });
     expect(updateBtn).toHaveTextContent("Update v0.2.0");
-    await user.click(updateBtn);
-    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+    expect(updateBtn).toHaveAttribute("aria-haspopup", "dialog");
+    expect(updateBtn).toHaveAttribute("aria-expanded", "false");
+    expect(updateBtn).toHaveAttribute(
+      "title",
+      "Helix v0.2.0 is available — click to view release notes and install",
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Update available" }),
+    ).not.toBeInTheDocument();
 
-    rerender(
+    await user.click(updateBtn);
+    expect(onInstallUpdate).not.toHaveBeenCalled();
+    expect(updateBtn).toHaveAttribute("aria-expanded", "true");
+    expect(updateBtn).toHaveAttribute("aria-controls", "titlebar-update-popover");
+
+    const popover = screen.getByRole("dialog", { name: "Update available" });
+    expect(popover).toHaveAttribute("id", "titlebar-update-popover");
+    expect(popover).toHaveAttribute("tabindex", "-1");
+    expect(popover).toHaveFocus();
+    expect(
+      within(popover).getByText("Helix v0.2.0 is available"),
+    ).toBeInTheDocument();
+    expect(within(popover).getByText("Release notes")).toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("titlebar-update-release-notes").textContent,
+    ).toBe("Highlights:\n- Faster startup\n- Fixed sync bug");
+    expect(
+      within(popover).getByRole("button", { name: "Update & Restart" }),
+    ).toBeInTheDocument();
+  });
+
+  it("runs the existing update flow only from the popover's Update & Restart button", async () => {
+    const user = userEvent.setup();
+    const onInstallUpdate = vi.fn();
+    const updateInfo = {
+      version: "0.2.0",
+      currentVersion: "0.1.1",
+      notes: "Bug fixes",
+      install: vi.fn(),
+    };
+
+    render(
+      <TitleBar
+        availableUpdate={updateInfo}
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+
+    await user.click(screen.getByTestId("titlebar-update-pill"));
+    expect(onInstallUpdate).not.toHaveBeenCalled();
+    const popover = screen.getByRole("dialog", { name: "Update available" });
+    await user.click(
+      within(popover).getByRole("button", { name: "Update & Restart" }),
+    );
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("dialog", { name: "Update available" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("closes the update popover via close button, Escape with focus restore, and outside click", async () => {
+    const user = userEvent.setup();
+    const updateInfo = {
+      version: "0.2.0",
+      currentVersion: "0.1.1",
+      notes: "Bug fixes",
+      install: vi.fn(),
+    };
+
+    render(
+      <TitleBar
+        availableUpdate={updateInfo}
+        onInstallUpdate={vi.fn()}
+      />,
+    );
+
+    const pill = screen.getByTestId("titlebar-update-pill");
+    await user.click(pill);
+    expect(screen.getByRole("dialog", { name: "Update available" })).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Close update details" }),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Update available" }),
+    ).not.toBeInTheDocument();
+    expect(pill).toHaveFocus();
+
+    await user.click(pill);
+    expect(screen.getByRole("dialog", { name: "Update available" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Update available" }),
+    ).not.toBeInTheDocument();
+    expect(pill).toHaveFocus();
+
+    await user.click(pill);
+    expect(screen.getByRole("dialog", { name: "Update available" })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Update available" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it.each([null, "   \n  "])(
+    "renders a release-notes fallback when notes are missing or blank (%p)",
+    async (notes) => {
+      const user = userEvent.setup();
+      const updateInfo = {
+        version: "0.2.0",
+        currentVersion: "0.1.1",
+        notes,
+        install: vi.fn(),
+      };
+
+      render(
+        <TitleBar
+          availableUpdate={updateInfo}
+          onInstallUpdate={vi.fn()}
+        />,
+      );
+
+      await user.click(screen.getByTestId("titlebar-update-pill"));
+      expect(
+        screen.getByTestId("titlebar-update-release-notes"),
+      ).toHaveTextContent(
+        "Release notes aren't available for this version.",
+      );
+    },
+  );
+
+  it("shows install progress, stage labels, and retry details on the pill and popover", async () => {
+    const user = userEvent.setup();
+    const onInstallUpdate = vi.fn();
+    const updateInfo = {
+      version: "0.2.0",
+      currentVersion: "0.1.1",
+      notes: "Bug fixes",
+      install: vi.fn(),
+    };
+
+    const { rerender } = render(
       <TitleBar
         availableUpdate={updateInfo}
         isInstallingUpdate={true}
@@ -145,12 +290,52 @@ describe("TitleBar", () => {
         onInstallUpdate={onInstallUpdate}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "Install update v0.2.0" }),
-    ).toBeDisabled();
-    expect(
-      screen.getByRole("button", { name: "Install update v0.2.0" }),
-    ).toHaveTextContent("Updating… 45%");
+    const progressBtn = screen.getByRole("button", {
+      name: "Updating… 45%",
+    });
+    expect(progressBtn).toBeDisabled();
+    expect(progressBtn).toHaveTextContent("Updating… 45%");
+
+    rerender(
+      <TitleBar
+        availableUpdate={updateInfo}
+        isInstallingUpdate={true}
+        updateProgress={100}
+        updateStage="restarting"
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+    const restartingBtn = screen.getByRole("button", {
+      name: "Restarting…",
+    });
+    expect(restartingBtn).toBeDisabled();
+    expect(restartingBtn).toHaveTextContent("Restarting…");
+    expect(restartingBtn).toHaveAttribute("title", "Restarting Helix…");
+
+    rerender(
+      <TitleBar
+        availableUpdate={updateInfo}
+        updateError="network timeout"
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+    const retryBtn = screen.getByRole("button", { name: "Update v0.2.0" });
+    expect(retryBtn).toBeEnabled();
+    expect(retryBtn).toHaveTextContent("Update v0.2.0");
+    expect(retryBtn).toHaveAttribute(
+      "title",
+      "Helix v0.2.0 update failed: network timeout — click to view details and retry",
+    );
+
+    await user.click(retryBtn);
+    const popover = screen.getByRole("dialog", { name: "Update available" });
+    expect(within(popover).getByRole("alert")).toHaveTextContent(
+      "network timeout",
+    );
+    await user.click(
+      within(popover).getByRole("button", { name: "Update & Restart" }),
+    );
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("renders the web install button as muted secondary chrome", async () => {
@@ -552,7 +737,7 @@ describe("TitleBar", () => {
     expect(installBtn.querySelector("span")?.className).toContain("sm:inline");
 
     const updateBtn = screen.getByRole("button", {
-      name: "Install update v0.2.0",
+      name: "Update v0.2.0",
     });
     const updateLabelSpan = Array.from(updateBtn.querySelectorAll("span")).find(
       (el) => el.textContent?.includes("Update v0.2.0"),

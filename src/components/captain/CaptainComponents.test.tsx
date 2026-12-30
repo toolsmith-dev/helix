@@ -701,6 +701,11 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
     expect(onOpenSession).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Inline quick-action Stop is hidden once the modal takes focus, so focus
+    // returns to the always-visible overflow menu trigger.
+    expect(document.activeElement).toBe(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-1"),
+    );
   });
 
   it("handles cancel, backdrop, X, Escape, and focus for the Stop confirmation modal", () => {
@@ -720,6 +725,9 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     const stopButton = screen.getByTestId("captain-workstream-stop-ws-1");
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
     stopButton.focus();
     fireEvent.click(stopButton);
 
@@ -734,11 +742,13 @@ describe("CaptainWorkstreamsDrawer", () => {
     });
     expect(document.activeElement).toBe(keepRunningButton);
 
+    // The inline Stop trigger is hidden while the modal is open, so closing
+    // restores focus to the card's always-visible overflow menu trigger.
     fireEvent.click(keepRunningButton);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     fireEvent.click(
@@ -748,13 +758,14 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     fireEvent.click(screen.getByRole("dialog", { name: "Stop workstream?" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     const escapeDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
@@ -765,7 +776,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     // Once the modal is closed, Escape still closes the drawer as before.
     fireEvent.keyDown(window, { key: "Escape" });
@@ -784,6 +795,9 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
 
     const stopButton = screen.getByTestId("captain-workstream-stop-ws-1");
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
     stopButton.focus();
     fireEvent.click(stopButton);
 
@@ -831,7 +845,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(stopButton);
+    expect(document.activeElement).toBe(menuTrigger);
 
     fireEvent.click(stopButton);
     const secondDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
@@ -840,7 +854,123 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
+  });
+
+  it("falls back to the overflow menu trigger when the inline Stop trigger has zero client rects", () => {
+    const onCancelWorkstream = vi.fn();
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={onCancelWorkstream}
+      />,
+    );
+
+    const stopButton = screen.getByTestId(
+      "captain-workstream-stop-ws-1",
+    ) as HTMLButtonElement;
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    );
+    // Simulates the browser state while the modal is open: the inline
+    // quick-action is display:none, so it has no client rects and cannot
+    // receive focus.
+    const rectsSpy = vi
+      .spyOn(stopButton, "getClientRects")
+      .mockReturnValue([] as unknown as DOMRectList);
+
+    stopButton.focus();
+    fireEvent.click(stopButton);
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    ).toBe(document.activeElement);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(menuTrigger);
+    expect(document.activeElement).not.toBe(stopButton);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Confirm also leaves focus on the visible overflow trigger.
+    fireEvent.click(stopButton);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop workstream" }),
+    );
+    expect(onCancelWorkstream).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(menuTrigger);
+    expect(document.activeElement).not.toBe(document.body);
+
+    rectsSpy.mockRestore();
+  });
+
+  it("restores focus to the inline Stop trigger when it is still rendered on close", () => {
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={vi.fn()}
+      />,
+    );
+
+    const stopButton = screen.getByTestId(
+      "captain-workstream-stop-ws-1",
+    ) as HTMLButtonElement;
+    const rectsSpy = vi
+      .spyOn(stopButton, "getClientRects")
+      .mockReturnValue([
+        { width: 24, height: 24 } as DOMRect,
+      ] as unknown as DOMRectList);
+
+    stopButton.focus();
+    fireEvent.click(stopButton);
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(stopButton);
+
+    rectsSpy.mockRestore();
+  });
+
+  it("restores focus to the ⋮ trigger after closing the overflow-menu Stop confirmation", () => {
+    const onCancelWorkstream = vi.fn();
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={onCancelWorkstream}
+      />,
+    );
+
+    const menuTrigger = screen.getByTestId(
+      "captain-workstream-menu-trigger-ws-1",
+    ) as HTMLButtonElement;
+    const rectsSpy = vi
+      .spyOn(menuTrigger, "getClientRects")
+      .mockReturnValue([
+        { width: 24, height: 24 } as DOMRect,
+      ] as unknown as DOMRectList);
+
+    menuTrigger.focus();
+    fireEvent.click(menuTrigger);
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-stop-ws-1"));
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    ).toBe(document.activeElement);
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep running" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
+
+    rectsSpy.mockRestore();
   });
 
   it("renders all 6 state badges, active header state counts, and Clear completed button when ready/merged exist", () => {
