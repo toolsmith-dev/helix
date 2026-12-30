@@ -37,6 +37,7 @@ const workflowModules = import.meta.glob("./*.{ts,tsx}", {
 const teamworkModules = import.meta.glob(
   [
     "../teamwork/Workflow*.{ts,tsx}",
+    "../teamwork/TeamworkComposerControl.tsx",
     "../teamwork/TeamworkDagGraph.tsx",
     "../teamwork/TeamworkGoalPrompt.tsx",
     "../teamwork/TeamworkTaskModal.tsx",
@@ -236,6 +237,7 @@ describe("workflow UI theme compliance", () => {
       "src/components/workflows/WorkflowMiniPipelineStrip.tsx",
       "src/components/teamwork/WorkflowLiveRunSections.tsx",
       "src/components/teamwork/WorkflowHumanGateHeroCard.tsx",
+      "src/components/teamwork/TeamworkComposerControl.tsx",
       "src/components/teamwork/TeamworkDagGraph.tsx",
       "src/components/teamwork/TeamworkGoalPrompt.tsx",
       "src/components/teamwork/TeamworkTaskModal.tsx",
