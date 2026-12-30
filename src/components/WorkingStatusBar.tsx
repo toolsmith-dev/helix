@@ -5,7 +5,6 @@ import type { CaptainLiveState } from "../types";
 import { formatElapsedDuration } from "../lib/duration";
 import { getCaptainWorkingPhrase } from "../utils/captainStatusPhrase";
 import type { LiveActivityDisplayPhase } from "../utils/stabilizeLiveStatus";
-import { formatShortcutForDisplay } from "../utils/keyboard";
 import { cn } from "../lib/utils";
 import { ShortcutTooltip } from "./ShortcutKbd";
 
@@ -86,13 +85,6 @@ const WorkingStatusBar = memo(function WorkingStatusBar({
   const stopBaseLabel = isStopping
     ? t("composer.stopping")
     : t("composer.stopGeneration");
-  const shortcutHint = stopShortcut
-    ? formatShortcutForDisplay(stopShortcut)
-    : "";
-  const stopTitle =
-    shortcutHint && !isStopping
-      ? `${stopBaseLabel} (${shortcutHint})`
-      : stopBaseLabel;
 
   return (
     <div
@@ -151,7 +143,6 @@ const WorkingStatusBar = memo(function WorkingStatusBar({
                 ? t("composer.stoppingGeneration")
                 : t("composer.stopGeneration")
             }
-            title={stopTitle}
             disabled={isStopping}
             onClick={onStop}
             className={cn(
