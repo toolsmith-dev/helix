@@ -4226,8 +4226,12 @@ pub async fn update_session_project(
 
     let now = Utc::now();
     if apply_project_default_agent {
+        // Re-applying project defaults reinitializes agent/model configuration, so any
+        // prior fallback episode or skipped diagnostic (and a possible agent change)
+        // must not leave a stale fallback banner behind. User fallback config
+        // (`fallback_disabled`, `fallback_models_override`) is preserved.
         query(
-            "UPDATE sessions SET project_id = ?, title = ?, agent_connection_id = ?, acp_session_id = NULL, worktree_path = NULL, worktree_branch = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
+            "UPDATE sessions SET project_id = ?, title = ?, agent_connection_id = ?, acp_session_id = NULL, worktree_path = NULL, worktree_branch = NULL, pending_context_mode = NULL, pending_context_payload = NULL, resolved_model = NULL, active_model = NULL, fallback_used = 0, fallback_reason = NULL, original_model = NULL, original_agent_connection_id = NULL, fallback_skipped_reason = NULL, fallback_skipped_detail = NULL, resolved_mode = NULL, resolved_thought_level = NULL, resolved_effort_level = NULL, resolved_context_mode = NULL, updated_at = ? WHERE id = ?",
         )
         .bind(&project_id)
         .bind(&next_title)
@@ -10219,6 +10223,10 @@ async fn try_switch_session_to_fallback_agent(
     // 4. Apply the target model with the same in-place / restart-resume matching as
     //    the same-agent fallback path.
     let model_config_id = model_config_id_for_options(&cached.config_options);
+    let prev_model_override = get_session_config_overrides(db, acp_manager, session_id)
+        .await
+        .get(&model_config_id)
+        .cloned();
     let (config_options, used_restart, new_generation) = match try_switch_session_model_for_fallback(
         sink,
         db,
@@ -10268,6 +10276,23 @@ async fn try_switch_session_to_fallback_agent(
             .await
             .ok()
             .or(Some(switched.session));
+        // The model switch helper recorded the rejected target as the session's
+        // model override; restore the previous override and persist the actual
+        // active config so the failed candidate does not leave stale state.
+        restore_session_model_override(
+            db,
+            acp_manager,
+            session_id,
+            &model_config_id,
+            prev_model_override,
+        )
+        .await;
+        persist_session_resolved_config(
+            db,
+            session_id,
+            &resolved_config_from_options(&config_options),
+        )
+        .await;
         return Err(CrossAgentSwitchFailure {
             message,
             session,
@@ -10294,6 +10319,19 @@ async fn try_switch_session_to_fallback_agent(
         config_options,
         used_restart,
     })
+}
+
+/// Successful fallback candidate switch returned from the per-failure candidate loop.
+struct FallbackSwitchOutcome {
+    /// Agent the session was running on before this candidate was applied.
+    from_agent_id: String,
+    target_agent_id: String,
+    target_model: String,
+    config_options: Vec<SessionConfigOption>,
+    used_restart: bool,
+    /// True when the cross-agent branch tore down the previous ACP session and
+    /// opened a fresh one on the target agent (requires a rebuilt prompt).
+    agent_handoff: bool,
 }
 
 struct CrossAgentPromptContext<'a> {
@@ -15942,16 +15980,11 @@ async fn send_prompt_inner(
         if let Some((cat, failure_err)) = retry_candidate {
             let label = current_model.clone().unwrap_or_default();
             fallback_failures.push((label, failure_err));
-            // Agent the failed attempt actually ran on; if the eventual successful
-            // candidate ends up on a different agent, the retry prompt must be built
-            // for a fresh target-agent ACP session.
-            let attempt_agent_id = current_agent_id.clone();
 
             let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
             let chain =
                 resolve_fallback_chain_for_session(&session, &current_agent_id, &ui_settings);
-            // (target agent id, target model id, updated options, used restart)
-            let mut switched: Option<(String, String, Vec<SessionConfigOption>, bool)> = None;
+            let mut switched: Option<FallbackSwitchOutcome> = None;
 
             for candidate in chain {
                 let target_key = (
@@ -15962,8 +15995,9 @@ async fn send_prompt_inner(
                     continue;
                 }
                 attempted_targets.insert(target_key);
+                let candidate_from_agent = cached.agent_id.clone();
 
-                let same_agent = candidate.agent_connection_id == cached.agent_id
+                let same_agent = candidate.agent_connection_id == candidate_from_agent
                     && candidate.agent_connection_id == current_agent_id;
                 if same_agent {
                     match try_switch_session_model_for_fallback(
@@ -15981,12 +16015,14 @@ async fn send_prompt_inner(
                             if let Some(updated_gen) = new_generation {
                                 cached_generation = updated_gen;
                             }
-                            switched = Some((
-                                candidate.agent_connection_id,
-                                candidate.model_id,
-                                updated_options,
+                            switched = Some(FallbackSwitchOutcome {
+                                from_agent_id: candidate_from_agent,
+                                target_agent_id: candidate.agent_connection_id,
+                                target_model: candidate.model_id,
+                                config_options: updated_options,
                                 used_restart,
-                            ));
+                                agent_handoff: false,
+                            });
                             break;
                         }
                         Err(switch_err) => {
@@ -16014,12 +16050,14 @@ async fn send_prompt_inner(
                         cached_generation = ok.generation;
                         model_config_id = ok.model_config_id;
                         fallback_handoff_failure = None;
-                        switched = Some((
-                            candidate.agent_connection_id,
-                            candidate.model_id,
-                            ok.config_options,
-                            ok.used_restart,
-                        ));
+                        switched = Some(FallbackSwitchOutcome {
+                            from_agent_id: candidate_from_agent,
+                            target_agent_id: candidate.agent_connection_id,
+                            target_model: candidate.model_id,
+                            config_options: ok.config_options,
+                            used_restart: ok.used_restart,
+                            agent_handoff: true,
+                        });
                         break;
                     }
                     Err(failure) => {
@@ -16056,10 +16094,16 @@ async fn send_prompt_inner(
                 }
             }
 
-            if let Some((target_agent_id, next_model, updated_options, used_restart)) = switched {
+            if let Some(FallbackSwitchOutcome {
+                from_agent_id: from_agent,
+                target_agent_id,
+                target_model: next_model,
+                config_options: updated_options,
+                used_restart,
+                agent_handoff,
+            }) = switched
+            {
                 let from_model = current_model.clone();
-                let from_agent = attempt_agent_id;
-                let agent_handoff = from_agent != target_agent_id;
                 current_model = Some(next_model.clone());
                 current_agent_id = target_agent_id.clone();
                 active_fallback_retry = true;
