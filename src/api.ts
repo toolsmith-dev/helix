@@ -876,6 +876,7 @@ export const switchSessionContext = (params: {
   targetModelValue?: string | null;
   mode: ContextTransferMode;
   summaryOverride?: string | null;
+  replayPendingRequest?: boolean | null;
 }): Promise<SwitchSessionContextResult> =>
   invoke("switch_session_context", {
     sessionId: params.sessionId,
@@ -884,6 +885,7 @@ export const switchSessionContext = (params: {
     targetModelValue: params.targetModelValue ?? null,
     mode: params.mode,
     summaryOverride: params.summaryOverride ?? null,
+    replayPendingRequest: params.replayPendingRequest ?? null,
   });
 
 export const respondPermission = (

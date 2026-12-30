@@ -289,5 +289,34 @@
       "triageReplyOrSearch": "Répondre à l'élément ou cibler la recherche",
       "triageOpenExternal": "Ouvrir l'élément sélectionné dans le navigateur"
     }
+  },
+  "contextTransfer": {
+    "preflight": {
+      "replayLabel": "Le dernier tour a échoué ({{reason}}) — renvoyer votre demande au nouvel agent ?",
+      "replayLabelNoReason": "Le dernier tour a échoué — renvoyer votre demande au nouvel agent ?",
+      "description": "Votre dernier message est resté sans réponse. Le renvoi l'envoie une fois au nouvel agent après le basculement afin qu'il ne soit pas perdu.",
+      "offHint": "Renvoi désactivé — votre message figure uniquement dans le contexte transféré.",
+      "alreadyReplayed": "Votre demande sans réponse a déjà été renvoyée au nouvel agent ; elle ne sera plus renvoyée automatiquement.",
+      "reasons": {
+        "credits": "crédits",
+        "quota": "quota",
+        "rateLimit": "limite de débit",
+        "providerUnavailable": "fournisseur indisponible",
+        "auth": "authentification"
+      }
+    },
+    "degraded": {
+      "notice": "Résumé compacté indisponible — utilise un extrait de la transcription",
+      "description": "L'agent précédent n'a pas renvoyé de résumé de passation exploitable ; un extrait déterministe des messages récents a donc été utilisé."
+    },
+    "replay": {
+      "replayedNotice": "Demande en attente envoyée au nouvel agent",
+      "alreadyReplayedNotice": "La demande en attente a déjà été renvoyée précédemment",
+      "disabledNotice": "La demande en attente est uniquement incluse dans le contexte",
+      "notReplayedNotice": "La demande en attente n'a pas pu être renvoyée automatiquement — renvoyez-la si nécessaire"
+    },
+    "notice": {
+      "dismissAria": "Fermer la notification de transfert de contexte"
+    }
   }
 }
