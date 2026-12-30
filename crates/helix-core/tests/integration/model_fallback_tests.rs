@@ -1191,6 +1191,18 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         Some("credits")
     );
     assert_eq!(
+        classify_terminal_content(
+            "Provider error: Your AI credits balance is too low to continue."
+        ),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content(
+            "Provider error: Your account is out of credits."
+        ),
+        Some("credits")
+    );
+    assert_eq!(
         classify_terminal_content("Insufficient credits — please top up"),
         Some("credits")
     );
@@ -1237,6 +1249,10 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         "`⚠ Your AI credits balance is too low to continue.`",
         "\"Your AI credits balance is too low to continue.\"",
         "'out of credits' is the phrase used in the provider error.",
+        "The error says your account is out of credits.",
+        "If your account is out of credits, you can top up in Settings.",
+        "I can help with out of credits errors.",
+        "The provider returns 402. Out of credits errors mean the balance is zero.",
     ] {
         assert_eq!(
             classify_terminal_content(prose),
@@ -1929,6 +1945,10 @@ async fn initial_connect_failure_records_initial_connect_failed_skip_reason() {
         .await
         .expect("save settings");
 
+    let before_updated_at = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session")
+        .updated_at;
     let err = failing_turn(&h, "hello").await;
     assert!(
         err.contains(&missing_agent) || err.to_lowercase().contains("spawn") || err.to_lowercase().contains("not found"),
@@ -1937,6 +1957,10 @@ async fn initial_connect_failure_records_initial_connect_failed_skip_reason() {
     let session = get_session(&h.db, h.session_id.clone())
         .await
         .expect("session");
+    assert_eq!(
+        session.updated_at, before_updated_at,
+        "recording skipped-fallback diagnostics must not bump updated_at"
+    );
     assert_eq!(
         session.fallback_skipped_reason.as_deref(),
         Some("initial_connect_failed")
@@ -1956,6 +1980,97 @@ async fn initial_connect_failure_records_initial_connect_failed_skip_reason() {
     assert!(console_texts(&events)
         .iter()
         .any(|text| text.contains("initial_connect_failed")));
+}
+
+#[tokio::test]
+async fn failed_no_agent_initial_prompt_does_not_bump_updated_at_or_record_skip() {
+    let h = setup_fallback_harness("helix-fallback-no-agent-initial", "A", &["A"]).await;
+    let project_id = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("seed session")
+        .project_id;
+    let no_agent = create_session(&h.db, project_id, "No Agent Session".to_string(), None)
+        .await
+        .expect("create no-agent session");
+    // create_session falls back to the default agent when none is passed; clear it
+    // with raw SQL to model a session that genuinely has no agent connection.
+    sqlx::query("UPDATE sessions SET agent_connection_id = NULL WHERE id = ?")
+        .bind(&no_agent.id)
+        .execute(&h.db)
+        .await
+        .expect("clear agent connection");
+    let before = get_session(&h.db, no_agent.id.clone())
+        .await
+        .expect("reload no-agent session")
+        .updated_at;
+
+    // Default settings (auto fallback disabled): a no-agent prompt must not
+    // persist auto_fallback_disabled diagnostics or bump updated_at.
+    let events_before = h.sink.events().len();
+    let _ = send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        no_agent.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect_err("no-agent session should fail initial connect");
+    let after = get_session(&h.db, no_agent.id.clone())
+        .await
+        .expect("get no-agent session");
+    assert_eq!(
+        after.updated_at, before,
+        "failed initial connect must not bump updated_at"
+    );
+    assert!(after.fallback_skipped_reason.is_none());
+    assert!(after.fallback_skipped_detail.is_none());
+    let events = h.sink.events();
+    let first_events = &events[events_before..];
+    assert!(!first_events.iter().any(|(event, payload)| {
+        event == "prompt-update"
+            && payload.get("type").and_then(Value::as_str) == Some("modelFallbackSkipped")
+    }));
+    assert!(!console_texts(first_events)
+        .iter()
+        .any(|text| text.contains("Automatic model fallback skipped")));
+
+    // Even with automatic fallback enabled, a session with no agent connection
+    // has no eligible fallback target and must not record a skip diagnostic.
+    let ui = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("enable auto fallback");
+    let events_before_enabled = h.sink.events().len();
+    let _ = send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        no_agent.id.clone(),
+        "hello again".to_string(),
+        None,
+    )
+    .await
+    .expect_err("no-agent session should still fail initial connect");
+    let after_enabled = get_session(&h.db, no_agent.id.clone())
+        .await
+        .expect("get no-agent session after enabled retry");
+    assert_eq!(
+        after_enabled.updated_at, before,
+        "no-agent initial connect must not bump updated_at even when auto fallback is enabled"
+    );
+    assert!(after_enabled.fallback_skipped_reason.is_none());
+    assert!(after_enabled.fallback_skipped_detail.is_none());
+    let events = h.sink.events();
+    let second_events = &events[events_before_enabled..];
+    assert!(!second_events.iter().any(|(event, payload)| {
+        event == "prompt-update"
+            && payload.get("type").and_then(Value::as_str) == Some("modelFallbackSkipped")
+    }));
 }
 
 fn remote_model_options(current: &str) -> Vec<SessionConfigOption> {

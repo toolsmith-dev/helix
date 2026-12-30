@@ -1374,6 +1374,18 @@ fn normalize_terminal_content_for_classification(text: &str) -> String {
             .trim_start_matches(is_terminal_banner_decoration)
             .to_string();
         for wrapper in [
+            "provider error:",
+            "provider error -",
+            "provider error –",
+            "provider error —",
+            "api error:",
+            "api error -",
+            "billing error:",
+            "billing error -",
+            "request error:",
+            "request error -",
+            "service error:",
+            "service error -",
             "error:",
             "error -",
             "error –",
@@ -1415,119 +1427,97 @@ const TERMINAL_CREDIT_PHRASES: &[&str] = &[
     "credits exhausted",
 ];
 
-/// True when the clause immediately before a credit phrase reads like a failure
-/// statement rather than ordinary prose. Copula/auxiliary verbs require a real
-/// billing/provider subject ("your account is out of credits", "you have run out
-/// of credits") so "this is out of credits wording..." stays prose.
-fn terminal_failure_clause(clause: &str) -> bool {
-    if clause.is_empty() {
-        return true;
-    }
-    if clause.ends_with('-') || clause.ends_with('—') || clause.ends_with('–') {
-        return true;
-    }
-    if clause.ends_with(':') {
-        let label = clause.trim_end_matches(':').trim();
-        return label == "error"
-            || label == "errors"
-            || label == "warning"
-            || label == "warn"
-            || label == "notice"
-            || label == "failure"
-            || label == "failed"
-            || label.ends_with(" error")
-            || label.ends_with(" failure");
-    }
-    if clause.ends_with(" due to") || clause.ends_with(" because") {
-        return true;
-    }
-    let words: Vec<&str> = clause.split_whitespace().collect();
-    let Some(verb) = words.last().copied() else {
-        return true;
-    };
-    let subject = words
-        .len()
-        .checked_sub(2)
-        .and_then(|idx| words.get(idx))
-        .copied();
-    match verb {
-        "is" | "are" | "was" | "were" | "am" => matches!(
-            subject,
-            Some(
-                "account"
-                    | "accounts"
-                    | "balance"
-                    | "balances"
-                    | "plan"
-                    | "plans"
-                    | "subscription"
-                    | "subscriptions"
-                    | "workspace"
-                    | "organization"
-                    | "organisation"
-                    | "org"
-                    | "team"
-                    | "provider"
-                    | "service"
-                    | "api"
-                    | "model"
-                    | "agent"
-                    | "key"
-                    | "token"
-            )
-        ),
-        "has" | "have" | "had" => matches!(
-            subject,
-            Some(
-                "account"
-                    | "accounts"
-                    | "balance"
-                    | "balances"
-                    | "plan"
-                    | "plans"
-                    | "subscription"
-                    | "subscriptions"
-                    | "workspace"
-                    | "organization"
-                    | "organisation"
-                    | "org"
-                    | "team"
-                    | "you"
-                    | "provider"
-                    | "service"
-                    | "api"
-                    | "model"
-                    | "agent"
-                    | "key"
-                    | "token"
-            )
-        ),
-        "failed" | "failure" | "error" | "errors" | "because" | "with" | "warning"
-        | "alert" => true,
-        _ => false,
-    }
-}
+/// Anchored lead-ins that may precede a credit-exhaustion phrase in a genuine
+/// provider banner. Normalization has already stripped leading decoration,
+/// explicit error labels (`error:`, `provider error:`, `warning:`, ...) and a
+/// leading `your `. The portion of the normalized message before the phrase must
+/// equal one of these frames exactly (or the phrase must start the content):
+/// this rejects reported speech ("The error says your account is out of
+/// credits."), conditionals ("If your account is out of credits..."), help prose
+/// ("I can help with out of credits errors."), and phrases in later explanatory
+/// sentences ("The provider returns 402. Out of credits errors mean...").
+const TERMINAL_CREDIT_FAILURE_PREFIXES: &[&str] = &[
+    // Billing container/account statements after leading "your " was peeled.
+    "account is",
+    "account has",
+    "accounts are",
+    "accounts have",
+    "balance is",
+    "balances are",
+    "plan is",
+    "plan has",
+    "plans are",
+    "subscription is",
+    "subscription has",
+    "subscriptions are",
+    "workspace is",
+    "workspace has",
+    "team is",
+    "team has",
+    "organization is",
+    "organization has",
+    "organisation is",
+    "organisation has",
+    "org is",
+    "org has",
+    "provider is",
+    "provider has",
+    "service is",
+    "api is",
+    "api has",
+    "api key is",
+    "key is",
+    "key has",
+    "model is",
+    "model has",
+    "agent is",
+    "agent has",
+    // Definite forms after an explicit error label.
+    "the account is",
+    "the account has",
+    "the balance is",
+    "the balance has",
+    "the plan is",
+    "the subscription is",
+    "the workspace is",
+    "the team is",
+    "the organization is",
+    "the organisation is",
+    // Second-person statements.
+    "you have",
+    "you've",
+    "youve",
+    "you had",
+    // Anchored failure reports (e.g. "Failed due to insufficient credits").
+    "failed",
+    "failed:",
+    "failed due to",
+    "failed because of",
+    "failed with",
+    "failure",
+    "failure:",
+    "failure due to",
+    "failure because of",
+    "request failed",
+    "request failed:",
+    "request failed due to",
+    "generation failed",
+    "generation failed:",
+    "generation failed due to",
+];
 
-/// True when a credit phrase occurs in an error-statement position: at the start
-/// of the normalized content or framed as a failure report ("your account is out
-/// of credits", "provider error: insufficient credits"). Rejects ordinary prose
-/// and quoted/fenced examples such as "If you run out of credits..." or
-/// "This is out of credits wording used by the provider...".
+/// True when a credit phrase occurs in an anchored error-statement position: at
+/// the start of the normalized content or after one of the exact provider-banner
+/// lead-ins above. Rejects ordinary prose, reported speech, conditionals, and
+/// quoted/fenced examples such as "If you run out of credits...", "The error
+/// says your account is out of credits.", or "This is out of credits wording...".
 fn terminal_credit_phrase_matches(normalized: &str) -> bool {
     for phrase in TERMINAL_CREDIT_PHRASES {
         let Some(pos) = normalized.find(phrase) else {
             continue;
         };
-        if pos == 0 {
-            return true;
-        }
-        let prefix = &normalized[..pos];
-        let clause = prefix
-            .rsplit(['.', '!', '?', '\n', ';'])
-            .next()
-            .unwrap_or(prefix)
-            .trim();
-        if terminal_failure_clause(clause) {
+        let prefix = normalized[..pos].trim_end();
+        if prefix.is_empty() || TERMINAL_CREDIT_FAILURE_PREFIXES.contains(&prefix) {
             return true;
         }
     }
@@ -1972,13 +1962,14 @@ pub async fn record_session_fallback_skipped(
     detail: Option<&str>,
 ) {
     let detail = detail.map(str::trim).filter(|s| !s.is_empty());
-    let now = Utc::now();
+    // Diagnostics only: preserve `updated_at` so recording why fallback did not
+    // run never races/overwrites activity timestamps (e.g. snooze tests and
+    // session ordering).
     let _ = query(
-        "UPDATE sessions SET fallback_skipped_reason = ?, fallback_skipped_detail = ?, updated_at = ? WHERE id = ?",
+        "UPDATE sessions SET fallback_skipped_reason = ?, fallback_skipped_detail = ? WHERE id = ?",
     )
     .bind(reason.as_str())
     .bind(detail)
-    .bind(&now)
     .bind(session_id)
     .execute(db)
     .await;
@@ -13921,46 +13912,51 @@ async fn send_prompt_inner(
                 )
                 .await;
                 // No local ACP session could be opened, so the fallback loop below is
-                // never reached. Record the skip reason (or the config-level blocker)
-                // instead of silently returning without diagnostics.
+                // never reached. Only record a skipped-fallback diagnostic when
+                // automatic fallback is actually eligible for this session: with no
+                // agent connection, with the global toggle off, or with the session
+                // opted out, diagnostics would be noise (and must not persist state
+                // for ordinary no-agent prompt failures).
                 let ui_settings = crate::ui_preferences::get_ui_preferences(db).await.settings;
                 let current_agent_id = session
                     .agent_connection_id
-                    .clone()
-                    .unwrap_or_default();
-                let chain = resolve_fallback_chain_for_session(
-                    &session,
-                    &current_agent_id,
-                    &ui_settings,
-                );
-                let (reason, detail) = if session.fallback_disabled {
-                    (FallbackSkipReason::SessionFallbackDisabled, None)
-                } else if !ui_settings.auto_fallback_enabled {
-                    (FallbackSkipReason::AutoFallbackDisabled, None)
-                } else if chain.is_empty() {
-                    (
-                        FallbackSkipReason::NoChainForAgent,
-                        Some(current_agent_id.clone()),
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|agent_id| !agent_id.is_empty())
+                    .map(str::to_string);
+                if let Some(current_agent_id) = current_agent_id.filter(|_| {
+                    ui_settings.auto_fallback_enabled && !session.fallback_disabled
+                }) {
+                    let chain = resolve_fallback_chain_for_session(
+                        &session,
+                        &current_agent_id,
+                        &ui_settings,
+                    );
+                    let (reason, detail) = if chain.is_empty() {
+                        (
+                            FallbackSkipReason::NoChainForAgent,
+                            Some(current_agent_id.clone()),
+                        )
+                    } else {
+                        (
+                            FallbackSkipReason::InitialConnectFailed,
+                            Some(format!(
+                                "agent {}: {}",
+                                current_agent_id,
+                                truncate_completion_error(&err)
+                            )),
+                        )
+                    };
+                    report_fallback_skipped(
+                        sink.as_ref(),
+                        db,
+                        acp_manager,
+                        &session_id,
+                        reason,
+                        detail.as_deref(),
                     )
-                } else {
-                    (
-                        FallbackSkipReason::InitialConnectFailed,
-                        Some(format!(
-                            "agent {}: {}",
-                            current_agent_id,
-                            truncate_completion_error(&err)
-                        )),
-                    )
-                };
-                report_fallback_skipped(
-                    sink.as_ref(),
-                    db,
-                    acp_manager,
-                    &session_id,
-                    reason,
-                    detail.as_deref(),
-                )
-                .await;
+                    .await;
+                }
                 return Err(err);
             }
         };
