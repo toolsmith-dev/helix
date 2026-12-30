@@ -219,6 +219,9 @@
     "mergedInto": "Fusionné {{source}} → {{target}}",
     "targetWorkspaceFallback": "espace de travail cible",
     "mergeCommitLabel": "Commit {{sha}}",
-    "mergedAtLabel": "Fusionné {{time}}"
+    "mergedAtLabel": "Fusionné {{time}}",
+    "output": "Sortie",
+    "switch": "Basculer",
+    "watchLive": "Voir en direct"
   }
 }
