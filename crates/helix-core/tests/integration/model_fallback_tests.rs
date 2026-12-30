@@ -5,14 +5,17 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use futures::{SinkExt, StreamExt};
 use helix_core::app_control::workspace::{handle_get_session_status, WorkspaceContext};
-use helix_core::db::init_memory_db;
+use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
+use helix_core::models::{ContextTransferMode, FallbackSkipReason};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{
-    build_fallback_continuation_prompt, classify_failure_text, create_agent_connection,
+    build_fallback_continuation_prompt, classify_failure_text, classify_terminal_content,
+    classify_turn_completion, clear_session_model_fallback, create_agent_connection,
     create_message, create_project, create_session, format_exhausted_fallback_error, get_session,
     is_fallback_recoverable_category, list_messages_for_session,
-    resolve_fallback_chain_for_session, send_prompt, set_session_config_option,
+    resolve_fallback_chain_for_session, resolve_fallback_skip_reason, send_prompt,
+    set_session_config_option, switch_session_context, update_session_agent,
     update_session_fallback_config, AcpSessionManager, PersistedToolCall,
 };
 use helix_core::ui_preferences::{
@@ -67,6 +70,11 @@ struct MockFallbackAgentState {
     resume_calls: StdMutex<Vec<String>>,
     prompt_history: StdMutex<Vec<(String, String)>>,
     connection_count: AtomicUsize,
+    /// Custom assistant reply text per model (delivered as a normal `end_turn` message).
+    custom_replies: StdMutex<BTreeMap<String, String>>,
+    /// If true, emit a completed tool_call_update whose stdout contains the
+    /// `⚠ Your AI credits balance is too low to continue.` text before replying.
+    emit_credit_tool_output: AtomicBool,
 }
 
 impl MockFallbackAgentState {
@@ -82,6 +90,8 @@ impl MockFallbackAgentState {
             resume_calls: StdMutex::new(Vec::new()),
             prompt_history: StdMutex::new(Vec::new()),
             connection_count: AtomicUsize::new(0),
+            custom_replies: StdMutex::new(BTreeMap::new()),
+            emit_credit_tool_output: AtomicBool::new(false),
         })
     }
 
@@ -300,7 +310,49 @@ async fn spawn_mock_fallback_ws_agent(state: Arc<MockFallbackAgentState>) -> Str
                                         file.write_all(b"once\n").expect("write scratch line");
                                     }
                                 }
-                                let reply = if prompt_text.contains("Which model is active?") {
+                                if state.emit_credit_tool_output.load(Ordering::SeqCst) {
+                                    let tc = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "session/update",
+                                        "params": {
+                                            "sessionId": "s1",
+                                            "update": {
+                                                "sessionUpdate": "tool_call",
+                                                "toolCallId": "log-1",
+                                                "title": "Read provider log",
+                                                "kind": "read",
+                                                "status": "in_progress",
+                                                "rawInput": { "path": "provider.log" }
+                                            }
+                                        }
+                                    });
+                                    let _ = ws.send(WsMessage::Text(tc.to_string().into())).await;
+                                    let tcu = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "session/update",
+                                        "params": {
+                                            "sessionId": "s1",
+                                            "update": {
+                                                "sessionUpdate": "tool_call_update",
+                                                "toolCallId": "log-1",
+                                                "status": "completed",
+                                                "rawOutput": {
+                                                    "stdout": "⚠ Your AI credits balance is too low to continue."
+                                                }
+                                            }
+                                        }
+                                    });
+                                    let _ = ws.send(WsMessage::Text(tcu.to_string().into())).await;
+                                }
+                                let reply = if let Some(custom) = state
+                                    .custom_replies
+                                    .lock()
+                                    .unwrap()
+                                    .get(&cur)
+                                    .cloned()
+                                {
+                                    custom
+                                } else if prompt_text.contains("Which model is active?") {
                                     cur.clone()
                                 } else {
                                     "done".to_string()
@@ -399,10 +451,14 @@ async fn failure_classification_and_fallback_policy_unit_tests() {
     assert!(is_fallback_recoverable_category("auth", &settings));
     assert!(!is_fallback_recoverable_category("user_cancel", &settings));
     assert!(!is_fallback_recoverable_category("tool_error", &settings));
-    assert!(!is_fallback_recoverable_category("model_error", &settings));
+    // `model_error` is recoverable under the existing provider-unavailable trigger.
+    assert!(is_fallback_recoverable_category("model_error", &settings));
 
     settings.auto_fallback_on_rate_limit = false;
     assert!(!is_fallback_recoverable_category("rate_limit", &settings));
+    settings.auto_fallback_on_provider_unavailable = false;
+    assert!(!is_fallback_recoverable_category("provider_unavailable", &settings));
+    assert!(!is_fallback_recoverable_category("model_error", &settings));
 
     let combined = format_exhausted_fallback_error(&[
         ("A".to_string(), "credits exhausted".to_string()),
@@ -901,4 +957,1018 @@ async fn fallback_disabled_and_exhausted_chain_and_session_override() {
         err_exhausted
     );
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+struct FallbackTestHarness {
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    sink: Arc<RecordingSink>,
+    agent_id: String,
+    session_id: String,
+    state: Arc<MockFallbackAgentState>,
+    tmp_dir: PathBuf,
+}
+
+impl Drop for FallbackTestHarness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp_dir);
+    }
+}
+
+async fn setup_fallback_harness(
+    prefix: &str,
+    initial_model: &str,
+    models: &[&str],
+) -> FallbackTestHarness {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let sink = RecordingSink::new();
+    let tmp_dir = make_temp_dir(prefix);
+    let state = MockFallbackAgentState::new(initial_model, models, None);
+    let ws_url = spawn_mock_fallback_ws_agent(state.clone()).await;
+    let agent = create_agent_connection(
+        &db,
+        "Mock ACP".to_string(),
+        "websocket".to_string(),
+        json!({ "url": ws_url }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let project = create_project(
+        &db,
+        "Fallback Diagnostics".to_string(),
+        "".to_string(),
+        tmp_dir.to_string_lossy().to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "Fallback Diagnostics Session".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+    FallbackTestHarness {
+        db,
+        acp_manager,
+        sink,
+        agent_id: agent.id,
+        session_id: session.id,
+        state,
+        tmp_dir,
+    }
+}
+
+fn prompt_update_events_of_type(events: &[(String, Value)], update_type: &str) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|(event, payload)| {
+            event == "prompt-update"
+                && payload.get("type").and_then(Value::as_str) == Some(update_type)
+        })
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+fn session_updated_payloads(events: &[(String, Value)]) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|(event, _)| event == "session-updated")
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+/// Prompt text delivered to the ACP agent includes the initial `[Instructions]`
+/// header, so assert on the model sequence and prompt suffix instead of exact text.
+fn assert_prompt_history(history: &[(String, String)], expected: &[(&str, &str)]) {
+    assert_eq!(history.len(), expected.len(), "prompt history: {history:?}");
+    for ((model, prompt), (expected_model, expected_suffix)) in
+        history.iter().zip(expected.iter())
+    {
+        assert_eq!(model, expected_model, "prompt history: {history:?}");
+        assert!(
+            prompt.ends_with(expected_suffix),
+            "prompt {prompt:?} should end with {expected_suffix:?}"
+        );
+    }
+}
+
+async fn failing_turn(h: &FallbackTestHarness, content: &str) -> String {
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        content.to_string(),
+        None,
+    )
+    .await
+    .expect_err("expected failing turn")
+}
+
+async fn assert_session_skip_reason(h: &FallbackTestHarness, reason: &str, detail: Option<&str>) {
+    let session = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("get session");
+    assert_eq!(
+        session.fallback_skipped_reason.as_deref(),
+        Some(reason),
+        "persisted skipped reason"
+    );
+    assert_eq!(
+        session.fallback_skipped_detail.as_deref(),
+        detail,
+        "persisted skipped detail"
+    );
+
+    let events = h.sink.events();
+    let last_updated = session_updated_payloads(&events)
+        .last()
+        .cloned()
+        .expect("session-updated event");
+    assert_eq!(
+        last_updated
+            .get("fallback_skipped_reason")
+            .and_then(Value::as_str),
+        Some(reason),
+        "session-updated must carry the skipped reason"
+    );
+    let skipped = prompt_update_events_of_type(&events, "modelFallbackSkipped");
+    let last_skipped = skipped.last().expect("modelFallbackSkipped event");
+    assert_eq!(
+        last_skipped.get("reason").and_then(Value::as_str),
+        Some(reason)
+    );
+    assert_eq!(
+        last_skipped.get("detail").and_then(Value::as_str),
+        detail
+    );
+}
+
+#[test]
+fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
+    let exact = "⚠ Your AI credits balance is too low to continue.";
+    assert_eq!(classify_terminal_content(exact), Some("credits"));
+    assert_eq!(
+        classify_terminal_content("⚠️  YOUR AI CREDITS BALANCE IS TOO LOW TO CONTINUE."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("  !!! Error: Your AI credits balance is too low to continue."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("WARNING: Your credit balance is too low"),
+        Some("credits")
+    );
+    assert_eq!(classify_terminal_content("OUT OF CREDITS"), Some("credits"));
+    assert_eq!(
+        classify_terminal_content("  •  Your account is out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Provider error: insufficient credits (code 402)"),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Insufficient credits — please top up"),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("⚠️  YOUR CREDITS BALANCE IS TOO LOW TO CONTINUE"),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("You have run out of credits."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("Your account has insufficient credits"),
+        Some("credits")
+    );
+
+    // Ordinary prose and bare billing-term mentions stay unclassified.
+    for prose in [
+        "",
+        "   ",
+        "I can help you review your credits and usage settings.",
+        "Credits are a billing concept, not a failure.",
+        "If you run out of credits, you can top up from Settings.",
+        "Let me explain how to avoid running out of credits.",
+        "The docs describe an \"out of credits\" error message.",
+        "The error message mentions 'insufficient credits' in the docs.",
+        "Check the rate limit docs and the tool error example.",
+        "The quota limit is documented in the README.",
+    ] {
+        assert_eq!(
+            classify_terminal_content(prose),
+            None,
+            "ordinary prose must not classify: {prose:?}"
+        );
+    }
+
+    // Exact ⚠ message delivered as a normal end_turn assistant reply.
+    let (state, error, category) = classify_turn_completion(false, "end_turn", exact, &[]);
+    assert_eq!(state, "credits_exceeded");
+    assert_eq!(category.as_deref(), Some("credits"));
+    assert!(error
+        .as_deref()
+        .is_some_and(|e| e.contains("AI credits balance is too low")));
+
+    // Existing rate/quota/auth terminal anchors keep working through the normalizer.
+    assert_eq!(
+        classify_terminal_content("Rate limit exceeded, retry later"),
+        Some("rate_limit")
+    );
+    assert_eq!(
+        classify_terminal_content("You have exceeded your quota for this plan."),
+        Some("quota")
+    );
+    assert_eq!(
+        classify_terminal_content("⚠ Authentication failed"),
+        Some("auth")
+    );
+}
+
+#[test]
+fn model_error_recovery_is_gated_by_provider_unavailable_trigger() {
+    let mut settings = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    assert_eq!(
+        classify_failure_text("Model not found: gpt-nope"),
+        Some("model_error")
+    );
+    assert!(is_fallback_recoverable_category("model_error", &settings));
+    settings.auto_fallback_on_provider_unavailable = false;
+    assert!(!is_fallback_recoverable_category("model_error", &settings));
+    settings.auto_fallback_enabled = false;
+    settings.auto_fallback_on_provider_unavailable = true;
+    assert!(!is_fallback_recoverable_category("model_error", &settings));
+}
+
+#[test]
+fn resolve_fallback_skip_reason_precedence_unit() {
+    let db_session = helix_core::models::Session {
+        id: "s".to_string(),
+        project_id: None,
+        title: String::new(),
+        agent_connection_id: Some("agent-a".to_string()),
+        acp_session_id: None,
+        worktree_path: None,
+        worktree_branch: None,
+        parent_session_id: None,
+        enabled_mcp_server_ids: None,
+        pending_context_mode: None,
+        pending_context_payload: None,
+        worker_node_id: None,
+        remote_session_id: None,
+        remote_working_dir: None,
+        remote_sync_mode: None,
+        remote_agent_connection_id: None,
+        snoozed_until: None,
+        origin_connector_id: None,
+        origin_platform: None,
+        session_kind: "standard".to_string(),
+        workstream_status: None,
+        workstream_dismissed_at: None,
+        completion_state: None,
+        completion_error: None,
+        failure_category: None,
+        resolved_model: None,
+        resolved_mode: None,
+        resolved_thought_level: None,
+        resolved_effort_level: None,
+        resolved_context_mode: None,
+        active_model: None,
+        fallback_used: false,
+        fallback_reason: None,
+        original_model: None,
+        original_agent_connection_id: None,
+        fallback_disabled: false,
+        fallback_models_override: None,
+        fallback_skipped_reason: None,
+        fallback_skipped_detail: None,
+        config_overrides: "{}".to_string(),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    let mut session = db_session;
+    let mut settings = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    settings.agent_fallback_models.insert(
+        "agent-a".to_string(),
+        vec![FallbackTarget::new("agent-a", "model-b")],
+    );
+
+    // Eligible with an unattempted candidate: no skip reason.
+    assert!(resolve_fallback_skip_reason(
+        &session,
+        "agent-a",
+        &settings,
+        Some("credits"),
+        true,
+        false
+    )
+    .is_none());
+
+    session.fallback_disabled = true;
+    let (reason, detail) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, Some("credits"), true, true)
+            .expect("session opt-out");
+    assert_eq!(reason, FallbackSkipReason::SessionFallbackDisabled);
+    assert!(detail.is_none());
+    session.fallback_disabled = false;
+
+    settings.auto_fallback_enabled = false;
+    let (reason, _) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, Some("credits"), true, false)
+            .expect("auto off");
+    assert_eq!(reason, FallbackSkipReason::AutoFallbackDisabled);
+    settings.auto_fallback_enabled = true;
+
+    let (reason, _) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, None, true, true)
+            .expect("remote bound");
+    assert_eq!(reason, FallbackSkipReason::RemoteWorkerSession);
+
+    let (reason, _) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, Some("tool_error"), true, false)
+            .expect("unrecoverable category");
+    assert_eq!(reason, FallbackSkipReason::FailureNotClassified);
+
+    settings.auto_fallback_on_credits = false;
+    let (reason, detail) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, Some("credits"), true, false)
+            .expect("trigger off");
+    assert_eq!(reason, FallbackSkipReason::TriggerDisabled);
+    assert_eq!(detail.as_deref(), Some("credits"));
+    settings.auto_fallback_on_credits = true;
+
+    let mut no_chain = session.clone();
+    no_chain.fallback_models_override = Some("[]".to_string());
+    let mut empty_settings = UiSettings {
+        auto_fallback_enabled: true,
+        ..UiSettings::default()
+    };
+    empty_settings.agent_fallback_models.clear();
+    let (reason, detail) = resolve_fallback_skip_reason(
+        &no_chain,
+        "agent-a",
+        &empty_settings,
+        Some("credits"),
+        true,
+        false,
+    )
+    .expect("no chain");
+    assert_eq!(reason, FallbackSkipReason::NoChainForAgent);
+    assert_eq!(detail.as_deref(), Some("agent-a"));
+
+    let (reason, detail) =
+        resolve_fallback_skip_reason(&session, "agent-a", &settings, Some("credits"), false, false)
+            .expect("exhausted");
+    assert_eq!(reason, FallbackSkipReason::CandidatesExhausted);
+    assert!(detail.is_none());
+}
+
+#[tokio::test]
+async fn model_error_falls_back_only_when_provider_unavailable_trigger_enabled() {
+    let h = setup_fallback_harness("helix-fallback-model-error", "A", &["A", "B"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (-32000, "Model not found: gpt-nope".to_string(), false),
+    );
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.auto_fallback_on_provider_unavailable = false;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+
+    let err = failing_turn(&h, "hello").await;
+    assert!(err.to_lowercase().contains("model not found"), "err: {err}");
+    assert_session_skip_reason(&h, "trigger_disabled", Some("model_error")).await;
+    let s1 = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert!(!s1.fallback_used);
+    assert!(h.state.set_config_calls.lock().unwrap().is_empty());
+
+    ui.auto_fallback_on_provider_unavailable = true;
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect("model_error should fall back when provider trigger is on");
+    let s2 = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s2.active_model.as_deref(), Some("B"));
+    assert!(s2.fallback_used);
+    assert_eq!(s2.fallback_reason.as_deref(), Some("model_error"));
+    assert_eq!(s2.original_model.as_deref(), Some("A"));
+    assert!(s2.fallback_skipped_reason.is_none());
+    assert!(s2.fallback_skipped_detail.is_none());
+}
+
+#[tokio::test]
+async fn local_failed_turns_record_skipped_reason_precedence() {
+    let h = setup_fallback_harness("helix-fallback-skip-precedence", "A", &["A", "B"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+
+    // 1. Global toggle off (default) outranks "no chain for agent".
+    let _ = failing_turn(&h, "turn 1").await;
+    assert_session_skip_reason(&h, "auto_fallback_disabled", None).await;
+    assert!(h.state.set_config_calls.lock().unwrap().is_empty());
+
+    // 2. Session opt-out outranks everything, including the global toggle being off.
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+    update_session_fallback_config(&h.db, h.session_id.clone(), true, None)
+        .await
+        .expect("opt out session");
+    let _ = failing_turn(&h, "turn 2").await;
+    assert_session_skip_reason(&h, "session_fallback_disabled", None).await;
+
+    ui.auto_fallback_enabled = false;
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+    let _ = failing_turn(&h, "turn 3").await;
+    assert_session_skip_reason(&h, "session_fallback_disabled", None).await;
+
+    // 3. Trigger disabled outranks chain resolution (chain [B] is configured).
+    update_session_fallback_config(&h.db, h.session_id.clone(), false, None)
+        .await
+        .expect("re-enable session");
+    ui.auto_fallback_enabled = true;
+    ui.auto_fallback_on_credits = false;
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+    let _ = failing_turn(&h, "turn 4").await;
+    assert_session_skip_reason(&h, "trigger_disabled", Some("credits")).await;
+    assert!(h.state.set_config_calls.lock().unwrap().is_empty());
+
+    // 4. No chain configured for the current agent.
+    ui.auto_fallback_on_credits = true;
+    ui.agent_fallback_models.clear();
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+    let _ = failing_turn(&h, "turn 5").await;
+    assert_session_skip_reason(&h, "no_chain_for_agent", Some(h.agent_id.as_str())).await;
+
+    // 5. Unclassified failure text and non-recoverable tool_error categories.
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui.clone(), None)
+        .await
+        .expect("save settings");
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (-32000, "Unexpected kaboom".to_string(), false),
+    );
+    let _ = failing_turn(&h, "turn 6").await;
+    assert_session_skip_reason(&h, "failure_not_classified", None).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (-32000, "Tool execution failed: exit code 1".to_string(), false),
+    );
+    let _ = failing_turn(&h, "turn 7").await;
+    assert_session_skip_reason(&h, "failure_not_classified", None).await;
+    assert!(h.state.set_config_calls.lock().unwrap().is_empty());
+
+    // 6. Chain present but every candidate is already attempted/exhausted.
+    {
+        let mut fails = h.state.fail_models.lock().unwrap();
+        fails.insert(
+            "A".to_string(),
+            (
+                -32000,
+                "AI credits balance is too low to continue".to_string(),
+                false,
+            ),
+        );
+        fails.insert(
+            "B".to_string(),
+            (-32000, "HTTP 503 Service Unavailable".to_string(), false),
+        );
+    }
+    let err = failing_turn(&h, "turn 8").await;
+    assert!(err.contains("Primary (A) failed:"), "err: {err}");
+    assert!(err.contains("fallback 1 (B) failed:"), "err: {err}");
+    assert_session_skip_reason(&h, "candidates_exhausted", None).await;
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    // Sticky fallback state survives skipped-reason recording.
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(s.active_model.as_deref(), Some("B"));
+}
+
+#[tokio::test]
+async fn terminal_credits_end_turn_reply_classifies_records_skip_and_falls_back() {
+    let h = setup_fallback_harness("helix-fallback-terminal-credits", "A", &["A", "B"]).await;
+    let exact = "⚠ Your AI credits balance is too low to continue.";
+    h.state
+        .custom_replies
+        .lock()
+        .unwrap()
+        .insert("A".to_string(), exact.to_string());
+
+    // 1. Auto fallback disabled: a normal end_turn reply with the ⚠ text is classified
+    //    as a credits failure and the skip reason is persisted on the normal return path.
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "turn 1".to_string(),
+        None,
+    )
+    .await
+    .expect("terminal-content turn returns Ok while recording skipped fallback");
+    let s1 = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s1.completion_state.as_deref(), Some("credits_exceeded"));
+    assert_eq!(s1.failure_category.as_deref(), Some("credits"));
+    assert!(!s1.fallback_used);
+    assert_session_skip_reason(&h, "auto_fallback_disabled", None).await;
+    assert!(prompt_update_events_of_type(&h.sink.events(), "modelFallback").is_empty());
+    let history1 = h.state.prompt_history.lock().unwrap().clone();
+    assert_prompt_history(&history1, &[("A", "turn 1")]);
+
+    // 2. Enable fallback chain [B]: the same normal end_turn ⚠ reply triggers fallback
+    //    and the retry on B succeeds.
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    let mark = h.sink.events().len();
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "turn 2".to_string(),
+        None,
+    )
+    .await
+    .expect("terminal-content credits failure should fall back to B");
+    let s2 = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s2.completion_state.as_deref(), Some("completed"));
+    assert!(s2.fallback_used);
+    assert_eq!(s2.active_model.as_deref(), Some("B"));
+    assert_eq!(s2.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s2.original_model.as_deref(), Some("A"));
+    assert!(s2.fallback_skipped_reason.is_none());
+    assert!(s2.fallback_skipped_detail.is_none());
+
+    let events = h.sink.events();
+    let after = &events[mark..];
+    assert!(prompt_update_events_of_type(after, "modelFallbackSkipped").is_empty());
+    assert!(prompt_update_events_of_type(after, "modelFallback")
+        .iter()
+        .any(|p| {
+            p.get("activeModel").and_then(Value::as_str) == Some("B")
+                && p.get("reason").and_then(Value::as_str) == Some("credits")
+        }));
+    let history2 = h.state.prompt_history.lock().unwrap().clone();
+    assert_prompt_history(
+        &history2,
+        &[("A", "turn 1"), ("A", "turn 2"), ("B", "turn 2")],
+    );
+    let msgs = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    let last_asst = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .expect("assistant message");
+    assert_eq!(last_asst.content.trim(), "done");
+}
+
+#[tokio::test]
+async fn credits_text_in_tool_output_does_not_trigger_fallback() {
+    let h = setup_fallback_harness("helix-fallback-tool-output", "A", &["A", "B"]).await;
+    h.state.emit_credit_tool_output.store(true, Ordering::SeqCst);
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "read the provider log".to_string(),
+        None,
+    )
+    .await
+    .expect("tool output credits text must not fail the turn");
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.completion_state.as_deref(), Some("completed"));
+    assert!(!s.fallback_used);
+    assert!(s.fallback_skipped_reason.is_none());
+    assert!(h.state.set_config_calls.lock().unwrap().is_empty());
+    assert_prompt_history(
+        &h.state.prompt_history.lock().unwrap().clone(),
+        &[("A", "read the provider log")],
+    );
+    assert!(prompt_update_events_of_type(&h.sink.events(), "modelFallback").is_empty());
+    let msgs = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    assert_eq!(
+        msgs.iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .expect("assistant message")
+            .content
+            .trim(),
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn skipped_reason_clears_on_new_turn_and_when_fallback_runs() {
+    let h = setup_fallback_harness("helix-fallback-skip-clear", "A", &["A", "B"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+
+    // Turn 1: fallback globally disabled -> failed turn records the skip reason.
+    let _ = failing_turn(&h, "turn 1").await;
+    assert_session_skip_reason(&h, "auto_fallback_disabled", None).await;
+
+    // Turn 2: enable fallback + chain [B]; A fails credits, B succeeds.
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    let mark = h.sink.events().len();
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "turn 2".to_string(),
+        None,
+    )
+    .await
+    .expect("turn 2 should recover via fallback");
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert!(s.fallback_used);
+    assert_eq!(s.active_model.as_deref(), Some("B"));
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert!(s.fallback_skipped_reason.is_none());
+    assert!(s.fallback_skipped_detail.is_none());
+
+    let events = h.sink.events();
+    let after = &events[mark..];
+    // The new-turn clear emitted session-updated with null skipped fields.
+    assert!(after.iter().any(|(event, payload)| {
+        event == "session-updated"
+            && payload
+                .get("fallback_skipped_reason")
+                .is_some_and(Value::is_null)
+    }));
+    assert!(prompt_update_events_of_type(after, "modelFallbackSkipped").is_empty());
+    assert!(prompt_update_events_of_type(after, "modelFallback")
+        .iter()
+        .any(|p| {
+            p.get("activeModel").and_then(Value::as_str) == Some("B")
+                && p.get("reason").and_then(Value::as_str) == Some("credits")
+        }));
+    let history = h.state.prompt_history.lock().unwrap().clone();
+    assert_prompt_history(&history[history.len() - 2..], &[("A", "turn 2"), ("B", "turn 2")]);
+
+    // Turn 3: sticky on B with no further fallback or skip events.
+    let mark3 = h.sink.events().len();
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "Which model is active?".to_string(),
+        None,
+    )
+    .await
+    .expect("turn 3 stays on B");
+    let msgs = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    assert_eq!(
+        msgs.iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .expect("assistant message")
+            .content
+            .trim(),
+        "B"
+    );
+    let events3 = h.sink.events();
+    let after3 = &events3[mark3..];
+    assert!(prompt_update_events_of_type(after3, "modelFallback").is_empty());
+    assert!(prompt_update_events_of_type(after3, "modelFallbackSkipped").is_empty());
+}
+
+#[tokio::test]
+async fn remote_worker_sessions_report_remote_worker_session_skip_reason() {
+    let h = setup_fallback_harness("helix-fallback-remote-skip", "A", &["A", "B"]).await;
+    // A disabled worker node fails remote resolution immediately without a real worker.
+    let worker_id = "disabled-worker-node";
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT INTO worker_nodes (id, name, kind, url, enabled, created_at, updated_at) VALUES (?, ?, 'remote_helix', '', 0, ?, ?)",
+    )
+    .bind(worker_id)
+    .bind("Disabled Worker")
+    .bind(now)
+    .bind(now)
+    .execute(&h.db)
+    .await
+    .expect("insert disabled worker node");
+    sqlx::query("UPDATE sessions SET worker_node_id = ? WHERE id = ?")
+        .bind(worker_id)
+        .bind(&h.session_id)
+        .execute(&h.db)
+        .await
+        .expect("bind session to worker");
+
+    // Global toggle off -> auto_fallback_disabled (not remote_worker_session).
+    let err = failing_turn(&h, "hello").await;
+    assert!(err.to_lowercase().contains("disabled"), "err: {err}");
+    assert_session_skip_reason(&h, "auto_fallback_disabled", None).await;
+    assert!(h.state.prompt_history.lock().unwrap().is_empty());
+
+    // Session opt-out outranks the remote-worker skip.
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![FallbackTarget::new(h.agent_id.clone(), "B")],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+    update_session_fallback_config(&h.db, h.session_id.clone(), true, None)
+        .await
+        .expect("opt out session");
+    let _ = failing_turn(&h, "hello").await;
+    assert_session_skip_reason(&h, "session_fallback_disabled", None).await;
+
+    // Auto on + not opted out -> explicit remote_worker_session skip, logged in console.
+    update_session_fallback_config(&h.db, h.session_id.clone(), false, None)
+        .await
+        .expect("re-enable session");
+    let mark = h.sink.events().len();
+    let _ = failing_turn(&h, "hello").await;
+    assert_session_skip_reason(&h, "remote_worker_session", None).await;
+    let events = h.sink.events();
+    let after = &events[mark..];
+    assert!(
+        after.iter().any(|(event, payload)| {
+            event == "acp-console"
+                && payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("remote_worker_session"))
+        }),
+        "expected console log mentioning remote_worker_session"
+    );
+    // Remote execution still took priority over the local mock agent.
+    assert!(h.state.prompt_history.lock().unwrap().is_empty());
+    assert!(!get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session")
+        .fallback_used);
+}
+
+#[tokio::test]
+async fn switch_session_context_update_session_agent_and_explicit_model_clear_fallback_state() {
+    let h = setup_fallback_harness("helix-fallback-handoff-reset", "A", &["A", "B"]).await;
+    let state_b = MockFallbackAgentState::new("B0", &["B0", "B1"], None);
+    let ws_url_b = spawn_mock_fallback_ws_agent(state_b.clone()).await;
+    let agent_b = create_agent_connection(
+        &h.db,
+        "Mock ACP B".to_string(),
+        "websocket".to_string(),
+        json!({ "url": ws_url_b }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent B");
+
+    // Seed a stale fallback episode, skipped diagnostics, and user fallback config.
+    sqlx::query(
+        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = ?, original_agent_connection_id = ?, fallback_skipped_reason = ?, fallback_skipped_detail = ?, fallback_disabled = 1, fallback_models_override = ? WHERE id = ?",
+    )
+    .bind("fallback-model")
+    .bind("fallback-model")
+    .bind("credits")
+    .bind("A")
+    .bind(h.agent_id.clone())
+    .bind(FallbackSkipReason::CandidatesExhausted.as_str())
+    .bind("detail")
+    .bind("[\"B\"]")
+    .bind(&h.session_id)
+    .execute(&h.db)
+    .await
+    .expect("seed fallback state");
+
+    let switched = switch_session_context(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        Some(agent_b.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Recent,
+        None,
+    )
+    .await
+    .expect("switch_session_context");
+
+    assert_eq!(
+        switched.session.agent_connection_id.as_deref(),
+        Some(agent_b.id.as_str())
+    );
+    assert!(!switched.session.fallback_used);
+    assert!(switched.session.fallback_reason.is_none());
+    assert!(switched.session.original_model.is_none());
+    assert!(switched.session.original_agent_connection_id.is_none());
+    assert!(switched.session.fallback_skipped_reason.is_none());
+    assert!(switched.session.fallback_skipped_detail.is_none());
+    // User fallback configuration is preserved across the handoff.
+    assert!(switched.session.fallback_disabled);
+    assert_eq!(
+        switched.session.fallback_models_override.as_deref(),
+        Some("[\"B\"]")
+    );
+    assert_ne!(
+        switched.session.active_model.as_deref(),
+        Some("fallback-model")
+    );
+
+    let row = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert!(!row.fallback_used);
+    assert!(row.fallback_reason.is_none());
+    assert!(row.original_model.is_none());
+    assert!(row.original_agent_connection_id.is_none());
+    assert!(row.fallback_skipped_reason.is_none());
+    assert!(row.fallback_skipped_detail.is_none());
+    assert!(row.fallback_disabled);
+    assert_eq!(row.fallback_models_override.as_deref(), Some("[\"B\"]"));
+
+    let events = h.sink.events();
+    let last_updated = session_updated_payloads(&events)
+        .last()
+        .cloned()
+        .expect("session-updated event");
+    assert_eq!(
+        last_updated.get("fallback_used").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert!(last_updated
+        .get("fallback_skipped_reason")
+        .is_some_and(Value::is_null));
+
+    // update_session_agent clears episode + skipped fields as well.
+    sqlx::query(
+        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = ?, original_agent_connection_id = ?, fallback_skipped_reason = ?, fallback_skipped_detail = ? WHERE id = ?",
+    )
+    .bind("B0")
+    .bind("B0")
+    .bind("rate_limit")
+    .bind("A")
+    .bind(h.agent_id.clone())
+    .bind(FallbackSkipReason::NoChainForAgent.as_str())
+    .bind("agent-a")
+    .bind(&h.session_id)
+    .execute(&h.db)
+    .await
+    .expect("seed fallback state 2");
+    let updated = update_session_agent(
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        Some(h.agent_id.clone()),
+    )
+    .await
+    .expect("update_session_agent");
+    assert!(!updated.fallback_used);
+    assert!(updated.fallback_reason.is_none());
+    assert!(updated.original_model.is_none());
+    assert!(updated.original_agent_connection_id.is_none());
+    assert!(updated.fallback_skipped_reason.is_none());
+    assert!(updated.fallback_skipped_detail.is_none());
+    assert!(updated.active_model.is_none());
+    assert!(updated.resolved_model.is_none());
+    assert!(updated.fallback_disabled);
+    assert_eq!(updated.fallback_models_override.as_deref(), Some("[\"B\"]"));
+
+    // Explicit user model selection clears episode + skipped fields.
+    sqlx::query(
+        "UPDATE sessions SET active_model = ?, resolved_model = ?, fallback_used = 1, fallback_reason = ?, original_model = ?, original_agent_connection_id = ?, fallback_skipped_reason = ?, fallback_skipped_detail = ? WHERE id = ?",
+    )
+    .bind("fallback-model")
+    .bind("fallback-model")
+    .bind("credits")
+    .bind("A")
+    .bind(h.agent_id.clone())
+    .bind(FallbackSkipReason::HandoffFailed.as_str())
+    .bind("agent-b")
+    .bind(&h.session_id)
+    .execute(&h.db)
+    .await
+    .expect("seed fallback state 3");
+    clear_session_model_fallback(&h.db, &h.session_id, Some("user-picked")).await;
+    let cleared = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(cleared.active_model.as_deref(), Some("user-picked"));
+    assert!(!cleared.fallback_used);
+    assert!(cleared.fallback_reason.is_none());
+    assert!(cleared.original_model.is_none());
+    assert!(cleared.original_agent_connection_id.is_none());
+    assert!(cleared.fallback_skipped_reason.is_none());
+    assert!(cleared.fallback_skipped_detail.is_none());
 }
