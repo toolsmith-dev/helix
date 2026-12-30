@@ -6,18 +6,19 @@ use chrono::Utc;
 use helix_core::acp::client::AcpClient;
 use helix_core::acp::protocol::{AvailableCommand, ConfigOptionChoice, PlanEntry, SessionConfigOption};
 use helix_core::acp::transports::{
-    Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
+    Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport, TransportError,
 };
 use helix_core::db::{
     clear_session_pending_context, get_session_pending_context, init_memory_db,
-    set_session_pending_context,
+    set_session_pending_context, Db,
 };
 use helix_core::models::{ContextTransferMode, HandoffDividerPayload, Message};
 use helix_core::service::{
-    build_transfer_context, create_agent_connection, create_project, create_session,
-    generate_session_handoff_summary, get_session, list_messages_for_session, send_prompt,
-    set_session_config_option, switch_session_context, AcpSessionManager, CachedAcpSession,
-    FileChangeEntry, PersistedCompaction,
+    build_degraded_handoff_summary, build_transfer_context, classify_summary_failure_text,
+    create_agent_connection, create_project, create_session, generate_session_handoff_summary,
+    get_session, list_messages_for_session, send_prompt, set_session_config_option,
+    switch_session_context, validate_handoff_summary, AcpSessionManager, CachedAcpSession,
+    FileChangeEntry, PersistedCompaction, DEGRADED_HANDOFF_SUMMARY_HEADER,
 };
 use serde_json::{json, Value};
 
@@ -39,28 +40,58 @@ struct MockTransferTransport {
     config_calls: StdMutex<Vec<(String, String)>>,
     closed: AtomicBool,
     reply_text: String,
+    stop_reason: String,
     emit_compaction_summary: Option<String>,
+    emit_compaction_error: Option<String>,
+    fail_prompt: bool,
 }
 
 impl MockTransferTransport {
-    fn new(reply_text: &str) -> Arc<Self> {
+    fn build(
+        reply_text: &str,
+        stop_reason: &str,
+        emit_compaction_summary: Option<&str>,
+        emit_compaction_error: Option<&str>,
+        fail_prompt: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             prompts_received: StdMutex::new(Vec::new()),
             config_calls: StdMutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             reply_text: reply_text.to_string(),
-            emit_compaction_summary: None,
+            stop_reason: stop_reason.to_string(),
+            emit_compaction_summary: emit_compaction_summary.map(ToString::to_string),
+            emit_compaction_error: emit_compaction_error.map(ToString::to_string),
+            fail_prompt,
         })
     }
 
+    fn new(reply_text: &str) -> Arc<Self> {
+        Self::build(reply_text, "end_turn", None, None, false)
+    }
+
     fn with_compaction_summary(reply_text: &str, summary: &str) -> Arc<Self> {
-        Arc::new(Self {
-            prompts_received: StdMutex::new(Vec::new()),
-            config_calls: StdMutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
-            reply_text: reply_text.to_string(),
-            emit_compaction_summary: Some(summary.to_string()),
-        })
+        Self::build(reply_text, "end_turn", Some(summary), None, false)
+    }
+
+    fn with_stop_reason(reply_text: &str, stop_reason: &str) -> Arc<Self> {
+        Self::build(reply_text, stop_reason, None, None, false)
+    }
+
+    fn with_compaction_summary_and_stop_reason(
+        reply_text: &str,
+        summary: &str,
+        stop_reason: &str,
+    ) -> Arc<Self> {
+        Self::build(reply_text, stop_reason, Some(summary), None, false)
+    }
+
+    fn with_compaction_error(reply_text: &str, summary: &str, error: &str) -> Arc<Self> {
+        Self::build(reply_text, "end_turn", Some(summary), Some(error), false)
+    }
+
+    fn failing_prompt(reply_text: &str) -> Arc<Self> {
+        Self::build(reply_text, "end_turn", None, None, true)
     }
 
     fn extract_prompt_text(request: &str) -> String {
@@ -153,22 +184,36 @@ impl Transport for MockTransferTransport {
         let id = Self::extract_id(&request);
         let prompt_text = Self::extract_prompt_text(&request);
         if method == "session/prompt" {
+            if self.fail_prompt {
+                return Err(TransportError::Closed);
+            }
             self.prompts_received.lock().unwrap().push(prompt_text.clone());
         }
 
         if prompt_text.trim() == "/compact" {
-            if let Some(ref summary) = self.emit_compaction_summary {
+            if self.emit_compaction_summary.is_some() || self.emit_compaction_error.is_some() {
+                let status = if self.emit_compaction_error.is_some() {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                let mut update = json!({
+                    "sessionUpdate": "compaction_update",
+                    "compactionId": "cmp-native-1",
+                    "status": status,
+                });
+                if let Some(summary) = &self.emit_compaction_summary {
+                    update["summary"] = json!([{ "type": "text", "text": summary }]);
+                }
+                if let Some(error) = &self.emit_compaction_error {
+                    update["error"] = json!(error);
+                }
                 let notif = json!({
                     "jsonrpc": "2.0",
                     "method": "session/update",
                     "params": {
                         "sessionId": "acp-sess",
-                        "update": {
-                            "sessionUpdate": "compaction_update",
-                            "compactionId": "cmp-native-1",
-                            "status": "completed",
-                            "summary": [{ "type": "text", "text": summary }]
-                        }
+                        "update": update
                     }
                 })
                 .to_string();
@@ -177,7 +222,7 @@ impl Transport for MockTransferTransport {
             return Ok(json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "stopReason": "end_turn" }
+                "result": { "stopReason": self.stop_reason }
             })
             .to_string());
         }
@@ -199,7 +244,7 @@ impl Transport for MockTransferTransport {
         Ok(json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "stopReason": "end_turn" }
+            "result": { "stopReason": self.stop_reason }
         })
         .to_string())
     }
@@ -1090,4 +1135,873 @@ fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
     assert!(ctx.contains("We use Tailwind CSS"));
     assert!(ctx.contains("Noted!"));
     assert!(!ctx.contains("Build a dark mode toggle"));
+}
+
+fn make_handoff_message(summary: Option<&str>) -> Message {
+    let payload = HandoffDividerPayload {
+        handoff_id: uuid::Uuid::new_v4().to_string(),
+        from_agent_name: Some("Agent A".to_string()),
+        to_agent_name: Some("Agent B".to_string()),
+        from_model: None,
+        to_model: None,
+        mode: ContextTransferMode::Compacted,
+        message_count: 4,
+        estimated_tokens: 400,
+        summary: summary.map(ToString::to_string),
+    };
+    make_msg("handoff", &serde_json::to_string(&payload).unwrap())
+}
+
+fn make_completed_compaction_message(id: &str, summary: &str) -> Message {
+    let comp = PersistedCompaction {
+        compaction_id: id.to_string(),
+        status: "completed".to_string(),
+        summary: Some(summary.to_string()),
+        error: None,
+        before_tokens: Some(1000),
+        after_tokens: Some(100),
+    };
+    make_msg("compaction", &serde_json::to_string(&comp).unwrap())
+}
+
+async fn seed_message(db: &Db, session_id: &str, role: &str, content: &str) {
+    sqlx::query(
+        "INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, '[]', ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(session_id)
+    .bind(role)
+    .bind(content)
+    .bind(Utc::now())
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[test]
+fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
+    let credit_banner = "⚠ Your AI credits balance is too low to continue.";
+    let err = validate_handoff_summary(credit_banner, Some("end_turn"), None)
+        .expect_err("credit banner must be rejected");
+    assert_eq!(err.code, "failure_text");
+    assert_eq!(err.category, Some("credits"));
+    assert!(err
+        .message
+        .contains("Outgoing agent returned an error instead of a handoff summary"));
+    assert!(err.message.contains("Your AI credits balance is too low"));
+    assert!(!err.reason.contains("credits balance is too low"));
+
+    for (banner, category) in [
+        (
+            "⚠ Your AI credits balance is too low to continue.",
+            "credits",
+        ),
+        (
+            "Your AI credits balance is too low to continue.",
+            "credits",
+        ),
+        ("AI credits balance is too low to continue.", "credits"),
+        (
+            "⚠ You have exceeded your quota for this plan",
+            "quota",
+        ),
+        ("HTTP 429 Too Many Requests", "rate_limit"),
+        ("Authentication failed: please re-login", "auth"),
+        ("Invalid model: unknown-model", "model_error"),
+        ("API error: could not complete request", "provider_error"),
+    ] {
+        let err = validate_handoff_summary(banner, Some("end_turn"), None)
+            .expect_err("failure banner must be rejected");
+        assert_eq!(err.code, "failure_text", "banner: {}", banner);
+        assert_eq!(err.category, Some(category), "banner: {}", banner);
+        assert!(err
+            .message
+            .contains("Outgoing agent returned an error instead of a handoff summary"));
+    }
+
+    // Non-end_turn stop reasons are rejected even when the text itself looks fine.
+    for stop in ["error", "failed", "refusal", "cancelled", "max_tokens"] {
+        let err = validate_handoff_summary("1. Goal: ship feature", Some(stop), None)
+            .expect_err("bad stop reason must be rejected");
+        assert_eq!(err.code, "stop_reason", "stop: {}", stop);
+        assert!(err.message.contains(&format!("stopReason \"{}\"", stop)));
+        assert!(err.reason.contains(&format!("stopReason \"{}\"", stop)));
+    }
+    assert_eq!(
+        validate_handoff_summary(" 1. Goal: ship feature ", Some("END_TURN"), None).unwrap(),
+        "1. Goal: ship feature"
+    );
+    assert_eq!(
+        validate_handoff_summary("1. Goal: ship feature", None, None).unwrap(),
+        "1. Goal: ship feature"
+    );
+
+    // Compaction error field is rejected.
+    let err = validate_handoff_summary(
+        "1. Goal: ship feature",
+        Some("end_turn"),
+        Some("compaction timed out"),
+    )
+    .expect_err("compaction error field must be rejected");
+    assert_eq!(err.code, "error_field");
+    assert!(err.message.contains("compaction timed out"));
+
+    // Empty summaries are rejected.
+    let err = validate_handoff_summary("   \n  ", Some("end_turn"), None)
+        .expect_err("empty summary must be rejected");
+    assert_eq!(err.code, "empty");
+    assert!(err.message.contains("empty handoff summary"));
+
+    // Structured briefs that mention failure-adjacent topics are not false positives.
+    let structured = "1. Goal & Current Objective\nAdd retries to the API client and document rate limit behavior.\n\n2. Key Decisions & Constraints\nKeep public API stable.\n\n3. Files Modified / Relevant Paths\n- crates/helix-core/src/service.rs\n\n4. Current State & Open Next Steps\nFinish tests.";
+    assert!(validate_handoff_summary(structured, Some("end_turn"), None).is_ok());
+    assert!(validate_handoff_summary("Compacted handoff brief from Agent A.", None, None).is_ok());
+
+    // Our deterministic degraded summaries must remain valid for anchors and payload reuse.
+    let degraded = format!(
+        "{}\nrate limit exceeded",
+        DEGRADED_HANDOFF_SUMMARY_HEADER
+    );
+    assert_eq!(
+        classify_summary_failure_text(&degraded),
+        Some("rate_limit")
+    );
+    assert!(validate_handoff_summary(&degraded, None, None).is_ok());
+}
+
+#[test]
+fn build_degraded_handoff_summary_is_deterministic_and_includes_pending_request() {
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let msgs = vec![
+        make_msg("user", "Old user request"),
+        make_msg("assistant", "Old assistant reply"),
+        make_msg("user", "Pending request that failed"),
+        make_msg("assistant", poison),
+    ];
+    let reason = "Outgoing agent returned an error instead of a handoff summary (credits)";
+    let first = build_degraded_handoff_summary(&msgs, reason);
+    let second = build_degraded_handoff_summary(&msgs, reason);
+    assert_eq!(first, second);
+    assert!(first.starts_with("[Degraded Handoff Summary]\n"));
+    assert!(first.contains("[Recent Transcript Excerpt]\nUser: Old user request"));
+    assert!(first.contains("Assistant: Old assistant reply"));
+    assert!(first.contains("[Pending User Request]\nPending request that failed"));
+    assert!(!first.contains("credits balance is too low"));
+    assert!(!first.contains(poison));
+
+    // A completed turn is not a pending request.
+    let resolved = vec![
+        make_msg("user", "Finished request"),
+        make_msg("assistant", "Completed answer"),
+    ];
+    let resolved_summary = build_degraded_handoff_summary(&resolved, reason);
+    assert!(!resolved_summary.contains("[Pending User Request]"));
+    assert!(resolved_summary.contains("Assistant: Completed answer"));
+
+    // Excerpt is bounded to the most recent messages.
+    let many: Vec<Message> = (0..40)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            make_msg(role, &format!("Bounded message {}", i))
+        })
+        .collect();
+    let bounded = build_degraded_handoff_summary(&many, reason);
+    assert!(bounded.contains("Bounded message 39"));
+    assert!(!bounded.contains("Bounded message 0\n"));
+    assert!(!bounded.contains("User: Bounded message 0"));
+}
+
+#[test]
+fn build_transfer_context_recent_and_full_skip_poisoned_handoff_anchor() {
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let msgs = vec![
+        make_msg("user", "Ancient request before valid compaction"),
+        make_msg("assistant", "Ancient reply before valid compaction"),
+        make_completed_compaction_message("cmp-1", "Valid compaction summary of early work."),
+        make_msg("user", "Recent request before the failed switch"),
+        make_msg("assistant", "Recent good assistant reply"),
+        make_handoff_message(Some(poison)),
+        make_msg("user", "Pending workflows request that must survive"),
+        make_msg("assistant", poison),
+    ];
+
+    for mode in [ContextTransferMode::Recent, ContextTransferMode::Full] {
+        let out = build_transfer_context(&msgs, "New prompt", mode, None);
+        assert!(
+            out.contains("[Prior Context Summary]\nValid compaction summary of early work."),
+            "mode {:?} lost the previous valid compaction anchor",
+            mode
+        );
+        assert!(!out.contains("[Prior Context Summary]\n⚠"));
+        assert!(!out.contains("[Prior Context Summary]\nYour AI credits"));
+        assert!(out.contains("Recent good assistant reply"));
+        assert!(out.contains("Pending workflows request that must survive"));
+    }
+
+    // With no earlier valid compaction, the poisoned handoff must not create a summary
+    // block; raw history from the start of the conversation is included instead.
+    let poisoned_only = vec![
+        make_msg("user", "First request with useful context"),
+        make_msg("assistant", "First good reply"),
+        make_handoff_message(Some(poison)),
+        make_msg("user", "Pending workflows request that must survive"),
+        make_msg("assistant", poison),
+    ];
+    for mode in [ContextTransferMode::Recent, ContextTransferMode::Full] {
+        let out = build_transfer_context(&poisoned_only, "New prompt", mode, None);
+        assert!(
+            !out.contains("[Prior Context Summary]"),
+            "mode {:?} emitted a poisoned summary block",
+            mode
+        );
+        assert!(out.contains("First request with useful context"));
+        assert!(out.contains("First good reply"));
+        assert!(out.contains("Pending workflows request that must survive"));
+    }
+}
+
+#[test]
+fn build_transfer_context_skips_invalid_compaction_anchor() {
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let bad_compaction = PersistedCompaction {
+        compaction_id: "cmp-bad".to_string(),
+        status: "completed".to_string(),
+        summary: Some(poison.to_string()),
+        error: None,
+        before_tokens: None,
+        after_tokens: None,
+    };
+    let msgs = vec![
+        make_msg("user", "Earlier important message"),
+        make_msg("assistant", "Earlier reply"),
+        make_msg(
+            "compaction",
+            &serde_json::to_string(&bad_compaction).unwrap(),
+        ),
+        make_msg("user", "Pending after bad compaction"),
+    ];
+    let out = build_transfer_context(&msgs, "Go", ContextTransferMode::Recent, None);
+    assert!(!out.contains("[Prior Context Summary]"));
+    assert!(!out.contains(poison));
+    assert!(out.contains("Earlier important message"));
+    assert!(out.contains("Pending after bad compaction"));
+}
+
+#[test]
+fn build_transfer_context_compacted_replaces_error_payload_with_degraded_excerpt() {
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let msgs = vec![
+        make_msg("user", "Earlier context that should be preserved"),
+        make_msg("assistant", "Earlier assistant answer"),
+        make_msg("user", "Pending request after failure"),
+        make_msg("assistant", poison),
+    ];
+    let out = build_transfer_context(&msgs, "Proceed", ContextTransferMode::Compacted, Some(poison));
+    assert!(!out.contains("[Session Handoff Summary]\n⚠"));
+    assert!(!out.contains(poison));
+    assert!(out.contains("[Session Handoff Summary]\n[Degraded Handoff Summary]"));
+    assert!(out.contains("Earlier context that should be preserved"));
+    assert!(out.contains("Earlier assistant answer"));
+    assert!(out.contains("[Pending User Request]\nPending request after failure"));
+    assert!(out.ends_with("[Current Message]\n"));
+
+    // A poisoned handoff divider with no custom payload must not emit a summary block.
+    let divider_only = vec![
+        make_msg("user", "Before bad divider"),
+        make_handoff_message(Some(poison)),
+        make_msg("user", "After bad divider"),
+    ];
+    let out2 = build_transfer_context(&divider_only, "Go", ContextTransferMode::Compacted, None);
+    assert!(!out2.contains("[Session Handoff Summary]"));
+    assert!(!out2.contains(poison));
+}
+
+#[tokio::test]
+async fn generate_session_handoff_summary_degrades_invalid_summaries_and_errors_on_transport_failure()
+{
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = AcpSessionManager::default();
+    let agent = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let session = create_session(
+        &db,
+        None,
+        "Degrade bad summary".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Pending request for the handoff").await;
+
+    let cases: Vec<(Arc<MockTransferTransport>, &str, &str)> = vec![
+        (
+            MockTransferTransport::new("⚠ Your AI credits balance is too low to continue."),
+            "Outgoing agent returned an error instead of a handoff summary",
+            "credits balance is too low",
+        ),
+        (
+            MockTransferTransport::with_stop_reason(
+                "1. Goal: hidden summary.\n2. Next: add tests.",
+                "error",
+            ),
+            "stopReason \"error\"",
+            "hidden summary",
+        ),
+        (
+            MockTransferTransport::new("   "),
+            "Outgoing agent returned an empty handoff summary",
+            "",
+        ),
+    ];
+
+    for (transport, expected_reason, rejected_text) in cases {
+        acp_manager.sessions.lock().await.insert(
+            session.id.clone(),
+            make_cached_session(agent.id.clone(), transport, true, Vec::new()),
+        );
+        let summary = generate_session_handoff_summary(None, &db, &acp_manager, session.id.clone())
+            .await
+            .expect("invalid generated summary should degrade for the review modal");
+        assert!(
+            summary.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER),
+            "summary: {}",
+            summary
+        );
+        assert!(summary.contains(expected_reason), "summary: {}", summary);
+        assert!(
+            summary.contains("[Pending User Request]\nPending request for the handoff"),
+            "summary: {}",
+            summary
+        );
+        if !rejected_text.is_empty() {
+            assert!(
+                !summary.contains(rejected_text),
+                "summary leaked rejected text: {}",
+                summary
+            );
+        }
+    }
+
+    // Genuine transport failures still return an error so the modal shows its fallback state.
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(
+            agent.id.clone(),
+            MockTransferTransport::failing_prompt("unused"),
+            true,
+            Vec::new(),
+        ),
+    );
+    let err = generate_session_handoff_summary(None, &db, &acp_manager, session.id.clone())
+        .await
+        .expect_err("transport failure must surface as an error");
+    assert!(
+        err.contains("Failed to generate handoff summary from outgoing agent"),
+        "unexpected error: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn switch_session_context_compacted_degrades_when_outgoing_agent_returns_credit_banner() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+
+    let agent_a = create_agent_connection(
+        &db,
+        "Antigravity".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent A");
+    let agent_b = create_agent_connection(
+        &db,
+        "OMP".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-b" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent B");
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), vec![model_config_option("claude-sonnet")]);
+
+    let session = create_session(
+        &db,
+        None,
+        "Credit banner handoff".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .expect("create session");
+    for (role, text) in [
+        ("user", "We use Tailwind CSS for styling"),
+        ("assistant", "Noted. I have reviewed the design system."),
+        (
+            "user",
+            "Pending workflows feature request from the user",
+        ),
+        ("assistant", poison),
+    ] {
+        seed_message(&db, &session.id, role, text).await;
+    }
+
+    let transport_a = MockTransferTransport::new(poison);
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.id.clone(), transport_a.clone(), true, Vec::new()),
+    );
+
+    let switch_res = switch_session_context(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+    )
+    .await
+    .expect("validation failure should degrade instead of erroring");
+
+    assert!(switch_res.summary_degraded);
+    let reason = switch_res
+        .summary_degraded_reason
+        .as_deref()
+        .expect("degraded reason");
+    assert!(reason.contains("Outgoing agent returned an error instead of a handoff summary"));
+    assert!(!reason.contains("credits balance is too low"));
+
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with("[Degraded Handoff Summary]"));
+    assert!(payload.contains("[Pending User Request]\nPending workflows feature request from the user"));
+    assert!(payload.contains("Noted. I have reviewed the design system."));
+    assert!(payload.contains("We use Tailwind CSS for styling"));
+    assert!(!payload.contains("credits balance is too low"));
+    assert!(!payload.contains("⚠"));
+
+    let divider: HandoffDividerPayload =
+        serde_json::from_str(&switch_res.handoff_message.content).expect("parse divider");
+    assert_eq!(divider.summary.as_deref(), Some(payload));
+
+    let serialized = serde_json::to_value(&switch_res).expect("serialize result");
+    assert_eq!(serialized["summaryDegraded"], true);
+    assert!(serialized["summaryDegradedReason"].as_str().is_some());
+
+    // Next prompt to Agent B carries the degraded excerpt + pending request, never the banner.
+    let transport_b = MockTransferTransport::new("Continuing from excerpt.");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_b.id.clone(), transport_b.clone(), false, Vec::new()),
+    );
+    send_prompt(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        "Please implement it".to_string(),
+        None,
+    )
+    .await
+    .expect("send_prompt on Agent B");
+
+    let prompts_b = transport_b.prompts_received.lock().unwrap().clone();
+    assert_eq!(prompts_b.len(), 1);
+    assert!(prompts_b[0].contains("[Session Handoff Summary]\n[Degraded Handoff Summary]"));
+    assert!(prompts_b[0].contains("[Pending User Request]\nPending workflows feature request from the user"));
+    assert!(prompts_b[0].contains("Noted. I have reviewed the design system."));
+    assert!(prompts_b[0].contains("Please implement it"));
+    assert!(!prompts_b[0].contains("credits balance is too low"));
+}
+
+#[tokio::test]
+async fn switch_session_context_compacted_degrades_on_error_stop_reason() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+
+    let agent_a = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent A");
+    let agent_b = create_agent_connection(
+        &db,
+        "Agent B".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-b" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent B");
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), Vec::new());
+
+    let session = create_session(
+        &db,
+        None,
+        "Stop reason handoff".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .expect("create session");
+    for (role, text) in [
+        ("user", "Do the first part"),
+        ("assistant", "First part done."),
+        ("user", "Finish the second part"),
+    ] {
+        seed_message(&db, &session.id, role, text).await;
+    }
+
+    let rejected_summary = "1. Goal: hidden summary that must not persist";
+    let transport_a =
+        MockTransferTransport::with_stop_reason(rejected_summary, "error");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.id.clone(), transport_a, true, Vec::new()),
+    );
+
+    let switch_res = switch_session_context(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+    )
+    .await
+    .expect("error stop reason should degrade");
+
+    assert!(switch_res.summary_degraded);
+    let reason = switch_res
+        .summary_degraded_reason
+        .as_deref()
+        .expect("degraded reason");
+    assert!(reason.contains("stopReason \"error\""));
+    let payload = switch_res
+        .session
+        .pending_context_payload
+        .as_deref()
+        .expect("pending payload");
+    assert!(payload.starts_with("[Degraded Handoff Summary]"));
+    assert!(payload.contains("[Pending User Request]\nFinish the second part"));
+    assert!(!payload.contains(rejected_summary));
+    assert_eq!(
+        switch_res.session.pending_context_mode.as_deref(),
+        Some("compacted")
+    );
+}
+
+#[tokio::test]
+async fn switch_session_context_compacted_override_with_degraded_summary_sets_flag() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+
+    let agent_a = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent A");
+    let agent_b = create_agent_connection(
+        &db,
+        "Agent B".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-b" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent B");
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), Vec::new());
+
+    let session = create_session(
+        &db,
+        None,
+        "Degraded override switch".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    let degraded = build_degraded_handoff_summary(
+        &[
+            make_msg("user", "Pending request that failed"),
+            make_msg("assistant", "⚠ Your AI credits balance is too low to continue."),
+        ],
+        "Outgoing agent returned an error instead of a handoff summary (credits)",
+    );
+    let reason = "Outgoing agent returned an error instead of a handoff summary (credits)";
+
+    let switch_res = switch_session_context(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        Some(degraded.clone()),
+    )
+    .await
+    .expect("switch with degraded override");
+
+    assert!(switch_res.summary_degraded);
+    assert_eq!(switch_res.summary_degraded_reason.as_deref(), Some(reason));
+    assert_eq!(
+        switch_res.session.pending_context_payload.as_deref(),
+        Some(degraded.as_str())
+    );
+    let divider: HandoffDividerPayload =
+        serde_json::from_str(&switch_res.handoff_message.content).expect("parse divider");
+    assert_eq!(divider.summary.as_deref(), Some(degraded.as_str()));
+}
+
+#[tokio::test]
+async fn switch_session_context_compacted_still_errors_on_transport_failure() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+
+    let agent_a = create_agent_connection(
+        &db,
+        "Agent A".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-a" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent A");
+    let agent_b = create_agent_connection(
+        &db,
+        "Agent B".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-b" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent B");
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), Vec::new());
+
+    let session = create_session(
+        &db,
+        None,
+        "Transport failure handoff".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .expect("create session");
+    seed_message(&db, &session.id, "user", "Do the task").await;
+    seed_message(&db, &session.id, "assistant", "In progress.").await;
+
+    let transport_a = MockTransferTransport::failing_prompt("unused");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(agent_a.id.clone(), transport_a, true, Vec::new()),
+    );
+
+    let err = switch_session_context(
+        None,
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        Some(agent_b.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+    )
+    .await
+    .expect_err("transport failure must still surface as an error");
+    assert!(
+        err.contains("Failed to generate handoff summary from outgoing agent"),
+        "unexpected error: {}",
+        err
+    );
+
+    let persisted = list_messages_for_session(&db, session.id.clone())
+        .await
+        .expect("list messages");
+    assert!(persisted.iter().all(|m| m.role != "handoff"));
+    let after = get_session(&db, session.id)
+        .await
+        .expect("session after failure");
+    assert_eq!(after.agent_connection_id.as_deref(), Some(agent_a.id.as_str()));
+    assert_eq!(after.pending_context_payload, None);
+}
+
+#[tokio::test]
+async fn switch_session_context_same_acp_native_compact_rejects_bad_summary_and_degrades() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = AcpSessionManager::default();
+    let agent = create_agent_connection(
+        &db,
+        "Claude Code".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock-claude" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    acp_manager.probed_available_commands.lock().await.insert(
+        agent.id.clone(),
+        vec![AvailableCommand {
+            name: "compact".to_string(),
+            description: "Compact context".to_string(),
+            input_hint: None,
+        }],
+    );
+
+    let cases: Vec<(&str, Arc<MockTransferTransport>, &str, &str)> = vec![
+        (
+            "credit banner",
+            MockTransferTransport::with_compaction_summary(
+                "",
+                "⚠ Your AI credits balance is too low to continue.",
+            ),
+            "Outgoing agent returned an error instead of a handoff summary",
+            "credits balance is too low",
+        ),
+        (
+            "error stop reason",
+            MockTransferTransport::with_compaction_summary_and_stop_reason(
+                "",
+                "Native compact summary text.",
+                "error",
+            ),
+            "stopReason \"error\"",
+            "Native compact summary text.",
+        ),
+        (
+            "compaction error field",
+            MockTransferTransport::with_compaction_error(
+                "",
+                "Native compact summary text.",
+                "compaction request rejected",
+            ),
+            "reported an error while producing a handoff summary",
+            "Native compact summary text.",
+        ),
+    ];
+
+    for (case_name, transport, expected_reason_part, rejected_text) in cases {
+        let session = create_session(
+            &db,
+            None,
+            format!("Native compact degrade: {}", case_name),
+            Some(agent.id.clone()),
+        )
+        .await
+        .expect("create session");
+        for (role, text) in [
+            ("user", "Implement the workflows generator"),
+            ("assistant", "Added the schema parser."),
+            ("user", "Now add per-stage model selection"),
+        ] {
+            seed_message(&db, &session.id, role, text).await;
+        }
+        acp_manager.sessions.lock().await.insert(
+            session.id.clone(),
+            make_cached_session(agent.id.clone(), transport.clone(), true, Vec::new()),
+        );
+
+        let result = switch_session_context(
+            None,
+            &db,
+            &acp_manager,
+            session.id.clone(),
+            Some(agent.id.clone()),
+            None,
+            None,
+            ContextTransferMode::Compacted,
+            None,
+        )
+        .await
+        .expect("native compact should degrade on invalid summary");
+
+        assert!(result.used_native_compact, "case: {}", case_name);
+        assert!(result.summary_degraded, "case: {}", case_name);
+        let reason = result
+            .summary_degraded_reason
+            .as_deref()
+            .expect("degraded reason");
+        assert!(
+            reason.contains(expected_reason_part),
+            "case {}: unexpected reason: {}",
+            case_name,
+            reason
+        );
+        assert!(!transport.closed.load(Ordering::SeqCst), "case: {}", case_name);
+        assert_eq!(result.session.pending_context_payload, None, "case: {}", case_name);
+
+        let divider: HandoffDividerPayload =
+            serde_json::from_str(&result.handoff_message.content).expect("parse divider");
+        let summary = divider.summary.as_deref().expect("divider summary");
+        assert!(
+            summary.starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER),
+            "case {}: summary did not degrade: {}",
+            case_name,
+            summary
+        );
+        assert!(
+            summary.contains("[Pending User Request]\nNow add per-stage model selection"),
+            "case {}: pending request missing from degraded summary",
+            case_name
+        );
+        assert!(
+            summary.contains("Assistant: Added the schema parser."),
+            "case {}: recent transcript missing from degraded summary",
+            case_name
+        );
+        assert!(
+            !summary.contains(rejected_text),
+            "case {}: rejected summary text persisted: {}",
+            case_name,
+            summary
+        );
+        assert!(
+            !summary.contains("credits balance is too low"),
+            "case {}: error banner persisted: {}",
+            case_name,
+            summary
+        );
+    }
 }
