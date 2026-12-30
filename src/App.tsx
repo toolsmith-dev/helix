@@ -13,7 +13,6 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Bot,
-  Download,
   GripVertical,
   Plus,
   Server,
@@ -591,7 +590,6 @@ function App() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(
     null,
   );
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateStage, setUpdateStage] = useState<UpdateInstallStage | null>(
@@ -1432,7 +1430,6 @@ function App() {
     const info = await checkForAppUpdate();
     if (info) {
       setAvailableUpdate(info);
-      setUpdateBannerDismissed(false);
     }
     return info;
   };
@@ -7016,6 +7013,8 @@ function App() {
         availableUpdate={availableUpdate}
         isInstallingUpdate={isInstallingUpdate}
         updateProgress={updateProgress}
+        updateStage={updateStage}
+        updateError={updateError}
         onInstallUpdate={handleInstallUpdate}
         onCheckForUpdates={handleCheckForUpdates}
         onQuitApp={handleQuitApp}
@@ -7111,55 +7110,6 @@ function App() {
           >
             <X className="h-3.5 w-3.5" />
           </Button>
-        </div>
-      )}
-      {availableUpdate && !updateBannerDismissed && (
-        <div
-          role="status"
-          className="px-3 py-1.5 bg-primary/10 border-b border-primary/30 text-xs flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 shrink-0 min-w-0"
-        >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Download className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span className="font-medium text-foreground truncate">
-              {isInstallingUpdate && updateStage === "restarting"
-                ? availableUpdate.target === "server"
-                  ? "Restarting & waiting for Helix Server to come back online…"
-                  : "Restarting & waiting for Helix to come back online…"
-                : availableUpdate.target === "server"
-                  ? `Helix Server v${availableUpdate.version} is available`
-                  : `Helix v${availableUpdate.version} is available`}
-            </span>
-            {updateError && (
-              <span className="text-destructive truncate">{updateError}</span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            <Button
-              size="xs"
-              disabled={isInstallingUpdate}
-              onClick={handleInstallUpdate}
-            >
-              {isInstallingUpdate
-                ? updateStage === "restarting"
-                  ? "Restarting…"
-                  : updateStage === "installing"
-                    ? "Installing…"
-                    : updateStage === "verifying"
-                      ? "Verifying…"
-                      : updateProgress !== null
-                        ? `Updating… ${updateProgress}%`
-                        : "Updating…"
-                : "Update & Restart"}
-            </Button>
-            <button
-              type="button"
-              aria-label="Dismiss update notification"
-              onClick={() => setUpdateBannerDismissed(true)}
-              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
         </div>
       )}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -9045,10 +8995,7 @@ function App() {
           updateStage={updateStage}
           updateError={updateError}
           onInstallUpdate={handleInstallUpdate}
-          onUpdateFound={(info) => {
-            setAvailableUpdate(info);
-            setUpdateBannerDismissed(false);
-          }}
+          onUpdateFound={setAvailableUpdate}
           onClose={() => setShowSettings(false)}
         />
       )}

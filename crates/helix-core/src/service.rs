@@ -17633,19 +17633,28 @@ pub(crate) fn helix_app_data_dir() -> Option<std::path::PathBuf> {
     Some(candidates.remove(0))
 }
 
-/// Pure form of the screenshot allowlist candidate list. Order and contents must
-/// stay identical to the historical allowlist on every platform: XDG data home,
-/// `~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%`, `%APPDATA%`;
-/// then `helix-server` / `com.toolsmithdev.helix`; then desktop/browser subdirs.
-pub fn helix_screenshot_dir_candidates_from(
+const HELIX_ARTIFACT_APP_DIRS: &[&str] = &["Helix", "helix-server", "com.toolsmithdev.helix"];
+const HELIX_SAFE_ARTIFACT_SUBDIRS: &[&str] = &[
+    "previews",
+    "mockups",
+    "research",
+    "desktop-screenshots",
+    "browser-screenshots",
+];
+
+/// Pure form of the Helix app-data artifact allowlist candidate list.
+/// Platform order: XDG data home, `~/.local/share`,
+/// `~/Library/Application Support`, `%LOCALAPPDATA%`, `%APPDATA%`; then `Helix`
+/// (Windows desktop installs), `helix-server`, and `com.toolsmithdev.helix`;
+/// then explicit safe artifact subdirectories (`previews`, `mockups`,
+/// `research`, `desktop-screenshots`, `browser-screenshots`). Never includes
+/// the app-data root itself, which holds `helix.db`, secrets, and logs.
+pub fn helix_artifact_dir_candidates_from(
     user_home: Option<&std::path::Path>,
     xdg_data_home: Option<&std::path::Path>,
     local_app_data: Option<&std::path::Path>,
     app_data: Option<&std::path::Path>,
 ) -> Vec<std::path::PathBuf> {
-    const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
-    const SCREENSHOT_SUBDIRS: &[&str] = &["desktop-screenshots", "browser-screenshots"];
-
     let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Some(xdg) = xdg_data_home {
         base_dirs.push(xdg.to_path_buf());
@@ -17663,9 +17672,9 @@ pub fn helix_screenshot_dir_candidates_from(
 
     let mut candidates = Vec::new();
     for base in base_dirs {
-        for app_dir in APP_DATA_DIRS {
+        for app_dir in HELIX_ARTIFACT_APP_DIRS {
             let root = base.join(app_dir);
-            for sub in SCREENSHOT_SUBDIRS {
+            for sub in HELIX_SAFE_ARTIFACT_SUBDIRS {
                 candidates.push(root.join(sub));
             }
         }
@@ -17673,7 +17682,7 @@ pub fn helix_screenshot_dir_candidates_from(
     candidates
 }
 
-fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+fn helix_artifact_dir_candidates() -> Vec<std::path::PathBuf> {
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
@@ -17684,7 +17693,7 @@ fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
     let app_data = std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
-    helix_screenshot_dir_candidates_from(
+    helix_artifact_dir_candidates_from(
         home.as_deref(),
         xdg_data_home.as_deref(),
         local_app_data.as_deref(),
@@ -17692,8 +17701,9 @@ fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
     )
 }
 
-fn is_allowed_external_image_path(
+pub fn is_allowed_external_image_path_with_artifact_dirs(
     canonical: &std::path::Path,
+    artifact_dirs: &[std::path::PathBuf],
     extra_image_dirs: &[std::path::PathBuf],
 ) -> bool {
     if image_mime_for_path(canonical).is_none() {
@@ -17713,11 +17723,8 @@ fn is_allowed_external_image_path(
             }
         }
     }
-    for dir in helix_screenshot_dir_candidates()
-        .into_iter()
-        .chain(extra_image_dirs.iter().cloned())
-    {
-        if let Ok(root) = std::fs::canonicalize(&dir) {
+    for dir in artifact_dirs.iter().chain(extra_image_dirs.iter()) {
+        if let Ok(root) = std::fs::canonicalize(dir) {
             if canonical.starts_with(&root) {
                 return true;
             }
@@ -17737,7 +17744,10 @@ fn is_allowed_teamwork_artifact_path(canonical: &std::path::Path) -> bool {
     false
 }
 
-fn is_allowed_agent_artifact_path(canonical: &std::path::Path) -> bool {
+pub fn is_allowed_agent_artifact_path_with_artifact_dirs(
+    canonical: &std::path::Path,
+    artifact_dirs: &[std::path::PathBuf],
+) -> bool {
     if let Some(home) = user_home_dir() {
         for subdir in [
             ".gemini",
@@ -17751,6 +17761,13 @@ fn is_allowed_agent_artifact_path(canonical: &std::path::Path) -> bool {
                 if canonical.starts_with(&root) {
                     return true;
                 }
+            }
+        }
+    }
+    for dir in artifact_dirs {
+        if let Ok(root) = std::fs::canonicalize(dir) {
+            if canonical.starts_with(&root) {
+                return true;
             }
         }
     }
@@ -17791,6 +17808,21 @@ pub fn read_workspace_file_at(
 pub fn read_workspace_file_at_with_extra_image_dirs(
     working_dir: &str,
     requested_path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileContent, String> {
+    let artifact_dirs = helix_artifact_dir_candidates();
+    read_workspace_file_at_with_artifact_dirs(
+        working_dir,
+        requested_path,
+        &artifact_dirs,
+        extra_image_dirs,
+    )
+}
+
+pub fn read_workspace_file_at_with_artifact_dirs(
+    working_dir: &str,
+    requested_path: &str,
+    artifact_dirs: &[std::path::PathBuf],
     extra_image_dirs: &[std::path::PathBuf],
 ) -> Result<WorkspaceFileContent, String> {
     const MAX_READ_BYTES: usize = 512 * 1024;
@@ -17849,9 +17881,12 @@ pub fn read_workspace_file_at_with_extra_image_dirs(
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
     let allowed_external = !req_has_parent_dir
-        && (is_allowed_external_image_path(&canonical, extra_image_dirs)
-            || is_allowed_teamwork_artifact_path(&canonical)
-            || is_allowed_agent_artifact_path(&canonical));
+        && (is_allowed_external_image_path_with_artifact_dirs(
+            &canonical,
+            artifact_dirs,
+            extra_image_dirs,
+        ) || is_allowed_teamwork_artifact_path(&canonical)
+            || is_allowed_agent_artifact_path_with_artifact_dirs(&canonical, artifact_dirs));
     if !canonical.starts_with(&root) && !is_lexical_workspace_child && !allowed_external {
         return Err("Path is outside the workspace directory".to_string());
     }
@@ -18633,6 +18668,23 @@ pub fn resolve_workspace_path_at_with_extra_image_dirs(
     allow_dir: bool,
     extra_image_dirs: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
+    let artifact_dirs = helix_artifact_dir_candidates();
+    resolve_workspace_path_at_with_artifact_dirs(
+        working_dir,
+        requested_path,
+        allow_dir,
+        &artifact_dirs,
+        extra_image_dirs,
+    )
+}
+
+pub fn resolve_workspace_path_at_with_artifact_dirs(
+    working_dir: &str,
+    requested_path: &str,
+    allow_dir: bool,
+    artifact_dirs: &[std::path::PathBuf],
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
     let norm_req = normalize_requested_workspace_path(requested_path);
     if norm_req.is_empty() {
         return Err("File path cannot be empty".to_string());
@@ -18687,9 +18739,12 @@ pub fn resolve_workspace_path_at_with_extra_image_dirs(
         .map_err(|e| format!("Failed to resolve '{}': {}", norm_req, e))?;
 
     let allowed_external = !req_has_parent_dir
-        && (is_allowed_external_image_path(&canonical, extra_image_dirs)
-            || is_allowed_teamwork_artifact_path(&canonical)
-            || is_allowed_agent_artifact_path(&canonical));
+        && (is_allowed_external_image_path_with_artifact_dirs(
+            &canonical,
+            artifact_dirs,
+            extra_image_dirs,
+        ) || is_allowed_teamwork_artifact_path(&canonical)
+            || is_allowed_agent_artifact_path_with_artifact_dirs(&canonical, artifact_dirs));
     if !canonical.starts_with(&root) && !is_lexical_workspace_child && !allowed_external {
         return Err("Path is outside the workspace directory".to_string());
     }

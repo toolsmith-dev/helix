@@ -72,7 +72,7 @@ Then connect from your client:
 
 Standalone `helix-server` supports three update workflows (preserving your SQLite database and secrets):
 
-1. **From the Web / Desktop UI**: Open **Settings → About** (or click the top update banner / menu item) and click **Update & Restart**. The server downloads and verifies the latest release archive, replaces the binary and `dist/` UI, restarts automatically, and reconnects your browser.
+1. **From the Web / Desktop UI**: Open **Settings → About** (or click the top title-bar update pill / menu item) and click **Update & Restart**. The server downloads and verifies the latest release archive, replaces the binary and `dist/` UI, restarts automatically, and reconnects your browser.
 2. **Idle-Only Automatic Updates**: Pass `--auto-update` (or `HELIX_AUTO_UPDATE=1`) or enable **Automatic server updates (when idle)** in **Settings → About**. The server checks periodically and only updates when no active chats, Teamwork runs, or permission prompts are in progress.
 3. **From the CLI**: Run `helix-server update` (or `helix-server update --check`) and restart the service with `helix-server service restart`.
 
