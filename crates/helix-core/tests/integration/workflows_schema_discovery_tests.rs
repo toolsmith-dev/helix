@@ -1868,6 +1868,80 @@ stages:
     );
 }
 
+#[test]
+fn check_on_fail_human_gate_gate_outputs_validate_but_plain_checks_reject_them() {
+    let human_gate_check_yaml = r#"apiVersion: helix.workflow/v1
+id: check-human-gate-outputs
+name: Check Human Gate Outputs
+version: 1
+mode: strict
+stages:
+  - id: verify
+    name: Verify
+    steps:
+      - id: failing_check
+        kind: check
+        title: Failing Check
+        command: "exit 4"
+        expect: exit_0
+        onFail:
+          action: human_gate
+  - id: consume
+    name: Consume
+    steps:
+      - id: consume_check
+        kind: check
+        title: Consume Gate Outputs
+        command: "echo ${{ steps.failing_check.outputs.decision }} ${{ steps.failing_check.outputs.note }} ${{ steps.failing_check.outputs.resolvedAt }} ${{ steps.failing_check.outputs.approvedByHuman }}"
+        expect: exit_0
+"#;
+    let valid = validate_workflow(human_gate_check_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        valid.valid && valid.diagnostics.is_empty(),
+        "Expected onFail human_gate check gate outputs to validate: {:?}",
+        valid.diagnostics
+    );
+
+    let plain_check_yaml = r#"apiVersion: helix.workflow/v1
+id: plain-check-outputs
+name: Plain Check Outputs
+version: 1
+mode: strict
+stages:
+  - id: verify
+    name: Verify
+    steps:
+      - id: plain_check
+        kind: check
+        title: Plain Check
+        command: "exit 4"
+        expect: exit_0
+  - id: consume
+    name: Consume
+    steps:
+      - id: consume_check
+        kind: check
+        title: Consume Plain Check Outputs
+        command: "echo ${{ steps.plain_check.outputs.decision }} ${{ steps.plain_check.outputs.note }}"
+        expect: exit_0
+"#;
+    let rejected = validate_workflow(plain_check_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!rejected.valid);
+    let unknown: Vec<&helix_core::workflows::WorkflowValidationDiagnostic> = rejected
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "UNKNOWN_OUTPUT_REFERENCE")
+        .collect();
+    assert_eq!(
+        unknown.len(),
+        2,
+        "Expected decision and note to be rejected for a plain check: {:?}",
+        rejected.diagnostics
+    );
+    assert!(unknown.iter().any(|d| d.message.contains("'decision'")));
+    assert!(unknown.iter().any(|d| d.message.contains("'note'")));
+}
+
 #[tokio::test]
 async fn discovery_five_tier_precedence_counts_and_untracked_first_workflow() {
     let db = init_memory_db().await.unwrap();

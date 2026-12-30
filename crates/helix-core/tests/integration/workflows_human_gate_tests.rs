@@ -763,7 +763,10 @@ stages:
         expect: exit_0
         timeoutSeconds: 20
 "#,
-        cmd_echo_stdout("DOWNSTREAM_AFTER_APPROVE").replace('"', "\\\"")
+        cmd_echo_stdout(
+            "DOWNSTREAM_AFTER_APPROVE DECISION=${{ steps.failing_check.outputs.decision }} NOTE=${{ steps.failing_check.outputs.note }} HUMAN=${{ steps.failing_check.outputs.approvedByHuman }}"
+        )
+        .replace('"', "\\\"")
     );
 
     let saved = save_workflow(
@@ -946,7 +949,15 @@ stages:
     .expect("parse approved check outputs");
     assert_eq!(completed_out["passed"], false);
     assert_eq!(completed_out["decision"], "approve");
+    assert_eq!(completed_out["note"], "Accepted failed check output");
     assert_eq!(completed_out["approvedByHuman"], true);
+    assert!(
+        completed_out["resolvedAt"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "Expected resolvedAt on approved check gate outputs: {:?}",
+        completed_out
+    );
     let completed_downstream = completed_snap
         .tasks
         .iter()
@@ -960,10 +971,27 @@ stages:
             .expect("downstream outputs"),
     )
     .expect("parse downstream outputs");
-    assert!(downstream_out["stdout_tail"]
-        .as_str()
-        .unwrap_or("")
-        .contains("DOWNSTREAM_AFTER_APPROVE"));
+    let downstream_stdout = downstream_out["stdout_tail"].as_str().unwrap_or("");
+    assert!(
+        downstream_stdout.contains("DOWNSTREAM_AFTER_APPROVE"),
+        "downstream stdout: {}",
+        downstream_stdout
+    );
+    assert!(
+        downstream_stdout.contains("DECISION=approve"),
+        "downstream stdout: {}",
+        downstream_stdout
+    );
+    assert!(
+        downstream_stdout.contains("NOTE=Accepted failed check output"),
+        "downstream stdout: {}",
+        downstream_stdout
+    );
+    assert!(
+        downstream_stdout.contains("HUMAN=true"),
+        "downstream stdout: {}",
+        downstream_stdout
+    );
 
     let inbox_after = get_inbox_summary(&db, &acp).await.expect("inbox after approve");
     assert_eq!(inbox_after.action_needed_count, 0);
