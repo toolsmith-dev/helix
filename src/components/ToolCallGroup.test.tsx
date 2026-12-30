@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_STATUS_HOLD_MS } from "../utils/stabilizeLiveStatus";
@@ -316,25 +316,186 @@ describe("ToolCallGroup", () => {
       );
       expect(screen.getByText("Executing tools")).toBeInTheDocument();
       expect(screen.getByText("running")).toBeInTheDocument();
+      const preview = screen.getByTestId("tool-call-group-active-preview");
+      expect(within(preview).getAllByRole("button")).toHaveLength(1);
+      expect(preview).toHaveTextContent(/read_file: b\.ts/);
 
-      // Tool 2 finishes while turn is still live -> holds Executing tools instead of flickering
+      // Tool 2 finishes while turn is still live -> header holds Executing tools
+      // AND the preview row stays mounted (no mid-hold collapse/height jump)
       rerender(<StatefulToolCallGroup items={completedItems} isLive={true} />);
       expect(screen.getByText("Executing tools")).toBeInTheDocument();
       expect(screen.getByText("running")).toBeInTheDocument();
+      const heldPreview = screen.getByTestId("tool-call-group-active-preview");
+      expect(within(heldPreview).getAllByRole("button")).toHaveLength(1);
+      expect(heldPreview).toHaveTextContent(/read_file: b\.ts/);
 
-      // After hold window with no new tools -> settles cleanly to Used 2 tools / completed
+      // After hold window with no new tools -> preview and header settle together
       act(() => {
         vi.advanceTimersByTime(DEFAULT_STATUS_HOLD_MS);
       });
       expect(screen.getByText("Used 2 tools")).toBeInTheDocument();
       expect(screen.getByText("completed")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("tool-call-group-active-preview"),
+      ).not.toBeInTheDocument();
 
       // If another tool starts and then the turn ends (isLive=false), settles immediately
       rerender(<StatefulToolCallGroup items={runningItems} isLive={true} />);
       expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(
+        screen.getByTestId("tool-call-group-active-preview"),
+      ).toBeInTheDocument();
       rerender(<StatefulToolCallGroup items={completedItems} isLive={false} />);
       expect(screen.getByText("Used 2 tools")).toBeInTheDocument();
       expect(screen.getByText("completed")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("tool-call-group-active-preview"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one fixed preview row across rapid sequential live tool cycles while holding Executing tools", () => {
+    vi.useFakeTimers();
+    try {
+      const tool = (id: string, status: string): ToolCallGroupItem => ({
+        key: id,
+        toolCall: {
+          toolCallId: id,
+          name: "read_file",
+          title: `src/${id}.ts`,
+          kind: "read",
+          status,
+        },
+      });
+
+      let items: ToolCallGroupItem[] = [
+        tool("tc-1", "completed"),
+        tool("tc-2", "in_progress"),
+      ];
+      const { rerender } = render(
+        <StatefulToolCallGroup items={items} isLive={true} />,
+      );
+
+      const expectPreviewRowCount = (count: number) => {
+        const preview = screen.getByTestId("tool-call-group-active-preview");
+        expect(within(preview).getAllByRole("button")).toHaveLength(count);
+        return preview;
+      };
+
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-2\.ts/);
+
+      // tc-2 completes -> header holds Executing tools; preview must remain
+      items = [...items.slice(0, 1), tool("tc-2", "completed")];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-2\.ts/);
+
+      // tc-3 starts within the hold -> preview switches to tc-3, still one row
+      items = [...items, tool("tc-3", "in_progress")];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(screen.queryByText(/Used \d+ tools/)).not.toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-3\.ts/);
+
+      // tc-3 completes quickly -> still held and preview stays mounted
+      items = [...items.slice(0, 2), tool("tc-3", "completed")];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-3\.ts/);
+
+      // tc-4 starts -> structure/height stays identical while content updates
+      items = [...items, tool("tc-4", "in_progress")];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-4\.ts/);
+
+      // tc-4 completes and the hold expires -> preview collapses with the header
+      items = [...items.slice(0, 3), tool("tc-4", "completed")];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(expectPreviewRowCount(1)).toHaveTextContent(/src\/tc-4\.ts/);
+      act(() => {
+        vi.advanceTimersByTime(DEFAULT_STATUS_HOLD_MS);
+      });
+      expect(screen.getByText("Used 4 tools")).toBeInTheDocument();
+      expect(screen.getByText("completed")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("tool-call-group-active-preview"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a single fixed preview row when parallel active tools drop from two to one", () => {
+    vi.useFakeTimers();
+    try {
+      const tool = (id: string, status: string): ToolCallGroupItem => ({
+        key: id,
+        toolCall: {
+          toolCallId: id,
+          name: "run_command",
+          title: `cmd ${id}`,
+          kind: "execute",
+          status,
+        },
+      });
+
+      let items: ToolCallGroupItem[] = [
+        tool("tc-1", "completed"),
+        tool("tc-2", "in_progress"),
+        tool("tc-3", "in_progress"),
+      ];
+      const { rerender } = render(
+        <StatefulToolCallGroup items={items} isLive={true} />,
+      );
+
+      expect(screen.getByText("2 running")).toBeInTheDocument();
+      const twoActivePreview = screen.getByTestId(
+        "tool-call-group-active-preview",
+      );
+      expect(within(twoActivePreview).getAllByRole("button")).toHaveLength(1);
+      expect(within(twoActivePreview).getByText("+1 more")).toBeInTheDocument();
+
+      // One of two parallel tools completes -> still one preview row
+      items = [
+        tool("tc-1", "completed"),
+        tool("tc-2", "in_progress"),
+        tool("tc-3", "completed"),
+      ];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      const oneActivePreview = screen.getByTestId(
+        "tool-call-group-active-preview",
+      );
+      expect(within(oneActivePreview).getAllByRole("button")).toHaveLength(1);
+      expect(
+        within(oneActivePreview).queryByText(/\+1 more/),
+      ).not.toBeInTheDocument();
+      expect(oneActivePreview).toHaveTextContent(/cmd tc-2/);
+
+      // Last active tool completes -> preview stays for the hold, then collapses atomically
+      items = [
+        tool("tc-1", "completed"),
+        tool("tc-2", "completed"),
+        tool("tc-3", "completed"),
+      ];
+      rerender(<StatefulToolCallGroup items={items} isLive={true} />);
+      const heldPreview = screen.getByTestId(
+        "tool-call-group-active-preview",
+      );
+      expect(within(heldPreview).getAllByRole("button")).toHaveLength(1);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(DEFAULT_STATUS_HOLD_MS);
+      });
+      expect(screen.getByText("Used 3 tools")).toBeInTheDocument();
+      expect(screen.getByText("completed")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("tool-call-group-active-preview"),
+      ).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

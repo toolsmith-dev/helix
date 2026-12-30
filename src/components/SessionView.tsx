@@ -1082,7 +1082,7 @@ const TurnElapsedDuration = memo(function TurnElapsedDuration({
   }, [startedAt]);
 
   return (
-    <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+    <span className="shrink-0 whitespace-nowrap font-mono tabular-nums text-[11px] text-muted-foreground/80">
       {formatElapsedDuration(elapsedMs)}
     </span>
   );
@@ -3687,6 +3687,10 @@ export default function SessionView({
     rawDisplayPhase,
     isLoading,
   );
+  const liveToolGroupItems = useMemo(
+    () => toolCalls.map((tc) => ({ key: tc.toolCallId, toolCall: tc })),
+    [toolCalls],
+  );
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
   const [availableWorkflows, setAvailableWorkflows] = useState<WorkflowSummary[]>([]);
@@ -4820,11 +4824,22 @@ export default function SessionView({
   const visibleMessageCountRef = useRef(visibleMessageCount);
   visibleMessageCountRef.current = visibleMessageCount;
 
+  const lastPinnedScrollHeightRef = useRef(-1);
   const scrollToBottomInstant = useCallback(() => {
     const el = messagesContainerRef.current;
     if (el && el.scrollHeight > el.clientHeight) {
-      el.scrollTop = el.scrollHeight;
+      const heightChanged =
+        el.scrollHeight !== lastPinnedScrollHeightRef.current;
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      // Skip redundant writes while already pinned to the bottom so 60 Hz
+      // streaming commits that don't change layout don't thrash scrollTop or
+      // emit extra scroll events. A height change means the bottom moved.
+      if (heightChanged || distance > 0.5) {
+        el.scrollTop = el.scrollHeight;
+      }
+      lastPinnedScrollHeightRef.current = el.scrollHeight;
     } else {
+      lastPinnedScrollHeightRef.current = -1;
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
   }, []);
@@ -13356,7 +13371,7 @@ export default function SessionView({
             onScroll={handleMessagesScroll}
             className={isCenteredEmptyChat ? "flex-none mt-auto" : "flex-1 min-h-0"}
             viewportClassName={cn(
-              "overscroll-contain",
+              "overscroll-contain [overflow-anchor:none]",
               compact || activeSettings.compactMessages
                 ? "px-3"
                 : "px-3 sm:px-6",
@@ -13746,7 +13761,20 @@ export default function SessionView({
               });
             }
           };
-
+          const hasAssistantMessages = messages.some(
+            (m) => m.role === "assistant",
+          );
+          // One stable live Thought process card for the whole turn: it stays
+          // mounted above the live ToolCallGroup across phase/tool transitions
+          // instead of swapping between separate "Thinking…" / footer cards.
+          // When the turn is over and an assistant message exists, the card is
+          // rendered inside that last assistant message instead (see above).
+          const showLiveThoughtCard =
+            activeSettings.showThinking &&
+            Boolean(streamingThought) &&
+            (isCaptainSession
+              ? toolCalls.length > 0 && !(!isLoading && hasAssistantMessages)
+              : isLoading || !hasAssistantMessages);
 
           return (
             <>
@@ -15055,43 +15083,37 @@ export default function SessionView({
               {planEntries.length > 0 && (
                 <PlanChecklistCard entries={planEntries} isLive={isLoading} />
               )}
-              {activeSettings.showThinking &&
-                streamingThought &&
-                toolCalls.length > 0 &&
-                !(
-                  !isLoading &&
-                  messages.some((m) => m.role === "assistant")
-                ) && (
-                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs">
-                    <button
-                      type="button"
-                      aria-expanded={showThought}
-                      aria-label="Thought process"
-                      onClick={() => setShowThought((v) => !v)}
-                      className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
-                    >
-                      <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                      <span>Thought process</span>
-                      {showThought ? (
-                        <ChevronDown className="h-3.5 w-3.5 ml-auto" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5 ml-auto" />
-                      )}
-                    </button>
-                    {showThought && (
-                      <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
-                        {streamingThought}
-                      </pre>
+              {showLiveThoughtCard && (
+                <div
+                  data-testid="live-thought-process-card"
+                  className="max-w-3xl shrink-0 rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={showThought}
+                    aria-label="Thought process"
+                    onClick={() => setShowThought((v) => !v)}
+                    className="flex h-4 w-full items-center gap-2 whitespace-nowrap font-medium text-muted-foreground hover:text-foreground text-left"
+                  >
+                    <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                    <span className="min-w-0 truncate">Thought process</span>
+                    {showThought ? (
+                      <ChevronDown className="h-3.5 w-3.5 ml-auto shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 ml-auto shrink-0" />
                     )}
-                  </div>
-                )}
+                  </button>
+                  {showThought && (
+                    <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                      {streamingThought}
+                    </pre>
+                  )}
+                </div>
+              )}
               {activeSettings.showToolCalls && toolCalls.length > 0 && (
                 <ToolCallGroup
                   groupKey="live-tool-calls"
-                  items={toolCalls.map((tc) => ({
-                    key: tc.toolCallId,
-                    toolCall: tc,
-                  }))}
+                  items={liveToolGroupItems}
                   isGroupExpanded={!!expandedToolCallGroups["live-tool-calls"]}
                   onToggleGroup={toggleToolCallGroup}
                   expandedItems={expandedToolCalls}
@@ -15114,128 +15136,44 @@ export default function SessionView({
             onOpenSession={onOpenSession}
           />
         ))}
-        {!isCaptainSession && (() => {
-          const thoughtRenderedAboveLastAssistant =
-            !isLoading &&
-            Boolean(activeSettings.showThinking && streamingThought) &&
-            messages.some((m) => m.role === "assistant");
-          const thoughtRenderedAboveTools =
-            Boolean(activeSettings.showThinking && streamingThought) &&
-            toolCalls.length > 0 &&
-            !thoughtRenderedAboveLastAssistant;
-          const isInitialThinking =
-            isLoading &&
-            toolCalls.length === 0 &&
-            displayedActivityPhase === "thinking";
-          const showStandaloneThoughtCard =
-            activeSettings.showThinking &&
-            Boolean(streamingThought) &&
-            !thoughtRenderedAboveLastAssistant &&
-            !thoughtRenderedAboveTools;
-
-          if (showStandaloneThoughtCard && isInitialThinking && !showDockedWorkingBar) {
-            return (
-              <div
-                role="status"
-                aria-label="Agent is working"
-                className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs"
-              >
-                <button
-                  type="button"
-                  aria-expanded={showThought}
-                  aria-label="Thinking…"
-                  onClick={() => setShowThought((v) => !v)}
-                  className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
-                >
-                  <span className="flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                      style={{ animationDelay: "150ms" }}
-                    />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                      style={{ animationDelay: "300ms" }}
-                    />
-                  </span>
-                  <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                  <span>Thinking…</span>
-                  <TurnElapsedDuration startedAt={turnStartedAt} />
-                  {showThought ? (
-                    <ChevronDown className="h-3.5 w-3.5 ml-auto" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 ml-auto" />
-                  )}
-                </button>
-                {showThought && (
-                  <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
-                    {streamingThought}
-                  </pre>
-                )}
-              </div>
-            );
-          }
-
+        {!isCaptainSession && isLoading && !showDockedWorkingBar && (() => {
           const isShowingToolPhase = displayedActivityPhase === "tool";
-          const statusLabel = isShowingToolPhase
-            ? "Running tool…"
-            : displayedActivityPhase === "responding"
-              ? "Responding…"
-              : "Working…";
+          const statusLabel =
+            displayedActivityPhase === "thinking"
+              ? "Thinking…"
+              : isShowingToolPhase
+                ? "Running tool…"
+                : displayedActivityPhase === "responding"
+                  ? "Responding…"
+                  : "Working…";
 
           return (
-            <>
-              {showStandaloneThoughtCard && (
-                <div className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs">
-                  <button
-                    type="button"
-                    aria-expanded={showThought}
-                    aria-label="Thought process"
-                    onClick={() => setShowThought((v) => !v)}
-                    className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
-                  >
-                    <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                    <span>Thought process</span>
-                    {showThought ? (
-                      <ChevronDown className="h-3.5 w-3.5 ml-auto" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 ml-auto" />
-                    )}
-                  </button>
-                  {showThought && (
-                    <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
-                      {streamingThought}
-                    </pre>
-                  )}
-                </div>
+            <div
+              role="status"
+              aria-label="Agent is working"
+              className="inline-flex max-w-full shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+            >
+              <span className="flex shrink-0 items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                  style={{ animationDelay: "150ms" }}
+                />
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                  style={{ animationDelay: "300ms" }}
+                />
+              </span>
+              {displayedActivityPhase === "thinking" ? (
+                <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+              ) : isShowingToolPhase ? (
+                <Wrench className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-primary/80 shrink-0" />
               )}
-              {isLoading && !showDockedWorkingBar && (
-                <div
-                  role="status"
-                  aria-label="Agent is working"
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
-                >
-                  <span className="flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                      style={{ animationDelay: "150ms" }}
-                    />
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                      style={{ animationDelay: "300ms" }}
-                    />
-                  </span>
-                  {isShowingToolPhase ? (
-                    <Wrench className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                  )}
-                  <span>{statusLabel}</span>
-                  <TurnElapsedDuration startedAt={turnStartedAt} />
-                </div>
-              )}
-            </>
+              <span className="min-w-0 truncate">{statusLabel}</span>
+              <TurnElapsedDuration startedAt={turnStartedAt} />
+            </div>
           );
         })()}
         {isCaptainSession && captainMemoryGroups.length > 0 && (
