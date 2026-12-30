@@ -2964,8 +2964,9 @@ pub async fn switch_session_context(
     target_model_value: Option<String>,
     mode: helix_core::models::ContextTransferMode,
     summary_override: Option<String>,
+    replay_pending_request: Option<bool>,
 ) -> Result<service::SwitchSessionContextResult, String> {
-    service::switch_session_context(
+    service::switch_session_context_with_replay(
         Some(sink_for(&app)),
         &db,
         &acp_manager,
@@ -2975,6 +2976,7 @@ pub async fn switch_session_context(
         target_model_value,
         mode,
         summary_override,
+        replay_pending_request,
     )
     .await
 }

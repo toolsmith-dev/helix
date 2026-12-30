@@ -289,5 +289,35 @@
       "triageReplyOrSearch": "回复选中项或聚焦搜索",
       "triageOpenExternal": "在浏览器中打开选中项"
     }
+  },
+  "contextTransfer": {
+    "preflight": {
+      "replayLabel": "上一轮执行失败（{{reason}}）——是否将你的请求重新发送给新智能体？",
+      "replayLabelNoReason": "上一轮执行失败——是否将你的请求重新发送给新智能体？",
+      "description": "你最后一条消息尚未得到回复。重新发送会在切换后将其发送给新智能体一次，以免丢失。",
+      "offHint": "已关闭重新发送——你的消息只会包含在转移的上下文中。",
+      "offHintFresh": "已关闭重新发送——全新开始不会转移任何先前上下文，因此这条消息不会被发送。",
+      "alreadyReplayed": "你未获回复的请求此前已重新发送给新智能体，不会再次自动发送。",
+      "reasons": {
+        "credits": "额度",
+        "quota": "配额",
+        "rateLimit": "速率限制",
+        "providerUnavailable": "提供商不可用",
+        "auth": "认证"
+      }
+    },
+    "degraded": {
+      "notice": "压缩摘要不可用——改用对话记录节选",
+      "description": "上一个智能体未返回可用的交接摘要，因此改用了近期消息的确定性节选。"
+    },
+    "replay": {
+      "replayedNotice": "待处理请求已提交给新智能体",
+      "alreadyReplayedNotice": "待处理请求此前已重新发送",
+      "disabledNotice": "待处理请求仅包含在上下文中",
+      "notReplayedNotice": "待处理请求无法自动重新发送——如有需要请手动重发"
+    },
+    "notice": {
+      "dismissAria": "关闭上下文转移通知"
+    }
   }
 }

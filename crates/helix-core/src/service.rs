@@ -16,7 +16,7 @@ use crate::acp::protocol::{
     AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
     PromptContentBlock, SessionConfigOption, SessionUpdate, SubagentStateSnapshot,
 };
-use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
+use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger, Transport};
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
@@ -470,6 +470,21 @@ pub struct AcpSessionManager {
     #[doc(hidden)]
     pub idle_eviction_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     pub(crate) catalog_refresh_inflight: Arc<TokioMutex<HashMap<String, Vec<CatalogRefreshWaiter>>>>,
+    /// Timeouts applied to the one-shot target-agent handoff summariser.
+    pub target_summary_timeouts: TargetSummaryTimeouts,
+    /// Test seam allowing integration tests to supply a mock transport for the
+    /// one-shot target-agent handoff summariser keyed by agent connection id.
+    /// Compiled only for debug/test builds; release builds use real transports.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub target_summary_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
+    /// Test seam allowing integration tests to supply a mock transport for
+    /// normal session connections keyed by agent connection id (used to exercise
+    /// the backend-initiated handoff replay path without spawning real agent
+    /// binaries). Compiled only for debug/test builds.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub session_test_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
     pub session_config_override_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
@@ -570,6 +585,11 @@ impl Default for AcpSessionManager {
             session_open_post_insert_gate: Arc::new(TokioMutex::new(None)),
             idle_eviction_gate: Arc::new(TokioMutex::new(None)),
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
+            target_summary_timeouts: TargetSummaryTimeouts::default(),
+            #[cfg(any(test, debug_assertions))]
+            target_summary_transports: Arc::new(TokioMutex::new(HashMap::new())),
+            #[cfg(any(test, debug_assertions))]
+            session_test_transports: Arc::new(TokioMutex::new(HashMap::new())),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
             session_config_override_locks: Arc::new(TokioMutex::new(HashMap::new())),
@@ -828,6 +848,34 @@ impl AcpSessionManager {
         .bind(session_id)
         .execute(db)
         .await;
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    async fn target_summary_test_transport(&self, agent_id: &str) -> Option<Arc<dyn Transport>> {
+        self.target_summary_transports
+            .lock()
+            .await
+            .get(agent_id)
+            .cloned()
+    }
+
+    #[cfg(not(any(test, debug_assertions)))]
+    async fn target_summary_test_transport(&self, _agent_id: &str) -> Option<Arc<dyn Transport>> {
+        None
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    async fn session_test_transport(&self, agent_id: &str) -> Option<Arc<dyn Transport>> {
+        self.session_test_transports
+            .lock()
+            .await
+            .get(agent_id)
+            .cloned()
+    }
+
+    #[cfg(not(any(test, debug_assertions)))]
+    async fn session_test_transport(&self, _agent_id: &str) -> Option<Arc<dyn Transport>> {
+        None
     }
 
     pub fn get_console_entries(&self, session_id: &str) -> Vec<AcpConsoleEvent> {
@@ -1412,6 +1460,991 @@ fn truncate_completion_error(text: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerMatchMode {
+    /// Handoff/compaction summary validation: strict credit/quota notices reject
+    /// regardless of trailing text; ambiguous error prefixes and weak anchors only
+    /// reject when followed by a banner-like tail, so title-style remediation
+    /// summaries such as `Quota exceeded: fixed by resetting the counter.` and
+    /// `Request failed handling was improved with retries.` pass.
+    Summary,
+    /// Ordinary assistant content: a message is only a failure banner when it
+    /// starts with an anchored banner and the rest is banner-like (punctuation,
+    /// status/error detail, upgrade/retry text) rather than healthy prose.
+    Assistant,
+}
+
+/// Ordinary sentences that start with a failure-adjacent noun are legitimate summaries,
+/// not error banners (for example "Rate limit exceeded handling was added with backoff.").
+const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
+    "fixed",
+    "fix ",
+    "fixing",
+    "handled",
+    "handling",
+    "resolved",
+    "resolving",
+    "added",
+    "adding",
+    "implemented",
+    "implementing",
+    "mitigated",
+    "mitigating",
+    "patched",
+    "prevented",
+    "reduced",
+    "covered",
+    "retried",
+    "retries",
+    "retrying",
+    "have been fixed",
+    "has been fixed",
+    "have been added",
+    "has been added",
+    "have been handled",
+    "has been handled",
+    "have been implemented",
+    "has been implemented",
+    "have been resolved",
+    "has been resolved",
+    "was fixed",
+    "were fixed",
+    "was handled",
+    "were handled",
+    "was resolved",
+    "were resolved",
+    "was added",
+    "were added",
+    "was implemented",
+    "were implemented",
+    "was improved",
+    "were improved",
+    "is fixed",
+    "are fixed",
+    "is handled",
+    "are handled",
+    "is resolved",
+    "are resolved",
+    "now ",
+    "retry succeeded",
+    "retry has succeeded",
+    "retry eventually succeeded",
+    "retry eventually passed",
+    "retry eventually worked",
+    "retry eventually completed successfully",
+    "retry has eventually succeeded",
+    "retry has eventually passed",
+    "retry has eventually completed successfully",
+    "retry finally succeeded",
+    "retry was successful",
+    "retry worked",
+    "retry working",
+    "retry now works",
+    "retry now succeeds",
+    "retry finally worked",
+    "retry passed",
+    "retry passes",
+    "retry has passed",
+    "retry is successful",
+    "retry now successful",
+    "retry completed successfully",
+    "retry successfully completed",
+    "retry has completed successfully",
+    "attempt succeeded",
+    "attempt passed",
+    "attempt is successful",
+    "attempt now successful",
+    "attempt finally worked",
+    "attempt completed successfully",
+    "attempt eventually passed",
+    "attempt eventually worked",
+    "attempt eventually completed successfully",
+    "attempt has eventually succeeded",
+    "attempt has eventually passed",
+    "retrying succeeded",
+    "retries succeeded",
+    "tests",
+    "tested",
+    "documented",
+    "investigated",
+    "reproduced",
+    "removed",
+    "replaced",
+    "improved",
+    "updated",
+    "middleware",
+];
+
+/// Completed-remediation phrases that may appear mid-clause after a subject/noun
+/// (for example "HTTP 500 response was fixed by retrying."). These indicate the
+/// message is a summary/report of work, not a terminal error banner.
+const BANNER_REMEDIATION_PHRASES: &[&str] = &[
+    "was fixed",
+    "were fixed",
+    "has been fixed",
+    "have been fixed",
+    "is fixed",
+    "are fixed",
+    "was handled",
+    "were handled",
+    "has been handled",
+    "have been handled",
+    "is handled",
+    "are handled",
+    "was added",
+    "were added",
+    "has been added",
+    "have been added",
+    "was implemented",
+    "were implemented",
+    "has been implemented",
+    "have been implemented",
+    "was resolved",
+    "were resolved",
+    "has been resolved",
+    "have been resolved",
+    "was improved",
+    "were improved",
+    "has been improved",
+    "have been improved",
+    "was patched",
+    "were patched",
+    "was mitigated",
+    "were mitigated",
+    "was updated",
+    "were updated",
+    "was retried",
+    "were retried",
+    "fixed by ",
+    "fixed with ",
+    "fixed in ",
+    "retry succeeded",
+    "retry has succeeded",
+    "retry eventually succeeded",
+    "retry eventually passed",
+    "retry eventually worked",
+    "retry eventually completed successfully",
+    "retry has eventually succeeded",
+    "retry has eventually passed",
+    "retry has eventually completed successfully",
+    "retry finally succeeded",
+    "retry was successful",
+    "retry worked",
+    "retry is working",
+    "retry passed",
+    "retry is successful",
+    "retry now successful",
+    "retry finally worked",
+    "retry completed successfully",
+    "retry successfully completed",
+    "retry has completed successfully",
+    "attempt succeeded",
+    "attempt passed",
+    "attempt is successful",
+    "attempt now successful",
+    "attempt finally worked",
+    "attempt completed successfully",
+    "attempt has succeeded",
+    "attempt has passed",
+    "attempt was successful",
+    "attempt finally succeeded",
+    "attempt eventually succeeded",
+    "attempt eventually passed",
+    "attempt eventually worked",
+    "attempt eventually completed successfully",
+    "attempt has eventually succeeded",
+    "attempt has eventually passed",
+    "attempt has eventually completed successfully",
+    "retrying succeeded",
+    "retries succeeded",
+];
+
+/// Auxiliary/negation words that may sit between a subject or remediation prefix and
+/// a failure continuation ("tests have failed", "retries are exhausted",
+/// "still failing").
+const BANNER_FAILURE_AUXILIARIES: &[&str] = &[
+    "are",
+    "is",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "will",
+    "would",
+    "should",
+    "could",
+    "can",
+    "may",
+    "might",
+    "do",
+    "does",
+    "did",
+    "not",
+    "never",
+    "still",
+    "remain",
+    "remains",
+    "remained",
+    "yet",
+    "also",
+    "now",
+    "currently",
+    "again",
+    "already",
+    "just",
+    "partially",
+    "mostly",
+    "almost",
+];
+
+/// Failure continuations that must never be treated as remediation, even when they
+/// follow a noun/prefix that also appears in `BANNER_REMEDIATION_PREFIXES`
+/// (for example "retries exhausted" or "tests failed").
+const BANNER_FAILURE_CONTINUATION_WORDS: &[&str] = &[
+    "failed",
+    "fail",
+    "failing",
+    "exhausted",
+    "error",
+    "errors",
+    "denied",
+    "unavailable",
+    "timeout",
+    "timed",
+    "refused",
+    "rejected",
+    "stopped",
+    "killed",
+];
+
+/// Negation words that cancel a nearby failure token ("tests have not failed").
+const BANNER_NEGATION_WORDS: &[&str] = &[
+    "not",
+    "never",
+    "no",
+    "cannot",
+    "can't",
+    "won't",
+    "wouldn't",
+    "didn't",
+    "doesn't",
+    "don't",
+    "hasn't",
+    "haven't",
+    "hadn't",
+    "wasn't",
+    "weren't",
+    "isn't",
+    "aren't",
+    "couldn't",
+    "shouldn't",
+    "mightn't",
+    "mustn't",
+];
+
+/// Nouns that turn a preceding failure word into an object/modifier rather than a
+/// predicate ("timeout bug", "timeout handling", "failing test", "stopped worker").
+const BANNER_OBJECT_NOUNS: &[&str] = &[
+    "bug",
+    "bugs",
+    "test",
+    "tests",
+    "handling",
+    "case",
+    "cases",
+    "issue",
+    "issues",
+    "worker",
+    "workers",
+    "attempt",
+    "attempts",
+    "call",
+    "calls",
+    "request",
+    "requests",
+    "response",
+    "responses",
+    "message",
+    "messages",
+    "error",
+    "errors",
+    "timeout",
+    "limit",
+    "config",
+    "configuration",
+    "policy",
+    "logic",
+    "code",
+    "path",
+    "paths",
+    "handler",
+    "handlers",
+    "middleware",
+    "layer",
+    "guard",
+    "interface",
+    "implementation",
+    "feature",
+    "flow",
+    "workflow",
+    "job",
+    "jobs",
+];
+
+/// Tokens after a failure word that make it historical context rather than the
+/// terminal outcome ("retry succeeded after it failed twice").
+const BANNER_HISTORICAL_FAILURE_MARKERS: &[&str] = &[
+    "twice",
+    "once",
+    "previously",
+    "earlier",
+];
+
+/// Terminal credit/quota notices that are never legitimate handoff summaries.
+/// In summary mode these reject regardless of trailing upgrade text.
+const STRICT_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("ai credits balance is too low to continue", "credits"),
+    ("credit balance is too low to continue", "credits"),
+    ("credits balance is too low to continue", "credits"),
+    ("credit balance is too low", "credits"),
+    ("credits balance is too low", "credits"),
+    ("you have exceeded your quota", "quota"),
+    ("you've exceeded your quota", "quota"),
+    ("you have reached your usage limit", "quota"),
+    ("you've reached your usage limit", "quota"),
+    ("you have reached your limit", "quota"),
+    ("you've reached your limit", "quota"),
+];
+
+/// Failure prefixes that can also begin legitimate remediation summaries
+/// (for example "Request failed handling was improved with retries."). These always
+/// require a banner-like tail in both summary and assistant modes.
+const AMBIGUOUS_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("failed to generate", "provider_error"),
+    ("request failed", "provider_error"),
+    ("insufficient credits", "credits"),
+    ("out of credits", "credits"),
+    ("credits exhausted", "credits"),
+    ("insufficient quota", "quota"),
+    ("out of quota", "quota"),
+    ("you have no credits", "credits"),
+    ("credit limit exceeded", "credits"),
+];
+
+/// Words that turn an anchored phrase into a banner tail (error detail, upgrade or
+/// retry instructions) rather than an ordinary sentence about that topic.
+const BANNER_TAIL_WORDS: &[&str] = &[
+    "please",
+    "try",
+    "retry",
+    "contact",
+    "upgrade",
+    "purchase",
+    "add",
+    "enable",
+    "wait",
+    "check",
+    "visit",
+    "for",
+    "due",
+    "on",
+    "when",
+    "because",
+    "after",
+    "until",
+    "of",
+    "with",
+    "to",
+    "in",
+    "at",
+    "from",
+    "by",
+    "response",
+    "responses",
+    "error",
+    "errors",
+    "code",
+    "status",
+    "http",
+    "request",
+    "requests",
+    "rate",
+    "limit",
+    "quota",
+    "credits",
+    "credit",
+    "usage",
+    "plan",
+    "billing",
+    "account",
+    "subscription",
+    "could",
+    "cannot",
+    "can't",
+];
+
+/// Anchors that may also begin a legitimate title-style summary, so they only count as
+/// a banner when followed by a banner-like boundary/tail or no healthy remediation.
+const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
+    ("http 429 too many requests", "rate_limit"),
+    ("http 503 service unavailable", "provider_unavailable"),
+    ("http 502 bad gateway", "provider_unavailable"),
+    ("http 504 gateway timeout", "provider_unavailable"),
+    ("http 500 internal server error", "provider_unavailable"),
+    ("http 401 unauthorized", "auth"),
+    ("http 403 forbidden", "auth"),
+    ("http 500", "provider_unavailable"),
+    ("http 502", "provider_unavailable"),
+    ("http 503", "provider_unavailable"),
+    ("http 504", "provider_unavailable"),
+    ("http 401", "auth"),
+    ("http 403", "auth"),
+    ("429 too many requests", "rate_limit"),
+    ("503 service unavailable", "provider_unavailable"),
+    ("502 bad gateway", "provider_unavailable"),
+    ("504 gateway timeout", "provider_unavailable"),
+    ("500 internal server error", "provider_unavailable"),
+    ("401 unauthorized", "auth"),
+    ("http 429", "rate_limit"),
+    ("too many requests", "rate_limit"),
+    ("quota has been exceeded", "quota"),
+    ("quota exceeded", "quota"),
+    ("usage limit reached", "quota"),
+    ("you have reached your", "quota"),
+    ("you've reached your", "quota"),
+    ("rate limit exceeded", "rate_limit"),
+    ("service unavailable", "provider_unavailable"),
+    ("provider unavailable", "provider_unavailable"),
+    ("internal server error", "provider_unavailable"),
+    ("bad gateway", "provider_unavailable"),
+    ("gateway timeout", "provider_unavailable"),
+    ("upstream connect error", "provider_unavailable"),
+    ("server is overloaded", "provider_unavailable"),
+    ("api is overloaded", "provider_unavailable"),
+    ("overloaded", "provider_unavailable"),
+    ("authentication failed", "auth"),
+    ("authentication error", "auth"),
+    ("auth expired", "auth"),
+    ("invalid api key", "auth"),
+    ("invalid credentials", "auth"),
+    ("not authenticated", "auth"),
+    ("unauthorized", "auth"),
+    ("token expired", "auth"),
+    ("credentials expired", "auth"),
+    ("invalid model", "model_error"),
+    ("unknown model", "model_error"),
+    ("model not found", "model_error"),
+    ("model error", "model_error"),
+    ("model is not available", "model_error"),
+    ("model_unavailable", "model_error"),
+    ("api error", "provider_error"),
+    ("provider error", "provider_error"),
+    ("something went wrong", "provider_error"),
+    ("unable to continue", "provider_error"),
+    ("try again later", "provider_error"),
+    ("tool execution failed", "provider_error"),
+    ("tool call failed", "provider_error"),
+    ("tool error", "provider_error"),
+    ("mcp tool failed", "provider_error"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerSegmentKind {
+    Healthy,
+    Failure,
+    Neutral,
+}
+
+fn banner_tokens(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn is_negated_failure_token(tokens: &[String], index: usize) -> bool {
+    let start = index.saturating_sub(2);
+    tokens[start..index]
+        .iter()
+        .any(|token| BANNER_NEGATION_WORDS.contains(&token.as_str()))
+}
+
+fn is_historical_failure_token(tokens: &[String], index: usize) -> bool {
+    if tokens
+        .get(index + 1)
+        .is_some_and(|token| BANNER_HISTORICAL_FAILURE_MARKERS.contains(&token.as_str()))
+    {
+        return true;
+    }
+    let start = index.saturating_sub(6);
+    for after_pos in (start..index).rev() {
+        if tokens[after_pos] != "after" {
+            continue;
+        }
+        let has_success_before = tokens[..after_pos].iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "succeeded" | "passed" | "worked" | "fixed" | "resolved"
+            )
+        });
+        if !has_success_before {
+            continue;
+        }
+        let between = &tokens[after_pos + 1..index];
+        if between.is_empty() {
+            continue;
+        }
+        if between.len() == 1 && between[0] == "it" {
+            return true;
+        }
+        let descriptor_only = between.iter().all(|token| {
+            matches!(
+                token.as_str(),
+                "the"
+                    | "a"
+                    | "an"
+                    | "my"
+                    | "our"
+                    | "some"
+                    | "this"
+                    | "another"
+                    | "first"
+                    | "initial"
+                    | "previous"
+                    | "earlier"
+                    | "last"
+                    | "recent"
+                    | "original"
+                    | "prior"
+                    | "second"
+                    | "third"
+                    | "next"
+                    | "single"
+                    | "one"
+                    | "attempt"
+                    | "try"
+                    | "retry"
+            )
+        });
+        if descriptor_only
+            && between
+                .iter()
+                .any(|token| matches!(token.as_str(), "attempt" | "try" | "retry"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_object_noun_after_failure(tokens: &[String], index: usize) -> bool {
+    tokens
+        .get(index + 1)
+        .is_some_and(|token| BANNER_OBJECT_NOUNS.contains(&token.as_str()))
+}
+
+/// Scan a clause for failure predicates, distinguishing real outcomes from negated,
+/// historical, or object-noun uses ("have not failed", "failed twice", "timeout bug").
+/// Returns `(has_terminal_failure, has_negated_failure)`.
+fn failure_signals_in_segment(segment: &str) -> (bool, bool) {
+    let tokens = banner_tokens(segment);
+    let mut terminal = false;
+    let mut negated = false;
+    for index in 0..tokens.len() {
+        let token = tokens[index].as_str();
+        let is_code_pair = matches!(token, "exit" | "status" | "error")
+            && tokens.get(index + 1).map(String::as_str) == Some("code");
+        let is_standalone = BANNER_FAILURE_CONTINUATION_WORDS.contains(&token)
+            && !matches!(token, "error" | "errors");
+        if !is_code_pair && !is_standalone {
+            continue;
+        }
+        if is_negated_failure_token(&tokens, index) {
+            negated = true;
+            continue;
+        }
+        if is_standalone && is_object_noun_after_failure(&tokens, index) {
+            continue;
+        }
+        if is_historical_failure_token(&tokens, index) {
+            continue;
+        }
+        terminal = true;
+    }
+    (terminal, negated)
+}
+
+/// True when the beginning of a remediation remainder is actually a failure tail
+/// ("tests failed", "retries exhausted", "retry failed", "tests have failed",
+/// "retries are exhausted", "tests failing", "exit code 1"), scanning past auxiliary
+/// and negation words but ignoring object nouns ("timeout bug", "failing test").
+fn starts_with_failure_continuation(rest: &str) -> bool {
+    let tokens = banner_tokens(rest);
+    let first = tokens.first().map(String::as_str).unwrap_or("");
+    let second = tokens.get(1).map(String::as_str).unwrap_or("");
+    if matches!(first, "exit" | "status" | "error") && second == "code" {
+        return true;
+    }
+    let mut index = 0usize;
+    let mut negated = false;
+    while index < tokens.len() {
+        let token = tokens[index].as_str();
+        if BANNER_NEGATION_WORDS.contains(&token) {
+            negated = true;
+            index += 1;
+            continue;
+        }
+        if BANNER_FAILURE_AUXILIARIES.contains(&token) {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if negated {
+        return false;
+    }
+    let Some(token) = tokens.get(index).map(String::as_str) else {
+        return false;
+    };
+    let next = tokens.get(index + 1).map(String::as_str);
+    if matches!(token, "exit" | "status" | "error") && next == Some("code") {
+        return true;
+    }
+    if BANNER_FAILURE_CONTINUATION_WORDS.contains(&token)
+        && !matches!(token, "error" | "errors")
+    {
+        if next.is_some_and(|word| BANNER_OBJECT_NOUNS.contains(&word)) {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+/// Word-boundary-aware substring check: `fixed by` must not match "prefixed by".
+fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    for (index, _) in haystack.match_indices(needle) {
+        let before = haystack[..index].chars().next_back();
+        let after = haystack[index + needle.len()..].chars().next();
+        let before_ok = before.is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = after.is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a completed-remediation phrase appears anywhere in the clause
+/// ("response was fixed by retrying", "retry succeeded"), requiring word boundaries
+/// so "prefixed by" does not match "fixed by".
+fn contains_banner_remediation_phrase(candidate: &str) -> bool {
+    BANNER_REMEDIATION_PHRASES
+        .iter()
+        .any(|phrase| contains_word_bounded(candidate, phrase))
+}
+
+/// Reject claims whose success word is directly qualified by false/zero
+/// ("passed=false", "passed: false", "passed 0 tests", "succeeded=false").
+fn banner_success_claim_is_negative(candidate: &str) -> bool {
+    let cleaned = candidate.replace([':', '='], " ");
+    let tokens = banner_tokens(&cleaned);
+    for index in 0..tokens.len() {
+        let token = tokens[index].as_str();
+        if !matches!(
+            token,
+            "passed" | "succeeded" | "successful" | "successfully" | "worked" | "works" | "working"
+        ) {
+            continue;
+        }
+        let Some(next) = tokens.get(index + 1).map(String::as_str) else {
+            continue;
+        };
+        if matches!(next, "no" | "zero") {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if !matches!(after, Some("failures" | "errors" | "warnings" | "issues")) {
+                return true;
+            }
+            continue;
+        }
+        if next == "not" {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if after != Some("only") {
+                return true;
+            }
+            continue;
+        }
+        if matches!(next, "false" | "none" | "never") {
+            return true;
+        }
+        if next.chars().all(|c| c.is_ascii_digit()) && next.parse::<u64>().ok() == Some(0) {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if !matches!(after, Some("failures" | "errors" | "warnings" | "issues")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A bare "succeeded."/"passed." segment after a conjunction is positive only when
+/// it is the entire clause; qualified forms ("passed=false", "passed 0 tests") are
+/// rejected by `banner_success_claim_is_negative`.
+fn is_bare_positive_success_segment(candidate: &str) -> bool {
+    let tokens = banner_tokens(candidate);
+    tokens.len() == 1 && matches!(tokens[0].as_str(), "succeeded" | "passed")
+}
+
+/// True when `rest` starts a remediation clause, optionally preceded by a conjunction
+/// and/or a subject ("I", "we", "it", ...), e.g. "handling was improved", "I fixed it",
+/// or "response was fixed by retrying". Failure continuations such as "tests failed",
+/// "retries are exhausted", or "timeout garbage" (non-object) are not remediation;
+/// object nouns such as "timeout bug"/"failing test" stay healthy.
+fn is_banner_remediation_continuation(rest: &str) -> bool {
+    let mut candidate = rest.trim_start().to_ascii_lowercase();
+    for _ in 0..4 {
+        let mut changed = false;
+        for conjunction in ["and ", "then ", "but ", "so ", "plus ", "afterward "] {
+            if let Some(next) = candidate.strip_prefix(conjunction) {
+                candidate = next.trim_start().to_string();
+                changed = true;
+            }
+        }
+        for subject in [
+            "i ",
+            "we ",
+            "they ",
+            "it ",
+            "this ",
+            "that ",
+            "the agent ",
+            "the assistant ",
+            "the team ",
+            "the tests ",
+        ] {
+            if let Some(next) = candidate.strip_prefix(subject) {
+                candidate = next.trim_start().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if banner_success_claim_is_negative(&candidate) {
+        return false;
+    }
+    if is_bare_positive_success_segment(&candidate) {
+        return true;
+    }
+    if let Some(prefix) = BANNER_REMEDIATION_PREFIXES
+        .iter()
+        .find(|prefix| candidate.starts_with(**prefix))
+    {
+        let remainder = candidate[prefix.len()..].trim_start();
+        if starts_with_failure_continuation(remainder) {
+            return false;
+        }
+        return true;
+    }
+    if starts_with_failure_continuation(&candidate) {
+        return false;
+    }
+    contains_banner_remediation_phrase(&candidate)
+}
+
+/// Split text after an anchor into ordered segments at clause punctuation, sentence
+/// boundaries, and coordinating conjunctions. This keeps later failure clauses from
+/// being hidden by an earlier remediation clause.
+fn split_banner_segments(rest: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    for piece in rest.split(|c: char| matches!(c, ';' | ',' | '—' | '–' | '-' | '\n' | '\r')) {
+        for sentence_piece in piece.split(". ") {
+            let mut current: Vec<&str> = Vec::new();
+            for word in sentence_piece.split_whitespace() {
+                let cleaned = word
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_ascii_lowercase();
+                if matches!(
+                    cleaned.as_str(),
+                    "but" | "then" | "and" | "so" | "plus" | "afterward"
+                ) {
+                    if !current.is_empty() {
+                        segments.push(current.join(" "));
+                        current.clear();
+                    }
+                } else {
+                    current.push(word);
+                }
+            }
+            if !current.is_empty() {
+                segments.push(current.join(" "));
+            }
+        }
+    }
+    segments
+}
+
+fn classify_banner_segment(segment: &str) -> BannerSegmentKind {
+    let (terminal_failure, negated_failure) = failure_signals_in_segment(segment);
+    let remediation = is_banner_remediation_continuation(segment);
+    if terminal_failure {
+        BannerSegmentKind::Failure
+    } else if remediation || negated_failure {
+        BannerSegmentKind::Healthy
+    } else {
+        BannerSegmentKind::Neutral
+    }
+}
+
+/// True when the tail after an anchor reads as remediation/negated-failure work with no
+/// terminal failure clause after the last healthy clause.
+fn tail_reads_healthy(rest: &str) -> bool {
+    let mut last_healthy: Option<usize> = None;
+    let mut last_failure: Option<usize> = None;
+    for (index, segment) in split_banner_segments(rest).iter().enumerate() {
+        match classify_banner_segment(segment) {
+            BannerSegmentKind::Healthy => last_healthy = Some(index),
+            BannerSegmentKind::Failure => last_failure = Some(index),
+            BannerSegmentKind::Neutral => {}
+        }
+    }
+    match (last_healthy, last_failure) {
+        (Some(healthy), Some(failure)) => healthy > failure,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn is_banner_anchor_boundary(rest: &str) -> bool {
+    rest.is_empty()
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_alphanumeric())
+}
+
+/// Decide whether text after an anchored failure phrase is banner-like (error detail,
+/// upgrade/retry instructions, punctuation) or a healthy sentence about that topic.
+fn banner_rest_looks_like_banner(rest: &str) -> bool {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first = trimmed.chars().next().unwrap_or_default();
+    if first == ':' {
+        let after = trimmed[1..].trim_start();
+        return !tail_reads_healthy(after);
+    }
+    if matches!(first, '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-') {
+        let after = trimmed.trim_start_matches(|c: char| {
+            matches!(
+                c,
+                '.' | '!' | '?' | ';' | ',' | '—' | '–' | '-' | ' ' | '\t' | '\n' | '\r'
+            )
+        });
+        return !tail_reads_healthy(after);
+    }
+    if matches!(first, '(' | '[') {
+        return true;
+    }
+    if tail_reads_healthy(trimmed) {
+        return false;
+    }
+    let first_word = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric());
+    BANNER_TAIL_WORDS.contains(&first_word)
+}
+
+fn combine_anchor_rest(rest: &str, following: &str) -> String {
+    if following.trim().is_empty() {
+        rest.to_string()
+    } else {
+        format!("{}\n{}", rest, following)
+    }
+}
+
+fn classify_banner_line(
+    line: &str,
+    following: &str,
+    mode: BannerMatchMode,
+) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let cleaned_lower = cleaned.to_ascii_lowercase();
+    let undecorated_lower = cleaned_lower.strip_prefix("your ").unwrap_or(cleaned_lower.as_str());
+    let candidates = [cleaned_lower.as_str(), undecorated_lower];
+
+    for candidate in candidates {
+        for (anchor, category) in STRICT_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                match mode {
+                    BannerMatchMode::Summary => return Some(category),
+                    BannerMatchMode::Assistant => {
+                        let rest = combine_anchor_rest(rest, following);
+                        if banner_rest_looks_like_banner(&rest) {
+                            return Some(category);
+                        }
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    for candidate in candidates {
+        for (anchor, category) in AMBIGUOUS_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                let rest = combine_anchor_rest(rest, following);
+                if banner_rest_looks_like_banner(&rest) {
+                    return Some(category);
+                }
+                return None;
+            }
+        }
+    }
+
+    for candidate in candidates {
+        for (anchor, category) in WEAK_BANNER_ANCHORS {
+            if let Some(rest) = candidate.strip_prefix(anchor)
+                && is_banner_anchor_boundary(rest)
+            {
+                let rest = combine_anchor_rest(rest, following);
+                if banner_rest_looks_like_banner(&rest) {
+                    return Some(category);
+                }
+                return None;
+            }
+        }
+    }
+
+    None
+}
+
 /// Leading banner decoration that can safely be stripped from a terminal error
 /// banner: whitespace, emoji and ordinary punctuation/emphasis. Quote, code and
 /// blockquote/markup delimiters are intentionally excluded so quoted examples and
@@ -1761,42 +2794,51 @@ fn terminal_credit_phrase_matches(normalized: &str) -> bool {
     false
 }
 
-/// Detect terminal error text that an agent emitted as ordinary assistant content
-/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
-/// Only terminal assistant content should be passed here; tool/code output must
-/// never be classified. Decoration-insensitive unambiguous error phrases are
-/// accepted so normal replies mentioning "rate limit", "quota limit", or
-/// "credits" stay completed.
-pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
-    let lower = normalize_terminal_content_for_classification(text);
-    if lower.is_empty() {
+/// Decoration-aware credit-exhaustion detection shared by terminal-content
+/// classification and handoff-summary validation. Normalizes provider wrappers
+/// (`Error:`, `Warning:`, etc.) and leading punctuation but preserves quoted/fenced
+/// examples and reported speech so prose stays prose.
+fn classify_decorated_credit_banner(text: &str) -> Option<&'static str> {
+    let normalized = normalize_terminal_content_for_classification(text);
+    if normalized.is_empty() {
         return None;
     }
-    if terminal_credit_phrase_matches(&lower) {
+    if let Some(first) = normalized.chars().next()
+        && !first.is_alphanumeric()
+        && !is_terminal_banner_decoration(first)
+    {
+        return None;
+    }
+    terminal_credit_phrase_matches(&normalized).then_some("credits")
+}
+
+/// Detect terminal error text that an agent emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply). Uses the
+/// decoration-insensitive credit-phrase matcher first, then the boundary-aware
+/// anchored classifier where the first non-empty line is anchored and all following
+/// lines participate in remediation detection so healthy multi-line replies such as
+/// "Request failed due to a missing env var.\nI fixed it and reran the tests." stay
+/// completed.
+pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
+    let normalized = normalize_terminal_content_for_classification(text);
+    if normalized.is_empty() {
+        return None;
+    }
+    if terminal_credit_phrase_matches(&normalized) {
         return Some("credits");
     }
-    const ANCHORS: &[(&str, &str)] = &[
-        ("you have exceeded your quota for this plan", "quota"),
-        ("you have exceeded your quota", "quota"),
-        ("quota exceeded", "quota"),
-        ("quota has been exceeded", "quota"),
-        ("insufficient quota", "quota"),
-        ("out of quota", "quota"),
-        ("rate limit exceeded", "rate_limit"),
-        ("too many requests", "rate_limit"),
-        ("service unavailable", "provider_unavailable"),
-        ("provider unavailable", "provider_unavailable"),
-        ("internal server error", "provider_unavailable"),
-        ("authentication failed", "auth"),
-        ("auth expired", "auth"),
-        ("invalid api key", "auth"),
-    ];
-    for (prefix, category) in ANCHORS {
-        if lower.starts_with(prefix) {
-            return Some(category);
-        }
+    // Quoted, fenced, or markup-wrapped examples are prose/documentation, not
+    // standalone provider banners (matching main's decoration exclusions).
+    if let Some(first) = normalized.chars().next()
+        && !first.is_alphanumeric()
+        && !is_terminal_banner_decoration(first)
+    {
+        return None;
     }
-    None
+    let mut lines = text.lines().skip_while(|line| line.trim().is_empty());
+    let first_line = lines.next()?;
+    let following = lines.collect::<Vec<_>>().join("\n");
+    classify_banner_line(first_line.trim(), &following, BannerMatchMode::Assistant)
 }
 
 /// Derive `(completionState, completionError, failureCategory)` for a finished turn.
@@ -8949,19 +9991,26 @@ async fn ensure_acp_session_attempt(
         .session_kind
         .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
 
+    // Test seam: integration tests can inject a mock transport for a specific agent
+    // connection so backend-initiated replay/session paths do not spawn real binaries.
+    // Release builds skip the lookup entirely (no lock).
+    let test_transport = acp_manager.session_test_transport(&agent.id).await;
     let client = Arc::new(
-        match build_acp_client_with_options(
-            db,
-            &acp_manager.secret_store,
-            &agent,
-            Some(cwd.clone()),
-            on_stderr,
-            project_devin_cfg,
-            extra_env,
-            is_captain_session,
-        )
-        .await
-        {
+        match if let Some(transport) = test_transport {
+            Ok(AcpClient::from_transport(transport))
+        } else {
+            build_acp_client_with_options(
+                db,
+                &acp_manager.secret_store,
+                &agent,
+                Some(cwd.clone()),
+                on_stderr,
+                project_devin_cfg,
+                extra_env,
+                is_captain_session,
+            )
+            .await
+        } {
             Ok(c) => c,
             Err(e) => {
                 let formatted = record_acp_lifecycle_error(
@@ -12302,8 +13351,50 @@ async fn persist_turn_compactions_with_visibility(
     compactions: &[PersistedCompaction],
     visibility: &str,
 ) {
+    let mut fallback_messages: Option<Vec<Message>> = None;
     for compaction in compactions {
-        if let Ok(json) = serde_json::to_string(compaction) {
+        let mut sanitized = compaction.clone();
+        if let Some(summary) = compaction.summary.as_deref() {
+            match validate_handoff_summary(summary, None, compaction.error.as_deref()) {
+                Ok(valid) => sanitized.summary = Some(valid),
+                Err(rejection) => {
+                    if compaction.status.eq_ignore_ascii_case("completed") {
+                        // Raw /compact persistence path: never store an error banner as a
+                        // completed compaction summary; replace it with the same deterministic
+                        // transcript excerpt used by switch-time degradation.
+                        let messages = match fallback_messages.as_ref() {
+                            Some(existing) => existing.clone(),
+                            None => {
+                                let loaded = list_messages_for_session(db, session_id.to_string())
+                                    .await
+                                    .unwrap_or_default();
+                                fallback_messages = Some(loaded.clone());
+                                loaded
+                            }
+                        };
+                        sanitized.summary = Some(build_degraded_handoff_summary(
+                            &messages,
+                            &rejection.reason,
+                        ));
+                        sanitized.error = None;
+                    } else {
+                        sanitized.summary = None;
+                    }
+                }
+            }
+        }
+        // Completed/failed compaction entries can still carry a raw provider banner in
+        // `error`; never persist that banner text either.
+        if let Some(error) = sanitized.error.as_deref()
+            && classify_summary_error_banner(error).is_some()
+        {
+            sanitized.error = if sanitized.status.eq_ignore_ascii_case("completed") {
+                None
+            } else {
+                Some("Compaction failed; error details omitted".to_string())
+            };
+        }
+        if let Ok(json) = serde_json::to_string(&sanitized) {
             let _ = create_message_with_visibility(
                 db,
                 session_id,
@@ -12359,6 +13450,26 @@ pub struct SwitchSessionContextResult {
     pub config_options: Vec<SessionConfigOption>,
     pub handoff_message: Message,
     pub used_native_compact: bool,
+    /// True when a usable agent-generated summary was unavailable and a deterministic
+    /// transcript-excerpt summary was persisted instead.
+    #[serde(default)]
+    pub summary_degraded: bool,
+    /// Sanitized reason why the summary was degraded (no raw error/banner content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_degraded_reason: Option<String>,
+    /// True when the last user message has no following successful assistant reply
+    /// (for example the prior turn ended with a credits-exhausted error banner).
+    #[serde(default)]
+    pub pending_request_detected: bool,
+    /// Id of the unanswered user message that was detected as the pending request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request_message_id: Option<String>,
+    /// True when this switch dispatched the pending user request to the new agent.
+    #[serde(default)]
+    pub pending_request_replayed: bool,
+    /// Explanation of the pending-request replay decision/status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request_replay_reason: Option<String>,
 }
 
 fn extract_latest_active_plan(messages: &[Message]) -> Option<String> {
@@ -12413,32 +13524,1087 @@ fn extract_modified_files(messages: &[Message]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// Header marking a deterministic transcript excerpt used when the outgoing agent
+/// could not produce a usable handoff/compaction summary.
+pub const DEGRADED_HANDOFF_SUMMARY_HEADER: &str = "[Degraded Handoff Summary]";
+
+const SUMMARY_ERROR_PREVIEW_MAX_CHARS: usize = 160;
+const DEGRADED_EXCERPT_MAX_MESSAGES: usize = 12;
+const DEGRADED_EXCERPT_MAX_CHARS: usize = 12_000;
+const DEGRADED_MESSAGE_MAX_CHARS: usize = 4_000;
+
+/// Rejection returned when an agent-produced handoff or compaction summary is unusable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryValidationError {
+    /// Short machine-readable code: `empty`, `error_field`, `stop_reason`, or `failure_text`.
+    pub code: &'static str,
+    /// Coarse failure category (`credits`, `quota`, `rate_limit`, `auth`, ...) when known.
+    pub category: Option<&'static str>,
+    /// Sanitized explanation safe to persist (never embeds raw banner text).
+    pub reason: String,
+    /// Full user-facing diagnostic (includes a short preview of the rejected text).
+    pub message: String,
+}
+
+impl std::fmt::Display for SummaryValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SummaryValidationError {}
+
+fn preview_summary_text(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars
+        .by_ref()
+        .take(SUMMARY_ERROR_PREVIEW_MAX_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        format!("{}…", preview)
+    } else {
+        preview
+    }
+}
+
+const DEGRADED_HANDOFF_SUMMARY_META_PREFIX: &str = "Automatic handoff summary was unavailable: ";
+const DEGRADED_HANDOFF_SUMMARY_META_SUFFIX: &str =
+    ". Deterministic transcript excerpt follows.";
+const DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER: &str = "[Recent Transcript Excerpt]";
+
+fn is_degraded_handoff_summary(text: &str) -> bool {
+    text.trim_start().starts_with(DEGRADED_HANDOFF_SUMMARY_HEADER)
+}
+
+/// Detect an error banner embedded anywhere in degraded-summary metadata (for example
+/// "note: ⚠ Your AI credits balance is too low to continue."), where anchor-at-start
+/// matching alone would miss it. Only applied to metadata/reasons, not transcript bodies.
+fn embedded_error_banner_category(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    const EMBEDDED: &[(&str, &str)] = &[
+        ("ai credits balance is too low", "credits"),
+        ("credit balance is too low", "credits"),
+        ("credits balance is too low", "credits"),
+        ("you have exceeded your quota", "quota"),
+        ("you have reached your usage limit", "quota"),
+        ("you've reached your usage limit", "quota"),
+        ("rate limit exceeded", "rate_limit"),
+        ("too many requests", "rate_limit"),
+        ("service unavailable", "provider_unavailable"),
+        ("provider unavailable", "provider_unavailable"),
+        ("internal server error", "provider_unavailable"),
+        ("authentication failed", "auth"),
+        ("invalid api key", "auth"),
+        ("token expired", "auth"),
+        ("invalid model", "model_error"),
+        ("unknown model", "model_error"),
+        ("failed to generate", "provider_error"),
+        ("request failed", "provider_error"),
+    ];
+    EMBEDDED
+        .iter()
+        .find(|(needle, _)| lower.contains(needle))
+        .map(|(_, category)| *category)
+}
+
+fn degraded_reason_banner_category(reason: &str) -> Option<&'static str> {
+    classify_summary_error_banner(reason).or_else(|| embedded_error_banner_category(reason))
+}
+
+/// Validate the generated degraded-summary shape produced by
+/// `build_degraded_handoff_summary` and return its sanitized reason. Arbitrary text that
+/// merely starts with the marker prefix (for example a pasted error banner) is rejected.
+fn validate_degraded_handoff_summary(text: &str) -> Result<String, &'static str> {
+    let trimmed = text.trim();
+    let mut lines = trimmed.lines();
+    if lines.next().map(str::trim).unwrap_or("") != DEGRADED_HANDOFF_SUMMARY_HEADER {
+        return Err("missing degraded summary header");
+    }
+    let meta = lines.next().map(str::trim).unwrap_or("");
+    let Some(reason) = meta
+        .strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX)
+        .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
+    else {
+        return Err("missing degraded summary metadata");
+    };
+    if reason.trim().is_empty() {
+        return Err("empty degraded summary reason");
+    }
+    if degraded_reason_banner_category(reason).is_some() {
+        return Err("degraded summary reason contained an error banner");
+    }
+    // Only unlabelled content before the excerpt/pending body is structural metadata.
+    // Transcript quotes and pending user requests after the excerpt header may legitimately
+    // contain error-banner text and must not invalidate the generated summary.
+    let mut found_excerpt_header = false;
+    let mut pre_excerpt_lines: Vec<&str> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER {
+            found_excerpt_header = true;
+            break;
+        }
+        if !line.is_empty() {
+            pre_excerpt_lines.push(line);
+        }
+    }
+    if !found_excerpt_header {
+        return Err("missing degraded summary excerpt header");
+    }
+    if !pre_excerpt_lines.is_empty()
+        && degraded_reason_banner_category(&pre_excerpt_lines.join("\n")).is_some()
+    {
+        return Err("degraded summary contained an error banner");
+    }
+    Ok(reason.trim().to_string())
+}
+
+/// Find a banner category in the metadata/unlabelled header of a malformed degraded
+/// summary, without scanning transcript/pending body sections.
+fn degraded_summary_pre_excerpt_banner_category(text: &str) -> Option<&'static str> {
+    let mut lines = text.trim().lines();
+    let _header = lines.next();
+    let mut pre_excerpt_lines: Vec<&str> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line == DEGRADED_HANDOFF_SUMMARY_EXCERPT_HEADER {
+            break;
+        }
+        if !line.is_empty() {
+            pre_excerpt_lines.push(line);
+        }
+    }
+    if pre_excerpt_lines.is_empty() {
+        return None;
+    }
+    degraded_reason_banner_category(&pre_excerpt_lines.join("\n"))
+}
+
+/// Recover the sanitized reason embedded in a degraded summary persisted earlier.
+fn degraded_reason_from_summary(text: &str) -> String {
+    validate_degraded_handoff_summary(text).unwrap_or_else(|_| {
+        "Outgoing agent did not return a usable handoff summary".to_string()
+    })
+}
+
+/// Detect a terminal error banner emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
+fn is_terminal_error_banner(text: &str) -> bool {
+    classify_terminal_content(text).is_some()
+}
+
+/// Classify text that looks like an agent failure banner rather than a handoff/compaction
+/// summary. Anchored terminal-content anchors are checked for any text; the broader
+/// `classify_failure_text` heuristic is only applied to short banner-like replies so a
+/// legitimate structured brief mentioning (for example) rate-limit work is not rejected.
+pub fn classify_summary_failure_text(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let undecorated = lower.strip_prefix("your ").unwrap_or(lower.as_str());
+    if let Some(cat) =
+        classify_terminal_content(cleaned).or_else(|| classify_terminal_content(undecorated))
+    {
+        return Some(cat);
+    }
+    let char_count = trimmed.chars().count();
+    let line_count = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if char_count <= 320 && line_count <= 3 {
+        if let Some(cat) = classify_failure_text(trimmed) {
+            return Some(cat);
+        }
+        const BANNER_PATTERNS: &[(&str, &str)] = &[
+            ("api error", "provider_error"),
+            ("request failed", "provider_error"),
+            ("failed to generate", "provider_error"),
+            ("something went wrong", "provider_error"),
+            ("unable to continue", "provider_error"),
+            ("try again later", "provider_error"),
+            ("usage limit reached", "quota"),
+            ("you have reached your", "quota"),
+            ("you've reached your", "quota"),
+        ];
+        for (needle, cat) in BANNER_PATTERNS {
+            if undecorated.contains(needle) {
+                return Some(cat);
+            }
+        }
+    }
+    None
+}
+
+/// Detect an agent failure banner in handoff/compaction summary text. Scans every
+/// non-empty line with the boundary-aware banner classifier and applies no size cap, so
+/// an anchored banner padded with long/multiline upgrade text (or embedded after a
+/// degraded-summary header) is still rejected. Legitimate title-style summaries such as
+/// "Quota exceeded: fixed by resetting the counter." pass because of the remediation tail
+/// rule, and ordinary sentences mentioning failure topics pass because the anchor is not
+/// followed by a banner-like tail.
+fn classify_summary_error_banner(text: &str) -> Option<&'static str> {
+    let lines: Vec<&str> = text.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let following = if idx + 1 < lines.len() {
+            lines[idx + 1..].join("\n")
+        } else {
+            String::new()
+        };
+        if let Some(category) =
+            classify_banner_line(trimmed, &following, BannerMatchMode::Summary)
+        {
+            return Some(category);
+        }
+        if let Some(category) = classify_decorated_credit_banner(trimmed) {
+            return Some(category);
+        }
+    }
+    None
+}
+
+/// Validate an agent-produced handoff/compaction summary against the returned stop reason,
+/// any compaction error field, and known failure-banner patterns. Returns the trimmed
+/// summary on success.
+pub fn validate_handoff_summary(
+    summary_text: &str,
+    stop_reason: Option<&str>,
+    error: Option<&str>,
+) -> Result<String, SummaryValidationError> {
+    let trimmed = summary_text.trim();
+    let text_category = classify_summary_error_banner(trimmed);
+    let stop_reason = stop_reason.map(str::trim).filter(|s| !s.is_empty());
+    let error = error.map(str::trim).filter(|e| !e.is_empty());
+
+    if let Some(err) = error {
+        let category = classify_failure_text(err).or(text_category);
+        let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+        return Err(SummaryValidationError {
+            code: "error_field",
+            category,
+            reason: format!(
+                "Outgoing agent reported an error while producing a handoff summary{}",
+                suffix
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: {}",
+                preview_summary_text(err)
+            ),
+        });
+    }
+
+    if let Some(stop) = stop_reason.filter(|s| !s.eq_ignore_ascii_case("end_turn")) {
+        let category = text_category.or_else(|| classify_failure_text(stop));
+        let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+        let content_hint = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", preview_summary_text(trimmed))
+        };
+        return Err(SummaryValidationError {
+            code: "stop_reason",
+            category,
+            reason: format!(
+                "Outgoing agent stopped with stopReason \"{}\" instead of returning a handoff summary{}",
+                stop, suffix
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: stopReason \"{}\"{}",
+                stop, content_hint
+            ),
+        });
+    }
+
+    if trimmed.is_empty() {
+        return Err(SummaryValidationError {
+            code: "empty",
+            category: None,
+            reason: "Outgoing agent returned an empty handoff summary".to_string(),
+            message: "Outgoing agent returned an empty handoff summary".to_string(),
+        });
+    }
+
+    // Deterministic degraded summaries are produced by us and must remain valid anchors
+    // only when they have the generated shape; a marker prefix followed by a pasted
+    // error banner (or arbitrary text) is rejected.
+    if is_degraded_handoff_summary(trimmed) {
+        if validate_degraded_handoff_summary(trimmed).is_err() {
+            let reason_category = trimmed
+                .lines()
+                .nth(1)
+                .map(str::trim)
+                .and_then(|line| line.strip_prefix(DEGRADED_HANDOFF_SUMMARY_META_PREFIX))
+                .and_then(|rest| rest.strip_suffix(DEGRADED_HANDOFF_SUMMARY_META_SUFFIX))
+                .and_then(degraded_reason_banner_category);
+            let category =
+                degraded_summary_pre_excerpt_banner_category(trimmed).or(reason_category);
+            let suffix = category.map(|c| format!(" ({})", c)).unwrap_or_default();
+            return Err(SummaryValidationError {
+                code: if category.is_some() {
+                    "failure_text"
+                } else {
+                    "invalid_degraded_summary"
+                },
+                category,
+                reason: if category.is_some() {
+                    format!(
+                        "Outgoing agent returned an error instead of a handoff summary{}",
+                        suffix
+                    )
+                } else {
+                    "Degraded handoff summary was malformed".to_string()
+                },
+                message: if category.is_some() {
+                    format!(
+                        "Outgoing agent returned an error instead of a handoff summary: {}",
+                        preview_summary_text(trimmed)
+                    )
+                } else {
+                    "Degraded handoff summary was malformed and could not be used".to_string()
+                },
+            });
+        }
+        return Ok(trimmed.to_string());
+    }
+
+    if let Some(cat) = text_category {
+        return Err(SummaryValidationError {
+            code: "failure_text",
+            category: Some(cat),
+            reason: format!(
+                "Outgoing agent returned an error instead of a handoff summary ({})",
+                cat
+            ),
+            message: format!(
+                "Outgoing agent returned an error instead of a handoff summary: {}",
+                preview_summary_text(trimmed)
+            ),
+        });
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn truncate_degraded_message(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected)
+    } else {
+        collected
+    }
+}
+
+fn is_chat_message(msg: &Message) -> bool {
+    match msg.role.as_str() {
+        // Attachment-only user messages have empty content but are still real turns.
+        "user" => {
+            !msg.content.trim().is_empty() || parse_message_attachments(&msg.attachments).is_some()
+        }
+        "assistant" => !msg.content.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// Human-readable content for a message used in transferred context/transcripts.
+/// Attachment-only user messages get a deterministic placeholder instead of an empty line.
+fn message_effective_content(msg: &Message) -> String {
+    let content = msg.content.trim();
+    if !content.is_empty() {
+        return content.to_string();
+    }
+    if let Some(attachments) = parse_message_attachments(&msg.attachments) {
+        let names: Vec<String> = attachments
+            .iter()
+            .map(|attachment| {
+                attachment
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(attachment.kind.as_str())
+                    .to_string()
+            })
+            .collect();
+        if !names.is_empty() {
+            return format!("[Attached files: {}]", names.join(", "));
+        }
+    }
+    String::new()
+}
+
+fn parse_tool_message_json(content: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(content)
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn tool_message_name_and_status(content: &str) -> Option<(String, String)> {
+    let value = parse_tool_message_json(content)?;
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let title = value
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let raw_name = if !name.is_empty() { name } else { title };
+    if raw_name.is_empty() {
+        return None;
+    }
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    Some((raw_name.to_ascii_lowercase(), status))
+}
+
+fn is_ask_question_tool_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ask_question") || name.eq_ignore_ascii_case("run ask_question")
+}
+
+fn is_pending_ask_question_tool_message(msg: &Message) -> bool {
+    if msg.role != "tool" {
+        return false;
+    }
+    let Some((name, status)) = tool_message_name_and_status(&msg.content) else {
+        return false;
+    };
+    is_ask_question_tool_name(&name)
+        && matches!(status.as_str(), "" | "pending" | "in_progress" | "running")
+}
+
+fn tool_message_failed(msg: &Message) -> bool {
+    tool_message_name_and_status(&msg.content).is_some_and(|(_, status)| {
+        matches!(
+            status.as_str(),
+            "failed" | "error" | "cancelled" | "canceled" | "killed" | "stopped"
+        )
+    })
+}
+
+/// Render a visible `ask_question` tool message (the synthetic JSON persisted by Captain
+/// and planning) into transcript text so a short user answer like "Yes" keeps its question
+/// context in degraded/target summaries and recent/full history.
+fn ask_question_context_text(content: &str) -> Option<String> {
+    let value = parse_tool_message_json(content)?;
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let title = value
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let raw_name = if !name.is_empty() { name } else { title };
+    if !is_ask_question_tool_name(raw_name) {
+        return None;
+    }
+    let payload = ["rawInput", "command", "args"]
+        .iter()
+        .find_map(|key| match value.get(*key) {
+            Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).ok(),
+            Some(v) if v.is_object() => Some(v.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| value.clone());
+    let mut questions: Vec<String> = Vec::new();
+    if let Some(items) = payload.get("questions").and_then(Value::as_array) {
+        for item in items {
+            let question = item
+                .get("question")
+                .or_else(|| item.get("header"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| item.as_str().map(str::trim).filter(|s| !s.is_empty()));
+            let Some(question) = question else {
+                continue;
+            };
+            let mut rendered = question.to_string();
+            if let Some(options) = item.get("options").and_then(Value::as_array) {
+                let labels: Vec<String> = options
+                    .iter()
+                    .filter_map(|option| {
+                        option
+                            .get("label")
+                            .or_else(|| option.get("name"))
+                            .or_else(|| option.get("value"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    })
+                    .collect();
+                if !labels.is_empty() {
+                    rendered.push_str(&format!(" (options: {})", labels.join(", ")));
+                }
+            }
+            questions.push(rendered);
+        }
+    } else if let Some(question) = payload
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        questions.push(question.to_string());
+    }
+    if questions.is_empty() {
+        if let Some(output) = value
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!(
+                "[ask_question] {}",
+                truncate_degraded_message(output, 240)
+            ));
+        }
+        return Some("[ask_question] (question content unavailable)".to_string());
+    }
+    Some(format!("[ask_question] {}", questions.join(" | ")))
+}
+
+fn message_transcript_text(msg: &Message) -> Option<(&'static str, String)> {
+    match msg.role.as_str() {
+        "user" => {
+            let text = message_effective_content(msg);
+            if text.is_empty() {
+                None
+            } else {
+                Some(("User", text))
+            }
+        }
+        "assistant" => {
+            let text = msg.content.trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(("Assistant", text.to_string()))
+            }
+        }
+        "tool" => ask_question_context_text(&msg.content).map(|text| ("Assistant", text)),
+        _ => None,
+    }
+}
+
+/// Find the most recent user message whose turn has no successful assistant reply:
+/// either the last trailing assistant message is a terminal error banner (for example the
+/// credits-exhausted reply), there is no response at all, or every trailing tool failed
+/// (a turn with any non-failed tool has a tool-shaped answer). A pending `ask_question`
+/// tool message or any completed tool-only turn means the agent is waiting for / finished
+/// a normal tool turn, not that the user failed unanswered.
+///
+/// The whole turn after the last user message is evaluated together so a completed tool
+/// followed by a trailing credit banner still reports the user request as pending.
+fn find_pending_user_message(messages: &[Message]) -> Option<&Message> {
+    let last_user_idx = messages
+        .iter()
+        .rposition(|m| is_chat_message(m) && m.role == "user")?;
+    let pending_msg = &messages[last_user_idx];
+    let trailing = &messages[last_user_idx + 1..];
+    let trailing_assistants: Vec<&Message> = trailing
+        .iter()
+        .filter(|m| is_chat_message(m) && m.role == "assistant")
+        .collect();
+    if let Some(last_assistant) = trailing_assistants.last() {
+        return is_terminal_error_banner(&last_assistant.content).then_some(pending_msg);
+    }
+    let trailing_tools: Vec<&Message> = trailing.iter().filter(|m| m.role == "tool").collect();
+    if trailing_tools
+        .iter()
+        .any(|m| is_pending_ask_question_tool_message(m))
+    {
+        return None;
+    }
+    if trailing_tools.is_empty() || trailing_tools.iter().all(|m| tool_message_failed(m)) {
+        return Some(pending_msg);
+    }
+    None
+}
+
+const PENDING_USER_REQUEST_HEADER: &str = "[Pending User Request]";
+
+fn pending_request_section(content: &str) -> String {
+    format!(
+        "{}\n{}",
+        PENDING_USER_REQUEST_HEADER,
+        truncate_degraded_message(content, DEGRADED_MESSAGE_MAX_CHARS)
+    )
+}
+
+/// Append a `[Pending User Request]` section unless the summary already carries this
+/// exact pending request. A header for some older/different pending request must not
+/// suppress the current request.
+fn ensure_pending_request_section(summary: String, pending: Option<&PendingUserRequest>) -> String {
+    let Some(pending) = pending else {
+        return summary;
+    };
+    let section = pending_request_section(&pending.content);
+    if summary.contains(&section) {
+        return summary;
+    }
+    format!("{}\n\n{}", summary.trim_end(), section)
+}
+
+/// Unanswered user request detected at switch time, keyed by the original user
+/// message id. `already_replayed` comes from durable message metadata so the same
+/// request is auto-replayed at most once.
+#[derive(Debug, Clone)]
+struct PendingUserRequest {
+    message_id: String,
+    content: String,
+    attachments: String,
+    already_replayed: bool,
+}
+
+fn message_was_handoff_replayed(msg: &Message) -> bool {
+    msg.metadata_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value.get("handoffReplay").cloned())
+        .is_some_and(|value| !value.is_null())
+}
+
+async fn mark_message_handoff_replayed(
+    db: &Db,
+    message_id: &str,
+    handoff_message_id: &str,
+    target_agent_connection_id: Option<&str>,
+) -> Result<(), String> {
+    let existing: Option<Option<String>> =
+        sqlx::query_scalar("SELECT metadata_json FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(existing) = existing else {
+        return Ok(());
+    };
+    let mut obj = existing
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert(
+        "handoffReplay".to_string(),
+        serde_json::json!({
+            "handoffMessageId": handoff_message_id,
+            "replayedAt": Utc::now().to_rfc3339(),
+            "targetAgentConnectionId": target_agent_connection_id,
+        }),
+    );
+    let encoded = serde_json::Value::Object(obj).to_string();
+    query("UPDATE messages SET metadata_json = ? WHERE id = ?")
+        .bind(encoded)
+        .bind(message_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn current_completion_state(session: &Session, acp_manager: &AcpSessionManager) -> Option<String> {
+    acp_manager
+        .get_completion_state(&session.id)
+        .map(|record| record.state)
+        .or_else(|| session.completion_state.clone())
+}
+
+fn completion_state_failed(session: &Session, acp_manager: &AcpSessionManager) -> bool {
+    if let Some(record) = acp_manager.get_completion_state(&session.id) {
+        return completion_state_failure_detail(
+            &record.state,
+            record.failure_category.as_deref(),
+            record.error.as_deref(),
+        )
+        .is_some();
+    }
+    session.completion_state.as_deref().is_some_and(|state| {
+        completion_state_failure_detail(
+            state,
+            session.failure_category.as_deref(),
+            session.completion_error.as_deref(),
+        )
+        .is_some()
+    })
+}
+
+fn completion_state_cancelled(session: &Session, acp_manager: &AcpSessionManager) -> bool {
+    current_completion_state(session, acp_manager).is_some_and(|state| {
+        matches!(
+            state.trim().to_ascii_lowercase().as_str(),
+            "cancelled" | "canceled"
+        )
+    })
+}
+
+fn completion_state_is_completed_or_running(
+    session: &Session,
+    acp_manager: &AcpSessionManager,
+) -> bool {
+    current_completion_state(session, acp_manager).is_some_and(|state| {
+        matches!(
+            state.trim().to_ascii_lowercase().as_str(),
+            "completed" | "running"
+        )
+    })
+}
+
+/// Find the last unanswered user message at switch time. Combines message roles
+/// (no assistant reply after the last user message), the recorded completion state
+/// (credits_exceeded/quota_exceeded/failed...), and failure-banner classification of
+/// the trailing assistant content (for example the exact credits-exhausted banner).
+///
+/// A normal `completed`/`running` turn without a trailing assistant chat message is NOT
+/// pending: Captain/planning `ask_question` turns end with a visible `tool` message and
+/// completion_state=completed, and must not be auto-replayed while waiting for the user's
+/// answer.
+fn find_pending_user_request(
+    session: &Session,
+    acp_manager: &AcpSessionManager,
+    messages: &[Message],
+) -> Option<PendingUserRequest> {
+    let last_user_idx = messages
+        .iter()
+        .rposition(|m| is_chat_message(m) && m.role == "user")?;
+    let pending_msg = &messages[last_user_idx];
+    let trailing = &messages[last_user_idx + 1..];
+    let trailing_assistants: Vec<&Message> = trailing
+        .iter()
+        .filter(|m| is_chat_message(m) && m.role == "assistant")
+        .collect();
+    let trailing_tools: Vec<&Message> = trailing.iter().filter(|m| m.role == "tool").collect();
+    let pending_ask_question = trailing_tools
+        .iter()
+        .any(|m| is_pending_ask_question_tool_message(m));
+    // Any non-failed tool counts as a tool-shaped answer; the request is only pending
+    // when every trailing tool failed (matching `find_pending_user_message`).
+    let tool_only_answered = trailing_tools.iter().any(|m| !tool_message_failed(m));
+
+    let cancelled = completion_state_cancelled(session, acp_manager);
+    let state_failed = completion_state_failed(session, acp_manager);
+    let pending = if let Some(last_assistant) = trailing_assistants.last() {
+        terminal_failure_category_for_assistant_content(&last_assistant.content).is_some()
+            || state_failed
+    } else if cancelled || pending_ask_question {
+        // A pending ask_question card means the agent is waiting for the user's answer,
+        // not that the turn failed unanswered.
+        false
+    } else if state_failed {
+        // Failed turn with no assistant reply (for example credits exhausted before any
+        // visible output) is still an unanswered pending request.
+        true
+    } else if completion_state_is_completed_or_running(session, acp_manager) {
+        // Explicit terminal/running state means the turn finished normally (or is still
+        // in flight); tool-only completed turns are not pending.
+        false
+    } else if tool_only_answered {
+        false
+    } else {
+        true
+    };
+
+    if !pending {
+        return None;
+    }
+    Some(PendingUserRequest {
+        message_id: pending_msg.id.clone(),
+        content: message_effective_content(pending_msg),
+        attachments: pending_msg.attachments.clone(),
+        already_replayed: message_was_handoff_replayed(pending_msg),
+    })
+}
+
+fn pending_message_matches_request(
+    item: &crate::pending_messages::PendingMessage,
+    request_content: &str,
+) -> bool {
+    let target = request_content.trim();
+    if target.is_empty() {
+        return false;
+    }
+    [
+        Some(item.text.as_str()),
+        item.persisted_user_content.as_deref(),
+        item.prompt_text.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|candidate| candidate.trim() == target)
+}
+
+/// Remove queued copies of the request being replayed so it is not delivered twice.
+/// Unrelated queue items and the paused state are preserved.
+fn consume_matching_pending_queue_items(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    request_content: &str,
+) -> usize {
+    let state = acp_manager.pending_messages.get(session_id);
+    let mut removed = 0usize;
+    for item in state.items {
+        if !pending_message_matches_request(&item, request_content) {
+            continue;
+        }
+        let (did_remove, next_state) = acp_manager.pending_messages.remove(session_id, &item.id);
+        if did_remove {
+            removed += 1;
+            emit_pending_messages_updated(sink, session_id, next_state, false, None);
+        }
+    }
+    removed
+}
+
+fn parse_message_attachments(raw: &str) -> Option<Vec<PromptAttachment>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: Vec<PromptAttachment> = serde_json::from_str(trimmed).ok()?;
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+/// Prefix identifying a backend-issued continuation prompt that replays the pending
+/// unanswered user request to the newly selected agent.
+pub const HANDOFF_REPLAY_PROMPT_PREFIX: &str = "[Handoff continuation] The previous agent turn failed before it could respond to the user's last message. Please address this pending user request now:\n\n";
+
+fn build_handoff_replay_prompt(pending_content: &str) -> String {
+    format!("{}{}", HANDOFF_REPLAY_PROMPT_PREFIX, pending_content)
+}
+
+async fn run_pending_request_replay(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    prompt_text: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) {
+    let outcome = send_prompt_with_captain_policy(
+        sink.clone(),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        prompt_text,
+        attachments,
+        true,
+        crate::captain::CaptainTurnKind::UserInitiated,
+        None,
+    )
+    .await;
+    // Run the same post-turn queue/workstream hooks as a normal send so an unpaused
+    // pending queue can continue draining after the replay turn (paused queues and
+    // unrelated items keep their existing semantics).
+    handle_post_turn_pending_queue(
+        sink.clone(),
+        db.clone(),
+        Arc::clone(&acp_manager),
+        session_id.clone(),
+        &outcome,
+    );
+    acp_manager
+        .workstream_governor
+        .trigger_drain(sink.clone(), db.clone(), Arc::clone(&acp_manager));
+    if let Err(err) = outcome {
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            &session_id,
+            "stderr",
+            None,
+            format!("Handoff pending request replay failed: {}", err),
+        );
+    }
+}
+
+struct PendingReplayDispatch {
+    replayed: bool,
+    reason: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn maybe_dispatch_pending_request_replay(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    pending: Option<&PendingUserRequest>,
+    replay_requested: bool,
+    handoff_message_id: &str,
+    target_agent_connection_id: Option<&str>,
+) -> PendingReplayDispatch {
+    let Some(pending) = pending else {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: None,
+        };
+    };
+    if pending.already_replayed {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("pending request was already replayed for this message".to_string()),
+        };
+    }
+    if !replay_requested {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("pending request replay was disabled".to_string()),
+        };
+    }
+    if target_agent_connection_id.is_none() {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some("no target agent connection is selected".to_string()),
+        };
+    }
+
+    // Durable replay-once state must be recorded before dispatching so a second
+    // switch/replay for the same message is a no-op.
+    if let Err(err) = mark_message_handoff_replayed(
+        db,
+        &pending.message_id,
+        handoff_message_id,
+        target_agent_connection_id,
+    )
+    .await
+    {
+        return PendingReplayDispatch {
+            replayed: false,
+            reason: Some(format!(
+                "could not record pending request replay state: {}",
+                err
+            )),
+        };
+    }
+
+    // Consume queued copies of the same request; leave unrelated queued items and
+    // their paused state untouched so nothing is auto-drained by the replay.
+    consume_matching_pending_queue_items(sink, acp_manager, session_id, &pending.content);
+
+    let prompt_text = build_handoff_replay_prompt(&pending.content);
+    let attachments = parse_message_attachments(&pending.attachments);
+    let sink_owned = sink.cloned();
+    let db_owned = db.clone();
+    let manager_owned = Arc::clone(acp_manager);
+    let session_id_owned = session_id.to_string();
+    // The replay runs after this switch returns (the spawned prompt waits on the
+    // session prompt lock), using the same prompt/turn path as a normal user send.
+    tokio::spawn(async move {
+        run_pending_request_replay(
+            sink_owned,
+            db_owned,
+            manager_owned,
+            session_id_owned,
+            prompt_text,
+            attachments,
+        )
+        .await;
+    });
+
+    PendingReplayDispatch {
+        replayed: true,
+        reason: Some("pending request dispatched to the new agent".to_string()),
+    }
+}
+
+/// Deterministic fallback summary built from the recent transcript when the outgoing
+/// agent does not return a usable summary. Always includes the pending unanswered user
+/// request (when present) and excludes assistant failure banners.
+pub fn build_degraded_handoff_summary(messages: &[Message], reason: &str) -> String {
+    let pending = find_pending_user_message(messages);
+    let mut excerpt: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in messages.iter().rev() {
+        if pending.is_some_and(|p| p.id == msg.id) {
+            continue;
+        }
+        if msg.role == "assistant" && is_terminal_error_banner(&msg.content) {
+            continue;
+        }
+        let Some((speaker, raw_content)) = message_transcript_text(msg) else {
+            continue;
+        };
+        let content = truncate_degraded_message(&raw_content, DEGRADED_MESSAGE_MAX_CHARS);
+        let entry = format!("{}: {}", speaker, content);
+        let entry_chars = entry.chars().count();
+        if !excerpt.is_empty()
+            && (excerpt.len() >= DEGRADED_EXCERPT_MAX_MESSAGES
+                || total_chars + entry_chars > DEGRADED_EXCERPT_MAX_CHARS)
+        {
+            break;
+        }
+        total_chars += entry_chars;
+        excerpt.push(entry);
+        if excerpt.len() >= DEGRADED_EXCERPT_MAX_MESSAGES {
+            break;
+        }
+    }
+    excerpt.reverse();
+
+    let reason = reason.trim().trim_end_matches('.');
+    let mut out = format!(
+        "{}\nAutomatic handoff summary was unavailable: {}. Deterministic transcript excerpt follows.",
+        DEGRADED_HANDOFF_SUMMARY_HEADER, reason
+    );
+    if excerpt.is_empty() {
+        out.push_str(
+            "\n\n[Recent Transcript Excerpt]\n(No prior conversation messages were available.)",
+        );
+    } else {
+        out.push_str("\n\n[Recent Transcript Excerpt]\n");
+        out.push_str(&excerpt.join("\n\n"));
+    }
+    if let Some(pending_msg) = pending {
+        let pending_text = truncate_degraded_message(
+            &message_effective_content(pending_msg),
+            DEGRADED_MESSAGE_MAX_CHARS,
+        );
+        out.push_str("\n\n[Pending User Request]\n");
+        out.push_str(&pending_text);
+    }
+    out
+}
+
 fn find_latest_summary_anchor(messages: &[Message]) -> Option<(usize, String)> {
     for (idx, msg) in messages.iter().enumerate().rev() {
         if msg.role == "compaction" {
-            if let Ok(comp) = serde_json::from_str::<PersistedCompaction>(&msg.content) {
-                if comp.status.eq_ignore_ascii_case("completed") {
-                    if let Some(summary) = comp
-                        .summary
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        return Some((idx, summary.to_string()));
-                    }
-                }
+            if let Ok(comp) = serde_json::from_str::<PersistedCompaction>(&msg.content)
+                && comp.status.eq_ignore_ascii_case("completed")
+                && let Some(summary) = comp.summary.as_deref()
+                && let Ok(valid) = validate_handoff_summary(summary, None, comp.error.as_deref())
+            {
+                return Some((idx, valid));
             }
-        } else if msg.role == "handoff" {
-            if let Ok(handoff) = serde_json::from_str::<HandoffDividerPayload>(&msg.content) {
-                if let Some(summary) = handoff
-                    .summary
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Some((idx, summary.to_string()));
-                }
-            }
+        } else if msg.role == "handoff"
+            && let Ok(handoff) = serde_json::from_str::<HandoffDividerPayload>(&msg.content)
+            && let Some(summary) = handoff.summary.as_deref()
+            && let Ok(valid) = validate_handoff_summary(summary, None, None)
+        {
+            return Some((idx, valid));
         }
     }
     None
@@ -12463,6 +14629,29 @@ pub fn build_transfer_context(
     mode: ContextTransferMode,
     custom_summary: Option<&str>,
 ) -> String {
+    let pending_request = find_pending_user_message(messages);
+    build_transfer_context_with_pending(
+        messages,
+        current_user_prompt,
+        mode,
+        custom_summary,
+        pending_request,
+    )
+}
+
+/// Build the transfer context with an explicitly supplied pending unanswered user
+/// message (switch-time detection can use completion state in addition to the
+/// transcript). The pending request is always represented in the output unless the
+/// current message itself is that request: compacted/degraded summaries append a
+/// `[Pending User Request]` section when missing, and recent/full append one only when
+/// the emitted raw slice does not already include that message.
+pub fn build_transfer_context_with_pending(
+    messages: &[Message],
+    current_user_prompt: &str,
+    mode: ContextTransferMode,
+    custom_summary: Option<&str>,
+    pending_request: Option<&Message>,
+) -> String {
     if mode == ContextTransferMode::Fresh {
         return String::new();
     }
@@ -12470,15 +14659,55 @@ pub fn build_transfer_context(
     let active_plan = extract_latest_active_plan(messages);
     let modified_files = extract_modified_files(messages);
     let anchor = find_latest_summary_anchor(messages);
+    let current_trimmed = current_user_prompt.trim();
+    let mut pending_is_current_prompt = pending_request
+        .is_some_and(|p| message_effective_content(p).trim() == current_trimmed);
 
     if mode == ContextTransferMode::Compacted {
-        let effective_summary = custom_summary
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| anchor.as_ref().map(|(_, s)| s.as_str()));
+        let supplied_summary = custom_summary.map(str::trim).filter(|s| !s.is_empty());
+        let effective_summary: Option<String> = match supplied_summary {
+            Some(supplied) => match validate_handoff_summary(supplied, None, None) {
+                Ok(valid) => Some(valid),
+                // Legacy poisoned pending payload: never forward error text; fall back to a
+                // deterministic transcript excerpt instead.
+                Err(_) => Some(build_degraded_handoff_summary(
+                    messages,
+                    "the stored handoff summary was unusable",
+                )),
+            },
+            None => match anchor.as_ref().map(|(_, s)| s.clone()) {
+                Some(summary) => Some(summary),
+                None => {
+                    // Every stored handoff/compaction anchor was unusable (poisoned): never
+                    // leave compacted mode with a summary-less, history-less payload. Build
+                    // the same deterministic transcript excerpt used by other fallbacks.
+                    let has_unusable_anchor = messages
+                        .iter()
+                        .any(|m| m.role == "handoff" || m.role == "compaction");
+                    if has_unusable_anchor {
+                        Some(build_degraded_handoff_summary(
+                            messages,
+                            "no usable stored handoff or compaction summary was available",
+                        ))
+                    } else {
+                        None
+                    }
+                }
+            },
+        };
 
+        let pending_section = pending_request
+            .filter(|_| !pending_is_current_prompt)
+            .map(|p| pending_request_section(&message_effective_content(p)));
         let mut sections: Vec<String> = Vec::new();
-        if let Some(summary) = effective_summary {
+        let mut pending_covered = false;
+        if let Some(summary) = effective_summary.as_deref() {
+            // Only a summary that already contains THIS exact pending section covers it;
+            // an older pending-request header in the summary must not suppress the current
+            // request.
+            pending_covered = pending_section
+                .as_ref()
+                .is_some_and(|section| summary.contains(section));
             sections.push(format!("[Session Handoff Summary]\n{}", summary));
             if let Some(ref plan) = active_plan {
                 if !summary.contains("[Active Plan]") {
@@ -12499,6 +14728,12 @@ pub fn build_transfer_context(
             }
         }
 
+        if let Some(section) = pending_section
+            && !pending_covered
+        {
+            sections.push(section);
+        }
+
         if sections.is_empty() {
             return String::new();
         }
@@ -12510,41 +14745,49 @@ pub fn build_transfer_context(
         None => messages,
     };
 
-    let mut chat_msgs: Vec<&Message> = slice_after_anchor
+    let mut chat_entries: Vec<(&Message, &'static str, String)> = slice_after_anchor
         .iter()
-        .filter(|m| (m.role == "user" || m.role == "assistant") && !m.content.trim().is_empty())
+        .filter_map(|m| message_transcript_text(m).map(|(speaker, text)| (m, speaker, text)))
         .collect();
 
-    if let Some(last) = chat_msgs.last() {
-        let last_trimmed = last.content.trim();
-        let current_trimmed = current_user_prompt.trim();
+    let last_entry = chat_entries.last().map(|(msg, _, text)| {
+        (
+            msg.role.clone(),
+            msg.id.clone(),
+            text.trim().to_string(),
+        )
+    });
+    if let Some((last_role, last_id, last_trimmed)) = last_entry {
         let is_teamwork_planner_echo = current_trimmed
             .starts_with("[Helix Agent Teamwork — Planning Phase")
             && !last_trimmed.is_empty()
             && current_trimmed.contains(&format!("Goal:\n{}", last_trimmed));
-        if last.role == "user" && (last_trimmed == current_trimmed || is_teamwork_planner_echo) {
-            chat_msgs.pop();
+        if last_role == "user" && (last_trimmed == current_trimmed || is_teamwork_planner_echo) {
+            if pending_request.is_some_and(|p| p.id == last_id) {
+                pending_is_current_prompt = true;
+            }
+            chat_entries.pop();
         }
     }
+    let pending_for_context = pending_request.filter(|_| !pending_is_current_prompt);
 
+    let mut pending_in_raw_history = false;
     let lines: Vec<String> = match mode {
         ContextTransferMode::Recent => {
             const MAX_MESSAGES: usize = 30;
             const MAX_CHARS: usize = 24_000;
-            let start = chat_msgs.len().saturating_sub(MAX_MESSAGES);
-            let slice = &chat_msgs[start..];
+            let start = chat_entries.len().saturating_sub(MAX_MESSAGES);
+            let slice = &chat_entries[start..];
 
             let mut collected = Vec::new();
             let mut total_chars = 0usize;
-            for msg in slice.iter().rev() {
-                let speaker = if msg.role == "user" {
-                    "User"
-                } else {
-                    "Assistant"
-                };
-                let entry = format!("{}: {}", speaker, msg.content.trim());
+            for (msg, speaker, content) in slice.iter().rev() {
+                let entry = format!("{}: {}", speaker, content.trim());
                 if total_chars + entry.len() > MAX_CHARS && !collected.is_empty() {
                     break;
+                }
+                if pending_for_context.is_some_and(|p| p.id == msg.id) {
+                    pending_in_raw_history = true;
                 }
                 total_chars += entry.len();
                 collected.push(entry);
@@ -12552,26 +14795,41 @@ pub fn build_transfer_context(
             collected.reverse();
             collected
         }
-        ContextTransferMode::Full => chat_msgs
-            .iter()
-            .map(|msg| {
-                let speaker = if msg.role == "user" {
-                    "User"
-                } else {
-                    "Assistant"
-                };
-                format!("{}: {}", speaker, msg.content.trim())
-            })
-            .collect(),
+        ContextTransferMode::Full => {
+            if pending_for_context.is_some_and(|p| chat_entries.iter().any(|(m, _, _)| m.id == p.id)) {
+                pending_in_raw_history = true;
+            }
+            chat_entries
+                .iter()
+                .map(|(_, speaker, content)| format!("{}: {}", speaker, content.trim()))
+                .collect()
+        }
         ContextTransferMode::Fresh | ContextTransferMode::Compacted => unreachable!(),
     };
 
+    let pending_section = pending_for_context
+        .map(|pending| pending_request_section(&message_effective_content(pending)));
+    let anchor_valid = anchor
+        .as_ref()
+        .filter(|(_, s)| validate_handoff_summary(s, None, None).is_ok());
+    let anchor_summary_has_pending = anchor_valid.is_some_and(|(_, summary)| {
+        pending_section
+            .as_ref()
+            .is_some_and(|section| summary.contains(section))
+    });
+
     let mut sections: Vec<String> = Vec::new();
-    if let Some((_, anchor_summary)) = anchor {
+    if let Some((_, anchor_summary)) = anchor_valid {
         sections.push(format!("[Prior Context Summary]\n{}", anchor_summary));
     }
     if !lines.is_empty() {
         sections.push(format!("[Conversation History]\n{}", lines.join("\n\n")));
+    }
+    if let Some(section) = pending_section
+        && !pending_in_raw_history
+        && !anchor_summary_has_pending
+    {
+        sections.push(section);
     }
     if let Some(plan) = active_plan {
         sections.push(format!("[Active Plan]\n{}", plan));
@@ -12596,7 +14854,435 @@ pub fn build_history_context(messages: &[Message], current_user_prompt: &str) ->
     )
 }
 
-async fn generate_handoff_summary_on_cached(cached: &CachedAcpSession) -> Result<String, String> {
+enum HandoffSummaryFailure {
+    Validation(SummaryValidationError),
+    Transport(String),
+}
+
+const TARGET_SUMMARY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const TARGET_SUMMARY_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const TARGET_SUMMARY_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const TARGET_SUMMARY_MAX_MESSAGES: usize = 40;
+const TARGET_SUMMARY_MAX_CHARS: usize = 24_000;
+
+/// Bounded timeouts for spawning/probing the target agent for a one-shot handoff summary.
+#[derive(Debug, Clone, Copy)]
+pub struct TargetSummaryTimeouts {
+    pub connect: std::time::Duration,
+    pub open_session: std::time::Duration,
+    pub prompt: std::time::Duration,
+}
+
+impl Default for TargetSummaryTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: TARGET_SUMMARY_CONNECT_TIMEOUT,
+            open_session: TARGET_SUMMARY_OPEN_TIMEOUT,
+            prompt: TARGET_SUMMARY_PROMPT_TIMEOUT,
+        }
+    }
+}
+
+/// Sanitized description of why the outgoing (source) agent cannot summarize its own session.
+#[derive(Debug, Clone)]
+struct SourceTurnFailure {
+    detail: String,
+}
+
+impl SourceTurnFailure {
+    fn reason(&self) -> String {
+        format!("the outgoing agent's last turn failed ({})", self.detail)
+    }
+}
+
+#[derive(Debug)]
+enum TargetSummaryFailure {
+    Validation(SummaryValidationError),
+    Timeout(&'static str),
+    Unavailable {
+        stage: &'static str,
+        category: &'static str,
+    },
+}
+
+impl TargetSummaryFailure {
+    fn reason(&self) -> String {
+        match self {
+            TargetSummaryFailure::Validation(rejection) => format!(
+                "the target agent returned an unusable handoff summary ({})",
+                rejection.category.unwrap_or(rejection.code)
+            ),
+            TargetSummaryFailure::Timeout(stage) => {
+                format!("the target agent timed out while {}", stage)
+            }
+            TargetSummaryFailure::Unavailable { stage, category } => {
+                format!("the target agent failed while {} ({})", stage, category)
+            }
+        }
+    }
+}
+
+fn classify_agent_error_category(error: &str) -> &'static str {
+    classify_summary_failure_text(error)
+        .or_else(|| classify_failure_text(error))
+        .unwrap_or("agent error")
+}
+
+/// Sanitized failure detail for a recorded terminal completion state, or `None` when the
+/// last turn completed/cancelled normally. Raw error/banner text is never embedded.
+fn completion_state_failure_detail(
+    state: &str,
+    category: Option<&str>,
+    error: Option<&str>,
+) -> Option<String> {
+    let normalized = state.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || matches!(
+            normalized.as_str(),
+            "completed" | "running" | "cancelled" | "canceled"
+        )
+    {
+        return None;
+    }
+    let sanitized_category = category
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .and_then(|c| match c.to_ascii_lowercase().as_str() {
+            "credits" => Some("credits"),
+            "quota" => Some("quota"),
+            "rate_limit" => Some("rate_limit"),
+            "provider_unavailable" => Some("provider_unavailable"),
+            "auth" => Some("auth"),
+            "model_error" => Some("model_error"),
+            "provider_error" => Some("provider_error"),
+            "tool_error" => Some("tool_error"),
+            _ => None,
+        })
+        .or_else(|| error.and_then(classify_summary_failure_text))
+        .or_else(|| error.and_then(classify_failure_text))
+        .or(match normalized.as_str() {
+            "credits_exceeded" => Some("credits"),
+            "quota_exceeded" => Some("quota"),
+            _ => None,
+        });
+    let detail = if let Some(cat) = sanitized_category {
+        if normalized.contains(cat) {
+            normalized
+        } else {
+            format!("{}, {}", normalized, cat)
+        }
+    } else {
+        normalized
+    };
+    Some(detail)
+}
+
+/// Classify an assistant message that is itself a terminal error banner (for example the
+/// exact `⚠ Your AI credits balance is too low to continue.` reply). Uses the same
+/// boundary-aware anchored detector as `classify_terminal_content`, so ordinary replies
+/// that merely mention failure topics are not misclassified.
+fn terminal_failure_category_for_assistant_content(text: &str) -> Option<&'static str> {
+    classify_terminal_content(text)
+}
+
+/// Detect that the outgoing agent's last turn failed so we never ask an exhausted agent
+/// for a handoff summary. Uses the live/persisted completion state plus the last
+/// assistant message content (including the exact credits-exhaustion banner).
+fn detect_failed_source_turn(
+    session: &Session,
+    acp_manager: &AcpSessionManager,
+    prior_msgs: &[Message],
+) -> Option<SourceTurnFailure> {
+    // A recorded failed completion state is authoritative for the outgoing turn.
+    let recorded_state = if let Some(record) = acp_manager.get_completion_state(&session.id) {
+        Some((
+            record.state,
+            record.failure_category,
+            record.error,
+        ))
+    } else {
+        session.completion_state.as_deref().map(|state| {
+            (
+                state.to_string(),
+                session.failure_category.clone(),
+                session.completion_error.clone(),
+            )
+        })
+    };
+    if let Some((state, category, error)) = recorded_state.as_ref() {
+        if let Some(detail) = completion_state_failure_detail(
+            state,
+            category.as_deref(),
+            error.as_deref(),
+        ) {
+            return Some(SourceTurnFailure { detail });
+        }
+        if matches!(
+            state.trim().to_ascii_lowercase().as_str(),
+            "cancelled" | "canceled"
+        ) {
+            return None;
+        }
+    }
+
+    // Inspect ONLY the outgoing turn (messages after the last user chat message) so an old
+    // credit banner from a previous turn cannot mark a later healthy tool-only/completed
+    // turn as failed, even when a legacy row recorded a non-failure completion state.
+    let turn_start = prior_msgs
+        .iter()
+        .rposition(|m| is_chat_message(m) && m.role == "user")
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
+    let outgoing_turn = &prior_msgs[turn_start..];
+    if outgoing_turn
+        .iter()
+        .any(|m| m.role == "tool" && is_pending_ask_question_tool_message(m))
+    {
+        return None;
+    }
+    if let Some(msg) = outgoing_turn
+        .iter()
+        .rev()
+        .find(|m| is_chat_message(m) && m.role == "assistant")
+        && let Some(category) = terminal_failure_category_for_assistant_content(&msg.content)
+    {
+        return Some(SourceTurnFailure {
+            detail: format!("failure banner ({})", category),
+        });
+    }
+    None
+}
+
+/// Build the one-shot prompt for the target agent. The target has no access to the
+/// outgoing agent's ACP session, so the recent transcript (excluding terminal error
+/// banners) is attached for grounding.
+fn build_target_summary_prompt(messages: &[Message], source_failure: &SourceTurnFailure) -> String {
+    let pending = find_pending_user_message(messages);
+    let mut excerpt: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in messages.iter().rev() {
+        if pending.is_some_and(|p| p.id == msg.id) {
+            continue;
+        }
+        if msg.role == "assistant" && is_terminal_error_banner(&msg.content) {
+            continue;
+        }
+        let Some((speaker, raw_content)) = message_transcript_text(msg) else {
+            continue;
+        };
+        let content = truncate_degraded_message(&raw_content, DEGRADED_MESSAGE_MAX_CHARS);
+        let entry = format!("{}: {}", speaker, content);
+        let entry_chars = entry.chars().count();
+        if !excerpt.is_empty()
+            && (excerpt.len() >= TARGET_SUMMARY_MAX_MESSAGES
+                || total_chars + entry_chars > TARGET_SUMMARY_MAX_CHARS)
+        {
+            break;
+        }
+        total_chars += entry_chars;
+        excerpt.push(entry);
+        if excerpt.len() >= TARGET_SUMMARY_MAX_MESSAGES {
+            break;
+        }
+    }
+    excerpt.reverse();
+
+    let mut prompt = format!(
+        "{}\n\nThe previous agent's session context is unavailable because its last turn failed ({}). \
+Use only the transcript below as the source of truth for the handoff brief.\n",
+        HANDOFF_SUMMARY_PROMPT, source_failure.detail
+    );
+    if excerpt.is_empty() {
+        prompt.push_str(
+            "\n[Conversation Transcript]\n(No prior conversation messages were available.)\n",
+        );
+    } else {
+        prompt.push_str("\n[Conversation Transcript]\n");
+        prompt.push_str(&excerpt.join("\n\n"));
+        prompt.push('\n');
+    }
+    if let Some(pending_msg) = pending {
+        let pending_text = truncate_degraded_message(
+            &message_effective_content(pending_msg),
+            DEGRADED_MESSAGE_MAX_CHARS,
+        );
+        prompt.push_str("\n[Pending User Request]\n");
+        prompt.push_str(&pending_text);
+        prompt.push('\n');
+    }
+    if let Some(plan) = extract_latest_active_plan(messages) {
+        prompt.push_str("\n[Active Plan]\n");
+        prompt.push_str(&plan);
+        prompt.push('\n');
+    }
+    if let Some(files) = extract_modified_files(messages) {
+        prompt.push_str("\n[Modified Files]\n");
+        prompt.push_str(&files);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+/// Drive initialize -> session/new -> one-shot summary prompt on an isolated client.
+/// Never closes the client (the caller owns teardown).
+async fn run_target_summary_on_client(
+    client: &AcpClient,
+    cwd: &str,
+    prompt: &str,
+    agent_name: &str,
+    timeouts: TargetSummaryTimeouts,
+) -> Result<String, TargetSummaryFailure> {
+    let init_res = match tokio::time::timeout(
+        timeouts.connect,
+        initialize_acp_client_with_cleanup(client),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            return Err(TargetSummaryFailure::Unavailable {
+                stage: "initializing",
+                category: classify_agent_error_category(&e),
+            });
+        }
+        Err(_) => return Err(TargetSummaryFailure::Timeout("initializing")),
+    };
+
+    let opened = open_acp_session_with_cleanup(
+        client,
+        &init_res,
+        None,
+        cwd,
+        Vec::new(),
+        timeouts.open_session,
+        None,
+        None,
+        "target-summary",
+        agent_name,
+    )
+    .await
+    .map_err(|e| {
+        if e.to_ascii_lowercase().contains("timed out") {
+            TargetSummaryFailure::Timeout("opening a summary session")
+        } else {
+            TargetSummaryFailure::Unavailable {
+                stage: "opening a summary session",
+                category: classify_agent_error_category(&e),
+            }
+        }
+    })?;
+
+    let collected = Arc::new(StdMutex::new(String::new()));
+    let collected_cb = collected.clone();
+    let prompt_result = tokio::time::timeout(
+        timeouts.prompt,
+        client.prompt_streaming(
+            opened.session.session_id.clone(),
+            prompt.to_string(),
+            move |update| {
+                if let SessionUpdate::TextDelta { delta } = update
+                    && let Ok(mut buf) = collected_cb.lock()
+                {
+                    buf.push_str(&delta);
+                }
+            },
+        ),
+    )
+    .await;
+    let result = match prompt_result {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => {
+            return Err(TargetSummaryFailure::Unavailable {
+                stage: "generating the handoff summary",
+                category: classify_agent_error_category(&e.to_string()),
+            });
+        }
+        Err(_) => return Err(TargetSummaryFailure::Timeout("generating the handoff summary")),
+    };
+
+    let mut summary = collected.lock().map(|s| s.clone()).unwrap_or_default();
+    if summary.trim().is_empty()
+        && let Some(fallback) = result.content
+    {
+        summary = fallback;
+    }
+    validate_handoff_summary(&summary, result.stop_reason.as_deref(), None)
+        .map_err(TargetSummaryFailure::Validation)
+}
+
+/// Spawn an isolated one-shot ACP client/session on the target agent connection, ask it
+/// for a handoff summary grounded in the prior transcript, validate the result, and always
+/// close the temporary client. The outgoing cached client/session is never touched and no
+/// target client/session is inserted into `AcpSessionManager::sessions`.
+async fn generate_handoff_summary_via_target(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    target_agent_id: &str,
+    source_failure: &SourceTurnFailure,
+    prior_msgs: &[Message],
+) -> Result<String, TargetSummaryFailure> {
+    let timeouts = acp_manager.target_summary_timeouts;
+    let agent = fetch_agent_connection(db, target_agent_id)
+        .await
+        .map_err(|e| TargetSummaryFailure::Unavailable {
+            stage: "loading the target agent connection",
+            category: classify_agent_error_category(&e),
+        })?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => fetch_project(db, pid).await.ok(),
+        None => None,
+    };
+    let cwd = resolve_session_working_dir(session, project.as_ref(), &agent.config);
+    let agent_name = agent.name.clone();
+
+    let override_transport = acp_manager
+        .target_summary_test_transport(target_agent_id)
+        .await;
+    let client = if let Some(transport) = override_transport {
+        AcpClient::from_transport(transport)
+    } else {
+        let project_devin_cfg = if agent.transport == "devin-cloud" {
+            if let Some(pid) = session.project_id.as_deref() {
+                get_project_devin_config(db, pid.to_string()).await.ok().flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let build = build_acp_client_with_options(
+            db,
+            &acp_manager.secret_store,
+            &agent,
+            Some(cwd.clone()),
+            None,
+            project_devin_cfg,
+            None,
+            false,
+        );
+        match tokio::time::timeout(timeouts.connect, build).await {
+            Ok(Ok(client)) => client,
+            Ok(Err(e)) => {
+                return Err(TargetSummaryFailure::Unavailable {
+                    stage: "starting",
+                    category: classify_agent_error_category(&e),
+                });
+            }
+            Err(_) => return Err(TargetSummaryFailure::Timeout("starting")),
+        }
+    };
+
+    let prompt = build_target_summary_prompt(prior_msgs, source_failure);
+    let outcome = run_target_summary_on_client(&client, &cwd, &prompt, &agent_name, timeouts).await;
+    // Always tear down the temporary target client, even on validation/timeout errors.
+    let _ = client.close().await;
+    outcome
+}
+
+async fn generate_handoff_summary_on_cached(
+    cached: &CachedAcpSession,
+) -> Result<String, HandoffSummaryFailure> {
     cached.touch_activity();
     let collected = Arc::new(StdMutex::new(String::new()));
     let collected_cb = collected.clone();
@@ -12607,30 +15293,32 @@ async fn generate_handoff_summary_on_cached(cached: &CachedAcpSession) -> Result
             cached.acp_session_id.clone(),
             HANDOFF_SUMMARY_PROMPT.to_string(),
             move |update| {
-                if let SessionUpdate::TextDelta { delta } = update {
-                    if let Ok(mut buf) = collected_cb.lock() {
-                        buf.push_str(&delta);
-                    }
+                if let SessionUpdate::TextDelta { delta } = update
+                    && let Ok(mut buf) = collected_cb.lock()
+                {
+                    buf.push_str(&delta);
                 }
             },
         )
         .await
-        .map_err(|e| format!("Failed to generate handoff summary from outgoing agent: {}", e))?;
+        .map_err(|e| {
+            HandoffSummaryFailure::Transport(format!(
+                "Failed to generate handoff summary from outgoing agent: {}",
+                e
+            ))
+        })?;
 
     let mut summary = collected
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
-    if summary.trim().is_empty() {
-        if let Some(fallback) = result.content {
-            summary = fallback;
-        }
+    if summary.trim().is_empty()
+        && let Some(fallback) = result.content
+    {
+        summary = fallback;
     }
-    let trimmed = summary.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("Outgoing agent returned an empty handoff summary".to_string());
-    }
-    Ok(trimmed)
+    validate_handoff_summary(&summary, result.stop_reason.as_deref(), None)
+        .map_err(HandoffSummaryFailure::Validation)
 }
 
 pub async fn generate_session_handoff_summary(
@@ -12648,7 +15336,7 @@ pub async fn generate_session_handoff_summary(
     };
     let _prompt_guard = prompt_lock.lock().await;
 
-    let _session = fetch_session(db, &session_id).await?;
+    let session = fetch_session(db, &session_id).await?;
     let cached = acp_manager
         .sessions
         .lock()
@@ -12658,8 +15346,30 @@ pub async fn generate_session_handoff_summary(
         .ok_or_else(|| {
             "No active agent session to summarize. The outgoing agent is not connected.".to_string()
         })?;
+    let prior_msgs = list_messages_for_session(db, session_id.clone())
+        .await
+        .unwrap_or_default();
 
-    generate_handoff_summary_on_cached(&cached).await
+    // Never prompt an exhausted/failed outgoing agent for a summary. Without a target
+    // agent in this preview path, return the deterministic transcript excerpt instead.
+    if let Some(source_failure) = detect_failed_source_turn(&session, acp_manager, &prior_msgs) {
+        return Ok(build_degraded_handoff_summary(
+            &prior_msgs,
+            &source_failure.reason(),
+        ));
+    }
+
+    match generate_handoff_summary_on_cached(&cached).await {
+        Ok(summary) => Ok(summary),
+        // Never hand the review modal error text as a summary: return the same deterministic
+        // transcript-excerpt summary the switch path would persist.
+        Err(HandoffSummaryFailure::Validation(rejection)) => {
+            Ok(build_degraded_handoff_summary(&prior_msgs, &rejection.reason))
+        }
+        // Genuine transport/connection failures still throw so the modal can show its
+        // existing error state with Retry / Fallback to Recent / Fallback to Full.
+        Err(HandoffSummaryFailure::Transport(message)) => Err(message),
+    }
 }
 
 fn find_model_value(
@@ -12719,11 +15429,164 @@ async fn session_supports_native_compact(
     false
 }
 
+/// Resolve the effective compacted-mode handoff summary for a switch.
+///
+/// Responsibilities:
+/// - Validate every `summaryOverride`; poisoned overrides degrade to a deterministic
+///   transcript excerpt (never persisted verbatim).
+/// - If the override is the degraded placeholder produced by the review modal while the
+///   outgoing turn failed, try the target-agent summariser at switch time (same agent is
+///   skipped because it is the failed source agent).
+/// - Never prompt a failed outgoing cached client; use the target summariser when the
+///   target is a different agent, otherwise degrade.
+/// - Preserve transport/connection errors for healthy-source Case B so the UI can offer
+///   its existing Recent/Full fallback.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_compacted_handoff_summary(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    prior_msgs: &[Message],
+    source_failure: Option<&SourceTurnFailure>,
+    target_agent_id: Option<&str>,
+    live_cached: Option<&CachedAcpSession>,
+    summary_override: Option<String>,
+) -> Result<(Option<String>, bool, Option<String>), String> {
+    let source_agent_id = session.agent_connection_id.as_deref();
+    let target_is_failed_source =
+        target_agent_id.is_some() && target_agent_id == source_agent_id;
+
+    if let Some(override_text) = summary_override {
+        if is_degraded_handoff_summary(&override_text) {
+            // A marker-prefixed override is only accepted when it has the generated
+            // degraded-summary shape and contains no error banner. A pasted banner after
+            // the marker is rejected and replaced with our deterministic excerpt.
+            let validated_override = match validate_handoff_summary(&override_text, None, None) {
+                Ok(valid) => valid,
+                Err(rejection) => {
+                    let degraded = build_degraded_handoff_summary(prior_msgs, &rejection.reason);
+                    return Ok((Some(degraded), true, Some(rejection.reason)));
+                }
+            };
+            if let Some(failure) = source_failure {
+                // The review modal substituted a degraded excerpt for the failed source.
+                // Retry the target summariser now that the user confirmed the switch.
+                if let Some(agent_id) = target_agent_id.filter(|id| Some(*id) != source_agent_id) {
+                    return match generate_handoff_summary_via_target(
+                        db,
+                        acp_manager,
+                        session,
+                        agent_id,
+                        failure,
+                        prior_msgs,
+                    )
+                    .await
+                    {
+                        Ok(summary) => Ok((Some(summary), false, None)),
+                        Err(target_failure) => {
+                            let reason =
+                                format!("{} and {}", failure.reason(), target_failure.reason());
+                            Ok((
+                                Some(build_degraded_handoff_summary(prior_msgs, &reason)),
+                                true,
+                                Some(reason),
+                            ))
+                        }
+                    };
+                }
+                let reason = if target_is_failed_source {
+                    format!(
+                        "{} and the target agent is the same failed outgoing agent",
+                        failure.reason()
+                    )
+                } else {
+                    format!(
+                        "{} and no usable target agent connection is available",
+                        failure.reason()
+                    )
+                };
+                return Ok((
+                    Some(build_degraded_handoff_summary(prior_msgs, &reason)),
+                    true,
+                    Some(reason),
+                ));
+            }
+            let reason = degraded_reason_from_summary(&validated_override);
+            return Ok((Some(validated_override), true, Some(reason)));
+        }
+        return match validate_handoff_summary(&override_text, None, None) {
+            Ok(valid) => Ok((Some(valid), false, None)),
+            Err(rejection) => {
+                let degraded = build_degraded_handoff_summary(prior_msgs, &rejection.reason);
+                Ok((Some(degraded), true, Some(rejection.reason)))
+            }
+        };
+    }
+
+    if let Some(failure) = source_failure {
+        if let Some(agent_id) = target_agent_id.filter(|id| Some(*id) != source_agent_id) {
+            return match generate_handoff_summary_via_target(
+                db,
+                acp_manager,
+                session,
+                agent_id,
+                failure,
+                prior_msgs,
+            )
+            .await
+            {
+                Ok(summary) => Ok((Some(summary), false, None)),
+                Err(target_failure) => {
+                    let reason =
+                        format!("{} and {}", failure.reason(), target_failure.reason());
+                    Ok((
+                        Some(build_degraded_handoff_summary(prior_msgs, &reason)),
+                        true,
+                        Some(reason),
+                    ))
+                }
+            };
+        }
+        let reason = if target_is_failed_source {
+            format!(
+                "{} and the target agent is the same failed outgoing agent",
+                failure.reason()
+            )
+        } else {
+            format!(
+                "{} and no target agent connection is available",
+                failure.reason()
+            )
+        };
+        return Ok((
+            Some(build_degraded_handoff_summary(prior_msgs, &reason)),
+            true,
+            Some(reason),
+        ));
+    }
+
+    if let Some(cached) = live_cached {
+        return match generate_handoff_summary_on_cached(cached).await {
+            Ok(summary) => Ok((Some(summary), false, None)),
+            Err(HandoffSummaryFailure::Validation(rejection)) => {
+                let degraded = build_degraded_handoff_summary(prior_msgs, &rejection.reason);
+                Ok((Some(degraded), true, Some(rejection.reason)))
+            }
+            Err(HandoffSummaryFailure::Transport(message)) => Err(message),
+        };
+    }
+
+    Err(
+        "No active agent session to compact. Provide a handoff summary or choose Recent, Full, or Fresh."
+            .to_string(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn switch_session_context(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: String,
     target_agent_connection_id: Option<String>,
     target_model_config_id: Option<String>,
@@ -12731,15 +15594,8 @@ pub async fn switch_session_context(
     mode: ContextTransferMode,
     summary_override: Option<String>,
 ) -> Result<SwitchSessionContextResult, String> {
-    let prompt_lock = {
-        let mut locks = acp_manager.session_prompt_locks.lock().await;
-        locks
-            .entry(session_id.clone())
-            .or_insert_with(|| Arc::new(TokioMutex::new(())))
-            .clone()
-    };
-    let _prompt_guard = prompt_lock.lock().await;
-    switch_session_context_locked(
+    // Default: detect and replay an unanswered pending user request to the new agent.
+    switch_session_context_with_replay(
         sink,
         db,
         acp_manager,
@@ -12749,8 +15605,78 @@ pub async fn switch_session_context(
         target_model_value,
         mode,
         summary_override,
+        None,
     )
     .await
+}
+
+/// Switch a session's agent/model with context transfer.
+///
+/// `replay_pending_request`: `None`/`Some(true)` (default) dispatches the last unanswered
+/// user request to the newly selected agent after the switch completes; `Some(false)`
+/// still includes `[Pending User Request]` in the transferred context but does not send.
+#[allow(clippy::too_many_arguments)]
+pub async fn switch_session_context_with_replay(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    target_agent_connection_id: Option<String>,
+    target_model_config_id: Option<String>,
+    target_model_value: Option<String>,
+    mode: ContextTransferMode,
+    summary_override: Option<String>,
+    replay_pending_request: Option<bool>,
+) -> Result<SwitchSessionContextResult, String> {
+    let prompt_lock = {
+        let mut locks = acp_manager.session_prompt_locks.lock().await;
+        locks
+            .entry(session_id.clone())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
+    };
+    let _prompt_guard = prompt_lock.lock().await;
+    // Detect the pending request before the switch clears completion state (the
+    // locked helper runs with no replay dispatch so automatic fallback cannot create
+    // a recursive future through this function).
+    let pending_request = {
+        let session = fetch_session(db, &session_id).await?;
+        let messages = list_messages_for_session(db, session_id.clone())
+            .await
+            .unwrap_or_default();
+        find_pending_user_request(&session, acp_manager, &messages)
+    };
+    let mut result = switch_session_context_locked(
+        sink.clone(),
+        db,
+        acp_manager.as_ref(),
+        session_id.clone(),
+        target_agent_connection_id,
+        target_model_config_id,
+        target_model_value,
+        mode,
+        summary_override,
+    )
+    .await?;
+    if result.pending_request_detected {
+        let pending_request = pending_request.filter(|pending| {
+            result.pending_request_message_id.as_deref() == Some(pending.message_id.as_str())
+        });
+        let replay = maybe_dispatch_pending_request_replay(
+            sink.as_ref(),
+            db,
+            acp_manager,
+            &session_id,
+            pending_request.as_ref(),
+            replay_pending_request.unwrap_or(true),
+            &result.handoff_message.id,
+            result.session.agent_connection_id.as_deref(),
+        )
+        .await;
+        result.pending_request_replayed = replay.replayed;
+        result.pending_request_replay_reason = replay.reason;
+    }
+    Ok(result)
 }
 
 /// Same as [`switch_session_context`] but assumes the caller already holds the
@@ -12779,6 +15705,8 @@ async fn switch_session_context_locked(
         .await
         .unwrap_or_default();
     let (message_count, estimated_tokens) = estimate_conversation_stats(&prior_msgs);
+    let pending_request = find_pending_user_request(&session, acp_manager, &prior_msgs);
+    let source_turn_failure = detect_failed_source_turn(&session, acp_manager, &prior_msgs);
 
     let from_agent_name = match session.agent_connection_id.as_deref() {
         Some(id) => fetch_agent_connection(db, id).await.ok().map(|a| a.name),
@@ -12807,8 +15735,13 @@ async fn switch_session_context_locked(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    // Case A: Same-ACP switch with Compacted mode + native /compact available (no custom summary override)
-    if is_same_agent && mode == ContextTransferMode::Compacted && clean_summary_override.is_none() {
+    // Case A: Same-ACP switch with Compacted mode + native /compact available (no custom summary override,
+    // and the outgoing turn did not fail: never prompt an exhausted source agent with /compact).
+    if is_same_agent
+        && mode == ContextTransferMode::Compacted
+        && clean_summary_override.is_none()
+        && source_turn_failure.is_none()
+    {
         if let Some(ref cached) = live_cached {
             if session_supports_native_compact(acp_manager, cached).await {
                 cached.touch_activity();
@@ -12866,29 +15799,74 @@ async fn switch_session_context_locked(
                     entry.needs_context_reinjection = true;
                 }
 
-                let native_summary = compaction_list
-                    .lock()
-                    .ok()
-                    .and_then(|list| {
-                        list.iter()
-                            .rev()
-                            .find_map(|c| c.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
-                    })
-                    .or_else(|| {
-                        streamed_text
-                            .lock()
-                            .ok()
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .or_else(|| {
-                        prompt_res
-                            .content
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    });
+                let (selected_summary, compaction_error) = {
+                    let compactions = compaction_list
+                        .lock()
+                        .map(|list| list.clone())
+                        .unwrap_or_default();
+                    let latest_compaction = compactions.last();
+                    let compaction_error = latest_compaction
+                        .and_then(|c| c.error.as_deref())
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            latest_compaction
+                                .filter(|c| {
+                                    matches!(
+                                        c.status.trim().to_ascii_lowercase().as_str(),
+                                        "failed" | "error"
+                                    )
+                                })
+                                .map(|_| "compaction failed".to_string())
+                        });
+                    let summary = latest_compaction
+                        .and_then(|c| c.summary.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            streamed_text
+                                .lock()
+                                .ok()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .or_else(|| {
+                            prompt_res
+                                .content
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
+                        .unwrap_or_default();
+                    (summary, compaction_error)
+                };
+
+                let (native_summary, native_summary_degraded, native_summary_degraded_reason) =
+                    match validate_handoff_summary(
+                        &selected_summary,
+                        prompt_res.stop_reason.as_deref(),
+                        compaction_error.as_deref(),
+                    ) {
+                        Ok(valid) => (
+                            Some(ensure_pending_request_section(
+                                valid,
+                                pending_request.as_ref(),
+                            )),
+                            false,
+                            None,
+                        ),
+                        Err(rejection) => (
+                            Some(ensure_pending_request_section(
+                                build_degraded_handoff_summary(&prior_msgs, &rejection.reason),
+                                pending_request.as_ref(),
+                            )),
+                            true,
+                            Some(rejection.reason),
+                        ),
+                    };
 
                 let config_options = if let (Some(cfg_id), Some(val)) =
                     (target_model_config_id.clone(), target_model_value.clone())
@@ -12938,26 +15916,40 @@ async fn switch_session_context_locked(
                     config_options,
                     handoff_message,
                     used_native_compact: true,
+                    summary_degraded: native_summary_degraded,
+                    summary_degraded_reason: native_summary_degraded_reason,
+                    pending_request_detected: pending_request.is_some(),
+                    pending_request_message_id: pending_request
+                        .as_ref()
+                        .map(|p| p.message_id.clone()),
+                    pending_request_replayed: false,
+                    pending_request_replay_reason: None,
                 });
             }
         }
     }
 
     // Case B: ACP switch or forced-reset model switch
-    let compacted_summary = if mode == ContextTransferMode::Compacted {
-        if let Some(override_text) = clean_summary_override {
-            Some(override_text)
-        } else if let Some(ref cached) = live_cached {
-            Some(generate_handoff_summary_on_cached(cached).await?)
+    let (compacted_summary, summary_degraded, summary_degraded_reason) =
+        if mode == ContextTransferMode::Compacted {
+            resolve_compacted_handoff_summary(
+                db,
+                acp_manager,
+                &session,
+                &prior_msgs,
+                source_turn_failure.as_ref(),
+                effective_target_agent_id.as_deref(),
+                live_cached.as_ref(),
+                clean_summary_override,
+            )
+            .await?
         } else {
-            return Err(
-                "No active agent session to compact. Provide a handoff summary or choose Recent, Full, or Fresh."
-                    .to_string(),
-            );
-        }
-    } else {
-        None
-    };
+            (None, false, None)
+        };
+    // The pending unanswered user request must appear in the compacted handoff payload
+    // even when the agent-generated summary omitted it.
+    let compacted_summary = compacted_summary
+        .map(|summary| ensure_pending_request_section(summary, pending_request.as_ref()));
 
     // Tear down old AcpClient and reset per-session runtime state
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
@@ -13066,6 +16058,14 @@ async fn switch_session_context_locked(
         config_options,
         handoff_message,
         used_native_compact: false,
+        summary_degraded,
+        summary_degraded_reason,
+        pending_request_detected: pending_request.is_some(),
+        pending_request_message_id: pending_request
+            .as_ref()
+            .map(|p| p.message_id.clone()),
+        pending_request_replayed: false,
+        pending_request_replay_reason: None,
     })
 }
 
@@ -14697,11 +17697,15 @@ async fn send_prompt_inner(
                         .as_deref()
                         .and_then(ContextTransferMode::from_str_opt)
                         .unwrap_or(ContextTransferMode::Recent);
-                    build_transfer_context(
+                    let pending_msg =
+                        find_pending_user_request(&session, acp_manager, &prior_msgs)
+                            .and_then(|p| prior_msgs.iter().find(|m| m.id == p.message_id));
+                    build_transfer_context_with_pending(
                         &prior_msgs,
                         &original_content,
                         transfer_mode,
                         session.pending_context_payload.as_deref(),
+                        pending_msg,
                     )
                 } else {
                     String::new()
@@ -14759,11 +17763,15 @@ async fn send_prompt_inner(
                 .as_deref()
                 .and_then(ContextTransferMode::from_str_opt)
                 .unwrap_or(ContextTransferMode::Recent);
-            build_transfer_context(
+            let pending_msg =
+                find_pending_user_request(&session, acp_manager, &prior_msgs)
+                    .and_then(|p| prior_msgs.iter().find(|m| m.id == p.message_id));
+            build_transfer_context_with_pending(
                 &prior_msgs,
                 &original_content,
                 transfer_mode,
                 session.pending_context_payload.as_deref(),
+                pending_msg,
             )
         } else {
             String::new()
