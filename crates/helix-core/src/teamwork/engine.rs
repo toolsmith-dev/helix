@@ -856,6 +856,9 @@ fn role_declares_logical_agent(role: &TeamRoleConfig) -> bool {
 /// Resolves logical `agentKind` / `agentName` role refs against this host's
 /// connections (and project default agent). Runs on whichever host executes the team
 /// run: the coordinator for local runs, and the remote worker for remote-native runs.
+/// Note: auto-DAG / remote-native team role refs remain single-reference and resolve
+/// strictly (`BINDING_UNRESOLVED`); per-role layered fallback/audit is scoped to
+/// workflow actors and `RemoteTaskSpec` binding layers.
 pub async fn resolve_teamwork_role_logical_bindings(
     db: &Db,
     session: &Session,
@@ -4325,6 +4328,30 @@ fn is_model_config_key(key: &str) -> bool {
     )
 }
 
+/// Builds the remote-target `WorkflowNodeConfig` for a loop substep so the dispatched
+/// `RemoteTaskSpec` carries the full declared binding layer chain (`bindingLayers`) in
+/// addition to the flattened top-level refs and policy.
+pub fn build_remote_loop_substep_node_config(
+    spec: &LoopAgentSpec,
+    sub_agent: Option<&str>,
+    policy: WorkflowBindingPolicy,
+) -> WorkflowNodeConfig {
+    let clean_opt = |raw: Option<&str>| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let mut ncfg = WorkflowNodeConfig::default();
+    ncfg.skills = spec.skills.clone();
+    ncfg.agent_connection_id = sub_agent.map(str::to_string);
+    ncfg.agent_kind = clean_opt(spec.agent_kind.as_deref());
+    ncfg.agent_name = clean_opt(spec.agent_name.as_deref());
+    ncfg.model = clean_opt(spec.model.as_deref());
+    ncfg.binding_policy = Some(policy.as_str().to_string());
+    ncfg.binding_layers = spec.binding_layers.clone();
+    ncfg
+}
+
 #[async_trait]
 impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
     async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
@@ -4409,14 +4436,13 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             let mut sub_ncfg = WorkflowNodeConfig::default();
             sub_ncfg.skills = req.spec.skills.clone();
             if sub_is_remote {
-                // Remote loop substeps carry the loop spec's logical refs + policy so the
-                // remote worker resolves them against its own connections/catalog.
-                sub_ncfg.agent_connection_id = sub_agent.clone();
-                sub_ncfg.agent_kind = clean_opt(req.spec.agent_kind.as_deref()).map(String::from);
-                sub_ncfg.agent_name = clean_opt(req.spec.agent_name.as_deref()).map(String::from);
-                sub_ncfg.model = clean_opt(req.spec.model.as_deref()).map(String::from);
-                sub_ncfg.binding_policy =
-                    Some(effective_run_binding_policy(&req.cfg).as_str().to_string());
+                // Remote loop substeps carry the loop spec's logical refs + full declared
+                // binding chain so the remote worker resolves lower layers under fallback.
+                sub_ncfg = build_remote_loop_substep_node_config(
+                    &req.spec,
+                    sub_agent.as_deref(),
+                    effective_run_binding_policy(&req.cfg),
+                );
             }
             if sub_ncfg == WorkflowNodeConfig::default() {
                 None

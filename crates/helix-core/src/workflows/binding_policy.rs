@@ -576,10 +576,15 @@ pub fn sanitize_remote_agent_fields(
             .filter(|k| !k.is_empty());
         let local_name = local.name.trim();
         let resolved_kind = local_kind.or(agent_kind);
-        let resolved_name = agent_name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .or_else(|| (!local_name.is_empty()).then(|| local_name.to_string()));
+        // Once the pin matched a local connection, its canonical name wins over a
+        // possibly stale declared name (which would otherwise become kind+stale-name).
+        let resolved_name = (!local_name.is_empty())
+            .then(|| local_name.to_string())
+            .or_else(|| {
+                agent_name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+            });
         (None, resolved_kind, resolved_name)
     } else {
         (Some(pin), agent_kind, agent_name)
@@ -635,6 +640,69 @@ pub fn extract_remote_declared_binding(
     let mut declared = extract_declared_binding(&sanitized);
     declared.remote_layers = remote_declared_layers(&sanitized);
     declared
+}
+
+/// Builds the worker-side precedence layer for the top-level binding fields carried by
+/// a `RemoteTaskSpec` in addition to `bindingLayers`. Top-level fields can be a node
+/// mapping/node default pin that is not part of the workflow-declared chain (e.g. a
+/// model-only step layer plus a mapping pin), so they stay in the chain below the
+/// declared layers and above the worker's project/global defaults. Fields already
+/// represented by a declared layer are omitted to avoid duplicate fallback skips.
+fn remote_task_top_level_layer(
+    input: &RemoteTaskBindingInput<'_>,
+    declared_layers: &[AgentBindingLayer],
+) -> AgentBindingLayer {
+    let clean = |raw: Option<&str>| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let declared_has_agent = declared_layers
+        .iter()
+        .any(|layer| layer.declares_agent_ref());
+    let declared_declares_model = declared_layers.iter().any(|layer| {
+        !layer.implicit_model
+            && (clean(layer.model.as_deref()).is_some()
+                || layer.config_options.iter().any(|(k, v)| {
+                    !v.trim().is_empty() && is_model_option_key(k, DEFAULT_MODEL_OPTION_ID)
+                }))
+    });
+    let mut layer = AgentBindingLayer::new(BindingSource::RemoteTaskSpec);
+    if !declared_has_agent {
+        layer.agent_connection_id = clean(input.agent_connection_id);
+        layer.agent_kind = clean(input.agent_kind)
+            .map(|k| normalize_agent_kind(&k))
+            .filter(|k| !k.is_empty());
+        layer.agent_name = clean(input.agent_name)
+            .map(|n| crate::workflows::normalize_agent_name(&n))
+            .filter(|n| !n.is_empty());
+    }
+    if !declared_declares_model {
+        layer.model = clean(input.model);
+    }
+    for (k, v) in input.config_options {
+        let key = k.trim();
+        let value = v.trim();
+        if key.is_empty() || value.is_empty() {
+            continue;
+        }
+        let declared_key = declared_layers.iter().any(|declared| {
+            declared
+                .config_options
+                .iter()
+                .any(|(dk, _)| dk.trim() == key)
+        });
+        if declared_key {
+            continue;
+        }
+        if is_model_option_key(key, DEFAULT_MODEL_OPTION_ID)
+            && (declared_declares_model || layer.model.is_some())
+        {
+            continue;
+        }
+        layer.config_options.insert(key.to_string(), value.to_string());
+    }
+    layer
 }
 
 /// Local resolution outcome with the concrete connection + resolved binding.
@@ -879,13 +947,19 @@ impl BindingPolicyResolver {
             // Preserve the full declared chain (step -> role -> preset -> run -> team)
             // ahead of the worker's own project/global default layers. This is what
             // lets fallback skip one unresolved remote layer and walk the next one.
-            let mut declared_layers: Vec<AgentBindingLayer> = input
+            let mut combined: Vec<AgentBindingLayer> = input
                 .layers
                 .iter()
                 .map(DeclaredBindingLayer::to_agent_binding_layer)
                 .collect();
-            declared_layers.append(&mut layers);
-            layers = declared_layers;
+            // Top-level mapping/default/model fields still participate in precedence:
+            // below the declared chain, above worker project/global defaults.
+            let top_layer = remote_task_top_level_layer(input, &combined);
+            if !top_layer.is_empty() {
+                combined.push(top_layer);
+            }
+            combined.append(&mut layers);
+            layers = combined;
         } else {
             // Legacy RemoteTaskSpec without bindingLayers: one RemoteTaskSpec layer.
             let mut declared = AgentBindingLayer::new(BindingSource::RemoteTaskSpec);

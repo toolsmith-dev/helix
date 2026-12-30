@@ -1791,7 +1791,13 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
     let outcome_props = schemas["InboundWorkflowWebhookOutcome"]["properties"]
         .as_object()
         .expect("InboundWorkflowWebhookOutcome.properties");
-    for key in ["code", "details", "error"] {
+    for key in [
+        "code",
+        "details",
+        "error",
+        "bindingReport",
+        "bindingWarnings",
+    ] {
         assert!(
             outcome_props.contains_key(key),
             "InboundWorkflowWebhookOutcome missing '{}'",

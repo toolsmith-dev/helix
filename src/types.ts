@@ -1781,6 +1781,7 @@ export interface TeamworkRunConfig {
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
   autoMergeWorktrees?: boolean;
+  bindingPolicy?: WorkflowBindingPolicy | null;
   bindingReport?: WorkflowBindingReportEntry[];
   bindingWarnings?: WorkflowBindingWarning[];
 }

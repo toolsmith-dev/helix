@@ -303,6 +303,44 @@ async fn fallback_resolver_queries_read_agent_kind_column() {
 }
 
 #[tokio::test]
+async fn hermes_fallback_resolver_runtime_sees_agent_kind_rows() {
+    let db = init_memory_db().await.expect("init memory db");
+    let hermes = service::create_agent_connection_with_kind(
+        &db,
+        "Hermes Gateway".to_string(),
+        "hermes-gateway".to_string(),
+        json!({ "url": "http://127.0.0.1:1" }).to_string(),
+        None,
+        Some("hermes".to_string()),
+    )
+    .await
+    .expect("create hermes");
+    let session = service::create_session(
+        &db,
+        None,
+        "Hermes Fallback Session".to_string(),
+        Some(hermes.id.clone()),
+    )
+    .await
+    .expect("create session");
+    // Exercise the real runtime resolver (not a copied SELECT): with agent_kind mapped
+    // the Hermes target is found and the call proceeds to the gateway request instead of
+    // failing with "Current session agent is not a Hermes Gateway connection".
+    let err = service::list_session_remote_directory(
+        &db,
+        session.id.clone(),
+        Some("/".to_string()),
+    )
+    .await
+    .expect_err("unreachable Hermes gateway must error");
+    assert!(
+        !err.contains("not a Hermes Gateway connection"),
+        "resolver returned no Hermes target: {}",
+        err
+    );
+}
+
+#[tokio::test]
 async fn bulk_create_agent_connections_uses_preset_id_and_infers_otherwise() {
     let db = init_memory_db().await.expect("init memory db");
     let created = service::bulk_create_agent_connections(

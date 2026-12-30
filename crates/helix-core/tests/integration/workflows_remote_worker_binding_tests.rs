@@ -13,8 +13,8 @@ use helix_core::models::{AgentConnection, Project, Session};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
-    bridge_peer_worker_event, resolve_remote_task_spec_binding,
-    resolve_teamwork_role_logical_bindings, PeerStreamBridgeState,
+    bridge_peer_worker_event, build_remote_loop_substep_node_config,
+    resolve_remote_task_spec_binding, resolve_teamwork_role_logical_bindings, PeerStreamBridgeState,
 };
 use helix_core::teamwork::remote_run::build_remote_native_roles;
 use helix_core::teamwork::{
@@ -28,9 +28,9 @@ use helix_core::worker::{
 use helix_core::worker_nodes::{create_worker_node, UpsertWorkerNodeInput};
 use helix_core::workflows::{
     compile_workflow_plan, parse_workflow_node_config, parse_workflow_yaml,
-    persist_compiled_workflow_plan, validate_and_resolve_inputs, StartWorkflowRunInput,
-    WorkflowBindingPolicy, WorkflowDefinition, WorkflowFormat, WorkflowNodeConfig, WorkflowRecord,
-    WorkflowSourceKind, WorkflowSummary,
+    persist_compiled_workflow_plan, validate_and_resolve_inputs, DeclaredBindingLayer,
+    StartWorkflowRunInput, WorkflowBindingPolicy, WorkflowDefinition, WorkflowFormat,
+    WorkflowNodeConfig, WorkflowRecord, WorkflowSourceKind, WorkflowSummary,
 };
 use serde_json::{json, Value};
 use sqlx::query;
@@ -1387,6 +1387,360 @@ stages:
         .find(|warning| warning.code == "UNKNOWN_AGENT_KIND")
         .expect("skipped step layer recorded");
     assert_eq!(skipped.layer, "step");
+    assert_eq!(skipped.reference, "missing-on-worker");
+}
+
+#[tokio::test]
+async fn worker_keeps_top_level_mapping_pin_when_binding_layers_are_present() {
+    // Worker DB: default agent A + node-mapping pin agent B with a model catalog.
+    let worker_db = init_memory_db().await.expect("init worker db");
+    let _worker_default = seed_agent(&worker_db, "Worker Default", Some("omp")).await;
+    let worker_pinned = seed_agent(&worker_db, "Worker Pinned", Some("claude-code")).await;
+    seed_catalog(
+        &worker_db,
+        &worker_pinned.id,
+        &model_catalog(
+            "model",
+            "claude-sonnet-4-5",
+            &[
+                ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                ("claude-opus-4-5", "Claude Opus 4.5"),
+            ],
+        ),
+    )
+    .await;
+
+    // Coordinator workflow: remote-target step declares only a model (no agent ref), so
+    // bindingLayers is non-empty while the node mapping/default pin lives top-level.
+    let coord_db = init_memory_db().await.expect("init coord db");
+    let tmp = TempDirGuard::new("helix-remote-mapping-layer");
+    let node = create_remote_node(&coord_db, "Remote Box").await;
+    let project = service::create_project(
+        &coord_db,
+        "Remote Mapping Project".to_string(),
+        String::new(),
+        String::new(),
+        tmp.path().to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        &coord_db,
+        Some(project.id.clone()),
+        "Remote Mapping Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: remote-mapping-layer
+name: Remote Mapping Layer
+version: 1
+mode: strict
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        role: reviewer
+        targetNodeName: Remote Box
+        model: Claude Opus 4.5
+        prompt: "Review"
+"#;
+    let (run, tasks) = compile_persist_yaml(&coord_db, &session.id, &project.id, yaml).await;
+    let task = tasks[0].clone();
+    assert_eq!(task.target_node_id.as_deref(), Some(node.id.as_str()));
+    let run_cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap();
+    let role_cfg = helix_core::teamwork::find_role_config(&run_cfg.roles, "reviewer");
+    let coordinator_agents = service::list_agent_connections(&coord_db)
+        .await
+        .unwrap();
+    let spec_binding = resolve_remote_task_spec_binding(
+        &task,
+        role_cfg,
+        Some(&worker_pinned.id),
+        Some("worker-node-default-pin"),
+        &coordinator_agents,
+        WorkflowBindingPolicy::Strict,
+    );
+    assert_eq!(
+        spec_binding.agent_connection_id.as_deref(),
+        Some(worker_pinned.id.as_str()),
+        "node mapping pin must be carried top-level"
+    );
+    assert!(
+        !spec_binding.binding_layers.is_empty(),
+        "model-only step must still carry its declared layer"
+    );
+    let worker_spec = RemoteTaskSpec {
+        agent_connection_id: spec_binding.agent_connection_id.clone(),
+        agent_kind: spec_binding.agent_kind.clone(),
+        agent_name: spec_binding.agent_name.clone(),
+        model: spec_binding.model.clone(),
+        config_options: spec_binding.config_options.clone(),
+        binding_policy: spec_binding.binding_policy.clone(),
+        binding_layers: spec_binding.binding_layers.clone(),
+        ..base_spec(
+            &tmp.path().to_string_lossy(),
+            None,
+            None,
+            None,
+            None,
+            HashMap::new(),
+            "strict",
+        )
+    };
+    let resolved = resolve_remote_task_binding_on_worker(&worker_db, &worker_spec)
+        .await
+        .expect("worker resolves mapping pin + model layer");
+    assert_eq!(
+        resolved.agent.id, worker_pinned.id,
+        "top-level mapping pin must win over the worker default when bindingLayers are present"
+    );
+    assert_eq!(resolved.report.agent.source, "remoteTaskSpec");
+    assert_eq!(
+        resolved.report.model.resolved_value.as_deref(),
+        Some("claude-opus-4-5")
+    );
+    assert_eq!(
+        resolved
+            .binding
+            .config_options
+            .get("model")
+            .map(String::as_str),
+        Some("claude-opus-4-5")
+    );
+}
+
+#[tokio::test]
+async fn worker_top_level_pin_survives_model_layer_chain_directly() {
+    let worker_db = init_memory_db().await.expect("init worker db");
+    let _worker_default = seed_agent(&worker_db, "Worker Default", Some("omp")).await;
+    let worker_pinned = seed_agent(&worker_db, "Worker Pinned", Some("claude-code")).await;
+    seed_catalog(
+        &worker_db,
+        &worker_pinned.id,
+        &model_catalog(
+            "model",
+            "claude-sonnet-4-5",
+            &[
+                ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                ("claude-opus-4-5", "Claude Opus 4.5"),
+            ],
+        ),
+    )
+    .await;
+    let tmp = TempDirGuard::new("helix-worker-top-pin-layers");
+    let mut spec = base_spec(
+        &tmp.path().to_string_lossy(),
+        Some(&worker_pinned.id),
+        None,
+        None,
+        None,
+        HashMap::new(),
+        "strict",
+    );
+    spec.binding_layers = vec![DeclaredBindingLayer {
+        source: "step".to_string(),
+        model: Some("claude-opus-4-5".to_string()),
+        ..Default::default()
+    }];
+    let resolved = resolve_remote_task_binding_on_worker(&worker_db, &spec)
+        .await
+        .expect("resolve top-level pin with model-only declared layer");
+    assert_eq!(resolved.agent.id, worker_pinned.id);
+    assert_eq!(resolved.report.agent.source, "remoteTaskSpec");
+    assert_eq!(resolved.report.model.source.as_deref(), Some("step"));
+    assert_eq!(
+        resolved.report.model.resolved_value.as_deref(),
+        Some("claude-opus-4-5")
+    );
+}
+
+#[tokio::test]
+async fn remote_loop_substep_carries_full_binding_layers_for_worker_fallback() {
+    let coord_db = init_memory_db().await.expect("init coord db");
+    let tmp = TempDirGuard::new("helix-remote-loop-layers");
+    let node = create_remote_node(&coord_db, "GPU Box").await;
+    let project = service::create_project(
+        &coord_db,
+        "Remote Loop Layers Project".to_string(),
+        String::new(),
+        String::new(),
+        tmp.path().to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        &coord_db,
+        Some(project.id.clone()),
+        "Remote Loop Layers Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: remote-loop-layers
+name: Remote Loop Layers
+version: 1
+mode: strict
+bindingPolicy: fallback
+roles:
+  reviewer:
+    agentKind: claude-code
+    model: Claude Opus 4.5
+    configOptions:
+      thought_level: high
+stages:
+  - id: quality
+    name: Quality
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review Loop
+        maxIterations: 2
+        targetNodeName: GPU Box
+        evaluator:
+          role: reviewer
+          agentKind: missing-on-worker
+          prompt: "Evaluate"
+        optimizer:
+          role: implementer
+          agentKind: claude-code
+          prompt: "Fix"
+"#;
+    let (run, tasks) = compile_persist_yaml(&coord_db, &session.id, &project.id, yaml).await;
+    let task = tasks[0].clone();
+    assert_eq!(task.target_node_id.as_deref(), Some(node.id.as_str()));
+    let ncfg = parse_workflow_node_config(task.node_config_json.as_deref()).expect("node config");
+    let evaluator = ncfg.evaluator.expect("evaluator");
+    assert_eq!(evaluator.agent_kind.as_deref(), Some("missing-on-worker"));
+    let layer_sources: Vec<&str> = evaluator
+        .binding_layers
+        .iter()
+        .map(|layer| layer.source.as_str())
+        .collect();
+    assert_eq!(
+        layer_sources,
+        vec!["loopSpec", "workflowRole:reviewer"],
+        "loop spec layer chain must be persisted in node_config"
+    );
+    assert_eq!(
+        evaluator.binding_layers[0].agent_kind.as_deref(),
+        Some("missing-on-worker")
+    );
+    assert_eq!(
+        evaluator.binding_layers[1].agent_kind.as_deref(),
+        Some("claude-code")
+    );
+
+    // Build the remote substep node config the same way the loop runner does.
+    let sub_ncfg = build_remote_loop_substep_node_config(
+        &evaluator,
+        None,
+        WorkflowBindingPolicy::Fallback,
+    );
+    assert_eq!(
+        sub_ncfg
+            .binding_layers
+            .iter()
+            .map(|layer| layer.source.as_str())
+            .collect::<Vec<_>>(),
+        vec!["loopSpec", "workflowRole:reviewer"]
+    );
+    let mut sub_task = task.clone();
+    sub_task.agent_connection_id = None;
+    sub_task.node_config_json = Some(
+        serde_json::to_string(&sub_ncfg).expect("serialize substep node config"),
+    );
+    sub_task.config_options_json = "{}".to_string();
+    let run_cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap();
+    let role_cfg = helix_core::teamwork::find_role_config(&run_cfg.roles, "reviewer");
+    let coordinator_agents = service::list_agent_connections(&coord_db)
+        .await
+        .unwrap();
+    let spec = resolve_remote_task_spec_binding(
+        &sub_task,
+        role_cfg,
+        None,
+        Some("worker-default-pin"),
+        &coordinator_agents,
+        WorkflowBindingPolicy::Fallback,
+    );
+    assert_eq!(spec.binding_policy, "fallback");
+    assert_eq!(
+        spec.binding_layers
+            .iter()
+            .map(|layer| layer.source.as_str())
+            .collect::<Vec<_>>(),
+        vec!["loopSpec", "workflowRole:reviewer"]
+    );
+
+    let worker_db = init_memory_db().await.expect("init worker db");
+    let _worker_default = seed_agent(&worker_db, "Worker Default OMP", Some("omp")).await;
+    let worker_claude = seed_agent(&worker_db, "Worker Claude", Some("claude-code")).await;
+    seed_catalog(
+        &worker_db,
+        &worker_claude.id,
+        &model_catalog(
+            "model",
+            "claude-sonnet-4-5",
+            &[
+                ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                ("claude-opus-4-5", "Claude Opus 4.5"),
+            ],
+        ),
+    )
+    .await;
+    let worker_spec = RemoteTaskSpec {
+        agent_connection_id: spec.agent_connection_id.clone(),
+        agent_kind: spec.agent_kind.clone(),
+        agent_name: spec.agent_name.clone(),
+        model: spec.model.clone(),
+        config_options: spec.config_options.clone(),
+        binding_policy: spec.binding_policy.clone(),
+        binding_layers: spec.binding_layers.clone(),
+        ..base_spec(
+            &tmp.path().to_string_lossy(),
+            None,
+            None,
+            None,
+            None,
+            HashMap::new(),
+            "fallback",
+        )
+    };
+    let resolved = resolve_remote_task_binding_on_worker(&worker_db, &worker_spec)
+        .await
+        .expect("worker resolves role layer under remote loop fallback");
+    assert_eq!(resolved.agent.id, worker_claude.id);
+    assert_eq!(resolved.report.agent.source, "workflowRole:reviewer");
+    assert_eq!(
+        resolved.report.model.resolved_value.as_deref(),
+        Some("claude-opus-4-5")
+    );
+    assert_eq!(
+        resolved
+            .binding
+            .config_options
+            .get("thought_level")
+            .map(String::as_str),
+        Some("high")
+    );
+    let skipped = resolved
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "UNKNOWN_AGENT_KIND")
+        .expect("skipped loopSpec layer recorded");
+    assert_eq!(skipped.layer, "loopSpec");
     assert_eq!(skipped.reference, "missing-on-worker");
 }
 

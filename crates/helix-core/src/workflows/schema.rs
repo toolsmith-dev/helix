@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use crate::webhooks::{WebhookEventFilter, WebhookFieldRule};
 
+use super::binding_policy::DeclaredBindingLayer;
+
 pub const WORKFLOW_API_VERSION: &str = "helix.workflow/v1";
 pub const MAX_WORKFLOW_SLUG_LEN: usize = 64;
 pub const MAX_WORKFLOW_FILE_BYTES: u64 = 256 * 1024;
@@ -616,6 +618,10 @@ pub struct LoopAgentSpec {
     pub target_node_name: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config_options: BTreeMap<String, String>,
+    /// Full declared binding chain carried to remote workers for loop actors so
+    /// worker-side fallback can walk lower layers instead of a single flattened ref.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_layers: Vec<DeclaredBindingLayer>,
     #[serde(default)]
     pub prompt: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

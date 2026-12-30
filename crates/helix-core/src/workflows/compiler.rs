@@ -798,6 +798,7 @@ async fn resolve_loop_agent_spec(
             resolved.agent_name = Some(local.agent.name.trim().to_string());
             resolved.model = local.binding.resolved_model().map(str::to_string);
             resolved.config_options = local.binding.config_options;
+            resolved.binding_layers.clear();
         }
         ActorBindingOutcome::Remote(declared) => {
             resolved.agent_connection_id = declared.agent_connection_id;
@@ -805,6 +806,7 @@ async fn resolve_loop_agent_spec(
             resolved.agent_name = declared.agent_name;
             resolved.model = declared.model;
             resolved.config_options = declared.config_options;
+            resolved.binding_layers = declared.remote_layers;
         }
         ActorBindingOutcome::Unresolved => {
             resolved.agent_connection_id = None;
@@ -812,6 +814,7 @@ async fn resolve_loop_agent_spec(
             resolved.agent_name = None;
             resolved.model = None;
             resolved.config_options = BTreeMap::new();
+            resolved.binding_layers.clear();
         }
     }
     Ok(resolved)

@@ -2885,6 +2885,106 @@ stages:
     );
 }
 
+#[tokio::test]
+async fn local_worker_executor_records_connect_failure_as_model_apply_failed() {
+    let db = init_memory_db().await.expect("init memory db");
+    let tmp = TempDir::new("helix-local-connect-failure");
+    let broken = service::create_agent_connection_with_kind(
+        &db,
+        "Broken Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "helix-missing-acp-binary-xyz", "args": [] }).to_string(),
+        None,
+        Some("omp".to_string()),
+    )
+    .await
+    .expect("create broken agent");
+    let project = service::create_project(
+        &db,
+        "Connect Failure Project".to_string(),
+        String::new(),
+        String::new(),
+        tmp.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Connect Failure Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: local-connect-failure
+name: Local Connect Failure
+version: 1
+mode: strict
+team:
+  maxRetries: 0
+roles:
+  implementer:
+    agentConnectionId: Broken Agent
+    configOptions:
+      thought_level: high
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement
+        role: implementer
+        prompt: "Implement the change"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile connect-failure workflow");
+    let task = tasks[0].clone();
+    assert_eq!(task.agent_connection_id.as_deref(), Some(broken.id.as_str()));
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .expect("mark task in_progress");
+    let task = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
+    let cfg = run_team_cfg(&run);
+    let acp = ephemeral_acp_manager();
+    let outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: acp,
+            run,
+            cfg,
+            task,
+        })
+        .await;
+    assert_eq!(outcome.status, "failed");
+    let err = outcome.error.expect("strict connect failure error");
+    assert!(err.contains("MODEL_APPLY_FAILED"), "err={}", err);
+    assert!(err.contains("ACP session connect"), "err={}", err);
+    assert!(
+        !err.contains("config option 'sessionConnect'"),
+        "connect failure must not be reported as a config option: err={}",
+        err
+    );
+}
+
 fn loop_context(iteration: u32, max_iterations: u32) -> TemplateLoopContext {
     TemplateLoopContext {
         iteration,

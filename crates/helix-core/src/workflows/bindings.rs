@@ -1240,7 +1240,15 @@ pub fn resolve_binding_layers(
                 } else {
                     model_status = ModelStatus::CatalogUnavailable { raw: raw.clone() };
                 }
-                config_options.insert(model_option_id.clone(), raw.clone());
+                // Preserve the legacy declaration key (e.g. `devinVersion`) when the
+                // model came from `configOptions` instead of first-class `model`.
+                let output_key = model_source_config_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or(model_option_id.as_str())
+                    .to_string();
+                config_options.insert(output_key, raw.clone());
             }
             Some(model_option) => match service::match_config_option_value(model_option, raw) {
                 Ok(canonical) => {

@@ -1514,6 +1514,29 @@ fn resolver_catalog_statuses_detect_model_option_id_and_canonicalize_choices() {
         Some("my-model")
     );
 
+    // Legacy devinVersion declaration keeps its legacy key when catalog is unavailable,
+    // matching compile-time fallback pass-through.
+    let layers = vec![make_step_layer(None, &[("devinVersion", "devin-1.5")])];
+    let resolved = resolve_binding_layers(&layers, None);
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::CatalogUnavailable {
+            raw: "devin-1.5".to_string()
+        }
+    );
+    assert_eq!(
+        resolved.model_source_config_key.as_deref(),
+        Some("devinVersion")
+    );
+    assert_eq!(
+        resolved
+            .config_options
+            .get("devinVersion")
+            .map(String::as_str),
+        Some("devin-1.5")
+    );
+    assert!(!resolved.config_options.contains_key("model"));
+
     // Known catalog with no model option -> OptionUnavailable.
     let mode_only = mode_only_catalog();
     let layers = vec![make_step_layer(Some("my-model"), &[])];

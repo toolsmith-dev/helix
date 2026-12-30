@@ -440,7 +440,7 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
                         }
                     },
                     "422": {
-                        "description": "Mapped inputs failed required workflow input validation, or strict workflow binding resolution failed (`code: BINDING_UNRESOLVED` with per-actor `details`, delivery status `rejected_bindings`; no run is created).",
+                        "description": "Mapped inputs failed required workflow input validation, or strict workflow binding/target resolution failed (`code: BINDING_UNRESOLVED` or `TARGET_NODE_NOT_FOUND` with per-actor `details`, delivery status `rejected_bindings`; no run is created).",
                         "content": {
                             "application/json": {
                                 "schema": { "$ref": "#/components/schemas/InboundWorkflowWebhookOutcome" }
@@ -1662,6 +1662,14 @@ fn insert_webhook_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "details": {
                     "type": ["array", "null"],
                     "items": { "$ref": "#/components/schemas/WorkflowLaunchErrorDetail" }
+                },
+                "bindingReport": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/BindingReportEntry" }
+                },
+                "bindingWarnings": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/BindingWarning" }
                 },
                 "duplicate": { "type": "boolean" }
             }

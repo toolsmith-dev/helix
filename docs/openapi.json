@@ -478,6 +478,18 @@
       },
       "InboundWorkflowWebhookOutcome": {
         "properties": {
+          "bindingReport": {
+            "items": {
+              "$ref": "#/components/schemas/BindingReportEntry"
+            },
+            "type": "array"
+          },
+          "bindingWarnings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingWarning"
+            },
+            "type": "array"
+          },
           "code": {
             "type": [
               "string",
@@ -4376,7 +4388,7 @@
                 }
               }
             },
-            "description": "Mapped inputs failed required workflow input validation, or strict workflow binding resolution failed (`code: BINDING_UNRESOLVED` with per-actor `details`, delivery status `rejected_bindings`; no run is created)."
+            "description": "Mapped inputs failed required workflow input validation, or strict workflow binding/target resolution failed (`code: BINDING_UNRESOLVED` or `TARGET_NODE_NOT_FOUND` with per-actor `details`, delivery status `rejected_bindings`; no run is created)."
           },
           "429": {
             "content": {

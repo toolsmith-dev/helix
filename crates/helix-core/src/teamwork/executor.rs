@@ -851,8 +851,14 @@ impl WorkerExecutor for LocalWorkerExecutor {
                     .iter()
                     .map(|warning| {
                         format!(
-                            "{}: failed to apply config option '{}': {}",
-                            warning.code, warning.reference, warning.reason
+                            "{}: failed to apply {}: {}",
+                            warning.code,
+                            if warning.reference == "sessionConnect" {
+                                "ACP session connect".to_string()
+                            } else {
+                                format!("config option '{}'", warning.reference)
+                            },
+                            warning.reason
                         )
                     })
                     .collect::<Vec<_>>()
