@@ -1644,10 +1644,11 @@ fn terminal_credit_suffix_is_code_parenthetical(suffix: &str) -> bool {
     !code.is_empty() && code.chars().all(|c| c.is_ascii_digit() || c == '-')
 }
 
-/// Allowed continuation tails after a credit-exhaustion phrase. Provider
-/// banners are short notices; explanatory prose tails ("per the invoice",
-/// "according to ...", "errors in your logs", "listed on this invoice",
-/// "because ...") are intentionally not whitelisted.
+/// Allowed continuation tails after a credit-exhaustion phrase. Exact matching
+/// only (optionally prefixed by `please `): provider banners are short notices,
+/// so explanatory prose such as "upgrade options are listed...", "top up your
+/// account using the instructions...", "try again after your quota resets...",
+/// or "check your billing dashboard..." must not be promoted into errors.
 const TERMINAL_CREDIT_BANNER_TAILS: &[&str] = &[
     "to continue",
     "on your account",
@@ -1658,23 +1659,12 @@ const TERMINAL_CREDIT_BANNER_TAILS: &[&str] = &[
     "purchase credits",
     "purchase more credits",
     "buy credits",
-    "upgrade your plan",
-    "try again later",
-    "retry later",
-    "contact support",
-    "check your billing",
-];
-
-/// Action verbs that may follow an optional `please ` in a banner tail.
-const TERMINAL_CREDIT_BANNER_ACTIONS: &[&str] = &[
-    "top up",
-    "add credits",
-    "add more credits",
-    "purchase",
-    "buy credits",
     "upgrade",
+    "upgrade your plan",
     "try again",
+    "try again later",
     "retry",
+    "retry later",
     "contact support",
     "check your billing",
 ];
@@ -1704,16 +1694,11 @@ fn terminal_credit_phrase_suffix_is_banner(suffix: &str) -> bool {
     if tail.is_empty() {
         return true;
     }
-    if TERMINAL_CREDIT_BANNER_TAILS.contains(&tail) {
-        return true;
-    }
-    let action_tail = tail.strip_prefix("please ").unwrap_or(tail);
-    if TERMINAL_CREDIT_BANNER_ACTIONS.iter().any(|action| {
-        action_tail == *action
-            || action_tail
-                .strip_prefix(action)
-                .is_some_and(|rest| rest.starts_with(' '))
-    }) {
+    if TERMINAL_CREDIT_BANNER_TAILS.contains(&tail)
+        || tail
+            .strip_prefix("please ")
+            .is_some_and(|rest| TERMINAL_CREDIT_BANNER_TAILS.contains(&rest))
+    {
         return true;
     }
     // Runtime-environment qualifiers are still banner text, e.g.

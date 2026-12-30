@@ -1263,6 +1263,18 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         Some("credits")
     );
     assert_eq!(
+        classify_terminal_content("The account is out of credits, please upgrade your plan."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("You have insufficient credits. Try again later."),
+        Some("credits")
+    );
+    assert_eq!(
+        classify_terminal_content("The account is out of credits, contact support."),
+        Some("credits")
+    );
+    assert_eq!(
         classify_terminal_content("Insufficient credits — please top up"),
         Some("credits")
     );
@@ -1329,6 +1341,12 @@ fn terminal_content_classifier_matches_real_provider_texts_and_rejects_prose() {
         "You have no credits remaining per the invoice.",
         "The account is out of credits because the card was declined.",
         "You have no credits left because the card expired.",
+        "The account is out of credits; upgrade options are listed in the billing portal.",
+        "You have run out of credits, top up your account using the instructions in this guide.",
+        "You have no credits left, please top up your account using the instructions in this guide.",
+        "You have insufficient credits — try again after your quota resets on Monday.",
+        "The account has no credits; purchase instructions are in the handbook.",
+        "The account is out of credits, check your billing dashboard in AWS.",
     ] {
         assert_eq!(
             classify_terminal_content(prose),
