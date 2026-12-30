@@ -638,6 +638,17 @@
               "null"
             ]
           },
+          "bindingPolicyOverride": {
+            "enum": [
+              "strict",
+              "fallback",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "configOptions": {
             "additionalProperties": {
               "type": "string"
