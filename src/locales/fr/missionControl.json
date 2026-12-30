@@ -132,7 +132,13 @@
       "restoreTitle": "Restaurer dans les flux de travail actifs",
       "dismiss": "Masquer",
       "dismissAria": "Masquer {{title}}",
-      "dismissTitle": "Masquer des flux actifs (conserve tout l'historique du chat)"
+      "dismissTitle": "Masquer des flux actifs (conserve tout l'historique du chat)",
+      "markDone": "Marquer comme terminé",
+      "markDoneAria": "Marquer {{title}} comme terminé",
+      "markDoneTitle": "Marquer comme terminé (déplace vers Terminé)",
+      "reopen": "Rouvrir",
+      "reopenAria": "Rouvrir {{title}}",
+      "reopenTitle": "Rouvrir en tant que flux de travail actif"
     }
   },
   "simpleDrawer": {

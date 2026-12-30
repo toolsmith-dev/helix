@@ -65,6 +65,7 @@ const createMessageMock = vi.fn();
 const sendPromptMock = vi.fn();
 const dismissCaptainWorkstreamMock = vi.fn();
 const restoreCaptainWorkstreamMock = vi.fn();
+const setCaptainWorkstreamStatusMock = vi.fn();
 const clearCompletedCaptainWorkstreamsMock = vi.fn();
 const respondPermissionMock = vi.fn();
 const cancelPromptMock = vi.fn();
@@ -126,6 +127,8 @@ vi.mock("../../api", async (importOriginal) => {
       dismissCaptainWorkstreamMock(...args),
     restoreCaptainWorkstream: (...args: unknown[]) =>
       restoreCaptainWorkstreamMock(...args),
+    setCaptainWorkstreamStatus: (...args: unknown[]) =>
+      setCaptainWorkstreamStatusMock(...args),
     clearCompletedCaptainWorkstreams: (...args: unknown[]) =>
       clearCompletedCaptainWorkstreamsMock(...args),
     respondPermission: (...args: unknown[]) => respondPermissionMock(...args),
@@ -275,6 +278,7 @@ describe("SessionView Captain Mode integration", () => {
     });
     sendPromptMock.mockResolvedValue(undefined);
     dismissNotificationMock.mockResolvedValue({});
+    setCaptainWorkstreamStatusMock.mockResolvedValue({});
     listDismissedInboxActionItemsMock.mockResolvedValue([]);
     listActedCaptainCardsMock.mockResolvedValue([]);
     markCaptainCardActedMock.mockImplementation(
@@ -1350,6 +1354,123 @@ describe("SessionView Captain Mode integration", () => {
     await waitFor(() => {
       expect(clearCompletedCaptainWorkstreamsMock).toHaveBeenCalledWith("cap-1");
       expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("1");
+    });
+  });
+
+  it("wires drawer Mark as done and Reopen to setCaptainWorkstreamStatus with optimistic updates", async () => {
+    const initialWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        sessionId: "ws-running",
+        title: "API refactor",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-api",
+        worktreeBranch: "feat/api",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview: "Running tests...",
+        createdAt: "2026-12-25T00:00:01Z",
+        updatedAt: "2026-12-25T00:00:02Z",
+      },
+      {
+        sessionId: "ws-ready",
+        title: "UI polish",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-ui",
+        worktreeBranch: "feat/ui",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        workstreamStatus: "ready",
+        dismissedAt: null,
+        lastMessagePreview: "PR ready for review",
+        createdAt: "2026-12-25T00:00:01Z",
+        updatedAt: "2026-12-25T00:00:03Z",
+      },
+      {
+        sessionId: "ws-archived",
+        title: "Old migration",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: null,
+        worktreeBranch: "chore/old",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "merged",
+        workstreamStatus: "merged",
+        dismissedAt: "2026-12-25T00:10:00Z",
+        lastMessagePreview: "Merged to main",
+        createdAt: "2026-12-25T00:00:00Z",
+        updatedAt: "2026-12-25T00:10:00Z",
+      },
+    ];
+
+    let currentList = initialWorkstreams.map((w) => ({ ...w }));
+    listCaptainWorkstreamsMock.mockImplementation(async () =>
+      currentList.map((w) => ({ ...w })),
+    );
+    setCaptainWorkstreamStatusMock.mockImplementation(
+      async (sid: string, status: string | null) => {
+        currentList = currentList.map((w) =>
+          w.sessionId === sid
+            ? {
+                ...w,
+                workstreamStatus: status,
+                state: status === "merged" ? "merged" : "ready",
+              }
+            : w,
+        );
+        return {};
+      },
+    );
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("2");
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-drawer")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-ready"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-mark-done-ws-ready"));
+    await waitFor(() => {
+      expect(setCaptainWorkstreamStatusMock).toHaveBeenCalledWith("ws-ready", "merged");
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("1");
+    });
+
+    // Merged workstream is hidden behind the filter pill until toggled on, then Reopen is available.
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-filter-merged")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("captain-workstreams-filter-merged"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstream-ws-ready")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-ready"));
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-reopen-ws-ready"));
+    await waitFor(() => {
+      expect(setCaptainWorkstreamStatusMock).toHaveBeenCalledWith("ws-ready", null);
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("2");
     });
   });
 

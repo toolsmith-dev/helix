@@ -244,20 +244,20 @@ export function WorkflowAiBuilderBar({
       className={cn(
         "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs min-w-0",
         lastResult.valid
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:border-emerald-400/35 dark:bg-emerald-500/12 dark:text-emerald-200"
-          : "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:border-amber-400/40 dark:bg-amber-500/14 dark:text-amber-200",
+          ? "border-success/35 bg-success/10 text-success"
+          : "border-warning/40 bg-warning/10 text-warning",
       )}
     >
       <div className="flex flex-col gap-1 min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {lastResult.valid ? (
             <CheckCircle2
-              className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-300"
+              className="h-3.5 w-3.5 shrink-0 text-success"
               aria-hidden="true"
             />
           ) : (
             <AlertCircle
-              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300"
+              className="h-3.5 w-3.5 shrink-0 text-warning"
               aria-hidden="true"
             />
           )}
@@ -276,7 +276,7 @@ export function WorkflowAiBuilderBar({
           {lastResult.repairAttempts > 0 && (
             <span
               data-testid="workflow-ai-repair-badge"
-              className="inline-flex items-center gap-1 h-5 px-1.5 rounded-full border border-violet-500/35 bg-violet-500/12 text-violet-800 dark:border-violet-400/35 dark:text-violet-200 text-[10px] font-semibold whitespace-nowrap"
+              className="inline-flex items-center gap-1 h-5 px-1.5 rounded-full border border-loop/35 bg-loop/12 text-loop text-[10px] font-semibold whitespace-nowrap"
             >
               <Wrench className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>
@@ -301,7 +301,7 @@ export function WorkflowAiBuilderBar({
               {lastResult.stackSignals.map((signal) => (
                 <span
                   key={signal}
-                  className="inline-flex items-center h-5 px-2 rounded-full border border-border/80 bg-background/80 dark:border-[#2a3f62] dark:bg-[#0f1a30] text-[10.5px] font-mono font-medium text-foreground max-w-full truncate"
+                  className="inline-flex items-center h-5 px-2 rounded-full border border-border/80 bg-background/80 text-[10.5px] font-mono font-medium text-foreground max-w-full truncate"
                 >
                   {signal}
                 </span>
@@ -340,7 +340,7 @@ export function WorkflowAiBuilderBar({
     <div
       role="status"
       data-testid="workflow-ai-reverted-banner"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border dark:border-[#243858] bg-muted/60 dark:bg-[#101c34] px-2.5 py-1.5 text-xs text-foreground min-w-0"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs text-foreground min-w-0"
     >
       <span className="inline-flex items-center gap-1.5 min-w-0 break-words">
         <RotateCcw
@@ -367,7 +367,7 @@ export function WorkflowAiBuilderBar({
     return (
       <div
         data-testid="workflow-ai-builder-collapsed-banner"
-        className="px-3 sm:px-4 py-2 border-b border-border dark:border-[#1e2e4a] bg-muted/30 dark:bg-[#0b1324] shrink-0 min-w-0"
+        className="px-3 sm:px-4 py-2 border-b border-border bg-muted/30 shrink-0 min-w-0"
       >
         {summaryBanner}
         {revertedBanner}
@@ -379,14 +379,14 @@ export function WorkflowAiBuilderBar({
     <section
       data-testid="workflow-ai-builder-bar"
       aria-label={t("editor.aiBuilder.title")}
-      className="px-3 sm:px-4 py-3 border-b border-violet-500/30 dark:border-violet-400/25 bg-violet-500/[0.06] dark:bg-[#0e1630] shrink-0 space-y-2.5 min-w-0 max-w-full"
+      className="px-3 sm:px-4 py-3 border-b border-loop/30 bg-loop/[0.06] shrink-0 space-y-2.5 min-w-0 max-w-full"
     >
       {/* Header Row: Title, Mode Badge, Agent Select, Collapse */}
       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="inline-flex items-center gap-1.5 min-w-0">
             <Sparkles
-              className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300 shrink-0"
+              className="h-3.5 w-3.5 text-loop shrink-0"
               aria-hidden="true"
             />
             <span className="text-xs font-bold text-foreground">
@@ -399,8 +399,8 @@ export function WorkflowAiBuilderBar({
             className={cn(
               "inline-flex items-center h-5 px-2 rounded-full border text-[10.5px] font-semibold whitespace-nowrap",
               isRefineMode
-                ? "border-cyan-500/40 bg-cyan-500/12 text-cyan-800 dark:border-cyan-400/40 dark:bg-cyan-500/15 dark:text-cyan-200"
-                : "border-violet-500/40 bg-violet-500/12 text-violet-800 dark:border-violet-400/40 dark:bg-violet-500/16 dark:text-violet-200",
+                ? "border-primary/40 bg-primary/12 text-primary"
+                : "border-loop/40 bg-loop/12 text-loop",
             )}
           >
             {isRefineMode
@@ -426,7 +426,7 @@ export function WorkflowAiBuilderBar({
                 onChange={setSelectedAgentId}
                 variant="compact"
                 disabled={isGenerating}
-                triggerClassName="h-7 rounded-md border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] text-[11px] font-medium"
+                triggerClassName="h-7 rounded-md border-border bg-background text-[11px] font-medium"
               />
             </div>
           )}
@@ -437,7 +437,7 @@ export function WorkflowAiBuilderBar({
             aria-label={t("editor.aiBuilder.collapseAria")}
             title={t("editor.aiBuilder.collapseAria")}
             onClick={handleCollapse}
-            className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-border dark:border-[#243858] bg-background/80 dark:bg-[#111c33] hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-border bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
           >
             <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -482,7 +482,7 @@ export function WorkflowAiBuilderBar({
                 handleCollapse();
               }
             }}
-            className="w-full min-w-0 rounded-lg border border-input dark:border-[#2b4268] bg-background dark:bg-[#09101f] px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-violet-500/45 resize-y min-h-[56px] max-h-[140px] disabled:opacity-60"
+            className="w-full min-w-0 rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-loop/45 resize-y min-h-[56px] max-h-[140px] disabled:opacity-60"
           />
         </div>
 
@@ -492,7 +492,7 @@ export function WorkflowAiBuilderBar({
               type="button"
               data-testid="workflow-ai-cancel-btn"
               onClick={handleCancelGeneration}
-              className="inline-flex items-center justify-center h-9 px-3 rounded-lg border border-border dark:border-[#2a3f62] bg-background dark:bg-[#111c33] hover:bg-accent text-xs font-semibold text-foreground transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center justify-center h-9 px-3 rounded-lg border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground transition-colors cursor-pointer whitespace-nowrap"
             >
               {t("editor.aiBuilder.cancelAction")}
             </button>
@@ -502,7 +502,7 @@ export function WorkflowAiBuilderBar({
             data-testid="workflow-ai-submit-btn"
             disabled={isGenerating || !prompt.trim()}
             onClick={() => void handleGenerate()}
-            className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-violet-600 hover:bg-violet-500 dark:bg-violet-500 dark:hover:bg-violet-400 text-white dark:text-slate-950 text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
           >
             {isGenerating ? (
               <>
@@ -543,7 +543,7 @@ export function WorkflowAiBuilderBar({
                 if (errorMessage) setErrorMessage(null);
                 textareaRef.current?.focus();
               }}
-              className="inline-flex items-center max-w-full px-2.5 py-0.5 rounded-full border border-border/80 dark:border-[#2a3f62] bg-background/85 dark:bg-[#111c33] hover:bg-accent text-[10.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center max-w-full px-2.5 py-0.5 rounded-full border border-border/80 bg-background/85 hover:bg-accent text-[10.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
             >
               <span className="truncate">{chip.label}</span>
             </button>
@@ -560,7 +560,7 @@ export function WorkflowAiBuilderBar({
         <div
           role="alert"
           data-testid="workflow-ai-error"
-          className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-800 dark:border-rose-400/40 dark:bg-rose-500/14 dark:text-rose-200 min-w-0"
+          className="flex items-start justify-between gap-2 rounded-lg border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-xs text-danger min-w-0"
         >
           <div className="flex items-start gap-1.5 min-w-0">
             <AlertCircle

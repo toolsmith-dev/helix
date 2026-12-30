@@ -132,7 +132,13 @@
       "restoreTitle": "In aktive Workstreams wiederherstellen",
       "dismiss": "Ausblenden",
       "dismissAria": "{{title}} ausblenden",
-      "dismissTitle": "Aus aktiven Workstreams ausblenden (gesamter Chatverlauf bleibt erhalten)"
+      "dismissTitle": "Aus aktiven Workstreams ausblenden (gesamter Chatverlauf bleibt erhalten)",
+      "markDone": "Als erledigt markieren",
+      "markDoneAria": "{{title}} als erledigt markieren",
+      "markDoneTitle": "Als erledigt markieren (verschiebt nach Erledigt)",
+      "reopen": "Wieder öffnen",
+      "reopenAria": "{{title}} wieder öffnen",
+      "reopenTitle": "Als aktiven Workstream wieder öffnen"
     }
   },
   "simpleDrawer": {

@@ -5005,7 +5005,10 @@ pub async fn list_captain_workstreams(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
-    crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
+    let mut summaries =
+        crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await?;
+    let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    Ok(summaries)
 }
 
 pub async fn list_captain_plans(
@@ -5021,13 +5024,15 @@ pub async fn list_all_workstreams(
     project_id: Option<String>,
     include_dismissed: Option<bool>,
 ) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
-    crate::captain::list_all_workstreams(
+    let mut summaries = crate::captain::list_all_workstreams(
         db,
         acp_manager,
         project_id.as_deref(),
         include_dismissed.unwrap_or(true),
     )
-    .await
+    .await?;
+    let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    Ok(summaries)
 }
 
 pub async fn dismiss_captain_workstream(
