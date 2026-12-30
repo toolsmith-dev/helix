@@ -2037,10 +2037,11 @@ export function WorkflowEditorModal({
 
         {/* MAIN SPLIT BODY */}
         <div
+          data-testid="workflow-editor-main-body"
           className={cn(
             "flex-1 min-h-0 overflow-hidden flex flex-col",
             viewMode === "split"
-              ? "lg:grid lg:grid-cols-[minmax(0,1fr)_372px] xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.85fr)_356px]"
+              ? "lg:grid lg:grid-cols-[minmax(0,1fr)_372px] xl:grid-cols-[minmax(520px,1.5fr)_minmax(300px,1fr)_356px]"
               : "lg:grid lg:grid-cols-[minmax(0,1fr)_372px]",
           )}
         >
@@ -2058,6 +2059,7 @@ export function WorkflowEditorModal({
               onSelectStep={(stepId) => {
                 setSelectedStepId(stepId);
               }}
+              stageColumns={viewMode === "split" ? 2 : 3}
               onAddStage={handleAddStage}
               onAddParallelStep={handleAddParallelStep}
               teamPresets={teamPresets}

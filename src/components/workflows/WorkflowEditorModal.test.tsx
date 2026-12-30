@@ -1610,6 +1610,92 @@ describe("WorkflowEditorModal", () => {
     expect(roleBadge.firstElementChild?.className).toContain("truncate");
   });
 
+  it("gives the DAG pane a wider share and two-column stage layout in split mode", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const body = screen.getByTestId("workflow-editor-main-body");
+    const canvas = screen.getByTestId("workflow-editor-dag-canvas");
+
+    // Visual mode keeps the three-column stage layout (six stages -> two rows).
+    expect(body.className).toContain(
+      "lg:grid-cols-[minmax(0,1fr)_372px]",
+    );
+    expect(body.className).not.toContain("xl:grid-cols-");
+    expect(canvas).toHaveAttribute("data-stage-columns", "3");
+    const visualRows = [0, 1].map((idx) =>
+      screen.getByTestId(`dag-stage-row-${idx}`),
+    );
+    expect(screen.queryByTestId("dag-stage-row-2")).toBeNull();
+    visualRows.forEach((row) => {
+      expect(row.firstElementChild?.className).toContain(
+        "md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)]",
+      );
+    });
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-spec"),
+    ).toBeInTheDocument();
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-sign_off"),
+    ).toBeInTheDocument();
+    expect(
+      within(visualRows[0]).getByTestId("dag-stage-col-parallel_impl"),
+    ).toBeInTheDocument();
+
+    // Split mode gives the DAG a larger share (min 520px vs 300px for YAML)
+    // and flows stages in two columns so labels have room at 1440x900.
+    fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
+    expect(body.className).toContain(
+      "xl:grid-cols-[minmax(520px,1.5fr)_minmax(300px,1fr)_356px]",
+    );
+    expect(canvas).toHaveAttribute("data-stage-columns", "2");
+    const splitRows = [0, 1, 2].map((idx) =>
+      screen.getByTestId(`dag-stage-row-${idx}`),
+    );
+    expect(screen.queryByTestId("dag-stage-row-3")).toBeNull();
+    splitRows.forEach((row) => {
+      const gridClass = row.firstElementChild?.className ?? "";
+      expect(gridClass).toContain(
+        "md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)]",
+      );
+      expect(gridClass).not.toContain("_22px_minmax(0,1fr)_22px_");
+    });
+    expect(
+      within(splitRows[0]).getByTestId("dag-stage-col-spec"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[0]).getByTestId("dag-stage-col-sign_off"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[1]).getByTestId("dag-stage-col-parallel_impl"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[1]).getByTestId("dag-stage-col-auto_check"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[2]).getByTestId("dag-stage-col-quality_loop"),
+    ).toBeInTheDocument();
+    expect(
+      within(splitRows[2]).getByTestId("dag-stage-col-ship"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-yaml-textarea")).toBeInTheDocument();
+
+    // Returning to visual mode restores the three-column stage rows.
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    expect(screen.getByTestId("workflow-editor-dag-canvas")).toHaveAttribute(
+      "data-stage-columns",
+      "3",
+    );
+    expect(screen.queryByTestId("dag-stage-row-2")).toBeNull();
+  });
+
   it("lets authors pick an agent connection + catalog model for an agent step and previews the effective binding", async () => {
     const def: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",

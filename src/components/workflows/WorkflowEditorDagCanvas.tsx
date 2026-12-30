@@ -64,6 +64,7 @@ export interface WorkflowEditorDagCanvasProps {
   definition: WorkflowDefinition | null;
   selectedStepId: string | null;
   onSelectStep: (stepId: string) => void;
+  stageColumns?: 2 | 3;
   onAddStage: () => void;
   onAddParallelStep: (stageIndex: number) => void;
   teamPresets?: TeamPreset[];
@@ -78,7 +79,7 @@ export interface WorkflowEditorDagCanvasProps {
   isReadOnly?: boolean;
 }
 
-const STAGES_PER_ROW = 3;
+const DEFAULT_STAGE_COLUMNS = 3 as const;
 
 function chunkStages(
   stages: WorkflowStage[],
@@ -105,6 +106,7 @@ export function WorkflowEditorDagCanvas({
   definition,
   selectedStepId,
   onSelectStep,
+  stageColumns = DEFAULT_STAGE_COLUMNS,
   onAddStage,
   onAddParallelStep,
   teamPresets,
@@ -170,9 +172,14 @@ export function WorkflowEditorDagCanvas({
   };
 
   const stageRows = useMemo(
-    () => chunkStages(definition?.stages ?? [], STAGES_PER_ROW),
-    [definition?.stages],
+    () => chunkStages(definition?.stages ?? [], stageColumns),
+    [definition?.stages, stageColumns],
   );
+
+  const stageGridColumnsClass =
+    stageColumns === 2
+      ? "grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)]"
+      : "grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)]";
 
   const presetLabel = useMemo(() => {
     const presetRef = definition?.team?.preset;
@@ -570,6 +577,7 @@ export function WorkflowEditorDagCanvas({
   return (
     <div
       data-testid="workflow-editor-dag-canvas"
+      data-stage-columns={stageColumns}
       className="helix-dag-canvas-grid flex flex-col justify-between gap-3.5 h-full min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 bg-muted/20"
     >
       {/* Top Toolbar: Legend + Add Stage */}
@@ -635,8 +643,17 @@ export function WorkflowEditorDagCanvas({
               (s) => s.steps.length > 1,
             );
             return (
-              <div key={`row-${row.startIndex}`} className="flex flex-col gap-3 min-w-0">
-                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_22px_minmax(0,1fr)_22px_minmax(0,1fr)] items-start gap-y-3 md:gap-y-0">
+              <div
+                key={`row-${row.startIndex}`}
+                data-testid={`dag-stage-row-${rowIdx}`}
+                className="flex flex-col gap-3 min-w-0"
+              >
+                <div
+                  className={cn(
+                    "grid items-start gap-y-3 md:gap-y-0",
+                    stageGridColumnsClass,
+                  )}
+                >
                   {row.stages.map((stage, colIdx) => {
                     const globalStageIdx = row.startIndex + colIdx;
                     const stageNumLabel = String(globalStageIdx + 1).padStart(
