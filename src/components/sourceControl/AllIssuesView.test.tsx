@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import AllIssuesView from "./AllIssuesView";
 import * as api from "../../api";
 import type { CrossProjectIssuePage, Project } from "../../types";
@@ -247,6 +247,9 @@ describe("AllIssuesView", () => {
     expect(
       await screen.findByText("Fix Stripe webhook retry"),
     ).toBeInTheDocument();
+    // Flush the passive effect that installs the async-loaded rows' window
+    // keydown listener before dispatching keyboard shortcuts.
+    await act(async () => {});
 
     // Press 'j' to select first item, then 'Enter' to open preview
     fireEvent.keyDown(window, { key: "j" });
@@ -357,12 +360,21 @@ describe("AllIssuesView", () => {
   it("supports ArrowDown and ArrowUp navigation alongside j/k", async () => {
     render(<AllIssuesView projects={PROJECTS} onOpenIssueTab={vi.fn()} />);
 
-    await screen.findByText("Fix Stripe webhook retry");
+    const firstRow = await screen.findByTestId("issue-row-p-1-101");
+    const secondRow = screen.getByTestId("issue-row-p-2-502");
+    // Flush the passive effect that installs the async-loaded rows' window
+    // keydown listener before dispatching keyboard events.
+    await act(async () => {});
 
     // ArrowDown selects first item, ArrowDown moves to second, ArrowUp returns to first
     fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(firstRow).toHaveClass("bg-primary/10");
     fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(secondRow).toHaveClass("bg-primary/10");
+    expect(firstRow).not.toHaveClass("bg-primary/10");
     fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(firstRow).toHaveClass("bg-primary/10");
+    expect(secondRow).not.toHaveClass("bg-primary/10");
     fireEvent.keyDown(window, { key: "Enter" });
 
     expect(
