@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 
 use super::parser::parse_workflow;
+use super::webhooks::{
+    normalize_replay_window_seconds, normalize_workflow_webhook_auth_mode, validate_json_path,
+};
 use super::schema::{
     is_valid_identifier, validate_workflow_slug, CheckExpectation, WorkflowDefinition,
     WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputType, WorkflowOutputField,
@@ -176,6 +179,117 @@ pub fn validate_definition_with_lines(
                     primary_inputs.join(", ")
                 ),
             );
+        }
+    }
+
+    // 2b. Declarative triggers.webhook & trigger inputMapping validation
+    if let Some(ref wh) = def.triggers.webhook {
+        if let Some(ref mode) = wh.auth_mode {
+            if let Err(msg) = normalize_workflow_webhook_auth_mode(mode) {
+                push_err(
+                    &mut diags,
+                    line_map,
+                    "triggers.webhook.authMode",
+                    "INVALID_WEBHOOK_AUTH_MODE",
+                    msg,
+                );
+            }
+        }
+        if let Some(window) = wh.replay_window_seconds {
+            if let Err(msg) = normalize_replay_window_seconds(Some(window)) {
+                push_err(
+                    &mut diags,
+                    line_map,
+                    "triggers.webhook.replayWindowSeconds",
+                    "INVALID_WEBHOOK_REPLAY_WINDOW",
+                    msg,
+                );
+            }
+        }
+        for (target_input, expr) in &wh.input_mapping {
+            let map_path = format!("triggers.webhook.inputMapping.{}", target_input);
+            if !def.inputs.contains_key(target_input) {
+                push_err(
+                    &mut diags,
+                    line_map,
+                    &map_path,
+                    "UNKNOWN_WEBHOOK_INPUT_TARGET",
+                    format!(
+                        "Webhook inputMapping target '{}' is not declared in workflow inputs",
+                        target_input
+                    ),
+                );
+            }
+            if let Err(msg) = validate_json_path(expr) {
+                push_err(
+                    &mut diags,
+                    line_map,
+                    &map_path,
+                    "INVALID_WEBHOOK_JSONPATH",
+                    format!(
+                        "Invalid webhook inputMapping expression '{}' for '{}': {}",
+                        expr, target_input, msg
+                    ),
+                );
+            }
+        }
+        if let Some(ref filter) = wh.filter_rules {
+            for (ri, rule) in filter.rules.iter().enumerate() {
+                let rule_path = format!("triggers.webhook.filterRules.rules[{}]", ri);
+                if let Err(msg) = validate_json_path(&rule.path) {
+                    push_err(
+                        &mut diags,
+                        line_map,
+                        &format!("{}.path", rule_path),
+                        "INVALID_WEBHOOK_FILTER_PATH",
+                        format!("Invalid webhook filter rule path '{}': {}", rule.path, msg),
+                    );
+                }
+                match rule.operator.trim().to_ascii_lowercase().as_str() {
+                    "equals" | "not_equals" | "contains" | "starts_with" | "exists" | "in" => {}
+                    other => push_err(
+                        &mut diags,
+                        line_map,
+                        &format!("{}.operator", rule_path),
+                        "INVALID_WEBHOOK_FILTER_OPERATOR",
+                        format!(
+                            "Invalid webhook filter operator '{}'; expected 'equals', 'not_equals', 'contains', 'starts_with', 'exists', or 'in'",
+                            other
+                        ),
+                    ),
+                }
+            }
+        }
+    }
+    for (ti, trigger) in def.triggers.items.iter().enumerate() {
+        if trigger.trigger_type.eq_ignore_ascii_case("webhook") {
+            for (target_input, expr) in &trigger.inputs_map {
+                let map_path = format!("triggers[{}].inputsMap.{}", ti, target_input);
+                if !def.inputs.contains_key(target_input) {
+                    push_err(
+                        &mut diags,
+                        line_map,
+                        &map_path,
+                        "UNKNOWN_WEBHOOK_INPUT_TARGET",
+                        format!(
+                            "Webhook trigger inputsMap target '{}' is not declared in workflow inputs",
+                            target_input
+                        ),
+                    );
+                }
+                if let Err(msg) = validate_json_path(expr) {
+                    push_err(
+                        &mut diags,
+                        line_map,
+                        &map_path,
+                        "INVALID_WEBHOOK_JSONPATH",
+                        format!(
+                            "Invalid webhook inputsMap expression '{}' for '{}': {}",
+                            expr, target_input, msg
+                        ),
+                    );
+                }
+            }
         }
     }
 
