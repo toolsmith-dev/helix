@@ -15,7 +15,9 @@ use helix_core::service::{
     resolve_fallback_chain_for_session, send_prompt, set_session_config_option,
     update_session_fallback_config, AcpSessionManager, PersistedToolCall,
 };
-use helix_core::ui_preferences::{get_ui_preferences, save_ui_settings, UiSettings};
+use helix_core::ui_preferences::{
+    get_ui_preferences, save_ui_settings, FallbackTarget, UiSettings,
+};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -436,10 +438,10 @@ async fn ui_settings_fallback_fields_persist_and_sanitize() {
     s.agent_fallback_models.insert(
         " agent-1 ".to_string(),
         vec![
-            " model-b ".to_string(),
-            "".to_string(),
-            "model-b".to_string(),
-            "model-c".to_string(),
+            FallbackTarget::new("agent-1", " model-b "),
+            FallbackTarget::new("", ""),
+            FallbackTarget::new("agent-1", "model-b"),
+            FallbackTarget::new("agent-2", "model-c"),
         ],
     );
     save_ui_settings(&db, s, None)
@@ -451,7 +453,10 @@ async fn ui_settings_fallback_fields_persist_and_sanitize() {
     assert!(!loaded.auto_fallback_on_auth);
     assert_eq!(
         loaded.agent_fallback_models.get("agent-1"),
-        Some(&vec!["model-b".to_string(), "model-c".to_string()])
+        Some(&vec![
+            FallbackTarget::new("agent-1", "model-b"),
+            FallbackTarget::new("agent-2", "model-c"),
+        ])
     );
 }
 
@@ -508,8 +513,10 @@ async fn in_place_fallback_preserves_tool_side_effect_and_stays_sticky() {
 
     let mut ui = UiSettings::default();
     ui.auto_fallback_enabled = true;
-    ui.agent_fallback_models
-        .insert(agent.id.clone(), vec!["B".to_string()]);
+    ui.agent_fallback_models.insert(
+        agent.id.clone(),
+        vec![FallbackTarget::new(agent.id.clone(), "B")],
+    );
     save_ui_settings(&db, ui, None)
         .await
         .expect("save settings");
@@ -681,8 +688,10 @@ async fn restart_resume_fallback_preserves_tool_side_effect_and_stays_sticky() {
 
     let mut ui = UiSettings::default();
     ui.auto_fallback_enabled = true;
-    ui.agent_fallback_models
-        .insert(agent.id.clone(), vec!["B".to_string()]);
+    ui.agent_fallback_models.insert(
+        agent.id.clone(),
+        vec![FallbackTarget::new(agent.id.clone(), "B")],
+    );
     save_ui_settings(&db, ui, None)
         .await
         .expect("save settings");
@@ -831,8 +840,13 @@ async fn fallback_disabled_and_exhausted_chain_and_session_override() {
     // 2. Enable fallback globally with chain [B, C], but opt-out per-session
     let mut ui = UiSettings::default();
     ui.auto_fallback_enabled = true;
-    ui.agent_fallback_models
-        .insert(agent.id.clone(), vec!["B".to_string(), "C".to_string()]);
+    ui.agent_fallback_models.insert(
+        agent.id.clone(),
+        vec![
+            FallbackTarget::new(agent.id.clone(), "B"),
+            FallbackTarget::new(agent.id.clone(), "C"),
+        ],
+    );
     save_ui_settings(&db, ui.clone(), None)
         .await
         .expect("save settings");

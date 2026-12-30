@@ -742,6 +742,27 @@ export interface CaptainWakeupsUpdatedEvent {
   timestamp: string;
 }
 
+/** Reason codes why automatic model fallback was skipped; keep in sync with Rust `FallbackSkipReason`. */
+export const FALLBACK_SKIP_REASONS = [
+  "auto_fallback_disabled",
+  "session_fallback_disabled",
+  "no_chain_for_agent",
+  "trigger_disabled",
+  "failure_not_classified",
+  "remote_worker_session",
+  "handoff_failed",
+  "candidates_exhausted",
+] as const;
+
+export type FallbackSkipReason = (typeof FALLBACK_SKIP_REASONS)[number];
+
+export function isFallbackSkipReason(value: unknown): value is FallbackSkipReason {
+  return (
+    typeof value === "string" &&
+    (FALLBACK_SKIP_REASONS as readonly string[]).includes(value)
+  );
+}
+
 export interface Session {
   id: string;
   project_id: string | null;
@@ -779,8 +800,11 @@ export interface Session {
   fallback_used?: boolean;
   fallback_reason?: string | null;
   original_model?: string | null;
+  original_agent_connection_id?: string | null;
   fallback_disabled?: boolean;
   fallback_models_override?: string | null;
+  fallback_skipped_reason?: string | null;
+  fallback_skipped_detail?: string | null;
   created_at: string;
   updated_at: string;
 }

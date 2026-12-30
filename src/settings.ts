@@ -441,30 +441,92 @@ function parseCaptainDelegationPreference(
     : "auto";
 }
 
-function parseAgentFallbackModels(value: unknown): Record<string, string[]> {
+/**
+ * A single automatic model fallback target: an explicit target agent connection and model id.
+ *
+ * `agentFallbackModels` map keys are SOURCE / chain-owner agent connection ids that sessions
+ * run on; `agentConnectionId` is the (possibly different) agent a session switches to when
+ * the failure triggers fallback.
+ */
+export interface FallbackTarget {
+  agentConnectionId: string;
+  modelId: string;
+}
+
+export type AgentFallbackModels = Record<string, FallbackTarget[]>;
+
+export const MAX_FALLBACK_CHAINS = 200;
+export const MAX_FALLBACK_TARGETS_PER_CHAIN = 16;
+export const MAX_FALLBACK_AGENT_ID_LEN = 128;
+export const MAX_FALLBACK_MODEL_ID_LEN = 256;
+
+function parseFallbackTargetItem(
+  item: unknown,
+  sourceAgentId: string,
+): FallbackTarget | null {
+  if (typeof item === "string") {
+    if (!sourceAgentId) return null;
+    const modelId = item.trim();
+    if (!modelId || modelId.length > MAX_FALLBACK_MODEL_ID_LEN) return null;
+    return { agentConnectionId: sourceAgentId, modelId };
+  }
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const record = item as Record<string, unknown>;
+  let agentConnectionId = sourceAgentId;
+  const rawAgent = record.agentConnectionId;
+  if (rawAgent !== undefined && rawAgent !== null) {
+    if (typeof rawAgent !== "string") return null;
+    const trimmedAgent = rawAgent.trim();
+    if (trimmedAgent) {
+      if (trimmedAgent.length > MAX_FALLBACK_AGENT_ID_LEN) return null;
+      agentConnectionId = trimmedAgent;
+    }
+  }
+  if (!agentConnectionId) return null;
+  const rawModel = record.modelId;
+  if (typeof rawModel !== "string") return null;
+  const modelId = rawModel.trim();
+  if (!modelId || modelId.length > MAX_FALLBACK_MODEL_ID_LEN) return null;
+  return { agentConnectionId, modelId };
+}
+
+/**
+ * Normalize `agentFallbackModels` treating legacy `modelId[]` entries as same-agent targets.
+ *
+ * Migration decision: migrate on read (this sanitizer runs in `sanitizeSettings` / `loadSettings`,
+ * and the Rust `UiSettings` deserializer mirrors it), canonicalize on write (`AppSettings` always
+ * carries `FallbackTarget[]`, so `saveSettings` emits canonical objects). No SQL migration.
+ */
+export function sanitizeAgentFallbackModels(value: unknown): AgentFallbackModels {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return {};
   }
-  const out: Record<string, string[]> = {};
-  let agentCount = 0;
-  for (const [agentId, rawModels] of Object.entries(value as Record<string, unknown>)) {
-    if (agentCount >= 200) break;
-    const cleanAgent = agentId.trim();
-    if (!cleanAgent || cleanAgent.length > 128 || !Array.isArray(rawModels)) continue;
-    const seen = new Set<string>();
-    const cleanModels: string[] = [];
-    for (const item of rawModels) {
-      if (cleanModels.length >= 16) break;
-      if (typeof item !== "string") continue;
-      const trimmed = item.trim();
-      if (!trimmed || trimmed.length > 256 || seen.has(trimmed)) continue;
-      seen.add(trimmed);
-      cleanModels.push(trimmed);
+  const out: AgentFallbackModels = {};
+  for (const [rawSource, rawTargets] of Object.entries(
+    value as Record<string, unknown>,
+  )) {
+    if (!Array.isArray(rawTargets)) continue;
+    const sourceAgentId = rawSource.trim();
+    if (!sourceAgentId || sourceAgentId.length > MAX_FALLBACK_AGENT_ID_LEN) {
+      continue;
     }
-    if (cleanModels.length > 0) {
-      out[cleanAgent] = cleanModels;
-      agentCount += 1;
+    const existing = out[sourceAgentId];
+    if (!existing && Object.keys(out).length >= MAX_FALLBACK_CHAINS) continue;
+    const targets: FallbackTarget[] = existing ? [...existing] : [];
+    const seen = new Set(
+      targets.map((t) => JSON.stringify([t.agentConnectionId, t.modelId])),
+    );
+    for (const item of rawTargets) {
+      if (targets.length >= MAX_FALLBACK_TARGETS_PER_CHAIN) break;
+      const parsed = parseFallbackTargetItem(item, sourceAgentId);
+      if (!parsed) continue;
+      const key = JSON.stringify([parsed.agentConnectionId, parsed.modelId]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push(parsed);
     }
+    if (targets.length === 0) continue;
+    out[sourceAgentId] = targets;
   }
   return out;
 }
@@ -519,7 +581,7 @@ export interface AppSettings {
   autoFallbackOnRateLimit: boolean;
   autoFallbackOnProviderUnavailable: boolean;
   autoFallbackOnAuth: boolean;
-  agentFallbackModels: Record<string, string[]>;
+  agentFallbackModels: AgentFallbackModels;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -756,7 +818,9 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.autoFallbackOnAuth === "boolean"
         ? parsed.autoFallbackOnAuth
         : DEFAULT_SETTINGS.autoFallbackOnAuth,
-    agentFallbackModels: parseAgentFallbackModels(parsed.agentFallbackModels),
+    agentFallbackModels: sanitizeAgentFallbackModels(
+      parsed.agentFallbackModels,
+    ),
   };
 }
 

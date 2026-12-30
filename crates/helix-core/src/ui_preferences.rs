@@ -352,9 +352,14 @@ pub struct UiSettings {
     /// Trigger fallback on auth expired / unauthorized errors (default true when enabled).
     #[serde(default = "default_true")]
     pub auto_fallback_on_auth: bool,
-    /// Ordered per-agent fallback model IDs (`agent_connection_id -> [model_id, ...]`).
-    #[serde(default)]
-    pub agent_fallback_models: BTreeMap<String, Vec<String>>,
+    /// Ordered cross-agent fallback targets keyed by the SOURCE agent connection id that
+    /// sessions run on (`source_agent_id -> [{ agentConnectionId, modelId }, ...]`).
+    ///
+    /// Legacy `agent_connection_id -> [model_id, ...]` JSON is migrated on read (legacy
+    /// strings normalize to same-agent targets); values always serialize as canonical
+    /// `{ "agentConnectionId", "modelId" }` objects. No settings SQL migration is needed.
+    #[serde(default, deserialize_with = "deserialize_agent_fallback_models")]
+    pub agent_fallback_models: BTreeMap<String, Vec<FallbackTarget>>,
 }
 
 impl Default for UiSettings {
@@ -482,37 +487,231 @@ impl UiSettings {
     }
 }
 
-const MAX_FALLBACK_AGENTS: usize = 200;
-const MAX_FALLBACK_MODELS_PER_AGENT: usize = 16;
+pub const MAX_FALLBACK_CHAINS: usize = 200;
+pub const MAX_FALLBACK_TARGETS_PER_CHAIN: usize = 16;
+pub const MAX_FALLBACK_AGENT_ID_LEN: usize = 128;
+pub const MAX_FALLBACK_MODEL_ID_LEN: usize = 256;
 
-fn sanitize_agent_fallback_models(
-    raw: BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut out = BTreeMap::new();
-    for (agent_id, models) in raw {
-        if out.len() >= MAX_FALLBACK_AGENTS {
+/// A single automatic model fallback target: an explicit target agent connection and model id.
+///
+/// In `UiSettings::agent_fallback_models` the map key is the SOURCE / chain-owner agent the
+/// session runs on; `agent_connection_id` is the (possibly different) agent the session is
+/// switched to when the failure triggers fallback. Serializes canonically as
+/// `{ "agentConnectionId": "...", "modelId": "..." }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackTarget {
+    pub agent_connection_id: String,
+    pub model_id: String,
+}
+
+impl FallbackTarget {
+    pub fn new(agent_connection_id: impl Into<String>, model_id: impl Into<String>) -> Self {
+        Self {
+            agent_connection_id: agent_connection_id.into(),
+            model_id: model_id.into(),
+        }
+    }
+}
+
+/// Normalize one raw fallback entry (legacy model-id string or canonical target object).
+/// Legacy strings and objects with a missing/empty `agentConnectionId` map to `source_agent_id`.
+fn parse_fallback_target_item(
+    item: &serde_json::Value,
+    source_agent_id: &str,
+) -> Option<FallbackTarget> {
+    let source_valid =
+        !source_agent_id.is_empty() && source_agent_id.len() <= MAX_FALLBACK_AGENT_ID_LEN;
+    match item {
+        serde_json::Value::String(raw_model) => {
+            if !source_valid {
+                return None;
+            }
+            let model = raw_model.trim();
+            if model.is_empty() || model.len() > MAX_FALLBACK_MODEL_ID_LEN {
+                return None;
+            }
+            Some(FallbackTarget::new(source_agent_id, model))
+        }
+        serde_json::Value::Object(obj) => {
+            let agent = match obj.get("agentConnectionId") {
+                None | Some(serde_json::Value::Null) => {
+                    if !source_valid {
+                        return None;
+                    }
+                    source_agent_id.to_string()
+                }
+                Some(serde_json::Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        if !source_valid {
+                            return None;
+                        }
+                        source_agent_id.to_string()
+                    } else if trimmed.len() > MAX_FALLBACK_AGENT_ID_LEN {
+                        return None;
+                    } else {
+                        trimmed.to_string()
+                    }
+                }
+                Some(_) => return None,
+            };
+            let model = match obj.get("modelId") {
+                Some(serde_json::Value::String(raw)) => raw.trim(),
+                _ => return None,
+            };
+            if model.is_empty() || model.len() > MAX_FALLBACK_MODEL_ID_LEN {
+                return None;
+            }
+            Some(FallbackTarget::new(agent, model))
+        }
+        _ => None,
+    }
+}
+
+/// Normalize a raw JSON array of legacy string and/or canonical object fallback entries for
+/// `source_agent_id`, preserving first-seen order, deduping by `(agentConnectionId, modelId)`,
+/// and capping at `MAX_FALLBACK_TARGETS_PER_CHAIN`.
+pub fn normalize_fallback_target_items(
+    raw_items: &[serde_json::Value],
+    source_agent_id: &str,
+) -> Vec<FallbackTarget> {
+    let source = source_agent_id.trim();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw_items {
+        if out.len() >= MAX_FALLBACK_TARGETS_PER_CHAIN {
             break;
         }
-        let clean_agent = agent_id.trim().to_string();
-        if clean_agent.is_empty() || clean_agent.len() > 128 {
+        let Some(target) = parse_fallback_target_item(item, source) else {
+            continue;
+        };
+        if seen.insert((target.agent_connection_id.clone(), target.model_id.clone())) {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// Normalize an optional per-session `fallback_models_override` JSON value (canonical
+/// `FallbackTarget[]` or legacy `string[]` mapped to `source_agent_id`).
+pub fn normalize_fallback_targets_value(
+    raw: &serde_json::Value,
+    source_agent_id: &str,
+) -> Vec<FallbackTarget> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    normalize_fallback_target_items(items, source_agent_id)
+}
+
+fn normalize_agent_fallback_models_value(
+    raw: &serde_json::Value,
+) -> BTreeMap<String, Vec<FallbackTarget>> {
+    let Some(entries) = raw.as_object() else {
+        return BTreeMap::new();
+    };
+    let mut out: BTreeMap<String, Vec<FallbackTarget>> = BTreeMap::new();
+    for (raw_source, raw_targets) in entries {
+        let source = raw_source.trim();
+        if source.is_empty() || source.len() > MAX_FALLBACK_AGENT_ID_LEN {
             continue;
         }
-        let mut seen = HashSet::new();
-        let mut clean_models = Vec::new();
-        for model in models {
-            if clean_models.len() >= MAX_FALLBACK_MODELS_PER_AGENT {
+        let Some(items) = raw_targets.as_array() else {
+            continue;
+        };
+        let is_new_chain = !out.contains_key(source);
+        if is_new_chain && out.len() >= MAX_FALLBACK_CHAINS {
+            continue;
+        }
+        let mut seen: HashSet<(String, String)> = out
+            .get(source)
+            .map(|targets| {
+                targets
+                    .iter()
+                    .map(|t| (t.agent_connection_id.clone(), t.model_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut chain = out.get(source).cloned().unwrap_or_default();
+        for item in items {
+            if chain.len() >= MAX_FALLBACK_TARGETS_PER_CHAIN {
                 break;
             }
-            let trimmed = model.trim();
-            if trimmed.is_empty() || trimmed.len() > 256 {
+            let Some(target) = parse_fallback_target_item(item, source) else {
                 continue;
-            }
-            if seen.insert(trimmed.to_string()) {
-                clean_models.push(trimmed.to_string());
+            };
+            if seen.insert((target.agent_connection_id.clone(), target.model_id.clone())) {
+                chain.push(target);
             }
         }
-        if !clean_models.is_empty() {
-            out.insert(clean_agent, clean_models);
+        if !chain.is_empty() {
+            out.insert(source.to_string(), chain);
+        }
+    }
+    out
+}
+
+/// Deserialize `agent_fallback_models` accepting legacy string arrays, mixed arrays, and
+/// canonical object arrays. Migration happens on read; serialization emits canonical objects.
+fn deserialize_agent_fallback_models<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<FallbackTarget>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(normalize_agent_fallback_models_value(&raw))
+}
+
+/// Canonical sanitize for `agent_fallback_models`: trims ids, drops empties/oversized entries,
+/// caps chains and targets per chain, and dedupes `(agentConnectionId, modelId)` preserving
+/// first-seen order.
+pub fn sanitize_agent_fallback_models(
+    raw: BTreeMap<String, Vec<FallbackTarget>>,
+) -> BTreeMap<String, Vec<FallbackTarget>> {
+    let mut out: BTreeMap<String, Vec<FallbackTarget>> = BTreeMap::new();
+    for (agent_id, targets) in raw {
+        let source = agent_id.trim();
+        if source.is_empty() || source.len() > MAX_FALLBACK_AGENT_ID_LEN {
+            continue;
+        }
+        let is_new_chain = !out.contains_key(source);
+        if is_new_chain && out.len() >= MAX_FALLBACK_CHAINS {
+            break;
+        }
+        let mut seen: HashSet<(String, String)> = out
+            .get(source)
+            .map(|existing| {
+                existing
+                    .iter()
+                    .map(|t| (t.agent_connection_id.clone(), t.model_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut chain = out.get(source).cloned().unwrap_or_default();
+        for target in targets {
+            if chain.len() >= MAX_FALLBACK_TARGETS_PER_CHAIN {
+                break;
+            }
+            let model = target.model_id.trim();
+            if model.is_empty() || model.len() > MAX_FALLBACK_MODEL_ID_LEN {
+                continue;
+            }
+            let raw_agent = target.agent_connection_id.trim();
+            let agent = if raw_agent.is_empty() {
+                source.to_string()
+            } else if raw_agent.len() > MAX_FALLBACK_AGENT_ID_LEN {
+                continue;
+            } else {
+                raw_agent.to_string()
+            };
+            if seen.insert((agent.clone(), model.to_string())) {
+                chain.push(FallbackTarget::new(agent, model));
+            }
+        }
+        if !chain.is_empty() {
+            out.insert(source.to_string(), chain);
         }
     }
     out

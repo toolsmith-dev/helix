@@ -949,7 +949,8 @@ interface PromptUpdatePayload {
     | "stop"
     | "done"
     | "error"
-    | "modelFallback";
+    | "modelFallback"
+    | "modelFallbackSkipped";
   delta?: string;
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
@@ -974,6 +975,7 @@ interface PromptUpdatePayload {
   originalModel?: string | null;
   activeModel?: string;
   reason?: string;
+  detail?: string;
   failureCategory?: string;
 }
 

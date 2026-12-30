@@ -1514,7 +1514,14 @@ pub fn resolve_fallback_chain_for_session(
     settings
         .agent_fallback_models
         .get(agent_id)
-        .cloned()
+        .map(|targets| {
+            let mut seen = HashSet::new();
+            targets
+                .iter()
+                .map(|target| target.model_id.clone())
+                .filter(|model| !model.is_empty() && seen.insert(model.clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -6265,6 +6272,12 @@ enum PromptUpdate {
         active_model: String,
         reason: String,
         failure_category: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ModelFallbackSkipped {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 

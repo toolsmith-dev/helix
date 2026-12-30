@@ -855,7 +855,10 @@ fn serialize_session_summary(
         "fallbackUsed": session.fallback_used,
         "fallbackReason": session.fallback_reason,
         "originalModel": session.original_model,
+        "originalAgentConnectionId": session.original_agent_connection_id,
         "fallbackDisabled": session.fallback_disabled,
+        "fallbackSkippedReason": session.fallback_skipped_reason,
+        "fallbackSkippedDetail": session.fallback_skipped_detail,
         "resolvedMode": session.resolved_mode,
         "thoughtLevel": session.resolved_thought_level,
         "effortLevel": session.resolved_effort_level,
@@ -1394,6 +1397,22 @@ pub async fn handle_get_session_status(
         obj.insert("fallbackUsed".to_string(), json!(session.fallback_used));
         obj.insert("fallbackReason".to_string(), json!(session.fallback_reason));
         obj.insert("originalModel".to_string(), json!(session.original_model));
+        obj.insert(
+            "originalAgentConnectionId".to_string(),
+            json!(session.original_agent_connection_id),
+        );
+        obj.insert(
+            "fallbackDisabled".to_string(),
+            json!(session.fallback_disabled),
+        );
+        obj.insert(
+            "fallbackSkippedReason".to_string(),
+            json!(session.fallback_skipped_reason),
+        );
+        obj.insert(
+            "fallbackSkippedDetail".to_string(),
+            json!(session.fallback_skipped_detail),
+        );
         obj.insert("resolvedMode".to_string(), json!(resolved.mode));
         obj.insert("thoughtLevel".to_string(), json!(resolved.thought_level));
         obj.insert("effortLevel".to_string(), json!(resolved.effort_level));
@@ -1425,6 +1444,10 @@ pub async fn handle_get_session_status(
         "fallbackUsed": session.fallback_used,
         "fallbackReason": session.fallback_reason,
         "originalModel": session.original_model,
+        "originalAgentConnectionId": session.original_agent_connection_id,
+        "fallbackDisabled": session.fallback_disabled,
+        "fallbackSkippedReason": session.fallback_skipped_reason,
+        "fallbackSkippedDetail": session.fallback_skipped_detail,
         "resolvedMode": resolved.mode,
         "thoughtLevel": resolved.thought_level,
         "effortLevel": resolved.effort_level,

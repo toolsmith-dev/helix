@@ -266,6 +266,58 @@ pub fn default_message_visibility() -> String {
     MESSAGE_VISIBILITY_VISIBLE.to_string()
 }
 
+/// Reason codes explaining why automatic model fallback did not run on a failed turn.
+/// Keep in sync with `FALLBACK_SKIP_REASONS` in `src/types.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackSkipReason {
+    AutoFallbackDisabled,
+    SessionFallbackDisabled,
+    NoChainForAgent,
+    TriggerDisabled,
+    FailureNotClassified,
+    RemoteWorkerSession,
+    HandoffFailed,
+    CandidatesExhausted,
+}
+
+impl FallbackSkipReason {
+    pub const ALL: [FallbackSkipReason; 8] = [
+        Self::AutoFallbackDisabled,
+        Self::SessionFallbackDisabled,
+        Self::NoChainForAgent,
+        Self::TriggerDisabled,
+        Self::FailureNotClassified,
+        Self::RemoteWorkerSession,
+        Self::HandoffFailed,
+        Self::CandidatesExhausted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoFallbackDisabled => "auto_fallback_disabled",
+            Self::SessionFallbackDisabled => "session_fallback_disabled",
+            Self::NoChainForAgent => "no_chain_for_agent",
+            Self::TriggerDisabled => "trigger_disabled",
+            Self::FailureNotClassified => "failure_not_classified",
+            Self::RemoteWorkerSession => "remote_worker_session",
+            Self::HandoffFailed => "handoff_failed",
+            Self::CandidatesExhausted => "candidates_exhausted",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        let code = code.trim();
+        Self::ALL.into_iter().find(|reason| reason.as_str() == code)
+    }
+}
+
+impl std::fmt::Display for FallbackSkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
     pub id: String,
@@ -321,9 +373,15 @@ pub struct Session {
     #[serde(default)]
     pub original_model: Option<String>,
     #[serde(default)]
+    pub original_agent_connection_id: Option<String>,
+    #[serde(default)]
     pub fallback_disabled: bool,
     #[serde(default)]
     pub fallback_models_override: Option<String>,
+    #[serde(default)]
+    pub fallback_skipped_reason: Option<String>,
+    #[serde(default)]
+    pub fallback_skipped_detail: Option<String>,
     #[serde(default, skip_serializing)]
     pub config_overrides: String,
     pub created_at: DateTime<Utc>,
