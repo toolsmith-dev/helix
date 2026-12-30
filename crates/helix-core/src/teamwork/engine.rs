@@ -23,25 +23,27 @@ use crate::service::{
 };
 use crate::workflows::{
     clamp_loop_max_iterations, evaluate_template_value, evaluate_when_expr, interpolate_template,
-    parse_output_schema_json, parse_workflow_node_config, validate_step_outputs, CheckExpectation,
-    LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext, WorkflowNodeConfig,
-    WorkflowOutputType, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
-    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    normalize_role_key, parse_output_schema_json, parse_workflow_node_config, validate_step_outputs,
+    CheckExpectation, LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext,
+    WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
+    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW, MAX_LOOP_ITERATIONS,
+    MIN_LOOP_ITERATIONS,
 };
 
 pub use super::executor::{
     bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
     prepare_local_worker_workspace, resolve_effective_target_node_id,
-    resolve_remote_agent_connection_id, select_worker_executor, select_worker_executor_for_task,
-    EphemeralContainerExecutor, LocalWorkerExecutor, PeerStreamBridgeState,
-    RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor, WorkerExecContext,
-    WorkerExecOutcome, WorkerExecutor,
+    resolve_remote_agent_connection_id, resolve_remote_task_spec_binding, select_worker_executor,
+    select_worker_executor_for_task, EphemeralContainerExecutor, LocalWorkerExecutor,
+    PeerStreamBridgeState, RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor,
+    WorkerExecContext, WorkerExecOutcome, WorkerExecutor,
 };
 
 use super::{
     add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
     default_team_roles, dependency_would_cycle, emit_run_updated, emit_stats_updated,
-    emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, get_team_preset,
+    emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, find_role_config,
+    get_team_preset,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
     list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
@@ -1769,7 +1771,7 @@ async fn run_planner_phase(
     run_notify: Arc<tokio::sync::Notify>,
     cancel_rx: watch::Receiver<bool>,
 ) {
-    let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+    let planner_role = find_role_config(&cfg.roles, "planner");
     apply_role_agent_and_config(
         sink.as_ref(),
         &db,
@@ -3982,6 +3984,15 @@ async fn load_session_telemetry(db: &Db, session_id: &str) -> LoopSubstepTelemet
     }
 }
 
+/// Returns true when a config option id maps to the model selection (key-level
+/// equivalent of `service::is_model_config_option`).
+fn is_model_config_key(key: &str) -> bool {
+    matches!(
+        service::normalized_config_key(key).as_str(),
+        "model" | "devinversion"
+    )
+}
+
 #[async_trait]
 impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
     async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
@@ -3989,8 +4000,8 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
         let before_task = get_teamwork_task(&self.db, &req.parent_task.id).await?;
 
         let default_role = match req.phase {
-            LoopSubstepPhase::Evaluator => "reviewer",
-            LoopSubstepPhase::Optimizer => "implementer",
+            LoopSubstepPhase::Evaluator => DEFAULT_REVIEWER_ROLE,
+            LoopSubstepPhase::Optimizer => DEFAULT_IMPLEMENTER_ROLE,
         };
         let sub_role = req
             .spec
@@ -3998,8 +4009,9 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
+            .map(normalize_role_key)
             .unwrap_or_else(|| default_role.to_string());
+        let parent_role = normalize_role_key(&before_task.assigned_role);
         let sub_title = req
             .spec
             .title
@@ -4016,20 +4028,59 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
                     req.max_iterations
                 )
             });
-        let sub_agent = req
-            .spec
-            .agent_connection_id
-            .clone()
-            .or_else(|| before_task.agent_connection_id.clone());
-        let sub_target_node = req
-            .spec
-            .target_node_id
-            .clone()
-            .or_else(|| before_task.target_node_id.clone());
-        let sub_config_opts_json = if req.spec.config_options.is_empty() {
-            before_task.config_options_json.clone()
+        let clean_opt = |raw: Option<&str>| {
+            raw.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
+            .or_else(|| clean_opt(before_task.agent_connection_id.as_deref()));
+        let sub_target_node = clean_opt(req.spec.target_node_id.as_deref())
+            .or_else(|| clean_opt(before_task.target_node_id.as_deref()));
+        // Merge parent loop-task options (low precedence) with the resolved loop-substep
+        // options (high precedence) so parent step/run options are never dropped while the
+        // resolved spec agent/model always win. A parent model from a different role must
+        // not leak into this substep's role binding.
+        let mut sub_config_opts: BTreeMap<String, String> = BTreeMap::new();
+        if let Ok(parent_opts) =
+            serde_json::from_str::<BTreeMap<String, String>>(&before_task.config_options_json)
+        {
+            let keep_model_keys = parent_role == sub_role;
+            for (k, v) in parent_opts {
+                let key = k.trim();
+                let value = v.trim();
+                if key.is_empty() || value.is_empty() {
+                    continue;
+                }
+                if !keep_model_keys && is_model_config_key(key) {
+                    continue;
+                }
+                sub_config_opts.insert(key.to_string(), value.to_string());
+            }
+        }
+        for (k, v) in &req.spec.config_options {
+            let key = k.trim();
+            let value = v.trim();
+            if !key.is_empty() && !value.is_empty() {
+                sub_config_opts.insert(key.to_string(), value.to_string());
+            }
+        }
+        // First-class spec.model wins over any legacy configOptions model key in the same layer.
+        if let Some(model) = clean_opt(req.spec.model.as_deref()) {
+            if let Some(existing_key) = sub_config_opts
+                .keys()
+                .find(|key| is_model_config_key(key))
+                .cloned()
+            {
+                sub_config_opts.insert(existing_key, model);
+            } else {
+                sub_config_opts.insert("model".to_string(), model);
+            }
+        }
+        let sub_config_opts_json = if sub_config_opts.is_empty() {
+            "{}".to_string()
         } else {
-            serde_json::to_string(&req.spec.config_options).unwrap_or_else(|_| "{}".to_string())
+            serde_json::to_string(&sub_config_opts).unwrap_or_else(|_| "{}".to_string())
         };
         let sub_node_cfg_json = if req.spec.skills.is_empty() {
             None
@@ -10492,7 +10543,7 @@ impl MergeConflictResolver for AcpMergeConflictResolver {
         let task = get_teamwork_task(&self.db, &req.task_id).await.ok();
         let role_cfg = task
             .as_ref()
-            .and_then(|t| cfg.roles.iter().find(|r| r.role == t.assigned_role));
+            .and_then(|t| find_role_config(&cfg.roles, &t.assigned_role));
         let agent_id = task
             .as_ref()
             .and_then(|t| t.agent_connection_id.clone())
