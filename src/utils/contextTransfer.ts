@@ -174,10 +174,26 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "retry finally succeeded",
   "retry was successful",
   "retry worked",
+  "retry working",
+  "retry now works",
+  "retry now succeeds",
+  "retry finally worked",
+  "retry passed",
+  "retry passes",
+  "retry has passed",
+  "retry is successful",
+  "retry now successful",
+  "retry completed successfully",
+  "retry successfully completed",
+  "retry has completed successfully",
+  "attempt succeeded",
+  "attempt passed",
+  "attempt is successful",
+  "attempt now successful",
+  "attempt finally worked",
+  "attempt completed successfully",
   "retrying succeeded",
   "retries succeeded",
-  "succeeded",
-  "passed",
   "tests",
   "tested",
   "documented",
@@ -237,6 +253,24 @@ const BANNER_REMEDIATION_PHRASES: ReadonlyArray<string> = [
   "retry was successful",
   "retry worked",
   "retry is working",
+  "retry passed",
+  "retry is successful",
+  "retry now successful",
+  "retry finally worked",
+  "retry completed successfully",
+  "retry successfully completed",
+  "retry has completed successfully",
+  "attempt succeeded",
+  "attempt passed",
+  "attempt is successful",
+  "attempt now successful",
+  "attempt finally worked",
+  "attempt completed successfully",
+  "attempt has succeeded",
+  "attempt has passed",
+  "attempt was successful",
+  "attempt finally succeeded",
+  "attempt eventually succeeded",
   "retrying succeeded",
   "retries succeeded",
 ];
@@ -530,14 +564,47 @@ function isNegatedFailureToken(tokens: string[], index: number): boolean {
 function isHistoricalFailureToken(tokens: string[], index: number): boolean {
   const next = tokens[index + 1] ?? "";
   if (BANNER_HISTORICAL_FAILURE_MARKERS[next] === true) return true;
-  const start = Math.max(0, index - 8);
+  const start = Math.max(0, index - 6);
   for (let afterPos = index - 1; afterPos >= start; afterPos -= 1) {
     if (tokens[afterPos] !== "after") continue;
-    return tokens
-      .slice(start, afterPos)
+    const hasSuccessBefore = tokens
+      .slice(0, afterPos)
       .some((token) =>
         ["succeeded", "passed", "worked", "fixed", "resolved"].includes(token),
       );
+    if (!hasSuccessBefore) continue;
+    const between = tokens.slice(afterPos + 1, index);
+    if (between.length === 0) continue;
+    if (between.length === 1 && between[0] === "it") return true;
+    const descriptorOnly = between.every((token) =>
+      [
+        "the",
+        "first",
+        "initial",
+        "previous",
+        "earlier",
+        "last",
+        "recent",
+        "original",
+        "prior",
+        "second",
+        "third",
+        "next",
+        "single",
+        "one",
+        "attempt",
+        "try",
+        "retry",
+      ].includes(token),
+    );
+    if (
+      descriptorOnly &&
+      between.some((token) =>
+        ["attempt", "try", "retry"].includes(token),
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -640,6 +707,46 @@ function containsBannerRemediationPhrase(candidate: string): boolean {
   );
 }
 
+function bannerSuccessClaimIsNegative(candidate: string): boolean {
+  const tokens = bannerTokens(candidate.replace(/[:=]/gu, " "));
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (
+      ![
+        "passed",
+        "succeeded",
+        "successful",
+        "successfully",
+        "worked",
+        "works",
+        "working",
+      ].includes(token)
+    ) {
+      continue;
+    }
+    const next = tokens[index + 1];
+    if (!next) continue;
+    if (["false", "no", "none", "zero", "not", "never"].includes(next)) {
+      return true;
+    }
+    if (/^\d+$/u.test(next) && Number(next) === 0) {
+      const after = tokens[index + 2];
+      if (!["failures", "errors", "warnings", "issues"].includes(after ?? "")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isBarePositiveSuccessSegment(candidate: string): boolean {
+  const tokens = bannerTokens(candidate);
+  return (
+    tokens.length === 1 &&
+    (tokens[0] === "succeeded" || tokens[0] === "passed")
+  );
+}
+
 function isBannerRemediationContinuation(rest: string): boolean {
   let candidate = rest.trimStart().toLowerCase();
   const conjunctions = ["and ", "then ", "but ", "so ", "plus ", "afterward "];
@@ -671,6 +778,8 @@ function isBannerRemediationContinuation(rest: string): boolean {
     }
     if (!changed) break;
   }
+  if (bannerSuccessClaimIsNegative(candidate)) return false;
+  if (isBarePositiveSuccessSegment(candidate)) return true;
   const prefix = BANNER_REMEDIATION_PREFIXES.find((item) =>
     candidate.startsWith(item),
   );

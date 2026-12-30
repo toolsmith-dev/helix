@@ -1532,10 +1532,26 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "retry finally succeeded",
     "retry was successful",
     "retry worked",
+    "retry working",
+    "retry now works",
+    "retry now succeeds",
+    "retry finally worked",
+    "retry passed",
+    "retry passes",
+    "retry has passed",
+    "retry is successful",
+    "retry now successful",
+    "retry completed successfully",
+    "retry successfully completed",
+    "retry has completed successfully",
+    "attempt succeeded",
+    "attempt passed",
+    "attempt is successful",
+    "attempt now successful",
+    "attempt finally worked",
+    "attempt completed successfully",
     "retrying succeeded",
     "retries succeeded",
-    "succeeded",
-    "passed",
     "tests",
     "tested",
     "documented",
@@ -1598,6 +1614,24 @@ const BANNER_REMEDIATION_PHRASES: &[&str] = &[
     "retry was successful",
     "retry worked",
     "retry is working",
+    "retry passed",
+    "retry is successful",
+    "retry now successful",
+    "retry finally worked",
+    "retry completed successfully",
+    "retry successfully completed",
+    "retry has completed successfully",
+    "attempt succeeded",
+    "attempt passed",
+    "attempt is successful",
+    "attempt now successful",
+    "attempt finally worked",
+    "attempt completed successfully",
+    "attempt has succeeded",
+    "attempt has passed",
+    "attempt was successful",
+    "attempt finally succeeded",
+    "attempt eventually succeeded",
     "retrying succeeded",
     "retries succeeded",
 ];
@@ -1926,14 +1960,56 @@ fn is_historical_failure_token(tokens: &[String], index: usize) -> bool {
     {
         return true;
     }
-    let start = index.saturating_sub(8);
-    if let Some(after_pos) = (start..index).rev().find(|&pos| tokens[pos] == "after") {
-        return (start..after_pos).any(|pos| {
+    let start = index.saturating_sub(6);
+    for after_pos in (start..index).rev() {
+        if tokens[after_pos] != "after" {
+            continue;
+        }
+        let has_success_before = tokens[..after_pos].iter().any(|token| {
             matches!(
-                tokens[pos].as_str(),
+                token.as_str(),
                 "succeeded" | "passed" | "worked" | "fixed" | "resolved"
             )
         });
+        if !has_success_before {
+            continue;
+        }
+        let between = &tokens[after_pos + 1..index];
+        if between.is_empty() {
+            continue;
+        }
+        if between.len() == 1 && between[0] == "it" {
+            return true;
+        }
+        let descriptor_only = between.iter().all(|token| {
+            matches!(
+                token.as_str(),
+                "the"
+                    | "first"
+                    | "initial"
+                    | "previous"
+                    | "earlier"
+                    | "last"
+                    | "recent"
+                    | "original"
+                    | "prior"
+                    | "second"
+                    | "third"
+                    | "next"
+                    | "single"
+                    | "one"
+                    | "attempt"
+                    | "try"
+                    | "retry"
+            )
+        });
+        if descriptor_only
+            && between
+                .iter()
+                .any(|token| matches!(token.as_str(), "attempt" | "try" | "retry"))
+        {
+            return true;
+        }
     }
     false
 }
@@ -2049,6 +2125,43 @@ fn contains_banner_remediation_phrase(candidate: &str) -> bool {
         .any(|phrase| contains_word_bounded(candidate, phrase))
 }
 
+/// Reject claims whose success word is directly qualified by false/zero
+/// ("passed=false", "passed: false", "passed 0 tests", "succeeded=false").
+fn banner_success_claim_is_negative(candidate: &str) -> bool {
+    let cleaned = candidate.replace([':', '='], " ");
+    let tokens = banner_tokens(&cleaned);
+    for index in 0..tokens.len() {
+        let token = tokens[index].as_str();
+        if !matches!(
+            token,
+            "passed" | "succeeded" | "successful" | "successfully" | "worked" | "works" | "working"
+        ) {
+            continue;
+        }
+        let Some(next) = tokens.get(index + 1).map(String::as_str) else {
+            continue;
+        };
+        if matches!(next, "false" | "no" | "none" | "zero" | "not" | "never") {
+            return true;
+        }
+        if next.chars().all(|c| c.is_ascii_digit()) && next.parse::<u64>().ok() == Some(0) {
+            let after = tokens.get(index + 2).map(String::as_str);
+            if !matches!(after, Some("failures" | "errors" | "warnings" | "issues")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A bare "succeeded."/"passed." segment after a conjunction is positive only when
+/// it is the entire clause; qualified forms ("passed=false", "passed 0 tests") are
+/// rejected by `banner_success_claim_is_negative`.
+fn is_bare_positive_success_segment(candidate: &str) -> bool {
+    let tokens = banner_tokens(candidate);
+    tokens.len() == 1 && matches!(tokens[0].as_str(), "succeeded" | "passed")
+}
+
 /// True when `rest` starts a remediation clause, optionally preceded by a conjunction
 /// and/or a subject ("I", "we", "it", ...), e.g. "handling was improved", "I fixed it",
 /// or "response was fixed by retrying". Failure continuations such as "tests failed",
@@ -2084,6 +2197,12 @@ fn is_banner_remediation_continuation(rest: &str) -> bool {
         if !changed {
             break;
         }
+    }
+    if banner_success_claim_is_negative(&candidate) {
+        return false;
+    }
+    if is_bare_positive_success_segment(&candidate) {
+        return true;
     }
     if let Some(prefix) = BANNER_REMEDIATION_PREFIXES
         .iter()

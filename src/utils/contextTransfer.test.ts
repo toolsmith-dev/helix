@@ -274,6 +274,31 @@ describe("contextTransfer preflight detection", () => {
         "Rate limit exceeded; retry failed with exit code 1",
       ),
     ).toBe("rate_limit");
+    expect(
+      classifyTerminalFailureBanner("Tool execution failed: passed=false"),
+    ).toBe("provider_unavailable");
+    expect(classifyTerminalFailureBanner("Request failed: passed false")).toBe(
+      "provider_unavailable",
+    );
+    expect(
+      classifyTerminalFailureBanner("Tool execution failed: passed: false"),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner("Request failed: succeeded=false"),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Tool execution failed: passed 0 tests",
+      ),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner("Request failed: passed 0 tests"),
+    ).toBe("provider_unavailable");
+    expect(
+      classifyTerminalFailureBanner(
+        "Request failed: tests passed earlier after the retry the tool ultimately failed.",
+      ),
+    ).toBe("provider_unavailable");
   });
 
   it("does not treat a healthy assistant reply mentioning rate limits as a failed pending turn", () => {
@@ -299,6 +324,13 @@ describe("contextTransfer preflight detection", () => {
       "Rate limit exceeded; retry failed once, then succeeded.",
       "Request failed: retry succeeded after the first attempt failed.",
       "Request failed: retry succeeded after the initial attempt failed.",
+      "Request failed: retry passed.",
+      "Request failed: retry is successful.",
+      "Request failed: retry now successful.",
+      "Request failed: retry finally worked.",
+      "Request failed: second attempt succeeded.",
+      "Request failed: the second attempt succeeded.",
+      "Request failed: retry completed successfully.",
       "Request failed: I fixed the timeout bug.",
       "Request failed: I fixed the failing test.",
       "Rate limit exceeded for 3 requests; I fixed the failing test.",
