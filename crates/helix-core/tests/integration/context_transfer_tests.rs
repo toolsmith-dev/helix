@@ -63,6 +63,7 @@ struct MockTransferTransport {
     stop_reason: String,
     emit_compaction_summary: Option<String>,
     emit_compaction_error: Option<String>,
+    compaction_status_override: Option<String>,
     fail_prompt: bool,
     prompt_delay_ms: u64,
     initialize_calls: AtomicUsize,
@@ -77,6 +78,24 @@ impl MockTransferTransport {
         emit_compaction_error: Option<&str>,
         fail_prompt: bool,
     ) -> Arc<Self> {
+        Self::build_with_compaction_status(
+            reply_text,
+            stop_reason,
+            emit_compaction_summary,
+            emit_compaction_error,
+            fail_prompt,
+            None,
+        )
+    }
+
+    fn build_with_compaction_status(
+        reply_text: &str,
+        stop_reason: &str,
+        emit_compaction_summary: Option<&str>,
+        emit_compaction_error: Option<&str>,
+        fail_prompt: bool,
+        compaction_status_override: Option<&str>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             prompts_received: StdMutex::new(Vec::new()),
             config_calls: StdMutex::new(Vec::new()),
@@ -85,6 +104,7 @@ impl MockTransferTransport {
             stop_reason: stop_reason.to_string(),
             emit_compaction_summary: emit_compaction_summary.map(ToString::to_string),
             emit_compaction_error: emit_compaction_error.map(ToString::to_string),
+            compaction_status_override: compaction_status_override.map(ToString::to_string),
             fail_prompt,
             prompt_delay_ms: 0,
             initialize_calls: AtomicUsize::new(0),
@@ -101,6 +121,7 @@ impl MockTransferTransport {
             stop_reason: "end_turn".to_string(),
             emit_compaction_summary: None,
             emit_compaction_error: None,
+            compaction_status_override: None,
             fail_prompt: false,
             prompt_delay_ms,
             initialize_calls: AtomicUsize::new(0),
@@ -114,6 +135,21 @@ impl MockTransferTransport {
 
     fn with_compaction_summary(reply_text: &str, summary: &str) -> Arc<Self> {
         Self::build(reply_text, "end_turn", Some(summary), None, false)
+    }
+
+    fn with_completed_compaction_summary_and_error(
+        reply_text: &str,
+        summary: &str,
+        error: &str,
+    ) -> Arc<Self> {
+        Self::build_with_compaction_status(
+            reply_text,
+            "end_turn",
+            Some(summary),
+            Some(error),
+            false,
+            Some("completed"),
+        )
     }
 
     fn with_stop_reason(reply_text: &str, stop_reason: &str) -> Arc<Self> {
@@ -257,11 +293,14 @@ impl Transport for MockTransferTransport {
 
         if prompt_text.trim() == "/compact" {
             if self.emit_compaction_summary.is_some() || self.emit_compaction_error.is_some() {
-                let status = if self.emit_compaction_error.is_some() {
-                    "failed"
-                } else {
-                    "completed"
-                };
+                let status = self
+                    .compaction_status_override
+                    .as_deref()
+                    .unwrap_or(if self.emit_compaction_error.is_some() {
+                        "failed"
+                    } else {
+                        "completed"
+                    });
                 let mut update = json!({
                     "sessionUpdate": "compaction_update",
                     "compactionId": "cmp-native-1",
@@ -1352,11 +1391,23 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         ("API error: could not complete request", "provider_error"),
         ("Tool execution failed: exit code 1", "provider_error"),
         ("Rate limit exceeded; retries exhausted", "rate_limit"),
+        ("Rate limit exceeded; retries are exhausted", "rate_limit"),
         (
             "Tool execution failed: tests failed with exit code 1",
             "provider_error",
         ),
+        ("Tool execution failed: tests have failed", "provider_error"),
+        ("Tool execution failed: tests are failing", "provider_error"),
         ("Request failed: tests failed", "provider_error"),
+        ("Request failed: tests are failing", "provider_error"),
+        (
+            "Request failed: prefixed by an error code",
+            "provider_error",
+        ),
+        (
+            "Request failed: response was fixed upstream but still failed with status 500",
+            "provider_error",
+        ),
     ] {
         let err = validate_handoff_summary(banner, Some("end_turn"), None)
             .expect_err("failure banner must be rejected");
@@ -1445,6 +1496,10 @@ fn validate_handoff_summary_rejects_failure_banners_and_bad_stop_reasons() {
         "Rate limit exceeded for 3 requests.\nI added backoff.",
         "HTTP 500 response was fixed by retrying.",
         "Request failed: retry succeeded.",
+        "Rate limit exceeded; retry eventually succeeded.",
+        "Rate limit exceeded; retry has succeeded.",
+        "Rate limit exceeded; retry finally succeeded.",
+        "Request failed: retry has succeeded.",
     ] {
         assert!(
             validate_handoff_summary(legit, Some("end_turn"), None).is_ok(),
@@ -4778,7 +4833,8 @@ async fn raw_compact_persistence_replaces_poisoned_compaction_summary() {
     seed_message(&db, &session.id, "assistant", "Earlier reply.").await;
 
     let poison = "⚠ Your AI credits balance is too low to continue.";
-    let transport = MockTransferTransport::with_compaction_summary("", poison);
+    let transport =
+        MockTransferTransport::with_completed_compaction_summary_and_error("", poison, poison);
     acp_manager.sessions.lock().await.insert(
         session.id.clone(),
         make_cached_session(agent.id.clone(), transport.clone(), true, Vec::new()),
@@ -4960,6 +5016,10 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
         "Rate limit exceeded for 3 requests.\nI added backoff.",
         "HTTP 500 response was fixed by retrying.",
         "Request failed: retry succeeded.",
+        "Rate limit exceeded; retry eventually succeeded.",
+        "Rate limit exceeded; retry has succeeded.",
+        "Rate limit exceeded; retry finally succeeded.",
+        "Request failed: retry has succeeded.",
         "I handled rate limit exceeded errors in the client with exponential backoff.",
     ] {
         assert_eq!(classify_terminal_content(reply), None, "healthy reply: {}", reply);
@@ -4988,12 +5048,26 @@ fn boundary_aware_banner_detection_keeps_healthy_replies_completed() {
             "quota",
         ),
         ("Rate limit exceeded; retries exhausted", "failed", "rate_limit"),
+        ("Rate limit exceeded; retries are exhausted", "failed", "rate_limit"),
         (
             "Tool execution failed: tests failed with exit code 1",
             "failed",
             "provider_error",
         ),
+        ("Tool execution failed: tests have failed", "failed", "provider_error"),
+        ("Tool execution failed: tests are failing", "failed", "provider_error"),
         ("Request failed: tests failed", "failed", "provider_error"),
+        ("Request failed: tests are failing", "failed", "provider_error"),
+        (
+            "Request failed: prefixed by an error code",
+            "failed",
+            "provider_error",
+        ),
+        (
+            "Request failed: response was fixed upstream but still failed with status 500",
+            "failed",
+            "provider_error",
+        ),
     ] {
         assert_eq!(
             classify_terminal_content(reply),

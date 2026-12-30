@@ -169,6 +169,9 @@ const BANNER_REMEDIATION_PREFIXES: ReadonlyArray<string> = [
   "are resolved",
   "now ",
   "retry succeeded",
+  "retry has succeeded",
+  "retry eventually succeeded",
+  "retry finally succeeded",
   "retry was successful",
   "retry worked",
   "retrying succeeded",
@@ -226,12 +229,54 @@ const BANNER_REMEDIATION_PHRASES: ReadonlyArray<string> = [
   "fixed with ",
   "fixed in ",
   "retry succeeded",
+  "retry has succeeded",
+  "retry eventually succeeded",
+  "retry finally succeeded",
   "retry was successful",
   "retry worked",
   "retry is working",
   "retrying succeeded",
   "retries succeeded",
 ];
+
+const BANNER_FAILURE_AUXILIARIES: Record<string, true> = {
+  are: true,
+  is: true,
+  was: true,
+  were: true,
+  be: true,
+  been: true,
+  being: true,
+  have: true,
+  has: true,
+  had: true,
+  will: true,
+  would: true,
+  should: true,
+  could: true,
+  can: true,
+  may: true,
+  might: true,
+  do: true,
+  does: true,
+  did: true,
+  not: true,
+  never: true,
+  still: true,
+  remain: true,
+  remains: true,
+  remained: true,
+  yet: true,
+  also: true,
+  now: true,
+  currently: true,
+  again: true,
+  already: true,
+  just: true,
+  partially: true,
+  mostly: true,
+  almost: true,
+};
 
 const BANNER_FAILURE_CONTINUATION_WORDS: Record<string, true> = {
   failed: true,
@@ -376,11 +421,29 @@ function isFailedToolMessage(message: Message): boolean {
   return Boolean(tool && FAILED_TOOL_STATUSES[tool.status] === true);
 }
 
+function clauseContainsFailureSignal(clause: string): boolean {
+  return clause
+    .split(/\s+/)
+    .map((word) =>
+      word
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+        .toLowerCase(),
+    )
+    .filter(Boolean)
+    .some(
+      (word) =>
+        word !== "error" &&
+        word !== "errors" &&
+        BANNER_FAILURE_CONTINUATION_WORDS[word] === true,
+    );
+}
+
 function startsWithFailureContinuation(rest: string): boolean {
   const lower = rest.trimStart().toLowerCase();
   const words = lower
     .split(/\s+/)
-    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter(Boolean);
   const first = words[0] ?? "";
   const second = words[1] ?? "";
   if (
@@ -389,15 +452,43 @@ function startsWithFailureContinuation(rest: string): boolean {
   ) {
     return true;
   }
-  if (first === "still") {
-    return BANNER_FAILURE_CONTINUATION_WORDS[second] === true;
+  let index = 0;
+  while (
+    index < words.length &&
+    BANNER_FAILURE_AUXILIARIES[words[index]] === true
+  ) {
+    index += 1;
   }
-  return BANNER_FAILURE_CONTINUATION_WORDS[first] === true;
+  const word = words[index] ?? "";
+  if (
+    (word === "exit" || word === "status" || word === "error") &&
+    words[index + 1] === "code"
+  ) {
+    return true;
+  }
+  return BANNER_FAILURE_CONTINUATION_WORDS[word] === true;
+}
+
+function containsWordBounded(haystack: string, needle: string): boolean {
+  const trimmed = needle.trim();
+  if (!trimmed) return false;
+  let index = 0;
+  while (index <= haystack.length - trimmed.length) {
+    const found = haystack.indexOf(trimmed, index);
+    if (found < 0) return false;
+    const before = found > 0 ? haystack[found - 1] : "";
+    const after = haystack[found + trimmed.length] ?? "";
+    const beforeOk = !before || !/[\p{L}\p{N}]/u.test(before);
+    const afterOk = !after || !/[\p{L}\p{N}]/u.test(after);
+    if (beforeOk && afterOk) return true;
+    index = found + 1;
+  }
+  return false;
 }
 
 function containsBannerRemediationPhrase(candidate: string): boolean {
   return BANNER_REMEDIATION_PHRASES.some((phrase) =>
-    candidate.includes(phrase),
+    containsWordBounded(candidate, phrase),
   );
 }
 
@@ -432,6 +523,7 @@ function isBannerRemediationContinuation(rest: string): boolean {
     }
     if (!changed) break;
   }
+  if (clauseContainsFailureSignal(candidate)) return false;
   const prefix = BANNER_REMEDIATION_PREFIXES.find((item) =>
     candidate.startsWith(item),
   );

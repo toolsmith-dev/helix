@@ -1524,6 +1524,9 @@ const BANNER_REMEDIATION_PREFIXES: &[&str] = &[
     "are resolved",
     "now ",
     "retry succeeded",
+    "retry has succeeded",
+    "retry eventually succeeded",
+    "retry finally succeeded",
     "retry was successful",
     "retry worked",
     "retrying succeeded",
@@ -1584,11 +1587,56 @@ const BANNER_REMEDIATION_PHRASES: &[&str] = &[
     "fixed with ",
     "fixed in ",
     "retry succeeded",
+    "retry has succeeded",
+    "retry eventually succeeded",
+    "retry finally succeeded",
     "retry was successful",
     "retry worked",
     "retry is working",
     "retrying succeeded",
     "retries succeeded",
+];
+
+/// Auxiliary/negation words that may sit between a subject or remediation prefix and
+/// a failure continuation ("tests have failed", "retries are exhausted",
+/// "still failing").
+const BANNER_FAILURE_AUXILIARIES: &[&str] = &[
+    "are",
+    "is",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "will",
+    "would",
+    "should",
+    "could",
+    "can",
+    "may",
+    "might",
+    "do",
+    "does",
+    "did",
+    "not",
+    "never",
+    "still",
+    "remain",
+    "remains",
+    "remained",
+    "yet",
+    "also",
+    "now",
+    "currently",
+    "again",
+    "already",
+    "just",
+    "partially",
+    "mostly",
+    "almost",
 ];
 
 /// Failure continuations that must never be treated as remediation, even when they
@@ -1759,30 +1807,80 @@ const WEAK_BANNER_ANCHORS: &[(&str, &str)] = &[
     ("mcp tool failed", "provider_error"),
 ];
 
+/// True when any clause-level failure signal appears in the text ("failed", "failing",
+/// "exhausted", ...). Used to fail toward treating a clause as a banner even when it
+/// also contains a remediation phrase ("was fixed upstream but still failed").
+/// "error"/"errors" alone are intentionally excluded so legitimate summaries like
+/// "fixed by handling an error code" are not rejected; `starts_with_failure_continuation`
+/// still catches "error code" tails.
+fn clause_contains_failure_signal(clause: &str) -> bool {
+    clause
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            !matches!(word.as_str(), "error" | "errors")
+                && BANNER_FAILURE_CONTINUATION_WORDS.contains(&word.as_str())
+        })
+}
+
 /// True when the beginning of a remediation remainder is actually a failure tail
-/// ("tests failed", "retries exhausted", "retry failed", "exit code 1").
+/// ("tests failed", "retries exhausted", "retry failed", "tests have failed",
+/// "retries are exhausted", "tests failing", "exit code 1"), scanning past auxiliary
+/// and negation words.
 fn starts_with_failure_continuation(rest: &str) -> bool {
     let lower = rest.trim_start().to_ascii_lowercase();
-    let mut words = lower
+    let words: Vec<&str> = lower
         .split_whitespace()
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
-    let first = words.next().unwrap_or("");
-    let second = words.next().unwrap_or("");
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let first = words.first().copied().unwrap_or("");
+    let second = words.get(1).copied().unwrap_or("");
     if matches!(first, "exit" | "status" | "error") && second == "code" {
         return true;
     }
-    if first == "still" {
-        return BANNER_FAILURE_CONTINUATION_WORDS.contains(&second);
+    let mut index = 0usize;
+    while index < words.len() && BANNER_FAILURE_AUXILIARIES.contains(&words[index]) {
+        index += 1;
     }
-    BANNER_FAILURE_CONTINUATION_WORDS.contains(&first)
+    let word = words.get(index).copied().unwrap_or("");
+    if matches!(word, "exit" | "status" | "error")
+        && words.get(index + 1).copied() == Some("code")
+    {
+        return true;
+    }
+    BANNER_FAILURE_CONTINUATION_WORDS.contains(&word)
+}
+
+/// Word-boundary-aware substring check: `fixed by` must not match "prefixed by".
+fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    for (index, _) in haystack.match_indices(needle) {
+        let before = haystack[..index].chars().next_back();
+        let after = haystack[index + needle.len()..].chars().next();
+        let before_ok = before.is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = after.is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
 }
 
 /// True when a completed-remediation phrase appears anywhere in the clause
-/// ("response was fixed by retrying", "retry succeeded").
+/// ("response was fixed by retrying", "retry succeeded"), requiring word boundaries
+/// so "prefixed by" does not match "fixed by".
 fn contains_banner_remediation_phrase(candidate: &str) -> bool {
     BANNER_REMEDIATION_PHRASES
         .iter()
-        .any(|phrase| candidate.contains(phrase))
+        .any(|phrase| contains_word_bounded(candidate, phrase))
 }
 
 /// True when `rest` starts a remediation clause, optionally preceded by a conjunction
@@ -1820,6 +1918,9 @@ fn is_banner_remediation_continuation(rest: &str) -> bool {
         if !changed {
             break;
         }
+    }
+    if clause_contains_failure_signal(&candidate) {
+        return false;
     }
     if let Some(prefix) = BANNER_REMEDIATION_PREFIXES
         .iter()
