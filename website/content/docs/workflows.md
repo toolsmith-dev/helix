@@ -265,7 +265,7 @@ In the loop above, `optimizer` declares only `agentKind` and `model`; its `agent
 | Loop step (`steps[].kind: loop`) | `agentKind`, `agentName`, `agentConnectionId`, `model`, `configOptions`, `targetNodeName` | Parent loop binding inherited by both `evaluator` and `optimizer`. |
 | Loop actor (`evaluator`, `optimizer` / `fixer`) | `role`, `agentKind`, `agentName`, `agentConnectionId`, `model`, `configOptions`, `targetNodeName` | That actor only; takes precedence over the parent step and role bindings. |
 | `team` | `defaultAgentKind`, `defaultAgentName`, `defaultAgentConnectionId`, `defaultModel` | Workflow-wide fallback applied when no higher layer binds an agent or model. |
-| Team preset role (`TeamRoleConfig`) | `agentKind`, `agentName` (plus existing `agentConnectionId`, `model`, `configOptions`) | Preset role binding; presets can store logical refs that resolve on the executing host (or remote worker). |
+| Team preset role (`TeamRoleConfig`) | `agentKind`, `agentName` (plus existing `agentConnectionId`, `configOptions`; preset models use `configOptions.model`) | Preset role binding; presets can store logical refs that resolve on the executing host (or remote worker). |
 
 - `agentConnectionId` — explicit local pin: exact connection id, then a normalized (trim + case-insensitive) unique connection name. A UUID pin is machine-local and non-portable.
 - `agentKind` — canonical agent product kind matching the persisted `agent_connections.agent_kind` column. Canonical kinds are the ACP discovery preset ids (for example `antigravity`, `omp`, `claude-code`, `codex`, `gemini-cli`, `opencode`, `hermes`, `devin-cli`, `jcode`, `deepseek-harness`), matched after trim + lowercase.
@@ -450,7 +450,7 @@ Team presets are local conveniences stored in the local database; they are not p
 - In repo scope, any `team.preset` emits `NON_PORTABLE_TEAM_PRESET`; shared repo workflows should inline `roles:` instead.
 - An unresolved YAML `team.preset` (preset not present on this machine) is a **soft** `UNRESOLVED_TEAM_PRESET` warning plus a run note — never a hard error. Preset role bindings are skipped and lower layers/runtime defaults apply.
 - Only an **explicit launch override** `preset_id` that does not exist is an error (`PRESET_NOT_FOUND`). The launch bar forwards a preset override only when the user explicitly chooses one; the workflow's own `team.preset` is never sent as an override.
-- Preset roles (`TeamRoleConfig`) support logical `agentKind` / `agentName` in addition to `agentConnectionId`, `model`, and `configOptions`, so presets created from portable bindings resolve on other machines and remote workers.
+- Preset roles (`TeamRoleConfig`) support logical `agentKind` / `agentName` in addition to `agentConnectionId` and `configOptions` (preset models use `configOptions.model`), so presets created from portable bindings resolve on other machines and remote workers.
 
 #### Target Nodes
 

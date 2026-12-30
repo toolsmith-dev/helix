@@ -1040,7 +1040,7 @@ async fn apply_role_agent_and_config(
             .is_ok()
         {
             for (config_id, value) in &cfg.config_options {
-                let _ = service::set_session_config_option(
+                if let Err(err) = service::set_session_config_option(
                     sink.cloned(),
                     db,
                     acp_manager,
@@ -1048,7 +1048,13 @@ async fn apply_role_agent_and_config(
                     config_id.clone(),
                     value.clone(),
                 )
-                .await;
+                .await
+                {
+                    eprintln!(
+                        "[teamwork] failed to apply role config option '{}' for session {}: {}",
+                        config_id, session_id, err
+                    );
+                }
             }
         }
     }
@@ -1841,6 +1847,241 @@ pub async fn start_teamwork_run(
     Ok(run)
 }
 
+const PLANNER_FAILURE_EXCERPT_MAX_CHARS: usize = 300;
+
+/// Collapse whitespace/control characters to a single line and scrub common token-shaped
+/// secrets before embedding planner output in run errors/notes.
+fn sanitize_planner_failure_excerpt(raw: &str) -> Option<String> {
+    let mut single_line = String::with_capacity(raw.len());
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !single_line.is_empty() && !last_was_space {
+                single_line.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        single_line.push(ch);
+        last_was_space = false;
+    }
+    let mut scrubbed = String::with_capacity(single_line.len());
+    let mut redact_next = false;
+    for token in single_line.trim().split_whitespace() {
+        if !scrubbed.is_empty() {
+            scrubbed.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        let looks_like_secret = redact_next
+            || lower.starts_with("sk-")
+            || lower.starts_with("sk_")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("github_pat_")
+            || lower.starts_with("xoxb-")
+            || lower.starts_with("xoxp-")
+            || lower.starts_with("akia");
+        if looks_like_secret {
+            scrubbed.push_str("[REDACTED]");
+        } else {
+            scrubbed.push_str(token);
+        }
+        redact_next = lower == "bearer" || lower.ends_with(":bearer");
+    }
+    let trimmed = scrubbed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let mut out: String = chars
+        .by_ref()
+        .take(PLANNER_FAILURE_EXCERPT_MAX_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn format_planner_failure_message(
+    base_message: &str,
+    planner_agent_name: Option<&str>,
+    planner_model: Option<&str>,
+    excerpt: Option<&str>,
+) -> String {
+    let base = base_message.trim();
+    let Some(excerpt) = excerpt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base.to_string();
+    };
+    let agent_name = planner_agent_name.map(str::trim).filter(|s| !s.is_empty());
+    let model = planner_model.map(str::trim).filter(|s| !s.is_empty());
+    let subject = match (agent_name, model) {
+        (Some(name), Some(model)) => format!("planner agent '{}' ({})", name, model),
+        (Some(name), None) => format!("planner agent '{}'", name),
+        (None, Some(model)) => format!("planner (model '{}')", model),
+        (None, None) => "planner".to_string(),
+    };
+    let base = if base.ends_with('.') || base.ends_with('!') || base.ends_with('?') {
+        base.to_string()
+    } else {
+        format!("{}.", base)
+    };
+    format!("{} {} reported: \"{}\"", base, sentence_start(&subject), excerpt)
+}
+
+fn sentence_start(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// Build an enriched failure message for the planner phase, preserving the generic lead phrase
+/// while attaching the planner agent identity and a bounded excerpt of the underlying error.
+pub async fn build_planner_failure_message(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+    session_id: &str,
+    base_message: &str,
+    explicit_cause: Option<&str>,
+) -> String {
+    let session = service::get_session(db, session_id.to_string()).await.ok();
+    let run = get_teamwork_run(db, run_id).await.ok();
+    let cfg: TeamworkRunConfig = run
+        .as_ref()
+        .and_then(|r| serde_json::from_str::<TeamworkRunConfig>(&r.config_json).ok())
+        .unwrap_or_default();
+    let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+
+    let since = run.as_ref().map(|r| r.started_at.unwrap_or(r.created_at));
+    let last_assistant = match service::list_messages_for_session(db, session_id.to_string()).await {
+        Ok(msgs) => msgs
+            .into_iter()
+            .rev()
+            .find(|m| {
+                m.role.eq_ignore_ascii_case("assistant")
+                    && !m.content.trim().is_empty()
+                    && since.map(|t| m.created_at >= t).unwrap_or(true)
+            })
+            .map(|m| m.content),
+        Err(_) => None,
+    };
+
+    let raw_cause = explicit_cause
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            last_assistant
+                .map(|c| c.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            session
+                .as_ref()
+                .and_then(|s| s.completion_error.clone())
+                .map(|c| c.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let agent_id = session
+        .as_ref()
+        .and_then(|s| s.agent_connection_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| planner_role.and_then(|r| r.agent_connection_id.clone()));
+
+    let (agent_name, agent_secrets) = match agent_id.as_deref() {
+        Some(aid) => match service::get_agent_connection(db, aid.to_string()).await {
+            Ok(agent) => {
+                let secrets = match serde_json::from_str::<Value>(&agent.config) {
+                    Ok(config_val) => acp_manager
+                        .secret_store
+                        .resolve_json_strings(db, &config_val)
+                        .await
+                        .map(|(_, values)| values)
+                        .unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                (Some(agent.name), secrets)
+            }
+            Err(_) => (None, Vec::new()),
+        },
+        None => (None, Vec::new()),
+    };
+
+    let session_model = session.as_ref().and_then(|s| {
+        s.resolved_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                s.active_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            })
+            .map(ToString::to_string)
+    });
+    let model = session_model.or_else(|| {
+        planner_role
+            .and_then(|r| r.config_options.get("model"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+
+    let excerpt = raw_cause.and_then(|raw| {
+        let redacted = crate::secrets::redact_secrets(&raw, &agent_secrets);
+        sanitize_planner_failure_excerpt(&redacted)
+    });
+
+    format_planner_failure_message(
+        base_message,
+        agent_name.as_deref(),
+        model.as_deref(),
+        excerpt.as_deref(),
+    )
+}
+
+/// Persist a planner failure across run status, board notes, and Captain notifications.
+pub async fn record_teamwork_planning_failure(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+    run_id: &str,
+    session_id: &str,
+    message: &str,
+) {
+    let _ = set_run_status(db, sink, run_id, "failed", Some(message.to_string())).await;
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        run_id.to_string(),
+        None,
+        "system".to_string(),
+        "Orchestrator".to_string(),
+        "status".to_string(),
+        message.to_string(),
+    )
+    .await;
+    crate::captain::notify_captain_teamwork_run_event(
+        db,
+        acp_manager,
+        sink,
+        session_id,
+        run_id,
+        "failed",
+        Some(message.to_string()),
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_planner_phase(
     sink: Option<Arc<dyn EventSink>>,
@@ -1915,15 +2156,22 @@ async fn run_planner_phase(
                 .map(|r| r.status == "cancelled")
                 .unwrap_or(false);
         if !cancelled {
-            let _ = set_run_status(&db, sink.as_ref(), &run_id, "failed", Some(err.clone())).await;
-            crate::captain::notify_captain_teamwork_run_event(
+            let err_msg = build_planner_failure_message(
                 &db,
                 &acp_manager,
-                sink.as_ref(),
-                &session_id,
                 &run_id,
-                "failed",
-                Some(format!("Teamwork planning failed: {}", err)),
+                &session_id,
+                "Teamwork planning failed.",
+                Some(err.as_str()),
+            )
+            .await;
+            record_teamwork_planning_failure(
+                &db,
+                sink.as_ref(),
+                &acp_manager,
+                &run_id,
+                &session_id,
+                &err_msg,
             )
             .await;
         }
@@ -1987,26 +2235,28 @@ async fn run_planner_phase(
     }
 
     if tasks.is_empty() {
-        let err_msg = "Planner did not produce any tasks on the teamwork board.".to_string();
-        let _ = set_run_status(
-            &db,
-            sink.as_ref(),
-            &run_id,
-            "failed",
-            Some(err_msg.clone()),
-        )
-        .await;
-        crate::captain::notify_captain_teamwork_run_event(
+        let err_msg = build_planner_failure_message(
             &db,
             &acp_manager,
-            sink.as_ref(),
-            &session_id,
             &run_id,
-            "failed",
-            Some(err_msg),
+            &session_id,
+            "Planner did not produce any tasks on the teamwork board.",
+            None,
+        )
+        .await;
+        record_teamwork_planning_failure(
+            &db,
+            sink.as_ref(),
+            &acp_manager,
+            &run_id,
+            &session_id,
+            &err_msg,
         )
         .await;
         release_active_run(&acp_manager, &run_id, &run_notify).await;
+        acp_manager
+            .workstream_governor
+            .trigger_drain(sink, db, Arc::clone(&acp_manager));
         return;
     }
 
@@ -4093,7 +4343,6 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .filter(|s| !s.is_empty())
             .map(normalize_role_key)
             .unwrap_or_else(|| default_role.to_string());
-        let parent_role = normalize_role_key(&before_task.assigned_role);
         let sub_title = req
             .spec
             .title
@@ -4115,31 +4364,22 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
-            .or_else(|| clean_opt(before_task.agent_connection_id.as_deref()));
+        let parent_target = clean_opt(before_task.target_node_id.as_deref());
+        let parent_agent = clean_opt(before_task.agent_connection_id.as_deref());
         let sub_target_node = clean_opt(req.spec.target_node_id.as_deref())
-            .or_else(|| clean_opt(before_task.target_node_id.as_deref()));
-        // Merge parent loop-task options (low precedence) with the resolved loop-substep
-        // options (high precedence) so parent step/run options are never dropped while the
-        // resolved spec agent/model always win. A parent model from a different role must
-        // not leak into this substep's role binding.
+            .or_else(|| parent_target.clone());
+        // Only fall back to the parent loop task's agent when the substep runs on the
+        // same target as the parent: a remote-targeted substep must never inherit the
+        // local parent's resolved runtime default agent (remote dispatch should reach
+        // the remote mapping/node default instead).
+        let inherit_parent_agent = sub_target_node == parent_target;
+        let sub_agent = clean_opt(req.spec.agent_connection_id.as_deref())
+            .or_else(|| inherit_parent_agent.then_some(parent_agent).flatten());
+        // The compiler resolves the substep's full layered config (parent step layer + its own
+        // spec > workflow role > preset role > run/team defaults). Do not copy the parent
+        // loop-task's merged options here: that map also carries the parent task's role-level
+        // options, which must never leak into a substep with a different role.
         let mut sub_config_opts: BTreeMap<String, String> = BTreeMap::new();
-        if let Ok(parent_opts) =
-            serde_json::from_str::<BTreeMap<String, String>>(&before_task.config_options_json)
-        {
-            let keep_model_keys = parent_role == sub_role;
-            for (k, v) in parent_opts {
-                let key = k.trim();
-                let value = v.trim();
-                if key.is_empty() || value.is_empty() {
-                    continue;
-                }
-                if !keep_model_keys && is_model_config_key(key) {
-                    continue;
-                }
-                sub_config_opts.insert(key.to_string(), value.to_string());
-            }
-        }
         for (k, v) in &req.spec.config_options {
             let key = k.trim();
             let value = v.trim();
@@ -8103,7 +8343,13 @@ pub async fn retry_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });
@@ -8305,7 +8551,13 @@ pub async fn orchestrator_retry_teamwork_task(
                         )
                         .await;
                         cancel_mgr.notify_session_wakeup(&wsid);
-                        let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                        let _ = service::cancel_prompt_for_session(
+                            cancel_sink,
+                            Some(&cancel_db),
+                            &cancel_mgr,
+                            wsid.clone(),
+                        )
+                        .await;
                         cancel_mgr.browser_pool.close_session(&wsid).await;
                     });
                 }
@@ -8410,7 +8662,13 @@ pub async fn skip_teamwork_task(
         tokio::spawn(async move {
             let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
             if let Some(wsid) = cancel_wsid {
-                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
+                let _ = service::cancel_prompt_for_session(
+                    None,
+                    Some(&cancel_db),
+                    &cancel_mgr,
+                    wsid.clone(),
+                )
+                .await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
             }
         });

@@ -20,13 +20,14 @@ Helix supports five transport types (`Transport` in `helix-core`):
 
 ## Built-in ACP Agent Presets
 
-In **Settings → ACP Agents**, click **Detect Installed** to auto-discover local agents on your PATH, or click any of the **14 built-in presets** to pre-fill its transport, command, and arguments:
+In **Settings → ACP Agents**, click **Detect Installed** to auto-discover local agents on your PATH, or click any of the **15 built-in presets** to pre-fill its transport, command, and arguments:
 
 | Preset | Transport | Default Command / Mode |
 |---|---|---|
 | **Antigravity** | `stdio` | `agy acp` |
 | **Claude Code** | `stdio` | `npx -y @agentclientprotocol/claude-agent-acp` |
 | **Codex** | `stdio` | `npx -y @agentclientprotocol/codex-acp` |
+| **GitHub Copilot CLI** | `stdio` | `copilot --acp` |
 | **Hermes (Local)** | `stdio` | `hermes acp` |
 | **Hermes (Remote HTTP Gateway)** | `hermes-gateway` | Gateway URL + token/login (HTTP/WS) |
 | **Hermes (Remote SSH)** | `stdio` | `ssh -T <target> hermes acp` |

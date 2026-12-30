@@ -176,6 +176,65 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         &["acp".to_string()],
         &existing
     ));
+
+    // GitHub Copilot CLI: `copilot`/`copilot.cmd` and `npx @github/copilot` both match
+    let copilot_cmd = vec![AgentConnection {
+        id: "5".to_string(),
+        name: "GitHub Copilot CLI".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"C:\\nvm4w\\nodejs\\copilot.cmd","args":["--acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    }];
+    assert!(is_preset_already_configured(
+        "copilot",
+        "copilot",
+        &["--acp".to_string()],
+        &copilot_cmd
+    ));
+    assert!(is_preset_already_configured(
+        "copilot",
+        r"C:\nvm4w\nodejs\copilot.cmd",
+        &["--acp".to_string()],
+        &copilot_cmd
+    ));
+    assert!(!is_preset_already_configured(
+        "copilot",
+        "copilot",
+        &["--acp".to_string()],
+        &existing
+    ));
+    assert!(!is_preset_already_configured(
+        "gemini-cli",
+        "gemini",
+        &["--acp".to_string()],
+        &copilot_cmd
+    ));
+
+    let copilot_npx = vec![AgentConnection {
+        id: "6".to_string(),
+        name: "GitHub Copilot CLI".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"npx","args":["-y","@github/copilot","--acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    }];
+    assert!(is_preset_already_configured(
+        "copilot",
+        "copilot",
+        &["--acp".to_string()],
+        &copilot_npx
+    ));
+    assert!(!is_preset_already_configured(
+        "copilot",
+        "copilot",
+        &["--acp".to_string()],
+        &existing
+    ));
 }
 
 #[tokio::test]

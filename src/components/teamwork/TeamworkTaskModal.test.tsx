@@ -31,12 +31,12 @@ const task: TeamworkTask = {
 };
 
 describe("taskStatusPillClass", () => {
-  it("maps running to the same violet active badge as in_progress", () => {
+  it("maps running to the same loop active badge as in_progress", () => {
     expect(taskStatusPillClass("running")).toBe(
       taskStatusPillClass("in_progress"),
     );
-    expect(taskStatusPillClass("running")).toContain("bg-violet-500/15");
-    expect(taskStatusPillClass("completed")).toContain("bg-emerald-500/15");
+    expect(taskStatusPillClass("running")).toContain("bg-loop/15");
+    expect(taskStatusPillClass("completed")).toContain("bg-success/15");
     expect(taskStatusPillClass("pending")).toContain("bg-muted");
   });
 

@@ -1192,6 +1192,7 @@ describe("api Tauri invoke wrappers", () => {
       autoFallbackOnProviderUnavailable: true,
       autoFallbackOnAuth: true,
       agentFallbackModels: {},
+      autoResumeInterruptedSessions: false,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
@@ -1217,6 +1218,29 @@ describe("api Tauri invoke wrappers", () => {
     await api.cancelQueuedWorkstream("s-q-1");
     expect(mockedInvoke).toHaveBeenCalledWith("cancel_queued_workstream", {
       sessionId: "s-q-1",
+    });
+
+    await api.listInterruptedSessions();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_interrupted_sessions");
+
+    await api.resumeInterruptedSessions();
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_interrupted_sessions", {
+      all: true,
+    });
+
+    await api.resumeInterruptedSessions(["s-int-1", "s-int-2"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_interrupted_sessions", {
+      sessionIds: ["s-int-1", "s-int-2"],
+    });
+
+    await api.dismissInterruptedSessions();
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_interrupted_sessions", {
+      all: true,
+    });
+
+    await api.dismissInterruptedSessions(["s-int-1"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_interrupted_sessions", {
+      sessionIds: ["s-int-1"],
     });
 
     await api.getUiAppearance();

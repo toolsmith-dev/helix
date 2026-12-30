@@ -85,35 +85,31 @@ function pillToneClasses(tone: string): {
     case "passed":
     case "emerald":
       return {
-        badge:
-          "text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border-emerald-500/35",
-        value: "text-emerald-700 dark:text-emerald-300",
+        badge: "text-success bg-success/15 border-success/35",
+        value: "text-success",
       };
     case "violet":
       return {
-        badge:
-          "text-violet-700 dark:text-violet-300 bg-violet-500/15 border-violet-500/35",
-        value: "text-violet-700 dark:text-violet-300",
+        badge: "text-loop bg-loop/15 border-loop/35",
+        value: "text-loop",
       };
     case "warning":
     case "amber":
       return {
-        badge:
-          "text-amber-800 dark:text-amber-300 bg-amber-500/15 border-amber-500/40",
-        value: "text-amber-800 dark:text-amber-300",
+        badge: "text-warning bg-warning/15 border-warning/40",
+        value: "text-warning",
       };
     case "failed":
     case "red":
       return {
-        badge: "text-red-700 dark:text-red-300 bg-red-500/15 border-red-500/35",
-        value: "text-red-700 dark:text-red-300",
+        badge: "text-danger bg-danger/15 border-danger/35",
+        value: "text-danger",
       };
     case "info":
     case "cyan":
       return {
-        badge:
-          "text-sky-700 dark:text-sky-300 bg-sky-500/15 border-sky-500/35",
-        value: "text-sky-700 dark:text-sky-300",
+        badge: "text-info bg-info/15 border-info/35",
+        value: "text-info",
       };
     default:
       return {
@@ -376,10 +372,10 @@ export default function WorkflowHumanGateHeroCard({
       data-gate-resolved={isResolved ? resolvedDecision : undefined}
       aria-label={t("workflows:liveRun.gate.heroBadge")}
       className={cn(
-        "rounded-2xl border-[1.5px] transition-colors min-w-0 max-w-full overflow-hidden",
+        "rounded-2xl border transition-colors min-w-0 max-w-full overflow-hidden",
         isResolved
-          ? "border-emerald-500/55 bg-gradient-to-br from-emerald-500/[0.10] via-card to-card shadow-[0_12px_32px_-20px_rgba(16,185,129,0.45)]"
-          : "border-amber-500/60 dark:border-amber-400/55 bg-gradient-to-br from-amber-500/[0.10] via-card to-card dark:from-amber-500/[0.13] dark:via-card/95 dark:to-card shadow-[0_16px_38px_-22px_rgba(245,158,11,0.42)]",
+          ? "border-success/55 bg-card shadow-sm"
+          : "border-warning/60 bg-card shadow-sm",
         isCompact ? "p-3 space-y-2" : "p-3.5 sm:p-4 space-y-2.5",
         className,
       )}
@@ -392,15 +388,15 @@ export default function WorkflowHumanGateHeroCard({
               className={cn(
                 "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wide shrink-0",
                 isResolved
-                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                  : "border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                  ? "border-success/45 bg-success/15 text-success"
+                  : "border-warning/55 bg-warning/15 text-warning",
               )}
             >
               <Shield className="h-3 w-3 shrink-0" />
               <span>{t("workflows:liveRun.gate.heroBadge")}</span>
             </span>
 
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-info/35 bg-info/10 text-info text-[10px] font-medium shrink-0">
               {t("workflows:liveRun.gate.syncedToInbox")}
             </span>
 
@@ -439,7 +435,7 @@ export default function WorkflowHumanGateHeroCard({
         </div>
 
         {prBadge && (
-          <span className="inline-flex items-center px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold shrink-0">
+          <span className="inline-flex items-center px-2.5 py-1 rounded-full border border-success/40 bg-success/15 text-success font-mono text-[11px] font-semibold shrink-0">
             {prBadge}
           </span>
         )}
@@ -454,8 +450,8 @@ export default function WorkflowHumanGateHeroCard({
                 className={cn(
                   "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium",
                   checkCard.passed
-                    ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                    : "border-red-500/35 bg-red-500/12 text-red-700 dark:text-red-300",
+                    ? "border-success/35 bg-success/12 text-success"
+                    : "border-danger/35 bg-danger/12 text-danger",
                 )}
               >
                 <Terminal className="h-2.5 w-2.5 shrink-0" />
@@ -466,7 +462,7 @@ export default function WorkflowHumanGateHeroCard({
               </span>
             )}
             {loopCard && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300 text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-loop/35 bg-loop/12 text-loop text-[10px] font-medium">
                 <RefreshCw className="h-2.5 w-2.5 shrink-0" />
                 <span>{loopCard.verdictText}</span>
                 {loopCard.passBadge && (
@@ -497,7 +493,7 @@ export default function WorkflowHumanGateHeroCard({
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/70 hover:bg-accent text-[10px] font-mono text-foreground transition-colors disabled:opacity-75"
               >
                 {art.kind === "image" ? (
-                  <ImageIcon className="h-2.5 w-2.5 text-sky-500 shrink-0" />
+                  <ImageIcon className="h-2.5 w-2.5 text-info shrink-0" />
                 ) : (
                   <FileCode2 className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
                 )}
@@ -516,15 +512,15 @@ export default function WorkflowHumanGateHeroCard({
                   if (checkCard.taskId) onInspectTask?.(checkCard.taskId);
                 }}
                 className={cn(
-                  "rounded-xl border border-border/80 bg-background/75 dark:bg-slate-950/60 p-3 flex flex-col gap-1.5 min-w-0",
+                  "rounded-xl border border-border/80 bg-background/75 p-3 flex flex-col gap-1.5 min-w-0",
                   checkCard.taskId &&
                     onInspectTask &&
-                    "cursor-pointer hover:border-emerald-500/45 transition-colors",
+                    "cursor-pointer hover:border-success/45 transition-colors",
                 )}
               >
                 <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                   <span className="inline-flex items-center gap-1 truncate">
-                    <Terminal className="h-3 w-3 text-emerald-500 shrink-0" />
+                    <Terminal className="h-3 w-3 text-success shrink-0" />
                     {t("workflows:liveRun.gate.checkSummaryTitle")}
                   </span>
                   {checkCard.badge && (
@@ -532,8 +528,8 @@ export default function WorkflowHumanGateHeroCard({
                       className={cn(
                         "font-mono font-bold shrink-0",
                         checkCard.passed
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-red-600 dark:text-red-400",
+                          ? "text-success"
+                          : "text-danger",
                       )}
                     >
                       {checkCard.badge}
@@ -544,8 +540,8 @@ export default function WorkflowHumanGateHeroCard({
                   className={cn(
                     "text-xs font-bold truncate",
                     checkCard.passed
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : "text-red-700 dark:text-red-300",
+                      ? "text-success"
+                      : "text-danger",
                   )}
                 >
                   {/^[✓✕✗]/.test(checkCard.label)
@@ -570,19 +566,19 @@ export default function WorkflowHumanGateHeroCard({
                   if (loopCard.taskId) onInspectTask?.(loopCard.taskId);
                 }}
                 className={cn(
-                  "rounded-xl border border-border/80 bg-background/75 dark:bg-slate-950/60 p-3 flex flex-col gap-1.5 min-w-0",
+                  "rounded-xl border border-border/80 bg-background/75 p-3 flex flex-col gap-1.5 min-w-0",
                   loopCard.taskId &&
                     onInspectTask &&
-                    "cursor-pointer hover:border-violet-500/45 transition-colors",
+                    "cursor-pointer hover:border-loop/45 transition-colors",
                 )}
               >
                 <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                   <span className="inline-flex items-center gap-1 truncate">
-                    <RefreshCw className="h-3 w-3 text-violet-500 shrink-0" />
+                    <RefreshCw className="h-3 w-3 text-loop shrink-0" />
                     {t("workflows:liveRun.gate.reviewVerdictTitle")}
                   </span>
                   {loopCard.passBadge && (
-                    <span className="font-mono font-bold text-violet-600 dark:text-violet-300 shrink-0">
+                    <span className="font-mono font-bold text-loop shrink-0">
                       {loopCard.passBadge}
                     </span>
                   )}
@@ -591,8 +587,8 @@ export default function WorkflowHumanGateHeroCard({
                   className={cn(
                     "text-xs font-bold truncate",
                     loopCard.passed
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : "text-amber-700 dark:text-amber-300",
+                      ? "text-success"
+                      : "text-warning",
                   )}
                 >
                   {loopCard.passed && !/^[✓✕✗]/.test(loopCard.verdictText)
@@ -611,7 +607,7 @@ export default function WorkflowHumanGateHeroCard({
             {previewArtifacts.length > 0 && (
               <div
                 data-testid="gate-hero-artifacts"
-                className="rounded-xl border border-border/80 bg-background/75 dark:bg-slate-950/60 p-3 flex flex-col gap-2 min-w-0"
+                className="rounded-xl border border-border/80 bg-background/75 p-3 flex flex-col gap-2 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                   <span className="truncate">
@@ -637,7 +633,7 @@ export default function WorkflowHumanGateHeroCard({
                           onOpenWorkspaceFile?.(docArtifacts[0].path);
                         }
                       }}
-                      className="inline-flex items-center gap-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-300 hover:underline shrink-0"
+                      className="inline-flex items-center gap-0.5 font-mono text-[10px] text-info hover:underline shrink-0"
                     >
                       <span>{docArtifacts[0].name}</span>
                       <ArrowUpRight className="h-2.5 w-2.5" />
@@ -656,36 +652,36 @@ export default function WorkflowHumanGateHeroCard({
                           onClick={() => onOpenWorkspaceFile?.(img.path)}
                           title={img.path}
                           className={cn(
-                            "rounded-lg border p-2 flex flex-col gap-1.5 text-left transition-transform hover:-translate-y-0.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60",
+                            "rounded-lg border p-2 flex flex-col gap-1.5 text-left transition-transform hover:-translate-y-0.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             isLightPreview
-                              ? "border-slate-300 dark:border-slate-500/60 bg-gradient-to-br from-slate-100 to-white"
-                              : "border-sky-500/35 bg-gradient-to-br from-slate-900 to-slate-800",
+                              ? "border-border bg-background"
+                              : "border-info/35 bg-secondary",
                           )}
                         >
                           <div className="space-y-1">
                             <div
                               className={cn(
                                 "h-1 rounded-full w-3/4",
-                                isLightPreview ? "bg-sky-600/65" : "bg-sky-400/65",
+                                isLightPreview ? "bg-info/70" : "bg-info/60",
                               )}
                             />
                             <div
                               className={cn(
                                 "h-1 rounded-full w-full opacity-45",
-                                isLightPreview ? "bg-slate-400" : "bg-sky-300/50",
+                                isLightPreview ? "bg-muted-foreground/50" : "bg-info/40",
                               )}
                             />
                             <div
                               className={cn(
                                 "h-1 rounded-full w-3/5",
-                                isLightPreview ? "bg-violet-600/70" : "bg-violet-400/75",
+                                isLightPreview ? "bg-loop/70" : "bg-loop/75",
                               )}
                             />
                           </div>
                           <span
                             className={cn(
                               "font-mono text-[9.5px] font-semibold truncate block",
-                              isLightPreview ? "text-sky-800" : "text-sky-300",
+                              isLightPreview ? "text-muted-foreground" : "text-info",
                             )}
                           >
                             {img.name}
@@ -745,7 +741,7 @@ export default function WorkflowHumanGateHeroCard({
               return (
                 <div
                   key={`${pill.stepId}-${idx}`}
-                  className="rounded-xl border border-border/80 bg-background/75 dark:bg-slate-950/60 p-3 flex flex-col gap-1 min-w-0"
+                  className="rounded-xl border border-border/80 bg-background/75 p-3 flex flex-col gap-1 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                     <span className="truncate">{pill.stepId}</span>
@@ -787,7 +783,7 @@ export default function WorkflowHumanGateHeroCard({
                 <button
                   type="button"
                   onClick={() => onOpenWorkspaceFile(activeArtifact.path)}
-                  className="text-[11px] text-sky-600 dark:text-sky-300 hover:underline inline-flex items-center gap-0.5"
+                  className="text-[11px] text-info hover:underline inline-flex items-center gap-0.5"
                 >
                   {t("workflows:liveRun.outputs.openFile")}
                   <ArrowUpRight className="h-3 w-3" />
@@ -813,7 +809,7 @@ export default function WorkflowHumanGateHeroCard({
         <div
           role="alert"
           data-testid="workflow-gate-error"
-          className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
@@ -825,7 +821,7 @@ export default function WorkflowHumanGateHeroCard({
         <div
           role="status"
           data-testid="workflow-gate-resolved-banner"
-          className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+          className="flex items-center gap-2 rounded-lg border border-success/35 bg-success/10 px-3 py-2 text-xs font-medium text-success"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>
@@ -845,7 +841,7 @@ export default function WorkflowHumanGateHeroCard({
             value={steeringNote}
             disabled={busyDecision !== null}
             onChange={(e) => setSteeringNote(e.target.value)}
-            className="w-full rounded-lg border border-border/80 bg-background/85 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-amber-500/50 disabled:opacity-60"
+            className="w-full rounded-lg border border-border/80 bg-background/85 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -857,7 +853,7 @@ export default function WorkflowHumanGateHeroCard({
                   data-testid="gate-approve-btn"
                   disabled={busyDecision !== null}
                   onClick={() => void handleDecision("approve")}
-                  className="h-8 px-3.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500/40 shadow-sm"
+                  className="h-8 px-3.5 text-xs font-semibold bg-success text-success-foreground hover:bg-success/90 border border-success/40 shadow-sm"
                 >
                   {busyDecision === "approve" ? (
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
@@ -878,7 +874,7 @@ export default function WorkflowHumanGateHeroCard({
                   data-testid="gate-request-changes-btn"
                   disabled={busyDecision !== null}
                   onClick={() => void handleDecision("request_changes")}
-                  className="h-8 px-3 text-xs font-medium border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20"
+                  className="h-8 px-3 text-xs font-medium border-warning/50 bg-warning/10 text-warning hover:bg-warning/20"
                 >
                   {busyDecision === "request_changes" ? (
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
@@ -899,7 +895,7 @@ export default function WorkflowHumanGateHeroCard({
                   data-testid="gate-abort-btn"
                   disabled={busyDecision !== null}
                   onClick={() => void handleDecision("abort")}
-                  className="h-8 px-3 text-xs font-medium border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
+                  className="h-8 px-3 text-xs font-medium border-danger/40 bg-danger/10 text-danger hover:bg-danger/20"
                 >
                   {busyDecision === "abort" ? (
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />

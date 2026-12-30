@@ -280,7 +280,9 @@
     "unavailableAgent": "不可用的智能体（{{id}}）",
     "loadingAgentOptions": "正在加载智能体模型与配置选项…",
     "noAgentOptionsHint": "该智能体未提供可配置的模型或模式选项。",
-    "resetChildDefaults": "重置为继承"
+    "resetChildDefaults": "重置为继承",
+    "autoResumeInterruptedLabel": "启动时自动恢复中断的会话",
+    "autoResumeInterruptedDescription": "在崩溃或重启后自动恢复执行中断的会话（每个会话最多连续自动恢复 2 次，并受本地并发上限节流控制）。默认关闭。"
   },
   "shortcuts": {
     "workspaceTitle": "工作区导航快捷键",

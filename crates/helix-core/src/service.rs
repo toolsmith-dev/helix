@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{query, query_as};
@@ -243,6 +243,11 @@ pub(crate) struct ActiveTurnGuard {
     turn_id: u64,
     last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
     sink: Option<Arc<dyn EventSink>>,
+    db: Option<Db>,
+    /// Exact `active_turn_started_at` timestamp persisted for this turn, used to scope
+    /// drop cleanup so it cannot wipe a newer turn's in-flight state.
+    turn_started_at: StdMutex<Option<DateTime<Utc>>>,
+    disarmed: AtomicBool,
 }
 
 impl ActiveTurnGuard {
@@ -257,6 +262,7 @@ impl ActiveTurnGuard {
         entry: ActiveTurnEntry,
         last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
         sink: Option<Arc<dyn EventSink>>,
+        db: Option<Db>,
     ) -> Self {
         let inserted = if let Ok(mut active) = active_turns.lock() {
             active.insert(session_id.clone(), entry);
@@ -273,7 +279,24 @@ impl ActiveTurnGuard {
             turn_id,
             last_activity,
             sink,
+            db,
+            turn_started_at: StdMutex::new(None),
+            disarmed: AtomicBool::new(false),
         }
+    }
+
+    /// Record the exact `active_turn_started_at` timestamp written to SQLite for this
+    /// turn so `Drop` cleanup is scoped to this turn's row state.
+    pub(crate) fn set_turn_started_at(&self, started_at: DateTime<Utc>) {
+        if let Ok(mut slot) = self.turn_started_at.lock() {
+            *slot = Some(started_at);
+        }
+    }
+
+    /// Mark the DB in-flight turn state as already finalized by `record_session_completion`
+    /// so `Drop` skips spawning a redundant SQLite cleanup query.
+    pub(crate) fn disarm_db_cleanup(&self) {
+        self.disarmed.store(true, Ordering::Release);
     }
 }
 
@@ -299,9 +322,75 @@ impl Drop for ActiveTurnGuard {
             false
         };
         if removed {
+            if !self.disarmed.load(Ordering::Acquire) {
+                if let Some(db) = self.db.clone() {
+                    let sid = self.session_id.clone();
+                    let started_at = self
+                        .turn_started_at
+                        .lock()
+                        .ok()
+                        .and_then(|slot| *slot);
+                    let active_turns = Arc::clone(&self.active_turns);
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            // A newer turn may have started after this guard dropped; never
+                            // clear in-flight state that belongs to an active turn.
+                            if active_turns
+                                .lock()
+                                .map(|m| m.contains_key(&sid))
+                                .unwrap_or(false)
+                            {
+                                return;
+                            }
+                            if let Some(started_at) = started_at {
+                                // Scoped to the exact `active_turn_started_at` this turn
+                                // persisted: if a newer turn overwrote it between the check
+                                // above and this update, the WHERE clause matches nothing.
+                                clear_session_in_flight_state_for_turn(&db, &sid, started_at)
+                                    .await;
+                            } else {
+                                clear_session_in_flight_state(&db, &sid).await;
+                            }
+                        });
+                    }
+                }
+            }
             crate::app_control::workspace::emit_app_control_changed(self.sink.as_ref(), "sessions");
         }
     }
+}
+
+/// Clear SQLite in-flight turn metadata for a session that finished or was aborted
+/// without recording a terminal completion state.
+pub(crate) async fn clear_session_in_flight_state(db: &Db, session_id: &str) {
+    let _ = query(
+        "UPDATE sessions
+         SET active_turn_started_at = NULL,
+             completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
+         WHERE id = ? AND (active_turn_started_at IS NOT NULL OR completion_state = 'running')",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Turn-scoped variant of [`clear_session_in_flight_state`]: only clears in-flight state
+/// when `active_turn_started_at` still equals the timestamp persisted for this turn.
+pub(crate) async fn clear_session_in_flight_state_for_turn(
+    db: &Db,
+    session_id: &str,
+    started_at: DateTime<Utc>,
+) {
+    let _ = query(
+        "UPDATE sessions
+         SET active_turn_started_at = NULL,
+             completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
+         WHERE id = ? AND active_turn_started_at = ?",
+    )
+    .bind(session_id)
+    .bind(started_at)
+    .execute(db)
+    .await;
 }
 
 /// RAII guard tracking an in-flight wakeup dispatch/turn for a session.
@@ -394,6 +483,9 @@ pub struct AcpSessionManager {
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub session_completion_state: Arc<StdMutex<HashMap<String, CompletionRecord>>>,
+    /// Serializes interrupted-session resume scans so concurrent `resume_interrupted_sessions`
+    /// calls cannot both claim the same session and enqueue duplicate continuation nudges.
+    pub interrupted_resume_lock: TokioMutex<()>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub in_flight_wakeup_dispatches: Arc<StdMutex<HashMap<String, usize>>>,
     pub session_wakeup_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
@@ -491,6 +583,7 @@ impl Default for AcpSessionManager {
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
+            interrupted_resume_lock: TokioMutex::new(()),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
             in_flight_wakeup_dispatches: Arc::new(StdMutex::new(HashMap::new())),
             session_wakeup_notifiers: Arc::new(StdMutex::new(HashMap::new())),
@@ -728,7 +821,7 @@ impl AcpSessionManager {
             map.remove(session_id);
         }
         let _ = query(
-            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL WHERE id = ?",
+            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL, active_turn_started_at = NULL WHERE id = ?",
         )
         .bind(session_id)
         .execute(db)
@@ -1439,8 +1532,54 @@ pub fn classify_turn_completion(
     ("completed".to_string(), None, None)
 }
 
+/// Persist in-flight turn start metadata in SQLite so a crash or restart mid-turn can be
+/// detected and reconciled on next startup.
+pub async fn mark_session_turn_started_at(
+    acp_manager: &AcpSessionManager,
+    db: &Db,
+    session_id: &str,
+    now: DateTime<Utc>,
+) {
+    // In-memory completion state stores terminal outcomes only: active turns report
+    // `running` from `active_turns` and SQLite `completion_state`. Clear any cached
+    // record (including a prior turn's completed/failed outcome) so mid-turn snapshots
+    // and Captain child fingerprints read the active turn + SQLite instead of stale
+    // terminal state, and an aborted turn cannot leave `running` cached.
+    if let Ok(mut map) = acp_manager.session_completion_state.lock() {
+        map.remove(session_id);
+    }
+    let _ = query(
+        "UPDATE sessions
+         SET completion_state = 'running',
+             completion_error = NULL,
+             failure_category = NULL,
+             active_turn_started_at = ?,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+/// Persist in-flight turn start metadata for a new turn using a fresh timestamp.
+/// Returns the timestamp written to `active_turn_started_at`.
+pub async fn mark_session_turn_started(
+    acp_manager: &AcpSessionManager,
+    db: &Db,
+    session_id: &str,
+) -> DateTime<Utc> {
+    let now = Utc::now();
+    mark_session_turn_started_at(acp_manager, db, session_id, now).await;
+    now
+}
+
 /// Record a terminal turn outcome in memory (for live-state/status queries) and in the
 /// `sessions` table (survives restarts and powers session list summaries).
+/// Clears `active_turn_started_at` and resets `interrupted_turn_count` when a turn
+/// completes normally or is explicitly cancelled by the user.
 pub async fn record_session_completion(
     acp_manager: &AcpSessionManager,
     db: &Db,
@@ -1450,15 +1589,39 @@ pub async fn record_session_completion(
     failure_category: Option<&str>,
 ) {
     acp_manager.record_completion_state(session_id, state, error, failure_category);
-    let _ = query(
-        "UPDATE sessions SET completion_state = ?, completion_error = ?, failure_category = ? WHERE id = ?",
-    )
-    .bind(state)
-    .bind(error)
-    .bind(failure_category)
-    .bind(session_id)
-    .execute(db)
-    .await;
+    if state == "completed" || state == "cancelled" {
+        let _ = query(
+            "UPDATE sessions
+             SET completion_state = ?,
+                 completion_error = ?,
+                 failure_category = ?,
+                 active_turn_started_at = NULL,
+                 interrupted_turn_count = 0,
+                 last_interrupted_at = NULL
+             WHERE id = ?",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(failure_category)
+        .bind(session_id)
+        .execute(db)
+        .await;
+    } else {
+        let _ = query(
+            "UPDATE sessions
+             SET completion_state = ?,
+                 completion_error = ?,
+                 failure_category = ?,
+                 active_turn_started_at = NULL
+             WHERE id = ?",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(failure_category)
+        .bind(session_id)
+        .execute(db)
+        .await;
+    }
 }
 
 /// Returns true when `category` is a recoverable provider failure enabled in `settings`.
@@ -5070,7 +5233,10 @@ pub async fn list_captain_workstreams(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
-    crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
+    let mut summaries =
+        crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await?;
+    let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    Ok(summaries)
 }
 
 pub async fn list_captain_plans(
@@ -5086,13 +5252,15 @@ pub async fn list_all_workstreams(
     project_id: Option<String>,
     include_dismissed: Option<bool>,
 ) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
-    crate::captain::list_all_workstreams(
+    let mut summaries = crate::captain::list_all_workstreams(
         db,
         acp_manager,
         project_id.as_deref(),
         include_dismissed.unwrap_or(true),
     )
-    .await
+    .await?;
+    let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    Ok(summaries)
 }
 
 pub async fn dismiss_captain_workstream(
@@ -10322,6 +10490,9 @@ pub async fn respond_permission_with_sink(
     Ok(())
 }
 
+/// Cancel a turn without a database handle. Prefer [`cancel_prompt_for_session`] with
+/// `Some(db)` for any user-facing Stop surface so durable Captain pending events are
+/// cleared in SQLite and cannot be replayed after a restart.
 pub async fn cancel_prompt(
     sink: Option<Arc<dyn EventSink>>,
     acp_manager: &AcpSessionManager,
@@ -10336,6 +10507,18 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    // Clear any buffered Captain autonomous wakeup events (both in-memory and persisted
+    // in SQLite) before the queued-cancel early return so a pending debounce timer,
+    // post-turn flush, or restart replay cannot restart Captain after the user clicks Stop.
+    if let Some(db) = db {
+        acp_manager
+            .captain_manager
+            .clear_pending_wakeups_durable(db, &session_id)
+            .await;
+    } else {
+        acp_manager.captain_manager.clear_pending_wakeups(&session_id);
+    }
+
     if acp_manager
         .workstream_governor
         .cancel_if_queued(sink.clone(), db, acp_manager, &session_id)
@@ -10350,10 +10533,6 @@ pub async fn cancel_prompt_for_session(
             emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
         }
     }
-
-    // Clear any buffered Captain autonomous wakeup events so a pending debounce timer or
-    // post-turn flush cannot immediately restart Captain after the user clicks Stop.
-    acp_manager.captain_manager.clear_pending_wakeups(&session_id);
 
     let cleared_perms = acp_manager
         .clear_pending_permissions_for_sessions(&[session_id.clone()])
@@ -13625,7 +13804,11 @@ async fn send_prompt_inner(
         active_turn_entry,
         Some(cached.last_activity.clone()),
         sink.clone(),
+        Some(db.clone()),
     );
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
+    mark_session_turn_started_at(acp_manager, db, &session_id, turn_started_at).await;
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();
@@ -15604,6 +15787,7 @@ async fn send_prompt_inner(
             .bind(&session_id)
             .execute(db)
             .await;
+        active_turn_guard.disarm_db_cleanup();
         drop(active_turn_guard);
         if force_cancelled {
             let final_content = assistant_content
@@ -16168,6 +16352,7 @@ async fn send_prompt_inner(
     )
     .await;
 
+    active_turn_guard.disarm_db_cleanup();
     drop(active_turn_guard);
 
     emit_event(

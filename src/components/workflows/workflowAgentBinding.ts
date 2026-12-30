@@ -13,6 +13,12 @@ import type {
   WorkflowValidationDiagnostic,
 } from "../../types";
 import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
+import {
+  isModelConfigOptionKey,
+  normalizeConfigOptionKey,
+} from "../../utils/workflowConfigOptions";
+
+export { normalizeConfigOptionKey } from "../../utils/workflowConfigOptions";
 
 /**
  * Editor-side opaque mirror of `crates/helix-core/src/workflows/bindings.rs` for
@@ -207,10 +213,6 @@ export function normalizeRoleKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/-/g, "_");
 }
 
-export function normalizeConfigOptionKey(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
-}
-
 function trimmedOrNull(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -274,25 +276,29 @@ export function modelFromConfigOptions(
   const entries = Object.entries(configOptions);
   if (modelOptionId) {
     const exact = entries.find(
-      ([key, value]) => key.trim() === modelOptionId && trimmedOrNull(value),
+      ([key, value]) =>
+        key.trim() === modelOptionId.trim() && trimmedOrNull(value),
     );
     if (exact) return trimmedOrNull(exact[1]);
   }
   const normalized = entries.find(
     ([key, value]) =>
-      normalizeConfigOptionKey(key) === "model" && trimmedOrNull(value),
+      isModelConfigOptionKey(key, modelOptionId) && trimmedOrNull(value),
   );
   return normalized ? trimmedOrNull(normalized[1]) : null;
 }
 
-export function explicitModelFromBinding(binding?: {
-  model?: string | null;
-  configOptions?: Record<string, string>;
-} | null): string | null {
+export function explicitModelFromBinding(
+  binding?: {
+    model?: string | null;
+    configOptions?: Record<string, string>;
+  } | null,
+  modelOptionId?: string | null,
+): string | null {
   if (!binding) return null;
   return (
     trimmedOrNull(binding.model) ??
-    modelFromConfigOptions(binding.configOptions)
+    modelFromConfigOptions(binding.configOptions, modelOptionId)
   );
 }
 
@@ -301,7 +307,7 @@ export function withModelAssignment<
     model?: string | null;
     configOptions?: Record<string, string>;
   },
->(layer: T, nextModel: string | null): T {
+>(layer: T, nextModel: string | null, modelOptionId?: string | null): T {
   const next = { ...layer };
   const model = trimmedOrNull(nextModel);
   if (model) {
@@ -309,7 +315,7 @@ export function withModelAssignment<
   } else {
     delete next.model;
   }
-  const cleaned = stripModelConfigOptions(layer.configOptions);
+  const cleaned = stripModelConfigOptions(layer.configOptions, modelOptionId);
   if (cleaned) {
     next.configOptions = cleaned;
   } else {
@@ -344,6 +350,7 @@ export function sanitizeRoleBinding(
 
 export function stripModelConfigOptions(
   configOptions?: Record<string, string> | null,
+  modelOptionId?: string | null,
 ): Record<string, string> | undefined {
   if (!configOptions) return undefined;
   const next: Record<string, string> = {};
@@ -351,7 +358,7 @@ export function stripModelConfigOptions(
     const trimmedKey = key.trim();
     const trimmedValue = trimmedOrNull(value);
     if (!trimmedKey || !trimmedValue) continue;
-    if (normalizeConfigOptionKey(trimmedKey) === "model") continue;
+    if (isModelConfigOptionKey(trimmedKey, modelOptionId)) continue;
     next[trimmedKey] = trimmedValue;
   }
   return Object.keys(next).length > 0 ? next : undefined;
@@ -630,13 +637,41 @@ export function parsePresetRoles(preset: TeamPreset | null | undefined): TeamRol
   }
 }
 
+/** Mirrors backend `slugify_preset_name` for workflow preset-ref lookup. */
+export function slugifyPresetName(raw: string): string {
+  let out = "";
+  let prevDash = false;
+  for (const ch of raw.trim().toLowerCase()) {
+    if (/[a-z0-9]/.test(ch)) {
+      out += ch;
+      prevDash = false;
+    } else if (!prevDash && out.length > 0) {
+      out += "-";
+      prevDash = true;
+    }
+  }
+  return out.replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Mirrors backend `find_preset_by_ref`: exact id, then case-insensitive name,
+ * then slugified name (e.g. `"fullstack-squad"` matches `"Fullstack Squad"`).
+ */
 export function findSelectedPreset(
   definition: WorkflowDefinition,
   teamPresets?: TeamPreset[],
 ): TeamPreset | null {
   const ref = trimmedOrNull(definition.team?.preset);
   if (!ref) return null;
-  return (teamPresets ?? []).find((p) => p.id === ref || p.name === ref) ?? null;
+  const list = teamPresets ?? [];
+  const byId = list.find((p) => p.id === ref);
+  if (byId) return byId;
+  const lower = ref.toLowerCase();
+  const byName = list.find((p) => p.name.trim().toLowerCase() === lower);
+  if (byName) return byName;
+  const slugRef = slugifyPresetName(ref);
+  if (!slugRef) return null;
+  return list.find((p) => slugifyPresetName(p.name) === slugRef) ?? null;
 }
 
 function findPresetRole(
@@ -916,6 +951,69 @@ export function resolveLoopEffectiveBinding(
   return resolveBindingLayers(layers, context, roleKey);
 }
 
+/**
+ * Effective binding for a loop step's shared parent fields (`agentConnectionId`,
+ * `model`, `configOptions`, `targetNodeId`). The parent step layer applies to both
+ * evaluator and optimizer; role/preset layers only resolve here when the loop step
+ * itself declares a role (otherwise each actor tab resolves its own role).
+ */
+export function resolveLoopParentEffectiveBinding(
+  context: EffectiveBindingContext,
+  step: WorkflowStep,
+  options?: EffectiveBindingOptions,
+): EffectiveAgentModelBinding {
+  const layers: BindingLayer[] = [
+    {
+      source: "step",
+      agentConnectionId: options?.ignoreAgent
+        ? null
+        : trimmedOrNull(step.agentConnectionId),
+      agentKind: options?.ignoreAgent ? null : trimmedOrNull(step.agentKind),
+      agentName: options?.ignoreAgent ? null : trimmedOrNull(step.agentName),
+      model: options?.ignoreModel ? null : trimmedOrNull(step.model),
+      configOptions: options?.ignoreModel
+        ? stripModelConfigOptions(step.configOptions)
+        : step.configOptions,
+    },
+  ];
+  const stepRole = trimmedOrNull(step.role);
+  if (stepRole) {
+    const roleKey = normalizeRoleKey(stepRole);
+    const roleBindingKey = findWorkflowRoleBindingKey(
+      context.definition.roles,
+      roleKey,
+    );
+    const roleBinding =
+      roleBindingKey && context.definition.roles
+        ? context.definition.roles[roleBindingKey]
+        : undefined;
+    if (roleBinding) {
+      layers.push({
+        source: "role",
+        agentConnectionId: trimmedOrNull(roleBinding.agentConnectionId),
+        agentKind: trimmedOrNull(roleBinding.agentKind),
+        agentName: trimmedOrNull(roleBinding.agentName),
+        model: trimmedOrNull(roleBinding.model),
+        configOptions: roleBinding.configOptions,
+      });
+    }
+    pushLowerLayers(layers, context, roleKey);
+    return resolveBindingLayers(layers, context, roleKey);
+  }
+  layers.push({
+    source: "team",
+    agentConnectionId: trimmedOrNull(
+      context.definition.team?.defaultAgentConnectionId,
+    ),
+    agentKind: trimmedOrNull(context.definition.team?.defaultAgentKind),
+    agentName: trimmedOrNull(context.definition.team?.defaultAgentName),
+    model: trimmedOrNull(context.definition.team?.defaultModel),
+    configOptions: null,
+  });
+  layers.push(buildDefaultLayer(context));
+  return resolveBindingLayers(layers, context, "");
+}
+
 export function resolveRoleEffectiveBinding(
   context: EffectiveBindingContext,
   roleKey: string,
@@ -1082,6 +1180,7 @@ export function collectActorFieldDiagnostics(
   diagnostics: WorkflowValidationDiagnostic[] | undefined,
   actorPath: string,
   fieldNames?: ActorFieldNames,
+  modelOptionId?: string | null,
 ): ActorFieldDiagnostics {
   const agentField = fieldNames?.agent ?? "agentConnectionId";
   const agentKindField = fieldNames?.agentKind ?? deriveAgentKindField(agentField);
@@ -1114,7 +1213,7 @@ export function collectActorFieldDiagnostics(
       model.push(diagnostic);
     } else if (diagnostic.path.startsWith(configPrefix)) {
       const key = diagnostic.path.slice(configPrefix.length);
-      if (normalizeConfigOptionKey(key) === "model") model.push(diagnostic);
+      if (isModelConfigOptionKey(key, modelOptionId)) model.push(diagnostic);
       else config.push(diagnostic);
     }
   }

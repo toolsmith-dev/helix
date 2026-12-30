@@ -293,6 +293,14 @@ pub fn run() {
                         e
                     );
                 }
+                if let Err(e) =
+                    helix_core::recovery::reconcile_interrupted_sessions(&pool, None).await
+                {
+                    eprintln!(
+                        "[helix] Warning: failed to reconcile interrupted sessions: {}",
+                        e
+                    );
+                }
                 let secret_store = helix_core::secrets::SecretStore::init(Some(&app_dir))
                     .expect("failed to initialize secret store");
                 let acp_manager = Arc::new(
@@ -343,6 +351,38 @@ pub fn run() {
                         Some(shared_event_sink.clone()),
                     )
                     .await;
+                if let Err(e) = helix_core::captain::replay_pending_captain_events(
+                    &pool,
+                    &acp_manager,
+                    Some(shared_event_sink.clone()),
+                )
+                .await
+                {
+                    eprintln!(
+                        "[helix] Warning: failed to replay pending Captain events: {}",
+                        e
+                    );
+                }
+                {
+                    let resume_pool = pool.clone();
+                    let resume_acp = acp_manager.clone();
+                    let resume_sink = shared_event_sink.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) =
+                            helix_core::recovery::maybe_auto_resume_interrupted_sessions(
+                                resume_pool,
+                                resume_acp,
+                                Some(resume_sink),
+                            )
+                            .await
+                        {
+                            eprintln!(
+                                "[helix] Warning: failed to auto-resume interrupted sessions: {}",
+                                e
+                            );
+                        }
+                    });
+                }
                 {
                     let conn_pool = pool.clone();
                     let conn_acp = acp_manager.clone();
@@ -533,6 +573,9 @@ pub fn run() {
             commands::set_captain_workstream_status,
             commands::list_captain_wakeups,
             commands::cancel_captain_wakeup,
+            commands::list_interrupted_sessions,
+            commands::resume_interrupted_sessions,
+            commands::dismiss_interrupted_sessions,
             commands::get_host_resource_snapshot,
             commands::list_worktree_storage_summary,
             commands::cleanup_merged_worktrees,

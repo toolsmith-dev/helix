@@ -471,7 +471,10 @@
       "roleBindingOptionValuePlaceholder": "e.g. high",
       "roleBindingOptionValueAria": "Value for {{key}}",
       "roleBindingAddOption": "Add option",
-      "roleBindingRemoveOptionAria": "Remove {{key}} option"
+      "roleBindingRemoveOptionAria": "Remove {{key}} option",
+      "loopParentBindingTitle": "Loop Step Binding",
+      "loopParentBindingBadge": "Evaluator + Optimizer",
+      "loopParentBindingSubtitle": "Shared agent and model inherited by both actors unless an actor tab overrides them."
     },
     "stepKinds": {
       "agent": "Agent",

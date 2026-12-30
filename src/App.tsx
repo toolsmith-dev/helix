@@ -30,6 +30,7 @@ import {
   deleteSession,
   deleteTag,
   disconnectSessionAcp,
+  dismissInterruptedSessions,
   focusSessionWindow,
   getCustomThemes,
   getInboxSummary,
@@ -43,6 +44,7 @@ import {
   listAgentConnections,
   listAllPullRequests,
   listAllSessionTags,
+  listInterruptedSessions,
   listNotifications,
   listProjects,
   listSessionsForProject,
@@ -54,16 +56,19 @@ import {
   nativeBrowserHide,
   onCaptainCardActed,
   onInboxUpdated,
+  onInterruptedSessionsUpdated,
   onNotificationCreated,
   onNotificationUpdated,
   onProjectActivityUpdated,
   onSessionSnoozeUpdated,
   onWorkflowGateAwaiting,
   onWorkflowGateResolved,
+  onWorkstreamQueueUpdated,
   openSessionWindow,
   openWorkspaceWindow,
   removeTagFromSession,
   respondAppControl,
+  resumeInterruptedSessions,
   rolloverCaptainSession,
   saveCustomThemes,
   sendPrompt,
@@ -97,6 +102,7 @@ import {
 } from "./backend";
 import type {
   ActionNeededItem,
+  InterruptedSessionInfo,
   AgentConnection,
   AppControlChangedEvent,
   AppControlRequestEvent,
@@ -257,6 +263,7 @@ import FirstRunWizardModal, {
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import ConnectionStatusBanner from "./components/ConnectionStatusBanner";
+import InterruptedSessionsBanner from "./components/InterruptedSessionsBanner";
 import WorkspaceBootstrapState from "./components/WorkspaceBootstrapState";
 import { useRemoteConnectionStatus } from "./hooks/useRemoteConnectionStatus";
 import SimpleModeBar, {
@@ -596,6 +603,9 @@ function App() {
     null,
   );
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [interruptedSessions, setInterruptedSessions] = useState<
+    InterruptedSessionInfo[]
+  >([]);
   const [popoutError, setPopoutError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [uiPreferencesHydrated, setUiPreferencesHydrated] = useState(false);
@@ -2237,11 +2247,37 @@ function App() {
       }
     };
 
+    const syncInterruptedSessions = async () => {
+      try {
+        const list = await listInterruptedSessions?.();
+        if (!active || !Array.isArray(list)) return;
+        setInterruptedSessions(list);
+      } catch {
+        // ignore if unsupported or offline
+      }
+    };
+
     void syncActiveSessions();
+    void syncInterruptedSessions();
+
+    register(
+      onInterruptedSessionsUpdated?.(() => {
+        void syncInterruptedSessions();
+      }) ?? Promise.resolve(() => {}),
+    );
+
+    // A queued resume can be cancelled from the workstream queue UI; refresh the banner
+    // list so a still-interrupted session reappears as recoverable.
+    register(
+      onWorkstreamQueueUpdated?.(() => {
+        void syncInterruptedSessions();
+      }) ?? Promise.resolve(() => {}),
+    );
 
     register(
       backendListen("ws-connected", () => {
         void syncActiveSessions();
+        void syncInterruptedSessions();
         if (bootstrapStatusRef.current === "error") {
           setBootstrapStatus("loading");
           void loadProjectsRef.current({ isInitial: true });
@@ -2255,6 +2291,7 @@ function App() {
     register(
       backendListen("ws-reconnected", () => {
         void syncActiveSessions();
+        void syncInterruptedSessions();
         const needsInitialBootstrap = bootstrapStatusRef.current !== "ready";
         if (needsInitialBootstrap) {
           setBootstrapStatus("loading");
@@ -7121,6 +7158,46 @@ function App() {
             <X className="h-3.5 w-3.5" />
           </Button>
         </div>
+      )}
+      {bootstrapStatus === "ready" && interruptedSessions.length > 0 && (
+        <InterruptedSessionsBanner
+          sessions={interruptedSessions}
+          onResume={async (sessionIds) => {
+            const res = await resumeInterruptedSessions(sessionIds);
+            try {
+              const refreshed = await listInterruptedSessions();
+              setInterruptedSessions(Array.isArray(refreshed) ? refreshed : []);
+            } catch {
+              setInterruptedSessions((prev) =>
+                sessionIds
+                  ? prev.filter((s) => !sessionIds.includes(s.sessionId))
+                  : [],
+              );
+            }
+            return res;
+          }}
+          onDismiss={async (sessionIds) => {
+            const count = await dismissInterruptedSessions(sessionIds);
+            try {
+              const refreshed = await listInterruptedSessions();
+              setInterruptedSessions(Array.isArray(refreshed) ? refreshed : []);
+            } catch {
+              setInterruptedSessions((prev) =>
+                sessionIds
+                  ? prev.filter((s) => !sessionIds.includes(s.sessionId))
+                  : [],
+              );
+            }
+            return count;
+          }}
+          onOpenSession={(sid, pid) => {
+            if (isSimpleMode) {
+              void handleOpenSessionInSimpleOverlay(sid, pid);
+            } else {
+              void handleOpenSessionById(sid, pid);
+            }
+          }}
+        />
       )}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {!isSimpleMode && sidebarPresence.shouldRender &&

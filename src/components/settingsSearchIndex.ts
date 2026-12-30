@@ -153,8 +153,8 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
     id: "agents",
     group: "agents_orchestration",
     label: "ACP Agents",
-    description: "Configure ACP agent connections, executables, transports, defaults, and provider updates.",
-    keywords: ["acp", "agent", "agents", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
+    description: "Configure ACP agent connections (Claude Code, Codex, GitHub Copilot CLI, and more), executables, transports, defaults, and provider updates.",
+    keywords: ["acp", "agent", "agents", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
   },
   {
     id: "captain",
@@ -336,8 +336,8 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     tab: "agents",
     section: "ACP Agents",
     label: "Manage ACP Agent Connections",
-    description: "Add, edit, test, sign in, set default, or remove ACP agents (Claude Code, Codex, Gemini CLI, Hermes, OpenCode, Devin, Antigravity).",
-    keywords: ["acp", "agent", "agents", "connection", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "default", "executable"],
+    description: "Add, edit, test, sign in, set default, or remove ACP agents (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, Hermes, OpenCode, Devin, Antigravity).",
+    keywords: ["acp", "agent", "agents", "connection", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "default", "executable"],
     anchorId: "setting-agents-list",
   }),
   makeSetting({
@@ -630,6 +630,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     description: "Automatically show the Active Workstreams drawer when opening a Captain thread.",
     keywords: ["captain", "workstreams", "drawer", "expand", "orchestration"],
     anchorId: "setting-captain-auto-open-workstreams",
+  }),
+  makeSetting({
+    id: "captain:auto-resume-interrupted-sessions",
+    tab: "captain",
+    section: "Captain Mode",
+    label: "Auto-resume interrupted sessions on startup",
+    description: "Automatically resume sessions left mid-turn after a crash or restart, with crash-loop guardrails and concurrency throttling.",
+    keywords: ["captain", "interrupted", "resume", "auto-resume", "recovery", "crash", "restart", "resilience"],
+    anchorId: "setting-captain-auto-resume-interrupted-sessions",
   }),
   makeSetting({
     id: "captain:default-scope",

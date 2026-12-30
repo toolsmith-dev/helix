@@ -600,6 +600,7 @@ import {
   listCaptainPlans,
   listCaptainWorkstreams,
   restoreCaptainWorkstream,
+  setCaptainWorkstreamStatus,
   forceStartQueuedWorkstream,
   cancelQueuedWorkstream,
   importAcpSession,
@@ -1976,6 +1977,46 @@ export default function SessionView({
       );
       try {
         await restoreCaptainWorkstream(childSessionId);
+      } catch {
+        // refresh will reconcile
+      } finally {
+        finishCaptainWorkstreamMutation();
+      }
+    },
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
+  );
+  const handleMarkCaptainWorkstreamMerged = useCallback(
+    async (childSessionId: string) => {
+      beginCaptainWorkstreamMutation();
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId
+            ? { ...w, workstreamStatus: "merged", state: "merged" }
+            : w,
+        ),
+      );
+      try {
+        await setCaptainWorkstreamStatus(childSessionId, "merged");
+      } catch {
+        // refresh will reconcile
+      } finally {
+        finishCaptainWorkstreamMutation();
+      }
+    },
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
+  );
+  const handleReopenCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      beginCaptainWorkstreamMutation();
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId
+            ? { ...w, workstreamStatus: null, state: "ready" }
+            : w,
+        ),
+      );
+      try {
+        await setCaptainWorkstreamStatus(childSessionId, null);
       } catch {
         // refresh will reconcile
       } finally {
@@ -12861,12 +12902,6 @@ export default function SessionView({
                   }
                   size="icon"
                   aria-label="Open terminal"
-                  title={(() => {
-                    const hint = formatShortcutForDisplay(
-                      activeSettings.workspaceShortcuts.toggleTerminal,
-                    );
-                    return hint ? `Interactive terminal (${hint})` : "Interactive terminal";
-                  })()}
                   onClick={() => {
                     if (showSidePanel && sidePanelTab === "terminal") {
                       setShowSidePanel(false);
@@ -12930,12 +12965,6 @@ export default function SessionView({
                   variant={showSidePanel ? "secondary" : "ghost"}
                   size="icon"
                   aria-label="Toggle side panel"
-                  title={(() => {
-                    const hint = formatShortcutForDisplay(
-                      activeSettings.workspaceShortcuts.toggleDiffReview,
-                    );
-                    return hint ? `Toggle side panel (${hint})` : "Toggle side panel";
-                  })()}
                   onClick={() => setShowSidePanel((v) => !v)}
                   className={cn(
                     "h-7 w-7 relative",
@@ -18881,6 +18910,12 @@ export default function SessionView({
             }
             onRestoreWorkstream={(wsId) =>
               void handleRestoreCaptainWorkstream(wsId)
+            }
+            onMarkWorkstreamMerged={(wsId) =>
+              void handleMarkCaptainWorkstreamMerged(wsId)
+            }
+            onReopenWorkstream={(wsId) =>
+              void handleReopenCaptainWorkstream(wsId)
             }
             onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
             onForceStartWorkstream={(wsId) =>

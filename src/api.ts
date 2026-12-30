@@ -86,6 +86,10 @@ import type {
   GeneratedTeamPreset,
   GlobalTaskQueueState,
   HandoffSessionWorkerInput,
+  InterruptedSessionInfo,
+  InterruptedSessionsUpdatedEvent,
+  ResumeInterruptedSessionItem,
+  ResumeInterruptedSessionsResult,
   HindsightBank,
   HostResourceSnapshot,
   ImportExternalSessionItem,
@@ -685,6 +689,40 @@ export const cancelQueuedWorkstream = (
   sessionId: string,
 ): Promise<QueuedWorkstreamActionResult> =>
   invoke("cancel_queued_workstream", { sessionId });
+
+export type {
+  InterruptedSessionInfo,
+  InterruptedSessionsUpdatedEvent,
+  ResumeInterruptedSessionItem,
+  ResumeInterruptedSessionsResult,
+};
+
+export const listInterruptedSessions = (): Promise<InterruptedSessionInfo[]> =>
+  invoke("list_interrupted_sessions");
+
+export const resumeInterruptedSessions = (
+  sessionIds?: string[],
+): Promise<ResumeInterruptedSessionsResult> =>
+  invoke(
+    "resume_interrupted_sessions",
+    sessionIds !== undefined ? { sessionIds } : { all: true },
+  );
+
+export const dismissInterruptedSessions = (
+  sessionIds?: string[],
+): Promise<number> =>
+  invoke(
+    "dismiss_interrupted_sessions",
+    sessionIds !== undefined ? { sessionIds } : { all: true },
+  );
+
+export const onInterruptedSessionsUpdated = (
+  cb: (event: InterruptedSessionsUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<InterruptedSessionsUpdatedEvent>(
+    "interrupted-sessions-updated",
+    (event) => cb(event.payload),
+  );
 
 export const onWorkstreamQueueUpdated = (
   cb: (event: WorkstreamQueueUpdatedEvent) => void,

@@ -1590,7 +1590,11 @@ pub async fn send_remote_bound_prompt_with_timing(
         active_turn.clone(),
         None,
         sink.clone(),
+        Some(db.clone()),
     );
+    let turn_started_at = Utc::now();
+    active_turn_guard.set_turn_started_at(turn_started_at);
+    service::mark_session_turn_started_at(acp_manager, db, &session.id, turn_started_at).await;
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid).await;
     }
@@ -1896,6 +1900,7 @@ pub async fn send_remote_bound_prompt_with_timing(
                     });
                 }
             }
+            active_turn_guard.disarm_db_cleanup();
             drop(active_turn_guard);
             if let Some(ref pid) = session.project_id {
                 crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
@@ -1910,6 +1915,7 @@ pub async fn send_remote_bound_prompt_with_timing(
             Ok(outcome.cancelled)
         }
         Err(err) => {
+            active_turn_guard.disarm_db_cleanup();
             drop(active_turn_guard);
             if let Some(ref pid) = session.project_id {
                 crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)

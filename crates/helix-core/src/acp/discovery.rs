@@ -575,6 +575,7 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
         "hermes" => &["hermes"],
         "devin-cli" => &["devin"],
         "deepseek-harness" => &["dsh"],
+        "copilot" => &["copilot"],
         "claude-code" => &["claude-agent-acp", "npx"],
         "codex" => &["codex-acp", "npx"],
         "gemini-cli" => &["gemini", "npx"],
@@ -644,7 +645,7 @@ pub async fn probe_cli_version(executable: &str) -> Option<String> {
     }
 }
 
-fn normalized_command_stem(cmd: &str) -> String {
+pub(crate) fn normalized_command_stem(cmd: &str) -> String {
     let trimmed = cmd.trim().trim_end_matches(['/', '\\']);
     let base = trimmed
         .rsplit(['/', '\\'])
@@ -716,6 +717,7 @@ pub fn connection_matches_preset(
         "claude-code" if joined_args.contains("claude-agent-acp") => true,
         "codex" if joined_args.contains("codex-acp") => true,
         "gemini-cli" if joined_args.contains("gemini-cli") || existing_stem == "gemini" => true,
+        "copilot" if joined_args.contains("@github/copilot") => true,
         _ => false,
     }
 }
@@ -908,6 +910,16 @@ const PRESET_SCAN_SPECS: &[PresetScanSpec] = &[
         companion_cli: None,
         auth_hint: Some("api_key"),
         check_app_bundle: true,
+    },
+    PresetScanSpec {
+        preset_id: "copilot",
+        label: "GitHub Copilot CLI",
+        binary: "copilot",
+        args: &["--acp"],
+        npx_package: None,
+        companion_cli: None,
+        auth_hint: Some("cli_login"),
+        check_app_bundle: false,
     },
 ];
 

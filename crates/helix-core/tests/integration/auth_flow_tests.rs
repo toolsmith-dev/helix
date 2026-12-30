@@ -388,6 +388,118 @@ async fn credentials_auth_flow_stores_encrypted_secret_and_updates_agent_env() {
 }
 
 #[tokio::test]
+async fn list_auth_methods_for_copilot_includes_verify_login_device_and_token() {
+    let copilot = AgentConnection {
+        id: "copilot-test".to_string(),
+        name: "GitHub Copilot CLI".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"copilot","args":["--acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    };
+
+    let methods = list_auth_methods_for_agent(&copilot).await;
+    let ids: Vec<&str> = methods.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "acp-verify",
+            "copilot-terminal",
+            "copilot-device",
+            "generic-api-key"
+        ]
+    );
+    assert_eq!(methods[0].kind, "acp_agent");
+    assert_eq!(methods[1].kind, "terminal");
+    assert_eq!(methods[2].kind, "terminal");
+    assert_eq!(methods[3].kind, "credentials");
+    assert!(
+        methods
+            .iter()
+            .find(|m| m.id == "copilot-device")
+            .and_then(|m| m.description.as_deref())
+            .unwrap_or_default()
+            .contains("copilot login --device-code"),
+        "copilot-device should run `copilot login --device-code`"
+    );
+
+    // npx @github/copilot and path-qualified copilot.cmd classify as Copilot too
+    let npx_conn = AgentConnection {
+        id: "copilot-npx".to_string(),
+        name: "My Custom Agent".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"npx","args":["-y","@github/copilot","--acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    };
+    let npx_ids: Vec<String> = list_auth_methods_for_agent(&npx_conn)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        npx_ids,
+        vec![
+            "acp-verify",
+            "copilot-terminal",
+            "copilot-device",
+            "generic-api-key"
+        ]
+    );
+
+    let cmd_conn = AgentConnection {
+        id: "copilot-cmd".to_string(),
+        name: "Agent".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"C:\\nvm4w\\nodejs\\copilot.cmd","args":["--acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    };
+    let cmd_ids: Vec<String> = list_auth_methods_for_agent(&cmd_conn)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        cmd_ids,
+        vec![
+            "acp-verify",
+            "copilot-terminal",
+            "copilot-device",
+            "generic-api-key"
+        ]
+    );
+
+    // Unrelated agents keep their own provider kind
+    let claude = AgentConnection {
+        id: "claude-test".to_string(),
+        name: "Claude Code".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"npx","args":["-y","@agentclientprotocol/claude-agent-acp"]}"#
+            .to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+        agent_kind: None,
+    };
+    let claude_ids: Vec<String> = list_auth_methods_for_agent(&claude)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        claude_ids,
+        vec!["acp-verify", "claude-terminal", "claude-api-key"]
+    );
+}
+
+#[tokio::test]
 async fn list_auth_methods_for_jcode_includes_verify_terminal_and_api_key() {
     let conn = AgentConnection {
         id: "jcode-test".to_string(),

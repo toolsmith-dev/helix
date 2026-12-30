@@ -45,6 +45,8 @@ export interface MissionControlKanbanBoardProps {
   onOpenProject: (projectId: string) => void;
   onDismissWorkstream: (sessionId: string) => void | Promise<void>;
   onRestoreWorkstream: (sessionId: string) => void | Promise<void>;
+  onMarkWorkstreamMerged?: (sessionId: string) => void | Promise<void>;
+  onReopenWorkstream?: (sessionId: string) => void | Promise<void>;
   onOpenTaskQueue?: () => void;
 }
 
@@ -302,6 +304,8 @@ export default function MissionControlKanbanBoard({
   onOpenProject,
   onDismissWorkstream,
   onRestoreWorkstream,
+  onMarkWorkstreamMerged,
+  onReopenWorkstream,
   onOpenTaskQueue,
 }: MissionControlKanbanBoardProps) {
   const { t } = useTranslation(["missionControl", "common"]);
@@ -636,7 +640,28 @@ export default function MissionControlKanbanBoard({
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
             </button>
 
-            {isMerged ? null : isDismissed ? (
+            {isMerged ? (
+              onReopenWorkstream ? (
+                <button
+                  type="button"
+                  title={t("missionControl:kanban.card.reopenTitle")}
+                  data-testid={`mc-kanban-reopen-${ws.sessionId}`}
+                  aria-label={t("missionControl:kanban.card.reopenAria", {
+                    title: ws.title,
+                  })}
+                  disabled={isBusy}
+                  onClick={() => void onReopenWorkstream(ws.sessionId)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/70 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isBusy ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                  ) : (
+                    <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                  )}
+                  <span>{t("missionControl:kanban.card.reopen")}</span>
+                </button>
+              ) : null
+            ) : isDismissed ? (
               <button
                 type="button"
                 title={t("missionControl:kanban.card.restoreTitle")}
@@ -656,24 +681,46 @@ export default function MissionControlKanbanBoard({
                 <span>{t("missionControl:kanban.card.restore")}</span>
               </button>
             ) : (
-              <button
-                type="button"
-                title={t("missionControl:kanban.card.dismissTitle")}
-                data-testid={`mc-kanban-dismiss-${ws.sessionId}`}
-                aria-label={t("missionControl:kanban.card.dismissAria", {
-                  title: ws.title,
-                })}
-                disabled={isBusy}
-                onClick={() => void onDismissWorkstream(ws.sessionId)}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-transparent hover:border-border/70 hover:bg-accent text-[10px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {isBusy ? (
-                  <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
-                ) : (
-                  <Archive className="h-2.5 w-2.5 shrink-0" />
+              <>
+                {column === "ready" && onMarkWorkstreamMerged && (
+                  <button
+                    type="button"
+                    title={t("missionControl:kanban.card.markDoneTitle")}
+                    data-testid={`mc-kanban-mark-done-${ws.sessionId}`}
+                    aria-label={t("missionControl:kanban.card.markDoneAria", {
+                      title: ws.title,
+                    })}
+                    disabled={isBusy}
+                    onClick={() => void onMarkWorkstreamMerged(ws.sessionId)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                    )}
+                    <span>{t("missionControl:kanban.card.markDone")}</span>
+                  </button>
                 )}
-                <span>{t("missionControl:kanban.card.dismiss")}</span>
-              </button>
+                <button
+                  type="button"
+                  title={t("missionControl:kanban.card.dismissTitle")}
+                  data-testid={`mc-kanban-dismiss-${ws.sessionId}`}
+                  aria-label={t("missionControl:kanban.card.dismissAria", {
+                    title: ws.title,
+                  })}
+                  disabled={isBusy}
+                  onClick={() => void onDismissWorkstream(ws.sessionId)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-transparent hover:border-border/70 hover:bg-accent text-[10px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isBusy ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                  ) : (
+                    <Archive className="h-2.5 w-2.5 shrink-0" />
+                  )}
+                  <span>{t("missionControl:kanban.card.dismiss")}</span>
+                </button>
+              </>
             )}
           </div>
         </div>

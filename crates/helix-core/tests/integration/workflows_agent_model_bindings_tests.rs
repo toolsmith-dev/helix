@@ -190,8 +190,23 @@ struct ValidationFixture {
     preset: TeamPreset,
 }
 
+async fn seed_remote_worker_node(db: &Db) {
+    let now = chrono::Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO worker_nodes (id, name, kind, url, config_json, enabled, created_at, updated_at) VALUES (?, ?, 'remote_helix', '', '{}', 1, ?, ?)",
+    )
+    .bind("node-remote-1")
+    .bind("Remote One")
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .expect("seed remote worker node");
+}
+
 async fn setup_validation_fixture() -> ValidationFixture {
     let db = init_memory_db().await.expect("init memory db");
+    seed_remote_worker_node(&db).await;
     let tmp = TempDir::new("helix-workflow-bindings");
 
     let claude = seed_agent(&db, "Claude Code").await;
@@ -335,6 +350,10 @@ stages:
         role: reviewer
         agentConnectionId: agent-claude
         model: claude-sonnet
+        targetNodeId: node-remote-1
+        configOptions:
+          effort: high
+          thought_level: medium
         maxIterations: 2
         evaluator:
           role: reviewer
@@ -407,7 +426,27 @@ stages:
     );
 
     let review_loop = &def.stages[0].steps[1];
+    assert_eq!(review_loop.role.as_deref(), Some("reviewer"));
+    assert_eq!(
+        review_loop.agent_connection_id.as_deref(),
+        Some("agent-claude")
+    );
     assert_eq!(review_loop.model.as_deref(), Some("claude-sonnet"));
+    assert_eq!(
+        review_loop.target_node_id.as_deref(),
+        Some("node-remote-1")
+    );
+    assert_eq!(
+        review_loop.config_options.get("effort").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(
+        review_loop
+            .config_options
+            .get("thought_level")
+            .map(String::as_str),
+        Some("medium")
+    );
     let evaluator = review_loop.evaluator.as_ref().expect("evaluator");
     assert_eq!(
         evaluator.agent_connection_id.as_deref(),
@@ -474,6 +513,14 @@ stages:
     assert_eq!(
         serialized_json["stages"][0]["steps"][0]["model"],
         json!("gemini-flash")
+    );
+    assert_eq!(
+        serialized_json["stages"][0]["steps"][1]["targetNodeId"],
+        json!("node-remote-1")
+    );
+    assert_eq!(
+        serialized_json["stages"][0]["steps"][1]["configOptions"]["effort"],
+        json!("high")
     );
     assert_eq!(
         serialized_json["stages"][0]["steps"][1]["evaluator"]["agentConnectionId"],
@@ -2389,6 +2436,482 @@ async fn validation_db_project_default_agent_and_team_preset_context() {
     assert_eq!(diag.path, "team.preset");
     assert!(diag.line.is_some());
     let _ = fx.preset.id;
+}
+
+#[tokio::test]
+async fn validation_db_remote_targets_keep_remote_agent_and_model_refs_opaque() {
+    let fx = setup_validation_fixture().await;
+    let save_yaml = |yaml: String| {
+        let db = &fx.db;
+        let project_id = fx.project.id.clone();
+        async move {
+            save_workflow(
+                db,
+                SaveWorkflowInput {
+                    target_scope: WorkflowTargetScope::Workspace,
+                    project_id: Some(project_id),
+                    slug: None,
+                    workflow_id: None,
+                    format: Some(WorkflowFormat::Yaml),
+                    raw_content: yaml,
+                },
+            )
+            .await
+        }
+    };
+
+    // Explicit remote-only agent id + model on a remote-targeted agent step:
+    // validation and save must not attempt local agent resolution or catalog checks.
+    let remote_step_yaml = build_workflow_yaml(
+        "",
+        "",
+        &agent_step(
+            "do_remote",
+            Some("implementer"),
+            "        targetNodeId: node-remote-1\n        agentConnectionId: remote-agent-1\n        model: Remote Opus\n        configOptions:\n          devinVersion: devin-1.5\n",
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &remote_step_yaml, Some(WorkflowFormat::Yaml), None)
+            .await;
+    assert!(
+        result.valid,
+        "remote step must validate without local agent lookup: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "remote refs are opaque and must not emit local catalog diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_yaml(remote_step_yaml)
+        .await
+        .expect("remote step workflow must save");
+
+    // Remote-targeted loop actors with remote-only agents/models also stay opaque.
+    let remote_loop_yaml = build_workflow_yaml(
+        "",
+        "",
+        &loop_step(
+            None,
+            "        targetNodeId: node-remote-1\n",
+            "          agentConnectionId: remote-reviewer\n          model: Remote Reviewer Model\n",
+            "          agentConnectionId: remote-implementer\n          model: Remote Implementer Model\n",
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &remote_loop_yaml, Some(WorkflowFormat::Yaml), None)
+            .await;
+    assert!(
+        result.valid,
+        "remote loop must validate without local agent lookup: {:?}",
+        result.diagnostics
+    );
+    assert!(result.diagnostics.is_empty(), "diags={:?}", result.diagnostics);
+    save_yaml(remote_loop_yaml)
+        .await
+        .expect("remote loop workflow must save");
+
+    // Remote-targeted Team Preset role: preset role carries a remote-only agent id and
+    // target node; local validation must skip resolving it against local connections.
+    let _remote_preset = create_team_preset(
+        &fx.db,
+        TeamPresetInput {
+            name: "Remote Preset".to_string(),
+            description: String::new(),
+            project_id: None,
+            roles: vec![TeamRoleConfig {
+                role: "reviewer".to_string(),
+                label: "Remote Reviewer".to_string(),
+                agent_connection_id: Some("remote-agent-1".to_string()),
+                agent_kind: None,
+                agent_name: None,
+                config_options: HashMap::from([(
+                    "model".to_string(),
+                    "Remote Opus".to_string(),
+                )]),
+                instructions: String::new(),
+                enabled: true,
+                target_node_id: Some("node-remote-1".to_string()),
+            }],
+            max_parallel_workers: 3,
+            max_retries: 10,
+            auto_run_plan: false,
+            auto_approve_workers: true,
+            auto_merge_worktrees: true,
+            is_default: false,
+        },
+    )
+    .await
+    .expect("create remote-targeted preset");
+    let remote_preset_yaml = build_workflow_yaml(
+        "  preset: remote-preset\n",
+        "",
+        &agent_step("review", Some("reviewer"), ""),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &remote_preset_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "remote-targeted preset role must not be resolved locally: {:?}",
+        result.diagnostics
+    );
+    assert!(result.diagnostics.is_empty(), "diags={:?}", result.diagnostics);
+    save_yaml(remote_preset_yaml)
+        .await
+        .expect("remote preset workflow must save");
+
+    // Local-targeted steps still reject unknown local agent references.
+    let local_unknown_yaml = build_workflow_yaml(
+        "",
+        "",
+        &agent_step(
+            "do_local",
+            Some("implementer"),
+            "        agentConnectionId: remote-agent-1\n        model: Remote Opus\n",
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &local_unknown_yaml, Some(WorkflowFormat::Yaml), None)
+            .await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_AGENT_CONNECTION")
+        .expect("local unknown agent must still error");
+    assert_eq!(diag.path, "stages[0].steps[0].agentConnectionId");
+}
+
+#[tokio::test]
+async fn validation_db_evaluator_only_and_optimizer_only_remote_targets_keep_remote_roles_opaque() {
+    let fx = setup_validation_fixture().await;
+    let save_yaml = |yaml: String| {
+        let db = &fx.db;
+        let project_id = fx.project.id.clone();
+        async move {
+            save_workflow(
+                db,
+                SaveWorkflowInput {
+                    target_scope: WorkflowTargetScope::Workspace,
+                    project_id: Some(project_id),
+                    slug: None,
+                    workflow_id: None,
+                    format: Some(WorkflowFormat::Yaml),
+                    raw_content: yaml,
+                },
+            )
+            .await
+        }
+    };
+
+    // Evaluator-only remote target: the loop container inherits the evaluator's
+    // remote-only workflow role `reviewer`, but only the evaluator targets the remote
+    // node. Validation must not resolve roles.reviewer locally through the container.
+    let evaluator_remote_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            None,
+            "",
+            "          role: reviewer\n          targetNodeId: node-remote-1\n",
+            "          role: implementer\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &evaluator_remote_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "evaluator-only remote target must not locally resolve its remote role: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected evaluator-only remote diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_yaml(evaluator_remote_yaml)
+        .await
+        .expect("evaluator-only remote workflow must save");
+
+    // Optimizer-only remote target: evaluator runs locally with `reviewer`, optimizer
+    // targets remote with workflow role `implementer` naming a remote-only agent.
+    let optimizer_remote_yaml = build_workflow_yaml(
+        "",
+        "  implementer:\n    agentConnectionId: remote-gemini\n    model: Remote Gemini\n",
+        &loop_step(
+            None,
+            "",
+            "          role: reviewer\n",
+            "          role: implementer\n          targetNodeId: node-remote-1\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &optimizer_remote_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "optimizer-only remote target must not locally resolve its remote role: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected optimizer-only remote diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_yaml(optimizer_remote_yaml)
+        .await
+        .expect("optimizer-only remote workflow must save");
+}
+
+#[tokio::test]
+async fn validation_db_all_remote_loop_explicit_container_role_is_consistent_with_compiler() {
+    let fx = setup_validation_fixture().await;
+
+    // Both loop actors target remote and use roles distinct from the explicit container
+    // role `reviewer`, whose workflow binding names a remote-only agent. Validation and
+    // save must treat the non-executing container role as opaque remote scope, matching
+    // compiler role resolution.
+    let yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "",
+            "          role: evaluator\n          targetNodeId: node-remote-1\n",
+            "          role: implementer\n          targetNodeId: node-remote-1\n",
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
+    assert!(
+        result.valid,
+        "all-remote loop explicit container role must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected all-remote container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml,
+        },
+    )
+    .await
+    .expect("all-remote loop explicit container role must save");
+}
+
+#[tokio::test]
+async fn validation_db_remote_loop_container_with_mixed_and_local_actor_overrides_validates() {
+    let fx = setup_validation_fixture().await;
+
+    // The container itself targets remote (`step.targetNodeId`), with a remote-only
+    // explicit container role distinct from actor roles. One actor overrides locally
+    // while the other inherits the remote step target.
+    let mixed_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "        targetNodeId: node-remote-1\n",
+            "          role: evaluator\n          targetNodeId: local\n",
+            "          role: implementer\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &mixed_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "remote loop container with mixed actor overrides must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected mixed-override container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: mixed_yaml,
+        },
+    )
+    .await
+    .expect("remote loop container with mixed actor overrides must save");
+
+    // Both actors explicitly override to local under the remote loop container target.
+    let both_local_yaml = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &loop_step(
+            Some("reviewer"),
+            "        targetNodeId: node-remote-1\n",
+            "          role: evaluator\n          targetNodeId: local\n",
+            "          role: implementer\n          targetNodeId: local\n",
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &both_local_yaml,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(
+        result.valid,
+        "remote loop container with both actors local must validate: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.is_empty(),
+        "unexpected both-local container diagnostics: {:?}",
+        result.diagnostics
+    );
+    save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: both_local_yaml,
+        },
+    )
+    .await
+    .expect("remote loop container with both actors local must save");
+}
+
+#[tokio::test]
+async fn validation_db_targetless_remote_role_still_requires_static_remote_target() {
+    let fx = setup_validation_fixture().await;
+
+    // Save-time validation only knows static targets (actor/step `targetNodeId` and
+    // preset role targets), not a future run `workerNodeId` override. A targetless actor
+    // whose workflow role names a remote-only agent therefore still fails save-time
+    // validation instead of silently accepting an unresolvable local binding.
+    let targetless = build_workflow_yaml(
+        "",
+        "  reviewer:\n    agentConnectionId: remote-claude\n    model: Remote Opus\n",
+        &agent_step("review", Some("reviewer"), ""),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &targetless, Some(WorkflowFormat::Yaml), None).await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_AGENT_CONNECTION")
+        .expect("targetless remote-only role must still error at save time");
+    assert_eq!(diag.path, "roles.reviewer.agentConnectionId");
+}
+
+#[tokio::test]
+async fn validation_db_validates_loop_container_parent_binding_not_only_substeps() {
+    let fx = setup_validation_fixture().await;
+
+    // Evaluator/optimizer both override agent + model with valid local values; the loop
+    // container's own parent binding is still invalid and must be diagnosed.
+    let evaluator_extra = format!(
+        "          agentConnectionId: {}\n          model: Claude Opus 4.5\n",
+        fx.claude.id
+    );
+    let optimizer_extra = format!(
+        "          agentConnectionId: {}\n          model: gemini-2.5-flash\n",
+        fx.gemini.id
+    );
+    let invalid_parent_agent = build_workflow_yaml(
+        "",
+        "",
+        &loop_step(
+            None,
+            "        agentConnectionId: missing-loop-parent-agent\n",
+            &evaluator_extra,
+            &optimizer_extra,
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &invalid_parent_agent,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(!result.valid, "container parent agent must be validated");
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_AGENT_CONNECTION")
+        .expect("UNKNOWN_AGENT_CONNECTION for loop container");
+    assert_eq!(diag.path, "stages[0].steps[0].agentConnectionId");
+
+    // Invalid parent model on a valid parent agent is also diagnosed even when both
+    // actors override the model with their own valid choices.
+    let invalid_parent_model = build_workflow_yaml(
+        "",
+        "",
+        &loop_step(
+            None,
+            &format!(
+                "        agentConnectionId: {}\n        model: bogus-parent-model\n",
+                fx.claude.id
+            ),
+            &evaluator_extra,
+            &optimizer_extra,
+        ),
+    );
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &invalid_parent_model,
+        Some(WorkflowFormat::Yaml),
+        None,
+    )
+    .await;
+    assert!(!result.valid, "container parent model must be validated");
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_MODEL")
+        .expect("UNKNOWN_MODEL for loop container");
+    assert_eq!(diag.path, "stages[0].steps[0].model");
+
+    // Valid parent binding + actor overrides validates cleanly.
+    let valid_parent = build_workflow_yaml(
+        "",
+        "",
+        &loop_step(
+            None,
+            &format!(
+                "        agentConnectionId: {}\n        model: Claude Opus 4.5\n",
+                fx.claude.id
+            ),
+            &evaluator_extra,
+            &optimizer_extra,
+        ),
+    );
+    let result =
+        validate_workflow_with_db(&fx.db, &valid_parent, Some(WorkflowFormat::Yaml), None).await;
+    assert!(result.valid, "diags={:?}", result.diagnostics);
 }
 
 // ---------------------------------------------------------------------------

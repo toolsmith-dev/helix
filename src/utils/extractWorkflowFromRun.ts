@@ -16,6 +16,7 @@ import {
   parseTaskConfigOptions,
   parseTeamworkRunConfig,
 } from "./teamworkConfig";
+import { isModelConfigOptionKey } from "./workflowConfigOptions";
 import {
   getTaskNodeKind,
   parseTaskOutputSchema,
@@ -474,13 +475,10 @@ function buildStepOutputs(
   return undefined;
 }
 
-function normalizeConfigOptionKey(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
-}
-
 /**
  * Splits a persisted `config_options_json` map into a first-class `model` value and
- * the remaining config options (matching the backend's model option detection).
+ * the remaining config options (matching the backend's model option detection,
+ * including legacy catalog ids such as `devinVersion`).
  */
 function splitTaskModelConfigOptions(
   task: TeamworkTask,
@@ -491,7 +489,7 @@ function splitTaskModelConfigOptions(
   for (const [key, value] of Object.entries(parsed)) {
     const trimmedValue = value.trim();
     if (!trimmedValue) continue;
-    if (normalizeConfigOptionKey(key) === "model" && !model) {
+    if (isModelConfigOptionKey(key) && !model) {
       model = trimmedValue;
       continue;
     }
@@ -1254,7 +1252,15 @@ function serializeStep(lines: string[], indent: number, step: WorkflowStep): voi
   }
 
   if (step.kind === "loop") {
-    // Parent loop-step binding fields are inherited by evaluator/optimizer substeps.
+    // Parent loop binding fields are inherited by both evaluator and optimizer;
+    // preserve them through visual edits and "Format YAML" round-trips.
+    if (step.role) pushYamlField(lines, inner, "role", step.role);
+    if (step.skills && step.skills.length > 0) {
+      pushYamlField(lines, inner, "skills", step.skills);
+    }
+    if (step.useWorktree !== undefined && step.useWorktree !== null) {
+      pushYamlField(lines, inner, "useWorktree", step.useWorktree);
+    }
     if (step.agentConnectionId) {
       pushYamlField(lines, inner, "agentConnectionId", step.agentConnectionId);
     }

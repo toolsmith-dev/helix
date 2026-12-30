@@ -433,6 +433,9 @@ pub struct DeclaredAgentBinding {
     pub agent_kind: Option<String>,
     pub agent_name: Option<String>,
     pub model: Option<String>,
+    /// Legacy config option key the winning model came from (e.g. `devinVersion`);
+    /// `None` when the model was declared via the first-class `model` field.
+    pub model_config_key: Option<String>,
     pub config_options: BTreeMap<String, String>,
     pub agent_source: Option<BindingSource>,
     pub model_source: Option<BindingSource>,
@@ -441,6 +444,22 @@ pub struct DeclaredAgentBinding {
 impl DeclaredAgentBinding {
     pub fn declares_agent(&self) -> bool {
         self.agent_connection_id.is_some() || self.agent_kind.is_some() || self.agent_name.is_some()
+    }
+
+    /// Declared config options plus the winning declared model emitted under its output
+    /// config key (`model` for first-class declarations, legacy option id otherwise).
+    /// Matches compiled remote task/role/loop-substep config options.
+    pub fn remote_config_options(&self) -> BTreeMap<String, String> {
+        let mut opts = self.config_options.clone();
+        if let Some(model) = self.model.as_deref() {
+            let key = self
+                .model_config_key
+                .as_deref()
+                .filter(|k| !k.trim().is_empty())
+                .unwrap_or(DEFAULT_MODEL_OPTION_ID);
+            opts.insert(key.to_string(), model.to_string());
+        }
+        opts
     }
 }
 
@@ -1424,12 +1443,14 @@ pub fn extract_declared_binding(layers: &[AgentBindingLayer]) -> DeclaredAgentBi
             declared.agent_source = Some(layer.source.clone());
         }
         if declared.model.is_none() {
-            if let Some((raw, _)) = layer_explicit_model(layer, "model") {
+            if let Some((raw, key)) = layer_explicit_model(layer, "model") {
                 declared.model = Some(raw);
                 declared.model_source = Some(layer.source.clone());
-            } else if let Some((raw, _)) = layer_explicit_model(layer, "devinVersion") {
+                declared.model_config_key = key;
+            } else if let Some((raw, key)) = layer_explicit_model(layer, "devinVersion") {
                 declared.model = Some(raw);
                 declared.model_source = Some(layer.source.clone());
+                declared.model_config_key = key;
             }
         }
     }

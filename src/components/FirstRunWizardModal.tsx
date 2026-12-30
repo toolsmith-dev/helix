@@ -111,6 +111,13 @@ const FALLBACK_CONNECTOR_PRESETS: Array<{
     authHint: "OpenAI login or API key",
   },
   {
+    presetId: "copilot",
+    label: "GitHub Copilot CLI",
+    command: "copilot",
+    args: ["--acp"],
+    authHint: "GitHub Copilot login",
+  },
+  {
     presetId: "opencode",
     label: "OpenCode",
     command: "opencode",
@@ -123,6 +130,16 @@ function folderBasename(dirPath: string): string {
   const trimmed = dirPath.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? "";
+}
+
+function formatConnectorVersion(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed) return "";
+  const match = trimmed.match(
+    /(?:^|[^0-9A-Za-z._])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[^0-9A-Za-z.]|\.(?!\d))/i,
+  );
+  if (!match?.[1]) return trimmed;
+  return `v${match[1].replace(/[.-]+$/, "")}`;
 }
 
 function extractCommandFromAgent(agent: AgentConnection): string {
@@ -1453,7 +1470,7 @@ export default function FirstRunWizardModal({
                               </div>
                               <div className="text-[11px] text-muted-foreground truncate">
                                 {card.version
-                                  ? `v${card.version}`
+                                  ? formatConnectorVersion(card.version)
                                   : card.authHint ?? card.command}
                               </div>
                               {(() => {

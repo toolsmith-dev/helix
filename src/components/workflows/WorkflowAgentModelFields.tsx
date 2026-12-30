@@ -84,8 +84,8 @@ function DiagnosticRow({
       className={cn(
         "flex items-start gap-1.5 rounded-md border px-2 py-1 text-[10.5px] leading-snug",
         isError
-          ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
-          : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+          ? "border-danger/35 bg-danger/10 text-danger"
+          : "border-warning/35 bg-warning/10 text-warning",
       )}
     >
       {isError ? (
@@ -195,7 +195,10 @@ export function WorkflowAgentModelFields({
       ? (logicalSelectedAgent?.id ?? "")
       : explicitAgent;
   const pinnedAgent = isPinned
-    ? findAgentConnectionByRef(availableAgents, explicitAgent)
+    ? (findAgentConnectionByRef(availableAgents, explicitAgent) ??
+      (isRemoteTarget
+        ? findAgentConnectionByRef(agentConnections, explicitAgent)
+        : null))
     : null;
   const portablePinnedAgent = pinnedAgent
     ? buildPortableAgentRef(pinnedAgent)
@@ -208,13 +211,33 @@ export function WorkflowAgentModelFields({
       return { agentConnectionId: binding?.agentConnectionId ?? null };
     }
     const resolvedId = binding?.agentConnectionId ?? null;
+    if (resolvedId && availableAgents.some((agent) => agent.id === resolvedId)) {
+      return {
+        targetNodeId,
+        targetNodeName,
+        agentConnectionId: resolvedId,
+        agentKind: null,
+        agentName: null,
+      };
+    }
+    // A legacy coordinator-local pin is never sent to the worker: translate it to
+    // logical kind/name refs the worker can resolve against its own agent list.
+    const pinnedLocal =
+      resolvedId !== null
+        ? findAgentConnectionByRef(agentConnections, resolvedId)
+        : null;
+    const kind = pinnedLocal
+      ? agentKindOf(pinnedLocal)
+      : (binding?.declaredAgentKind ?? null);
+    const name = pinnedLocal
+      ? pinnedLocal.name.trim() || null
+      : (binding?.declaredAgentName ?? null);
     return {
       targetNodeId,
       targetNodeName,
-      agentConnectionId:
-        resolvedId ?? binding?.declaredAgentConnectionId ?? null,
-      agentKind: resolvedId ? null : (binding?.declaredAgentKind ?? null),
-      agentName: resolvedId ? null : (binding?.declaredAgentName ?? null),
+      agentConnectionId: resolvedId && !pinnedLocal ? resolvedId : null,
+      agentKind: kind,
+      agentName: name,
     };
   };
   const probeRequest = buildProbeRequest(effectiveBinding);
@@ -253,6 +276,39 @@ export function WorkflowAgentModelFields({
       })),
     [availableAgents, isRemoteTarget, t],
   );
+
+  // A legacy coordinator-local pin on a remote-target actor is not in the worker's
+  // agent list; keep its resolved name visible in the picker (and offer Make portable).
+  const agentChoicesForSelect: SelectChoice[] = useMemo(() => {
+    if (
+      !isPinned ||
+      !pinnedAgent ||
+      availableAgents.some((agent) => agent.id === explicitAgent)
+    ) {
+      return agentChoices;
+    }
+    return [
+      {
+        value: explicitAgent,
+        name: pinnedAgent.name,
+        description: [
+          agentKindOf(pinnedAgent) ?? t("editor.inspector.agentKindUnknown"),
+          isRemoteTarget
+            ? t("editor.inspector.workerAgentPinLabel")
+            : t("editor.inspector.agentPinLabel"),
+        ].join(" · "),
+      },
+      ...agentChoices,
+    ];
+  }, [
+    agentChoices,
+    availableAgents,
+    explicitAgent,
+    isPinned,
+    isRemoteTarget,
+    pinnedAgent,
+    t,
+  ]);
 
   const inheritedAgentDisplay =
     inheritedAgentName?.trim() ||
@@ -463,8 +519,8 @@ export function WorkflowAgentModelFields({
   const activeNotice = notice?.actorKey === actorKey ? notice.message : null;
 
   const triggerHeightClass = compact
-    ? "h-7 rounded-md dark:bg-[#0b1324]"
-    : "h-8 rounded-lg dark:bg-[#111c33]";
+    ? "h-7 rounded-md"
+    : "h-8 rounded-lg";
 
   return (
     <div
@@ -491,7 +547,7 @@ export function WorkflowAgentModelFields({
                 title={t("editor.inspector.makePortableAgentAria", {
                   name: portablePinnedAgent.agentName,
                 })}
-                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success hover:bg-success/20 disabled:opacity-50"
               >
                 {t("editor.inspector.makePortableAgent")}
               </button>
@@ -501,7 +557,7 @@ export function WorkflowAgentModelFields({
             dataTestId={`${idPrefix}-agent-select`}
             ariaLabel={t("editor.inspector.agentConnection")}
             optionName={t("editor.inspector.agentConnection")}
-            choices={agentChoices}
+            choices={agentChoicesForSelect}
             value={agentSelectValue}
             emptyOptionLabel={inheritAgentLabel}
             disabled={isReadOnly}
@@ -510,8 +566,8 @@ export function WorkflowAgentModelFields({
               triggerHeightClass,
               agentSelectValue &&
                 (logicalByDefault && !isPinned
-                  ? "border-sky-500/45 bg-sky-500/[0.06]"
-                  : "border-indigo-500/45 bg-indigo-500/[0.06]"),
+                  ? "border-info/45 bg-info/[0.06]"
+                  : "border-agent/45 bg-agent/[0.06]"),
             )}
             onChange={handleAgentChange}
           />
@@ -560,7 +616,7 @@ export function WorkflowAgentModelFields({
             <div
               data-testid={`${idPrefix}-worker-agents-error`}
               role="status"
-              className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+              className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
             >
               <span className="min-w-0 break-words">
                 {t("editor.inspector.workerAgentsError", {
@@ -572,7 +628,7 @@ export function WorkflowAgentModelFields({
                   type="button"
                   data-testid={`${idPrefix}-worker-agents-retry`}
                   onClick={onRetryWorkerAgents}
-                  className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-background"
+                  className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-background"
                 >
                   <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
                   {t("editor.inspector.workerAgentsRetry")}
@@ -616,7 +672,7 @@ export function WorkflowAgentModelFields({
             variant="form"
             triggerClassName={cn(
               triggerHeightClass,
-              explicitModelValue && "border-emerald-500/45 bg-emerald-500/[0.06]",
+              explicitModelValue && "border-success/45 bg-success/[0.06]",
             )}
             onChange={handleModelChange}
           />
@@ -659,7 +715,7 @@ export function WorkflowAgentModelFields({
         <div
           data-testid={`${idPrefix}-model-error`}
           role="status"
-          className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+          className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
         >
           <span className="min-w-0 break-words">
             {t("editor.inspector.modelProbeError", {
@@ -671,7 +727,7 @@ export function WorkflowAgentModelFields({
               type="button"
               data-testid={`${idPrefix}-model-retry`}
               onClick={() => retryCatalogProbe(probeRequest)}
-              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-background"
+              className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-background"
             >
               <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
               {t("editor.inspector.modelRetry")}
@@ -704,7 +760,7 @@ export function WorkflowAgentModelFields({
         <div
           data-testid={`${idPrefix}-model-reconciled`}
           role="status"
-          className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200"
+          className="rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
         >
           {activeNotice}
         </div>

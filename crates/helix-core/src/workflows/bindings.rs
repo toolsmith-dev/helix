@@ -815,6 +815,12 @@ fn clean_opt(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// True when a raw target-node reference points at a remote worker rather than
+/// the local runtime. Empty references and the explicit `"local"` sentinel are local.
+pub fn target_ref_is_remote(raw: Option<&str>) -> bool {
+    clean_opt(raw).is_some_and(|target| !target.eq_ignore_ascii_case("local"))
+}
+
 /// Default role for a standalone agent step: explicit step role, else `implementer`.
 pub fn resolve_step_role(step: &WorkflowStep) -> String {
     clean_opt(step.role.as_deref())
@@ -1381,6 +1387,48 @@ pub fn resolve_binding_layers(
         agent_kind,
         agent_name,
         agent_source,
+        explicit_model,
+        model_source,
+        model_source_config_key,
+        model_option_id,
+        model_status,
+        config_options,
+    }
+}
+
+/// Resolves the same highest-to-lowest precedence for a remote-targeted actor.
+///
+/// Remote worker agent ids and model catalogs belong to the remote peer, not the
+/// local database, so this path performs no local lookup, catalog validation, or
+/// canonicalization: winning references and legacy model values pass through
+/// unchanged. A first-class `model` is emitted under `"model"` (the only option id
+/// knowable without a catalog); legacy keys such as `devinVersion` stay untouched
+/// when they are not normalized-model keys.
+///
+/// Local runtime/session/project and agent-connection default layers are ignored:
+/// a remote worker must resolve its own mapped agent/worker defaults when no
+/// workflow, preset, run, or team layer names an agent, never inherit the local
+/// session's agent id.
+pub fn resolve_opaque_binding_layers(
+    layers_high_to_low: &[AgentBindingLayer],
+) -> ResolvedAgentBinding {
+    let declared = crate::workflows::binding_policy::extract_declared_binding(layers_high_to_low);
+    let explicit_model = declared.model.clone();
+    let model_source = declared.model_source.clone();
+    let model_source_config_key = declared.model_config_key.clone();
+    let model_option_id = model_source_config_key
+        .clone()
+        .unwrap_or_else(|| DEFAULT_MODEL_OPTION_ID.to_string());
+    let model_status = match explicit_model.as_ref() {
+        Some(raw) => ModelStatus::CatalogUnavailable { raw: raw.clone() },
+        None => ModelStatus::Default,
+    };
+    let config_options = declared.remote_config_options();
+    ResolvedAgentBinding {
+        agent_connection_id: declared.agent_connection_id,
+        agent_kind: declared.agent_kind,
+        agent_name: declared.agent_name,
+        agent_source: declared.agent_source,
         explicit_model,
         model_source,
         model_source_config_key,

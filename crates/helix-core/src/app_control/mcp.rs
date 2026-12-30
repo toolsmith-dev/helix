@@ -502,7 +502,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_create_session",
-            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
+            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. Agent precedence for Captain callers: explicit agentId/agentName > saved Captain child default agent > the Captain session's current agent > project default agent > global default agent. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -510,8 +510,8 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "projectId": { "type": "string" },
                     "projectName": { "type": "string" },
                     "title": { "type": "string" },
-                    "agentId": { "type": "string" },
-                    "agentName": { "type": "string" },
+                    "agentId": { "type": "string", "description": "Optional agent connection ID. Overrides the saved Captain child default and Captain-agent inheritance." },
+                    "agentName": { "type": "string", "description": "Optional agent connection name (same precedence as agentId)." },
                     "model": { "type": "string", "description": "Optional ACP model override for the new session (validated against advertised model choices)." },
                     "mode": { "type": "string", "description": "Optional ACP permission/approval mode override (validated against advertised mode choices)." },
                     "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override (validated against advertised choices)." },
@@ -903,7 +903,7 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
     );
     items.push(json!({
         "name": "app_start_teamwork",
-            "description": "Start a multi-agent Agent Teamwork run on a new or existing child session (automatically linked to the calling Captain session). Supports Auto Team mode (where the Planner designs tailored roles and DAG and can assign specific roles/tasks to remote worker nodes like a Linux worker) or explicit role definitions with per-role targetNodeId.",
+            "description": "Start a multi-agent Agent Teamwork run on a new or existing child session (automatically linked to the calling Captain session). Supports Auto Team mode (where the Planner designs tailored roles and DAG and can assign specific roles/tasks to remote worker nodes like a Linux worker) or explicit role definitions with per-role targetNodeId. When creating a new session from a Captain, the planner/default agent follows: explicit agentId/agentName > saved Captain child default agent > the Captain session's current agent > project default agent > global default agent (existing-session runs keep the session's agent).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -912,8 +912,8 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                     "projectId": { "type": "string", "description": "Target project ID when creating a new session." },
                     "projectName": { "type": "string", "description": "Target project name when creating a new session." },
                     "title": { "type": "string", "description": "Optional title for the new Teamwork session." },
-                    "agentId": { "type": "string", "description": "Optional agent connection ID for the planner/default roles." },
-                    "agentName": { "type": "string", "description": "Optional agent connection name." },
+                    "agentId": { "type": "string", "description": "Optional agent connection ID for the planner/default roles. Overrides the saved Captain child default and Captain-agent inheritance (new-session runs)." },
+                    "agentName": { "type": "string", "description": "Optional agent connection name (same precedence as agentId)." },
                     "model": { "type": "string", "description": "Optional model override." },
                     "mode": { "type": "string", "description": "Optional ACP permission/approval mode override." },
                     "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override." },

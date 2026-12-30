@@ -96,22 +96,22 @@ export function WorkflowLaunchPreflightPanel({
       className={cn(
         "mx-2.5 sm:mx-3 mt-1.5 mb-1 rounded-lg border px-2.5 py-2 text-[11px] min-w-0",
         hardBlocked
-          ? "border-rose-500/45 bg-rose-500/[0.06] dark:bg-rose-500/10"
+          ? "border-danger/45 bg-danger/[0.06]"
           : requiresConfirmation
-            ? "border-amber-500/45 bg-amber-500/[0.06] dark:bg-amber-500/10"
-            : "border-border/70 bg-muted/25 dark:bg-slate-950/40",
+            ? "border-warning/45 bg-warning/[0.06]"
+            : "border-border/70 bg-muted/25",
       )}
     >
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="inline-flex items-center gap-1.5 min-w-0 font-semibold text-foreground">
           {hardBlocked || requiresConfirmation ? (
             <AlertTriangle
-              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              className="h-3.5 w-3.5 shrink-0 text-warning"
               aria-hidden="true"
             />
           ) : (
             <Check
-              className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+              className="h-3.5 w-3.5 shrink-0 text-success"
               aria-hidden="true"
             />
           )}
@@ -121,8 +121,8 @@ export function WorkflowLaunchPreflightPanel({
             className={cn(
               "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold shrink-0",
               policy === "fallback"
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-                : "border-sky-500/40 bg-sky-500/10 text-sky-800 dark:text-sky-200",
+                ? "border-warning/40 bg-warning/10 text-warning"
+                : "border-info/40 bg-info/10 text-info",
             )}
           >
             {policy === "fallback"
@@ -153,7 +153,7 @@ export function WorkflowLaunchPreflightPanel({
               key={`${error.code}-${error.actor ?? ""}-${error.path ?? ""}-${idx}`}
               data-testid={`workflow-preflight-error-${idx}`}
               role="alert"
-              className="rounded border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[10.5px] text-rose-800 dark:text-rose-200 break-words"
+              className="rounded border border-danger/35 bg-danger/10 px-2 py-1 text-[10.5px] text-danger break-words"
             >
               <div className="font-semibold">
                 {[error.code, error.actor, error.path]
@@ -195,7 +195,7 @@ export function WorkflowLaunchPreflightPanel({
               <div
                 key={`${entry.actor}-${idx}`}
                 data-testid={`workflow-preflight-actor-${idx}`}
-                className="rounded border border-border/70 bg-background/70 dark:bg-slate-900/60 px-2 py-1 min-w-0"
+                className="rounded border border-border/70 bg-background/70 px-2 py-1 min-w-0"
               >
                 <div className="font-semibold text-foreground break-words">
                   {entry.actor}
@@ -243,7 +243,7 @@ export function WorkflowLaunchPreflightPanel({
                       <div
                         key={`${warning.code}-${warning.layer}-${warnIdx}`}
                         data-testid={`workflow-preflight-actor-${idx}-warning-${warnIdx}`}
-                        className="text-[10px] leading-snug text-amber-700 dark:text-amber-300 break-words"
+                        className="text-[10px] leading-snug text-warning break-words"
                       >
                         {t("launchBar.preflight.skippedLayer", {
                           code: warning.code,
@@ -261,7 +261,7 @@ export function WorkflowLaunchPreflightPanel({
             <div
               key={`${warning.code}-${warning.layer}-${idx}`}
               data-testid={`workflow-preflight-warning-${idx}`}
-              className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200 break-words"
+              className="rounded border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning break-words"
             >
               {t("launchBar.preflight.warningItem", {
                 code: warning.code,
@@ -275,8 +275,8 @@ export function WorkflowLaunchPreflightPanel({
       )}
 
       {requiresConfirmation && (
-        <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5">
-          <label className="flex items-start gap-1.5 cursor-pointer select-none text-[11px] text-amber-900 dark:text-amber-100">
+        <div className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5">
+          <label className="flex items-start gap-1.5 cursor-pointer select-none text-[11px] text-warning">
             <input
               type="checkbox"
               data-testid="workflow-preflight-fallback-confirm"
@@ -291,7 +291,7 @@ export function WorkflowLaunchPreflightPanel({
               <span className="font-semibold block">
                 {t("launchBar.preflight.fallbackConfirmLabel")}
               </span>
-              <span className="text-[10px] text-amber-800/90 dark:text-amber-200/80 block">
+              <span className="text-[10px] text-warning/90 block">
                 {t("launchBar.preflight.fallbackConfirmHint")}
               </span>
             </span>
@@ -610,8 +610,8 @@ const WorkflowLaunchBar = forwardRef<
           className={cn(
             "border-b px-2.5 py-1.5 min-w-0 max-w-full",
             hasHighlightedMissing
-              ? "border-amber-500/45 bg-amber-500/[0.08] dark:bg-amber-500/10"
-              : "border-border/60 bg-muted/25 dark:bg-slate-950/40",
+              ? "border-warning/45 bg-warning/[0.08]"
+              : "border-border/60 bg-muted/25",
           )}
         >
           <button
@@ -627,7 +627,7 @@ const WorkflowLaunchBar = forwardRef<
               setMobileSheetOpen(true);
             }}
             className={cn(
-              "w-full min-w-0 max-w-full flex items-center justify-between gap-2 text-left rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50",
+              "w-full min-w-0 max-w-full flex items-center justify-between gap-2 text-left rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer",
             )}
           >
@@ -638,8 +638,8 @@ const WorkflowLaunchBar = forwardRef<
                   className={cn(
                     "inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border text-[10.5px] font-semibold shrink-0 whitespace-nowrap",
                     hasHighlightedMissing
-                      ? "border-amber-500/60 ring-1 ring-amber-500/70 bg-amber-500/15 text-amber-800 dark:text-amber-200"
-                      : "border-amber-500/45 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                      ? "border-warning/60 ring-1 ring-warning/70 bg-warning/15 text-warning"
+                      : "border-warning/45 bg-warning/10 text-warning",
                   )}
                 >
                   <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -668,8 +668,8 @@ const WorkflowLaunchBar = forwardRef<
                     className={cn(
                       "inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border text-[10.5px] min-w-0 max-w-[130px] overflow-hidden",
                       gateHighlight
-                        ? "border-amber-500/35 bg-amber-500/[0.08] text-amber-700 dark:text-amber-300"
-                        : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 text-foreground",
+                        ? "border-warning/35 bg-warning/[0.08] text-warning"
+                        : "border-border/80 bg-background text-foreground",
                     )}
                   >
                     <span className="text-muted-foreground font-medium shrink-0">
@@ -694,9 +694,9 @@ const WorkflowLaunchBar = forwardRef<
               )}
 
               {secondaryInputs.length === 0 && showPresetOverride && (
-                <span className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border border-border/80 bg-background/90 dark:bg-slate-900/80 text-[10.5px] min-w-0 max-w-full overflow-hidden">
+                <span className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border border-border/80 bg-background text-[10.5px] min-w-0 max-w-full overflow-hidden">
                   <Users
-                    className="h-3 w-3 text-violet-600 dark:text-violet-400 shrink-0"
+                    className="h-3 w-3 text-loop shrink-0"
                     aria-hidden="true"
                   />
                   <span className="text-muted-foreground font-medium shrink-0">
@@ -710,7 +710,7 @@ const WorkflowLaunchBar = forwardRef<
               )}
             </div>
 
-            <span className="inline-flex items-center gap-1 shrink-0 text-[10.5px] font-semibold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 shrink-0 text-[10.5px] font-semibold text-primary whitespace-nowrap">
               <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t("launchBar.tapToEdit")}</span>
             </span>
@@ -746,7 +746,7 @@ const WorkflowLaunchBar = forwardRef<
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                       <Zap
-                        className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400 shrink-0"
+                        className="h-3.5 w-3.5 text-success shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">
@@ -796,8 +796,8 @@ const WorkflowLaunchBar = forwardRef<
                             className={cn(
                               "w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50",
                               boolVal
-                                ? "border-emerald-500/45 bg-emerald-500/10 dark:bg-emerald-500/15"
-                                : "border-border bg-background hover:border-indigo-500/40",
+                                ? "border-success/45 bg-success/10"
+                                : "border-border bg-background hover:border-primary/40",
                             )}
                           >
                             <div className="min-w-0">
@@ -814,7 +814,7 @@ const WorkflowLaunchBar = forwardRef<
                               className={cn(
                                 "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0",
                                 boolVal
-                                  ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                  ? "bg-success/20 text-success"
                                   : "bg-muted text-muted-foreground",
                               )}
                             >
@@ -862,7 +862,7 @@ const WorkflowLaunchBar = forwardRef<
                                 className={cn(
                                   "text-[10px] font-semibold uppercase tracking-wide",
                                   isMissing
-                                    ? "text-amber-600 dark:text-amber-400"
+                                    ? "text-warning"
                                     : "text-muted-foreground",
                                 )}
                               >
@@ -893,9 +893,9 @@ const WorkflowLaunchBar = forwardRef<
                             triggerClassName={cn(
                               "rounded-lg",
                               isHighlightedMissing
-                                ? "border-amber-500/60 ring-1 ring-amber-500/70 bg-amber-500/10"
+                                ? "border-warning/60 ring-1 ring-warning/70 bg-warning/10"
                                 : isMissing
-                                  ? "border-amber-500/45"
+                                  ? "border-warning/45"
                                   : undefined,
                             )}
                           />
@@ -924,7 +924,7 @@ const WorkflowLaunchBar = forwardRef<
                                 className={cn(
                                   "text-[10px] font-semibold uppercase tracking-wide",
                                   isMissing
-                                    ? "text-amber-600 dark:text-amber-400"
+                                    ? "text-warning"
                                     : "text-muted-foreground",
                                 )}
                               >
@@ -957,11 +957,11 @@ const WorkflowLaunchBar = forwardRef<
                               handleNumberInputChange(key, e.target.value)
                             }
                             className={cn(
-                              "w-full h-9 px-3 rounded-lg border bg-background text-sm font-mono text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/50 disabled:opacity-50",
+                              "w-full h-9 px-3 rounded-lg border bg-background text-sm font-mono text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50",
                               isHighlightedMissing
-                                ? "border-amber-500/60 ring-1 ring-amber-500/70 bg-amber-500/[0.06]"
+                                ? "border-warning/60 ring-1 ring-warning/70 bg-warning/[0.06]"
                                 : isMissing
-                                  ? "border-amber-500/45"
+                                  ? "border-warning/45"
                                   : "border-input",
                             )}
                           />
@@ -990,7 +990,7 @@ const WorkflowLaunchBar = forwardRef<
                               className={cn(
                                 "text-[10px] font-semibold uppercase tracking-wide",
                                 isMissing
-                                  ? "text-amber-600 dark:text-amber-400"
+                                  ? "text-warning"
                                   : "text-muted-foreground",
                               )}
                             >
@@ -1020,11 +1020,11 @@ const WorkflowLaunchBar = forwardRef<
                             }
                             onChange={(e) => onChangeValue(key, e.target.value)}
                             className={cn(
-                              "w-full px-3 py-2 rounded-lg border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/50 resize-y disabled:opacity-50",
+                              "w-full px-3 py-2 rounded-lg border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-y disabled:opacity-50",
                               isHighlightedMissing
-                                ? "border-amber-500/60 ring-1 ring-amber-500/70 bg-amber-500/[0.06]"
+                                ? "border-warning/60 ring-1 ring-warning/70 bg-warning/[0.06]"
                                 : isMissing
-                                  ? "border-amber-500/45"
+                                  ? "border-warning/45"
                                   : "border-input",
                             )}
                           />
@@ -1045,11 +1045,11 @@ const WorkflowLaunchBar = forwardRef<
                             }
                             onChange={(e) => onChangeValue(key, e.target.value)}
                             className={cn(
-                              "w-full h-9 px-3 rounded-lg border bg-background text-sm font-mono text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/50 disabled:opacity-50",
+                              "w-full h-9 px-3 rounded-lg border bg-background text-sm font-mono text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50",
                               isHighlightedMissing
-                                ? "border-amber-500/60 ring-1 ring-amber-500/70 bg-amber-500/[0.06]"
+                                ? "border-warning/60 ring-1 ring-warning/70 bg-warning/[0.06]"
                                 : isMissing
-                                  ? "border-amber-500/45"
+                                  ? "border-warning/45"
                                   : "border-input",
                             )}
                           />
@@ -1065,7 +1065,7 @@ const WorkflowLaunchBar = forwardRef<
                         className="text-xs font-semibold text-foreground flex items-center gap-1.5"
                       >
                         <Users
-                          className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400 shrink-0"
+                          className="h-3.5 w-3.5 text-loop shrink-0"
                           aria-hidden="true"
                         />
                         <span>{t("launchBar.teamOverrideLabel")}</span>
@@ -1095,8 +1095,8 @@ const WorkflowLaunchBar = forwardRef<
                     className={cn(
                       "text-xs font-medium truncate",
                       missingCount > 0
-                        ? "text-amber-700 dark:text-amber-300"
-                        : "text-emerald-700 dark:text-emerald-300",
+                        ? "text-warning"
+                        : "text-success",
                     )}
                   >
                     {missingCount > 0
@@ -1134,7 +1134,7 @@ const WorkflowLaunchBar = forwardRef<
       data-mobile="false"
       role="region"
       aria-label={t("launchBar.ariaLabel")}
-      className="border-b border-border/60 bg-muted/25 dark:bg-slate-950/35 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center gap-1.5 min-w-0 max-w-full"
+      className="border-b border-border/60 bg-muted/25 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center gap-1.5 min-w-0 max-w-full"
     >
       {secondaryInputs.map(([key, spec]) => {
         const label = getInputLabel(key, spec);
@@ -1166,15 +1166,15 @@ const WorkflowLaunchBar = forwardRef<
                 onChangeValue(key, !boolVal);
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50 disabled:opacity-50 disabled:cursor-not-allowed",
+                "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
                 boolVal
-                  ? "border-emerald-500/45 bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
-                  : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 text-muted-foreground hover:text-foreground hover:border-indigo-500/45",
+                  ? "border-success/45 bg-success/12 text-success hover:bg-success/20"
+                  : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
               )}
             >
               {boolVal ? (
                 <Check
-                  className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  className="h-3 w-3 shrink-0 text-success"
                   aria-hidden="true"
                 />
               ) : (
@@ -1206,12 +1206,12 @@ const WorkflowLaunchBar = forwardRef<
               className={cn(
                 "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0",
                 isHighlightedMissing
-                  ? "ring-1 ring-amber-500/70 border-amber-500/60 bg-amber-500/10 dark:bg-amber-500/12"
+                  ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
                   : isMissing
-                    ? "border-amber-500/45 dark:border-amber-400/45 bg-background/90 dark:bg-slate-900/80"
+                    ? "border-warning/45 bg-background"
                     : gateHighlight
-                      ? "border-amber-500/35 dark:border-amber-400/35 bg-amber-500/[0.07] dark:bg-amber-500/10 hover:border-amber-500/55"
-                      : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 hover:border-indigo-500/45 dark:hover:border-indigo-400/50",
+                      ? "border-warning/35 bg-warning/[0.07] hover:border-warning/55"
+                      : "border-border/80 bg-background hover:border-primary/45",
                 disabled && "opacity-50",
               )}
             >
@@ -1219,7 +1219,7 @@ const WorkflowLaunchBar = forwardRef<
                 {label}
                 {spec.required && (
                   <span
-                    className="text-amber-600 dark:text-amber-400 ml-0.5"
+                    className="text-warning ml-0.5"
                     aria-hidden="true"
                   >
                     *
@@ -1244,7 +1244,7 @@ const WorkflowLaunchBar = forwardRef<
                 triggerClassName={cn(
                   "h-full gap-1 text-[11px] max-w-[140px] min-w-0",
                   gateHighlight
-                    ? "text-amber-700 dark:text-amber-300 font-semibold"
+                    ? "text-warning font-semibold"
                     : strVal
                       ? "font-mono text-[10.5px] font-semibold text-foreground"
                       : "font-normal text-muted-foreground",
@@ -1266,12 +1266,12 @@ const WorkflowLaunchBar = forwardRef<
               data-testid={`workflow-param-pill-${key}`}
               data-missing={isHighlightedMissing ? "true" : "false"}
               className={cn(
-                "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-indigo-500/60 focus-within:ring-1 focus-within:ring-indigo-500/50",
+                "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
                 isHighlightedMissing
-                  ? "ring-1 ring-amber-500/70 border-amber-500/60 bg-amber-500/10 dark:bg-amber-500/12"
+                  ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
                   : isMissing
-                    ? "border-amber-500/45 dark:border-amber-400/45 bg-background/90 dark:bg-slate-900/80"
-                    : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 hover:border-indigo-500/45 dark:hover:border-indigo-400/50",
+                    ? "border-warning/45 bg-background"
+                    : "border-border/80 bg-background hover:border-primary/45",
                 disabled && "opacity-50",
               )}
             >
@@ -1282,7 +1282,7 @@ const WorkflowLaunchBar = forwardRef<
                 {label}
                 {spec.required && (
                   <span
-                    className="text-amber-600 dark:text-amber-400 ml-0.5"
+                    className="text-warning ml-0.5"
                     aria-hidden="true"
                   >
                     *
@@ -1331,12 +1331,12 @@ const WorkflowLaunchBar = forwardRef<
             data-testid={`workflow-param-pill-${key}`}
             data-missing={isHighlightedMissing ? "true" : "false"}
             className={cn(
-              "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-indigo-500/60 focus-within:ring-1 focus-within:ring-indigo-500/50",
+              "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
               isHighlightedMissing
-                ? "ring-1 ring-amber-500/70 border-amber-500/60 bg-amber-500/10 dark:bg-amber-500/12"
+                ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
                 : isMissing
-                  ? "border-amber-500/45 dark:border-amber-400/45 bg-background/90 dark:bg-slate-900/80"
-                  : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 hover:border-indigo-500/45 dark:hover:border-indigo-400/50",
+                  ? "border-warning/45 bg-background"
+                  : "border-border/80 bg-background hover:border-primary/45",
               disabled && "opacity-50",
             )}
           >
@@ -1347,7 +1347,7 @@ const WorkflowLaunchBar = forwardRef<
               {label}
               {spec.required && (
                 <span
-                  className="text-amber-600 dark:text-amber-400 ml-0.5"
+                  className="text-warning ml-0.5"
                   aria-hidden="true"
                 >
                   *
@@ -1387,8 +1387,8 @@ const WorkflowLaunchBar = forwardRef<
           className={cn(
             "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0 sm:ml-auto",
             activePresetOverride
-              ? "border-violet-500/40 bg-violet-500/10 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:border-violet-500/60"
-              : "border-border/80 dark:border-slate-700/75 bg-background/90 dark:bg-slate-900/80 text-muted-foreground hover:border-violet-500/45",
+              ? "border-loop/40 bg-loop/10 text-loop hover:border-loop/60"
+              : "border-border/80 bg-background text-muted-foreground hover:border-loop/45",
             disabled && "opacity-50",
           )}
         >
@@ -1396,7 +1396,7 @@ const WorkflowLaunchBar = forwardRef<
             className={cn(
               "h-3 w-3 shrink-0",
               activePresetOverride
-                ? "text-violet-600 dark:text-violet-300"
+                ? "text-loop"
                 : "text-muted-foreground",
             )}
             aria-hidden="true"
@@ -1421,7 +1421,7 @@ const WorkflowLaunchBar = forwardRef<
             triggerClassName={cn(
               "h-full gap-1 text-[11px] max-w-[150px] min-w-0",
               activePresetOverride
-                ? "text-violet-700 dark:text-violet-300 font-semibold"
+                ? "text-loop font-semibold"
                 : "text-foreground/85 font-medium",
             )}
           />

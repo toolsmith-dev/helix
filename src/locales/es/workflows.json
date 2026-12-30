@@ -471,7 +471,10 @@
       "roleBindingOptionValuePlaceholder": "p. ej. high",
       "roleBindingOptionValueAria": "Valor para {{key}}",
       "roleBindingAddOption": "Añadir opción",
-      "roleBindingRemoveOptionAria": "Eliminar opción {{key}}"
+      "roleBindingRemoveOptionAria": "Eliminar opción {{key}}",
+      "loopParentBindingTitle": "Vínculo del paso de bucle",
+      "loopParentBindingBadge": "Evaluador + Optimizador",
+      "loopParentBindingSubtitle": "Agente y modelo compartidos que heredan ambos actores, salvo que una pestaña de actor los sobrescriba."
     },
     "stepKinds": {
       "agent": "Agente",

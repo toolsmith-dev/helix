@@ -196,42 +196,38 @@ interface RolePromoAccent {
   roleTextClass: string;
   activeCardClass: string;
   beamColor: string;
-  edgeStrokeHex: string;
+  edgeStroke: string;
 }
 
 function getRolePromoAccent(roleKey: string): RolePromoAccent {
   const key = roleKey.toLowerCase();
   const planner: RolePromoAccent = {
-    keyChipClass: "bg-violet-400 text-slate-950",
-    roleTextClass: "text-violet-400",
-    activeCardClass:
-      "border-violet-400/30 shadow-[0_0_24px_-8px_rgba(167,139,250,0.35)]",
-    beamColor: "#a78bfa",
-    edgeStrokeHex: "#a78bfa",
+    keyChipClass: "bg-loop text-loop-foreground",
+    roleTextClass: "text-loop",
+    activeCardClass: "border-loop/30 shadow-sm",
+    beamColor: "hsl(var(--tone-loop))",
+    edgeStroke: "hsl(var(--tone-loop))",
   };
   const implementer: RolePromoAccent = {
-    keyChipClass: "bg-sky-400 text-slate-950",
-    roleTextClass: "text-sky-400",
-    activeCardClass:
-      "border-sky-400/30 shadow-[0_0_24px_-8px_rgba(56,189,248,0.35)]",
-    beamColor: "#38bdf8",
-    edgeStrokeHex: "#38bdf8",
+    keyChipClass: "bg-info text-info-foreground",
+    roleTextClass: "text-info",
+    activeCardClass: "border-info/30 shadow-sm",
+    beamColor: "hsl(var(--tone-info))",
+    edgeStroke: "hsl(var(--tone-info))",
   };
   const tester: RolePromoAccent = {
-    keyChipClass: "bg-emerald-400 text-slate-950",
-    roleTextClass: "text-emerald-400",
-    activeCardClass:
-      "border-emerald-400/30 shadow-[0_0_24px_-8px_rgba(52,211,153,0.35)]",
-    beamColor: "#34d399",
-    edgeStrokeHex: "#34d399",
+    keyChipClass: "bg-success text-success-foreground",
+    roleTextClass: "text-success",
+    activeCardClass: "border-success/30 shadow-sm",
+    beamColor: "hsl(var(--tone-success))",
+    edgeStroke: "hsl(var(--tone-success))",
   };
   const reviewer: RolePromoAccent = {
-    keyChipClass: "bg-amber-400 text-slate-950",
-    roleTextClass: "text-amber-400",
-    activeCardClass:
-      "border-amber-400/30 shadow-[0_0_24px_-8px_rgba(251,191,36,0.35)]",
-    beamColor: "#fbbf24",
-    edgeStrokeHex: "#fbbf24",
+    keyChipClass: "bg-warning text-warning-foreground",
+    roleTextClass: "text-warning",
+    activeCardClass: "border-warning/30 shadow-sm",
+    beamColor: "hsl(var(--tone-warning))",
+    edgeStroke: "hsl(var(--tone-warning))",
   };
 
   switch (key) {
@@ -253,10 +249,9 @@ function getRolePromoAccent(roleKey: string): RolePromoAccent {
       return {
         keyChipClass: "bg-primary text-primary-foreground",
         roleTextClass: "text-primary",
-        activeCardClass:
-          "border-primary/30 shadow-[0_0_24px_-8px_hsl(var(--primary)/0.35)]",
+        activeCardClass: "border-primary/30 shadow-sm",
         beamColor: "hsl(var(--primary))",
-        edgeStrokeHex: "#38bdf8",
+        edgeStroke: "hsl(var(--primary))",
       };
   }
 }
@@ -268,40 +263,40 @@ function getCardFrameClass(
   nodeKind: WorkflowNodeKind = "agent",
 ): string {
   if (hasMergeConflict) {
-    return "border-red-500/60 shadow-[0_0_24px_-6px_rgba(239,68,68,0.4)]";
+    return "border-danger/60 shadow-sm";
   }
   if (status === "awaiting_gate") {
-    return "border-amber-500/70 bg-amber-500/[0.06] shadow-[0_0_26px_-6px_rgba(245,158,11,0.42)]";
+    return "border-warning/70 bg-warning/[0.06] shadow-sm";
   }
   if (nodeKind === "loop") {
     if (status === "failed" || status === "blocked") {
-      return "border-dashed border-red-500/60 shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+      return "border-dashed border-danger/60 shadow-sm";
     }
     if (status === "completed") {
-      return "border-dashed border-violet-500/55 bg-violet-500/[0.04] shadow-[0_0_24px_-8px_rgba(139,92,246,0.32)]";
+      return "border-dashed border-loop/55 bg-loop/[0.04] shadow-sm";
     }
-    return "border-dashed border-violet-500/50 bg-violet-500/[0.04]";
+    return "border-dashed border-loop/50 bg-loop/[0.04]";
   }
   if (nodeKind === "check") {
     if (status === "failed" || status === "blocked") {
-      return "border-red-500/55 bg-red-500/[0.04] shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+      return "border-danger/55 bg-danger/[0.04] shadow-sm";
     }
     if (status === "completed") {
-      return "border-emerald-500/50 bg-emerald-500/[0.04] shadow-[0_0_24px_-8px_rgba(16,185,129,0.3)]";
+      return "border-success/50 bg-success/[0.04] shadow-sm";
     }
-    return "border-emerald-500/35 bg-emerald-500/[0.02]";
+    return "border-success/35 bg-success/[0.02]";
   }
   if (status === "rework" || status === "needs_rework") {
-    return "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]";
+    return "border-warning/65 shadow-sm";
   }
   if (isTaskRunning(status)) {
     return accent.activeCardClass;
   }
   if (status === "completed") {
-    return "border-emerald-500/45 shadow-[0_0_24px_-6px_rgba(16,185,129,0.28)]";
+    return "border-success/45 shadow-sm";
   }
   if (status === "failed" || status === "blocked") {
-    return "border-red-500/55 shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+    return "border-danger/55 shadow-sm";
   }
   if (status === "skipped") {
     return "border-border/70";
@@ -475,7 +470,7 @@ function renderMergedIntoText(
   return (
     <>
       {before}
-      <code className="rounded bg-emerald-500/12 px-1 py-0.5 font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300 break-all">
+      <code className="rounded bg-success/12 px-1 py-0.5 font-mono text-[10.5px] text-success break-all">
         {sourceBranch}
       </code>
       {between}
@@ -483,7 +478,7 @@ function renderMergedIntoText(
         className={cn(
           "rounded px-1 py-0.5 text-[10.5px] break-all",
           hasIntegrationBranch
-            ? "bg-sky-500/12 font-mono text-sky-700 dark:text-sky-300"
+            ? "bg-info/12 font-mono text-info"
             : "bg-muted font-medium text-foreground",
         )}
       >
@@ -636,7 +631,7 @@ function WorktreeMergedBadge({ task, run, notes }: WorktreeMergedBadgeProps) {
               className="flex items-start gap-1.5 text-foreground"
             >
               <GitMerge
-                className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                className="h-3.5 w-3.5 mt-0.5 shrink-0 text-success"
                 aria-hidden="true"
               />
               <span className="min-w-0 leading-relaxed break-words">
@@ -719,7 +714,7 @@ function WorktreeMergedBadge({ task, run, notes }: WorktreeMergedBadgeProps) {
             e.stopPropagation();
           }
         }}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/45 font-medium shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50"
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-success/30 bg-success/10 text-success hover:bg-success/15 hover:border-success/45 font-medium shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-success/50"
       >
         <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
         <span>{t("dag.merged")}</span>
@@ -970,7 +965,7 @@ export default function TeamworkDagGraph({
               }
               className={cn(
                 "inline-flex items-center gap-1 font-mono text-[11px] tabular-nums font-medium",
-                runDuration.isLive ? "text-violet-400" : "text-foreground",
+                runDuration.isLive ? "text-loop" : "text-foreground",
               )}
             >
               <Clock className="h-3 w-3 shrink-0" />
@@ -1149,7 +1144,7 @@ export default function TeamworkDagGraph({
                       aria-label="Auto-merge clean worktrees between stages"
                       onClick={() => setDraftAutoMergeWorktrees((v) => !v)}
                       className={cn(
-                        "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                        "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         draftAutoMergeWorktrees
                           ? "bg-primary"
                           : "bg-muted-foreground/30",
@@ -1157,7 +1152,7 @@ export default function TeamworkDagGraph({
                     >
                       <span
                         className={cn(
-                          "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                          "inline-block h-3 w-3 transform rounded-full bg-primary-foreground transition-transform",
                           draftAutoMergeWorktrees
                             ? "translate-x-3.5"
                             : "translate-x-0.5",
@@ -1234,9 +1229,9 @@ export default function TeamworkDagGraph({
       {run.status === "synthesizing" && (
         <div
           role="status"
-          className="max-w-5xl mx-auto flex items-center gap-2 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-2.5 text-xs text-violet-300"
+          className="max-w-5xl mx-auto flex items-center gap-2 rounded-xl border border-loop/30 bg-loop/10 px-4 py-2.5 text-xs text-loop"
         >
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-300 shrink-0" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-loop shrink-0" />
           <span className="font-medium">
             All stages complete — Planner is synthesizing the final report in
             the Chat tab…
@@ -1250,8 +1245,8 @@ export default function TeamworkDagGraph({
           className={cn(
             "max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs",
             run.status === "paused"
-              ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
-              : "border-red-500/35 bg-red-500/10 text-red-300",
+              ? "border-warning/35 bg-warning/10 text-warning"
+              : "border-danger/35 bg-danger/10 text-danger",
           )}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -1283,7 +1278,7 @@ export default function TeamworkDagGraph({
                     <path
                       d={edge.d}
                       fill="none"
-                      stroke={targetAccent.edgeStrokeHex}
+                      stroke={targetAccent.edgeStroke}
                       strokeOpacity={0.22}
                       strokeWidth={6}
                       strokeLinecap="round"
@@ -1294,7 +1289,7 @@ export default function TeamworkDagGraph({
                       data-edge-state="active"
                       d={edge.d}
                       fill="none"
-                      stroke={targetAccent.edgeStrokeHex}
+                      stroke={targetAccent.edgeStroke}
                       strokeWidth={2}
                       strokeDasharray="6 6"
                       strokeLinecap="round"
@@ -1306,14 +1301,14 @@ export default function TeamworkDagGraph({
                           cx={edge.x1}
                           cy={edge.y1}
                           r={3}
-                          fill={targetAccent.edgeStrokeHex}
+                          fill={targetAccent.edgeStroke}
                           fillOpacity={0.75}
                         />
                         <circle
                           cx={edge.x2}
                           cy={edge.y2}
                           r={3}
-                          fill={targetAccent.edgeStrokeHex}
+                          fill={targetAccent.edgeStroke}
                           fillOpacity={0.9}
                         />
                       </>
@@ -1330,7 +1325,7 @@ export default function TeamworkDagGraph({
                       data-edge-state="completed"
                       d={edge.d}
                       fill="none"
-                      stroke="#10b981"
+                      stroke="hsl(var(--tone-success))"
                       strokeOpacity={0.55}
                       strokeWidth={2}
                       strokeLinecap="round"
@@ -1341,14 +1336,14 @@ export default function TeamworkDagGraph({
                           cx={edge.x1}
                           cy={edge.y1}
                           r={2.5}
-                          fill="#10b981"
+                          fill="hsl(var(--tone-success))"
                           fillOpacity={0.65}
                         />
                         <circle
                           cx={edge.x2}
                           cy={edge.y2}
                           r={2.5}
-                          fill="#10b981"
+                          fill="hsl(var(--tone-success))"
                           fillOpacity={0.65}
                         />
                       </>
@@ -1365,7 +1360,7 @@ export default function TeamworkDagGraph({
                     data-edge-state="failed"
                     d={edge.d}
                     fill="none"
-                    stroke="#ef4444"
+                    stroke="hsl(var(--tone-danger))"
                     strokeOpacity={0.55}
                     strokeWidth={1.75}
                     strokeDasharray="4 4"
@@ -1381,7 +1376,7 @@ export default function TeamworkDagGraph({
                   data-edge-state="pending"
                   d={edge.d}
                   fill="none"
-                  stroke="#64748b"
+                  stroke="hsl(var(--muted-foreground))"
                   strokeOpacity={0.35}
                   strokeWidth={1.5}
                   strokeLinecap="round"
@@ -1411,13 +1406,13 @@ export default function TeamworkDagGraph({
                       : "max-w-full",
                 )}
               >
-                <div className="h-px flex-1 bg-gradient-to-r from-transparent via-border/55 to-border/55" />
+                <div className="h-px flex-1 bg-border/55" />
                 <div className="inline-flex items-center gap-2 shrink-0">
                   <span className="px-2.5 py-0.5 rounded-full border border-border/60 bg-card/90 backdrop-blur-sm text-foreground/85 text-[10px] tracking-wide uppercase">
                     Stage {stageIdx + 1}
                   </span>
                   {stageTasks.length > 1 && (
-                    <span className="text-[10px] text-sky-400 font-medium">
+                    <span className="text-[10px] text-info font-medium">
                       {stageTasks.length} parallel tasks
                     </span>
                   )}
@@ -1432,7 +1427,7 @@ export default function TeamworkDagGraph({
                       className={cn(
                         "inline-flex items-center gap-1 font-mono text-[10px] tabular-nums",
                         stageDuration.isLive
-                          ? "text-violet-400 font-medium"
+                          ? "text-loop font-medium"
                           : "text-muted-foreground",
                       )}
                     >
@@ -1441,7 +1436,7 @@ export default function TeamworkDagGraph({
                     </span>
                   )}
                 </div>
-                <div className="h-px flex-1 bg-gradient-to-l from-transparent via-border/55 to-border/55" />
+                <div className="h-px flex-1 bg-border/55" />
               </div>
 
               <div className="flex flex-wrap justify-center gap-4">
@@ -1523,7 +1518,7 @@ export default function TeamworkDagGraph({
                         }
                       }}
                       className={cn(
-                        "relative w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                        "relative w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         getCardFrameClass(
                           task.status,
                           roleAccent,
@@ -1553,11 +1548,11 @@ export default function TeamworkDagGraph({
                               className={cn(
                                 "inline-flex items-center px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold tracking-tight shrink-0",
                                 nodeKind === "check"
-                                  ? "bg-emerald-500 text-slate-950"
+                                  ? "bg-success text-success-foreground"
                                   : nodeKind === "loop"
-                                    ? "bg-violet-400 text-slate-950"
+                                    ? "bg-loop text-loop-foreground"
                                     : nodeKind === "human_gate"
-                                      ? "bg-amber-400 text-slate-950"
+                                      ? "bg-warning text-warning-foreground"
                                       : roleAccent.keyChipClass,
                               )}
                             >
@@ -1566,7 +1561,7 @@ export default function TeamworkDagGraph({
                             {nodeKind === "check" ? (
                               <span
                                 data-testid="dag-node-check-badge"
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-success/40 bg-success/12 text-success text-[10px] font-semibold"
                               >
                                 <Terminal className="h-2.5 w-2.5 shrink-0" />
                                 {t("workflows:liveRun.check.localCheck")}
@@ -1574,7 +1569,7 @@ export default function TeamworkDagGraph({
                             ) : nodeKind === "loop" ? (
                               <span
                                 data-testid="dag-node-loop-badge"
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300 text-[10px] font-semibold"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop text-[10px] font-semibold"
                               >
                                 <RefreshCw className="h-2.5 w-2.5 shrink-0" />
                                 {t("workflows:liveRun.loop.badge")}
@@ -1582,7 +1577,7 @@ export default function TeamworkDagGraph({
                             ) : nodeKind === "human_gate" ? (
                               <span
                                 data-testid="dag-node-gate-badge"
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-warning/45 bg-warning/15 text-warning text-[10px] font-semibold"
                               >
                                 <Shield className="h-2.5 w-2.5 shrink-0" />
                                 {t("workflows:editor.stepKinds.human_gate")}
@@ -1633,13 +1628,13 @@ export default function TeamworkDagGraph({
                             )}
                           >
                             {isTaskRunning(task.status) && (
-                              <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
+                              <Loader2 className="h-2.5 w-2.5 animate-spin text-loop" />
                             )}
                             {task.status === "completed" && (
-                              <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
+                              <CheckCircle2 className="h-2.5 w-2.5 text-success" />
                             )}
                             {task.status === "awaiting_gate" && (
-                              <Shield className="h-2.5 w-2.5 text-amber-500" />
+                              <Shield className="h-2.5 w-2.5 text-warning" />
                             )}
                             {isBlockedOrFailed && (
                               <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
@@ -1656,7 +1651,7 @@ export default function TeamworkDagGraph({
                           {nodeKind === "check" && shellCheck ? (
                             <div className="space-y-1.5 pt-0.5">
                               {shellCheck.command && (
-                                <div className="rounded-md border border-emerald-500/25 bg-muted/50 dark:bg-slate-950/70 px-2 py-1 font-mono text-[10.5px] text-foreground/90 line-clamp-2 break-all">
+                                <div className="rounded-md border border-success/25 bg-muted/50 px-2 py-1 font-mono text-[10.5px] text-foreground/90 line-clamp-2 break-all">
                                   $ {shellCheck.command}
                                 </div>
                               )}
@@ -1664,7 +1659,7 @@ export default function TeamworkDagGraph({
                                 {shellCheck.timedOut ? (
                                   <span
                                     data-testid="dag-check-exit-pill"
-                                    className="px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300 font-mono font-bold"
+                                    className="px-1.5 py-0.5 rounded border border-danger/45 bg-danger/15 text-danger font-mono font-bold"
                                   >
                                     {t("workflows:liveRun.check.timedOut")}
                                   </span>
@@ -1674,8 +1669,8 @@ export default function TeamworkDagGraph({
                                     className={cn(
                                       "px-1.5 py-0.5 rounded border font-mono font-bold",
                                       shellCheck.passed
-                                        ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                        : "border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300",
+                                        ? "border-success/45 bg-success/15 text-success"
+                                        : "border-danger/45 bg-danger/15 text-danger",
                                     )}
                                   >
                                     {shellCheck.expectedFailure
@@ -1710,7 +1705,7 @@ export default function TeamworkDagGraph({
                               <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                                 <span
                                   data-testid="dag-loop-pass-pill"
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/45 bg-violet-500/15 text-violet-700 dark:text-violet-300 font-mono font-bold"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-loop/45 bg-loop/15 text-loop font-mono font-bold"
                                 >
                                   {t("workflows:liveRun.loop.passBadge", {
                                     current: Math.max(
@@ -1726,8 +1721,8 @@ export default function TeamworkDagGraph({
                                     className={cn(
                                       "px-1.5 py-0.5 rounded-full border font-mono font-bold uppercase",
                                       loopSummary.passed
-                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                        : "border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                                        ? "border-success/40 bg-success/15 text-success"
+                                        : "border-warning/45 bg-warning/15 text-warning",
                                     )}
                                   >
                                     {loopSummary.verdict}
@@ -1751,11 +1746,11 @@ export default function TeamworkDagGraph({
                               )}
                               <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                                 {task.status === "awaiting_gate" ? (
-                                  <span className="px-1.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium">
+                                  <span className="px-1.5 py-0.5 rounded-full border border-info/35 bg-info/10 text-info font-medium">
                                     {t("workflows:liveRun.gate.syncedToInbox")}
                                   </span>
                                 ) : task.result_summary ? (
-                                  <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                                  <span className="text-success font-medium">
                                     {task.result_summary}
                                   </span>
                                 ) : null}
@@ -1795,7 +1790,7 @@ export default function TeamworkDagGraph({
                               )}
                             </span>
                             {task.retry_count > 0 && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/30 font-medium">
                                 <RotateCcw className="h-2.5 w-2.5" />
                                 {task.status === "completed" ||
                                 task.status === "skipped"
@@ -1806,7 +1801,7 @@ export default function TeamworkDagGraph({
                             {targetMeta.isRemote && (
                               <span
                                 data-testid="task-target-badge"
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium border-sky-500/35 bg-sky-500/10 text-sky-400"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium border-info/35 bg-info/10 text-info"
                               >
                                 <Server className="h-2.5 w-2.5 shrink-0" />
                                 {targetMeta.nodeName
@@ -1822,8 +1817,8 @@ export default function TeamworkDagGraph({
                                 className={cn(
                                   "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-[10px] max-w-[140px] truncate",
                                   hasMergeConflict
-                                    ? "border-red-500/40 bg-red-500/10 text-red-400"
-                                    : "border-sky-500/30 bg-sky-500/10 text-sky-400",
+                                    ? "border-danger/40 bg-danger/10 text-danger"
+                                    : "border-info/30 bg-info/10 text-info",
                                 )}
                                 title={task.worktree_branch}
                               >
@@ -1844,7 +1839,7 @@ export default function TeamworkDagGraph({
                                   size="sm"
                                   variant="outline"
                                   disabled={merging}
-                                  className="h-5 px-1.5 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-300 hover:bg-red-500/25 hover:text-red-200"
+                                  className="h-5 px-1.5 text-[10px] shrink-0 border-danger/45 bg-danger/15 text-danger hover:bg-danger/25"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void triggerMerge(task.id);
@@ -1889,9 +1884,9 @@ export default function TeamworkDagGraph({
                         {hasMergeConflict && task.worktree_merge_error && (
                           <div
                             role="alert"
-                            className="flex items-start gap-1.5 rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-300"
+                            className="flex items-start gap-1.5 rounded-lg bg-danger/10 border border-danger/30 px-2.5 py-1.5 text-[11px] text-danger"
                           >
-                            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                            <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
                             <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
                               {task.worktree_merge_error}
                             </span>
@@ -1902,9 +1897,9 @@ export default function TeamworkDagGraph({
                           <div
                             role="alert"
                             data-testid="worktree-merge-error"
-                            className="flex items-start gap-1.5 rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-300"
+                            className="flex items-start gap-1.5 rounded-lg bg-danger/10 border border-danger/30 px-2.5 py-1.5 text-[11px] text-danger"
                           >
-                            <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                            <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
                             <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
                               {mergeError}
                             </span>
@@ -1914,7 +1909,7 @@ export default function TeamworkDagGraph({
                         {task.rework_feedback &&
                           task.status !== "completed" &&
                           task.status !== "skipped" && (
-                            <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                            <div className="flex items-center justify-between gap-2 rounded-lg bg-warning/10 border border-warning/20 px-2.5 py-1.5 text-[11px] text-warning">
                               <span className="min-w-0 flex-1 line-clamp-2 leading-snug">
                                 {task.rework_feedback}
                               </span>
@@ -1925,7 +1920,7 @@ export default function TeamworkDagGraph({
                                     e.stopPropagation();
                                     onInspectWorker(task.id);
                                   }}
-                                  className="shrink-0 text-[10px] font-medium text-amber-300 hover:text-amber-100 hover:underline underline-offset-2 transition-colors"
+                                  className="shrink-0 text-[10px] font-medium text-warning hover:underline underline-offset-2 transition-colors"
                                 >
                                   See log ›
                                 </button>
@@ -1964,7 +1959,7 @@ export default function TeamworkDagGraph({
                                     className={cn(
                                       "inline-flex items-center gap-1",
                                       taskDuration.isLive &&
-                                        "text-violet-400 font-medium",
+                                        "text-loop font-medium",
                                     )}
                                   >
                                     <Clock className="h-2.5 w-2.5 shrink-0 opacity-80" />
@@ -2003,7 +1998,7 @@ export default function TeamworkDagGraph({
                                   }}
                                   className={cn(
                                     DAG_FOOTER_ACTION_PILL_CLASS,
-                                    "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20",
+                                    "border-success/35 bg-success/10 text-success hover:bg-success/20",
                                   )}
                                 >
                                   <Terminal className="h-2.5 w-2.5 shrink-0" />
@@ -2048,7 +2043,7 @@ export default function TeamworkDagGraph({
                                   className={cn(
                                     DAG_FOOTER_ACTION_PILL_CLASS,
                                     isTaskRunning(task.status)
-                                      ? "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
+                                      ? "border-loop/35 bg-loop/10 text-loop hover:bg-loop/20"
                                       : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
                                   )}
                                 >
@@ -2388,7 +2383,7 @@ export default function TeamworkDagGraph({
       <div
         aria-hidden="true"
         data-testid="dag-bottom-fade"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-background/90 to-transparent z-20"
+        className="helix-dag-bottom-fade pointer-events-none absolute inset-x-0 bottom-0 h-4 z-20"
       />
     </div>
   );
