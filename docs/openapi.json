@@ -232,6 +232,107 @@
         ],
         "type": "object"
       },
+      "GenerateWorkflowWithAiInput": {
+        "properties": {
+          "agentConnectionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configOptions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "currentYaml": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "enum": [
+              "yaml",
+              "markdown",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "GeneratedWorkflowResult": {
+        "properties": {
+          "definition": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowValidationDiagnostic"
+            },
+            "type": "array"
+          },
+          "format": {
+            "enum": [
+              "yaml",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "rawContent": {
+            "type": "string"
+          },
+          "repairAttempts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stackSignals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rawContent",
+          "format",
+          "diagnostics",
+          "valid",
+          "summary",
+          "repairAttempts",
+          "stackSignals"
+        ],
+        "type": "object"
+      },
       "HealthResponse": {
         "properties": {
           "arch": {
@@ -2126,6 +2227,82 @@
           }
         ],
         "summary": "Fork a workflow",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/rpc/generate_workflow_with_ai": {
+      "post": {
+        "description": "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands and automatic validation-driven repair.",
+        "operationId": "generateWorkflowWithAi",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "$ref": "#/components/schemas/GenerateWorkflowWithAiInput"
+                  }
+                },
+                "required": [
+                  "input"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneratedWorkflowResult"
+                }
+              }
+            },
+            "description": "Generated workflow draft, validation diagnostics, summary, and detected stack signals"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid command parameters or request payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid paired device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paired device token lacks required rpc:full scope"
+          }
+        },
+        "security": [
+          {
+            "DeviceBearerAuth": [],
+            "DeviceIdHeader": []
+          }
+        ],
+        "summary": "Generate or refine a workflow with AI",
         "tags": [
           "Workflows"
         ]

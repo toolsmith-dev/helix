@@ -574,6 +574,24 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
         ),
     );
     paths.insert(
+        "/api/rpc/generate_workflow_with_ai".to_string(),
+        rpc_post_operation(
+            "Workflows",
+            "generateWorkflowWithAi",
+            "Generate or refine a workflow with AI",
+            "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands and automatic validation-driven repair.",
+            json!({
+                "type": "object",
+                "required": ["input"],
+                "properties": {
+                    "input": { "$ref": "#/components/schemas/GenerateWorkflowWithAiInput" }
+                }
+            }),
+            "Generated workflow draft, validation diagnostics, summary, and detected stack signals",
+            json!({ "$ref": "#/components/schemas/GeneratedWorkflowResult" }),
+        ),
+    );
+    paths.insert(
         "/api/rpc/start_workflow_run".to_string(),
         rpc_post_operation(
             "Workflow Runs & Gates",
@@ -1057,6 +1075,55 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "targetScope": { "type": "string", "enum": ["repo", "workspace"] },
                 "slug": { "type": ["string", "null"] },
                 "projectId": { "type": ["string", "null"] }
+            }
+        }),
+    );
+    schemas.insert(
+        "GenerateWorkflowWithAiInput".to_string(),
+        json!({
+            "type": "object",
+            "required": ["prompt"],
+            "properties": {
+                "projectId": { "type": ["string", "null"] },
+                "prompt": { "type": "string" },
+                "currentYaml": { "type": ["string", "null"] },
+                "format": { "type": ["string", "null"], "enum": ["yaml", "markdown", null] },
+                "agentConnectionId": { "type": ["string", "null"] },
+                "configOptions": {
+                    "type": ["object", "null"],
+                    "additionalProperties": { "type": "string" }
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "GeneratedWorkflowResult".to_string(),
+        json!({
+            "type": "object",
+            "required": [
+                "rawContent",
+                "format",
+                "diagnostics",
+                "valid",
+                "summary",
+                "repairAttempts",
+                "stackSignals"
+            ],
+            "properties": {
+                "rawContent": { "type": "string" },
+                "format": { "type": "string", "enum": ["yaml", "markdown"] },
+                "definition": { "type": ["object", "null"] },
+                "diagnostics": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/WorkflowValidationDiagnostic" }
+                },
+                "valid": { "type": "boolean" },
+                "summary": { "type": "string" },
+                "repairAttempts": { "type": "integer", "minimum": 0 },
+                "stackSignals": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
             }
         }),
     );
