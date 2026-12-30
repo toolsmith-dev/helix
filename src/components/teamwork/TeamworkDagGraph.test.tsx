@@ -7,8 +7,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import * as api from "../../api";
 import TeamworkDagGraph, { computeDagStages } from "./TeamworkDagGraph";
 import type {
+  ResolveWorkflowGateResult,
+  TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
@@ -1434,5 +1437,415 @@ describe("TeamworkDagGraph", () => {
     expect(
       within(cleanCard).getByTestId("worktree-merged-badge"),
     ).toHaveTextContent("Merged");
+  });
+
+  it("renders Workflow Run Header Strip, Check & Loop nodes, Human Gate Hero Card, Structured Outputs, and Save as Workflow", async () => {
+    const resolvedPayload: ResolveWorkflowGateResult = {
+      runId: "wf-run-368",
+      taskId: "t-gate",
+      taskKey: "merge_gate",
+      decision: "approve",
+      note: "Ship it!",
+      routedToTaskKey: null,
+      resetTaskKeys: [],
+      alreadyResolved: false,
+      taskStatus: "completed",
+      runStatus: "running",
+      run: { ...run, id: "wf-run-368", status: "running" },
+      task: makeTask("t-gate", "merge_gate", "human_gate", ["review_fix"], "completed"),
+    };
+    const resolveSpy = vi
+      .spyOn(api, "resolveWorkflowGate")
+      .mockResolvedValue(resolvedPayload);
+    const onGateResolved = vi.fn();
+    const onSaveAsWorkflow = vi.fn();
+    const onOpenWorkspaceFile = vi.fn();
+
+    const workflowRun: TeamworkRun = {
+      ...run,
+      id: "wf-run-368",
+      status: "awaiting_gate",
+      workflow_id: "repo:feature-ship",
+      workflow_slug: "feature-ship",
+      execution_mode: "strict_workflow",
+      integration_branch: "helix/wf-368",
+      worker_node_id: "node-linux",
+      workflow_inputs_json: JSON.stringify({ issue: "#364", base: "main" }),
+    };
+
+    const wfTasks: TeamworkTask[] = [
+      {
+        ...makeTask("t-spec", "spec", "architect", [], "completed"),
+        title: "Spec & Plan",
+        node_kind: "agent",
+        node_config_json: JSON.stringify({
+          workflowName: "Feature Ship Pipeline",
+          stageId: "design",
+          stageName: "Spec",
+          stageIndex: 0,
+        }),
+      },
+      {
+        ...makeTask("t-impl", "impl_backend", "backend_engineer", ["spec"], "completed"),
+        title: "Backend Gate Sync",
+        node_kind: "agent",
+        outputs_json: JSON.stringify({ pr_number: 368 }),
+      },
+      {
+        ...makeTask("t-check", "verify", "check", ["impl_backend"], "completed"),
+        title: "Shell Check",
+        node_kind: "check",
+        node_config_json: JSON.stringify({
+          workflowName: "Feature Ship Pipeline",
+          stageId: "verify",
+          stageName: "Check",
+          stageIndex: 2,
+          command: "pnpm exec tsc --noEmit && pnpm test",
+          expect: "exit_0",
+        }),
+        outputs_json: JSON.stringify({
+          exit_code: 0,
+          duration_ms: 28000,
+          passed: true,
+          tests_passed: 180,
+          stdout_tail: "180 tests passed",
+        }),
+      },
+      {
+        ...makeTask("t-loop", "review_fix", "reviewer", ["verify"], "completed"),
+        title: "Review ⇄ Fix",
+        node_kind: "loop",
+        loop_iteration: 2,
+        loop_max_iterations: 3,
+        node_config_json: JSON.stringify({
+          workflowName: "Feature Ship Pipeline",
+          stageId: "quality_loop",
+          stageName: "Loop",
+          stageIndex: 3,
+          maxIterations: 3,
+          onExhausted: "human_gate",
+          evaluator: { role: "reviewer" },
+          optimizer: { role: "implementer" },
+        }),
+        outputs_json: JSON.stringify({
+          verdict: "APPROVE",
+          passed: true,
+          iterationsUsed: 2,
+          maxIterations: 3,
+          findings: [],
+        }),
+      },
+      {
+        ...makeTask("t-gate", "merge_gate", "human_gate", ["review_fix"], "awaiting_gate"),
+        title: "Merge PR #368",
+        node_kind: "human_gate",
+        gate_payload_json: JSON.stringify({
+          runId: "wf-run-368",
+          taskId: "t-gate",
+          taskKey: "merge_gate",
+          workflowName: "Feature Ship Pipeline",
+          stageName: "Merge PR #368",
+          title: "Ready to Merge PR #368?",
+          summary: "feat(workflows): add durable gate sync",
+          prompt: "Review checks and previews before merging.",
+          previewArtifacts: [
+            {
+              path: "previews/dark-ui.png",
+              name: "dark-ui.png",
+              kind: "image",
+              exists: true,
+            },
+            {
+              path: "artifacts/diff.md",
+              name: "diff.md",
+              kind: "markdown",
+              exists: true,
+              snippet: "### Diff Summary\n- 6 files changed",
+            },
+          ],
+          upstreamOutputs: {
+            open_pr: { pr_number: 368 },
+          },
+          summaryPills: [
+            {
+              stepId: "verify",
+              kind: "check",
+              label: "tsc + 180 tests passed",
+              tone: "passed",
+              exitCode: 0,
+              detail: "Deterministic check ran in 28s",
+            },
+            {
+              stepId: "review_fix",
+              kind: "loop",
+              label: "APPROVE",
+              tone: "passed",
+              verdict: "APPROVE",
+              iteration: 2,
+              maxIterations: 3,
+              detail: "0 blocking issues",
+            },
+          ],
+          availableActions: {
+            approve: { enabled: true, label: "Approve & Merge" },
+            requestChanges: {
+              enabled: true,
+              label: "Request Changes",
+              routeTo: "impl_backend",
+            },
+            abort: { enabled: true, label: "Abort" },
+          },
+          createdAt: "2026-12-30T00:00:00Z",
+        }),
+      },
+    ];
+
+    const wfNotes: TeamworkNote[] = [];
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={workflowRun}
+        tasks={wfTasks}
+        notes={wfNotes}
+        agents={[]}
+        workerNodes={[
+          {
+            id: "node-linux",
+            name: "Server Linux",
+            kind: "remote_helix",
+            url: "http://10.0.0.2:7777",
+            hasToken: true,
+            os: "linux",
+            arch: "x86_64",
+            version: "0.1.60",
+            labels: ["linux"],
+            defaultAgentConnectionId: null,
+            configJson: "{}",
+            enabled: true,
+            createdAt: "",
+            updatedAt: "",
+          },
+        ]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onSaveAsWorkflow={onSaveAsWorkflow}
+        onGateResolved={onGateResolved}
+      />,
+    );
+
+    // Zero internal "0-token" jargon anywhere in rendered DOM
+    expect(container.textContent).not.toMatch(/0-token/i);
+
+    // Workflow Run Header Strip
+    const header = screen.getByTestId("workflow-run-header-strip");
+    expect(within(header).getByText("Feature Ship Pipeline")).toBeInTheDocument();
+    expect(within(header).getByTestId("workflow-header-paused-gate-pill")).toHaveTextContent(
+      /paused · human gate/i,
+    );
+    expect(within(header).getByTestId("workflow-input-chip-issue")).toHaveTextContent(
+      "issue: #364",
+    );
+    expect(within(header).getByTestId("workflow-header-branch-pill")).toHaveTextContent(
+      "helix/wf-368",
+    );
+    expect(within(header).getByTestId("workflow-header-worker-pill")).toHaveTextContent(
+      "Server Linux",
+    );
+    expect(within(header).getByTestId("workflow-stage-progress-summary")).toHaveTextContent(
+      /4 completed/i,
+    );
+    expect(within(header).getByTestId("workflow-stage-progress-summary")).toHaveTextContent(
+      /1 awaiting approval/i,
+    );
+
+    // Shell Check node card
+    const checkCard = container.querySelector('[data-task-key="verify"]') as HTMLElement;
+    expect(within(checkCard).getByTestId("dag-node-check-badge")).toHaveTextContent(
+      /local check/i,
+    );
+    expect(within(checkCard).getByTestId("dag-check-exit-pill")).toHaveTextContent(
+      "EXIT 0",
+    );
+    expect(within(checkCard).getByText(/tsc --noEmit/)).toBeInTheDocument();
+
+    // Bounded Loop node card
+    const loopCard = container.querySelector('[data-task-key="review_fix"]') as HTMLElement;
+    expect(loopCard.className).toContain("border-dashed");
+    expect(within(loopCard).getByTestId("dag-loop-pass-pill")).toHaveTextContent(
+      "Pass 2/3",
+    );
+    expect(within(loopCard).getByTestId("dag-loop-verdict-pill")).toHaveTextContent(
+      "APPROVE",
+    );
+
+    // Inline Amber Human Approval Gate Hero Card
+    const gateHero = screen.getByTestId("workflow-human-gate-hero-card");
+    expect(within(gateHero).getByText("Ready to Merge PR #368?")).toBeInTheDocument();
+    expect(within(gateHero).getByTestId("gate-hero-check-summary")).toHaveTextContent(
+      "EXIT 0",
+    );
+    expect(within(gateHero).getByTestId("gate-hero-loop-summary")).toHaveTextContent(
+      "Pass 2/3",
+    );
+
+    // Clicking visual preview calls onOpenWorkspaceFile
+    fireEvent.click(within(gateHero).getByRole("button", { name: /dark-ui\.png/i }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("previews/dark-ui.png");
+
+    // Structured Step Outputs card
+    const outputsPanel = screen.getByTestId("workflow-structured-outputs-panel");
+    expect(
+      within(outputsPanel).getByTestId("structured-output-row-verify-tests_passed"),
+    ).toHaveTextContent("180");
+    expect(
+      within(outputsPanel).getByTestId("structured-output-row-review_fix-verdict"),
+    ).toHaveTextContent('"APPROVE"');
+
+    // Save as Workflow CTA card
+    fireEvent.click(screen.getByTestId("dag-save-as-workflow-btn"));
+    expect(onSaveAsWorkflow).toHaveBeenCalledWith(workflowRun, wfTasks, wfNotes);
+
+    // Steering note + Approve & Merge wired to resolveWorkflowGate
+    const noteInput = within(gateHero).getByRole("textbox", {
+      name: /optional steering note/i,
+    });
+    fireEvent.change(noteInput, { target: { value: "Ship it!" } });
+    fireEvent.click(within(gateHero).getByTestId("gate-approve-btn"));
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith({
+        runId: "wf-run-368",
+        taskId: "t-gate",
+        decision: "approve",
+        note: "Ship it!",
+        routeTo: undefined,
+      });
+    });
+    expect(onGateResolved).toHaveBeenCalledWith(resolvedPayload);
+    expect(
+      within(gateHero).getByTestId("workflow-gate-resolved-banner"),
+    ).toBeInTheDocument();
+
+    resolveSpy.mockRestore();
+  });
+
+  it("supports Request Changes with routeTo, Abort, and error display on Human Gate Hero Card plus inverted Shell Check exit badge", async () => {
+    const resolveSpy = vi
+      .spyOn(api, "resolveWorkflowGate")
+      .mockRejectedValueOnce(new Error("Gate lock conflict"))
+      .mockResolvedValueOnce({
+        runId: "wf-run-2",
+        taskId: "t-gate-2",
+        taskKey: "plan_gate",
+        decision: "request_changes",
+        note: "Add error handling",
+        routedToTaskKey: "spec",
+        resetTaskKeys: ["spec"],
+        alreadyResolved: false,
+        taskStatus: "pending",
+        runStatus: "running",
+        run: { ...run, id: "wf-run-2", status: "running" },
+        task: makeTask("t-gate-2", "plan_gate", "human_gate", ["repro"], "pending"),
+      });
+
+    const wfRun: TeamworkRun = {
+      ...run,
+      id: "wf-run-2",
+      status: "awaiting_gate",
+      workflow_id: "repo:bug-repro",
+    };
+
+    const wfTasks: TeamworkTask[] = [
+      {
+        ...makeTask("t-repro", "repro", "check", [], "completed"),
+        title: "Verify Failing Repro",
+        node_kind: "check",
+        node_config_json: JSON.stringify({
+          command: "pnpm exec vitest run bug.test.ts",
+          expect: "exit_nonzero",
+        }),
+        outputs_json: JSON.stringify({
+          exit_code: 1,
+          passed: true,
+          expect: "exit_nonzero",
+          duration_ms: 1400,
+        }),
+      },
+      {
+        ...makeTask("t-gate-2", "plan_gate", "human_gate", ["repro"], "awaiting_gate"),
+        title: "Approve Fix Plan",
+        node_kind: "human_gate",
+        gate_payload_json: JSON.stringify({
+          runId: "wf-run-2",
+          taskId: "t-gate-2",
+          taskKey: "plan_gate",
+          title: "Approve Fix Plan",
+          prompt: "Confirm reproduction before patching.",
+          previewArtifacts: [],
+          upstreamOutputs: {},
+          summaryPills: [],
+          availableActions: {
+            approve: { enabled: true, label: "Approve" },
+            requestChanges: {
+              enabled: true,
+              label: "Request Changes",
+              routeTo: "spec",
+            },
+            abort: { enabled: true, label: "Abort" },
+          },
+          createdAt: "2026-12-30T00:00:00Z",
+        }),
+      },
+    ];
+
+    render(
+      <TeamworkDagGraph
+        run={wfRun}
+        tasks={wfTasks}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    // Inverted check displays EXIT 1 (expected)
+    expect(screen.getByTestId("dag-check-exit-pill")).toHaveTextContent(
+      "EXIT 1 (expected)",
+    );
+
+    const gateHero = screen.getByTestId("workflow-human-gate-hero-card");
+    const noteInput = within(gateHero).getByRole("textbox", {
+      name: /optional steering note/i,
+    });
+    fireEvent.change(noteInput, { target: { value: "Add error handling" } });
+
+    // First click fails and shows error alert
+    fireEvent.click(within(gateHero).getByTestId("gate-request-changes-btn"));
+    await waitFor(() => {
+      expect(within(gateHero).getByTestId("workflow-gate-error")).toHaveTextContent(
+        /Gate lock conflict/,
+      );
+    });
+
+    // Retry Request Changes succeeds with routeTo
+    fireEvent.click(within(gateHero).getByTestId("gate-request-changes-btn"));
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenLastCalledWith({
+        runId: "wf-run-2",
+        taskId: "t-gate-2",
+        decision: "request_changes",
+        note: "Add error handling",
+        routeTo: "spec",
+      });
+    });
+
+    resolveSpy.mockRestore();
   });
 });

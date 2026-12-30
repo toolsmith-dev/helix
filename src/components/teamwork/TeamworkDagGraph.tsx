@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,13 +19,17 @@ import {
   Minus,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Server,
+  Shield,
   SkipForward,
   SlidersHorizontal,
+  Terminal,
 } from "lucide-react";
 import type {
   AgentConnection,
+  ResolveWorkflowGateResult,
   SessionConfigOption,
   TeamworkNote,
   TeamworkRun,
@@ -35,7 +40,7 @@ import type {
 } from "../../types";
 import { probeAgentConfigOptions } from "../../api";
 import { cn } from "../../lib/utils";
-import { resolveRoleLabel } from "../../utils/roleLabels";
+import { formatRoleLabel, resolveRoleLabel } from "../../utils/roleLabels";
 import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
 import {
   formatCompactTokens,
@@ -54,6 +59,14 @@ import {
   resolveTaskExecutionMeta,
   resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
+import {
+  collectRunStructuredOutputs,
+  getTaskNodeKind,
+  isWorkflowRun,
+  parseLoopExecutionSummary,
+  parseShellCheckSummary,
+  type WorkflowNodeKind,
+} from "../../utils/workflowTaskMeta";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
@@ -63,6 +76,12 @@ import TeamworkTaskModal, {
   taskStatusPillClass,
 } from "./TeamworkTaskModal";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
+import WorkflowHumanGateHeroCard from "./WorkflowHumanGateHeroCard";
+import {
+  SaveAsWorkflowCard,
+  WorkflowRunHeaderStrip,
+  WorkflowStructuredOutputsPanel,
+} from "./WorkflowLiveRunSections";
 
 interface TeamworkDagGraphProps {
   run: TeamworkRun;
@@ -95,6 +114,12 @@ interface TeamworkDagGraphProps {
       autoMergeWorktrees?: boolean;
     },
   ) => void;
+  onSaveAsWorkflow?: (
+    run: TeamworkRun,
+    tasks: TeamworkTask[],
+    notes: TeamworkNote[],
+  ) => void;
+  onGateResolved?: (result: ResolveWorkflowGateResult) => void;
 }
 
 export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
@@ -237,9 +262,31 @@ function getCardFrameClass(
   status: string,
   accent: RolePromoAccent,
   hasMergeConflict = false,
+  nodeKind: WorkflowNodeKind = "agent",
 ): string {
   if (hasMergeConflict) {
     return "border-red-500/60 shadow-[0_0_24px_-6px_rgba(239,68,68,0.4)]";
+  }
+  if (status === "awaiting_gate") {
+    return "border-amber-500/70 bg-amber-500/[0.06] shadow-[0_0_26px_-6px_rgba(245,158,11,0.42)]";
+  }
+  if (nodeKind === "loop") {
+    if (status === "failed" || status === "blocked") {
+      return "border-dashed border-red-500/60 shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+    }
+    if (status === "completed") {
+      return "border-dashed border-violet-500/55 bg-violet-500/[0.04] shadow-[0_0_24px_-8px_rgba(139,92,246,0.32)]";
+    }
+    return "border-dashed border-violet-500/50 bg-violet-500/[0.04]";
+  }
+  if (nodeKind === "check") {
+    if (status === "failed" || status === "blocked") {
+      return "border-red-500/55 bg-red-500/[0.04] shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+    }
+    if (status === "completed") {
+      return "border-emerald-500/50 bg-emerald-500/[0.04] shadow-[0_0_24px_-8px_rgba(16,185,129,0.3)]";
+    }
+    return "border-emerald-500/35 bg-emerald-500/[0.02]";
   }
   if (status === "rework" || status === "needs_rework") {
     return "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]";
@@ -330,7 +377,10 @@ export default function TeamworkDagGraph({
   mergeErrorsByTaskId,
   onUpdateTask,
   onUpdateRunConfig,
+  onSaveAsWorkflow,
+  onGateResolved,
 }: TeamworkDagGraphProps) {
+  const { t } = useTranslation(["workflows", "teamwork", "common"]);
   const {
     effectiveMergingTaskIds,
     effectiveMergeErrorsByTaskId,
@@ -369,6 +419,23 @@ export default function TeamworkDagGraph({
 
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
+  const workflowRun = useMemo(() => isWorkflowRun(run, tasks), [run, tasks]);
+  const awaitingGateTask = useMemo(
+    () =>
+      tasks.find((item) => item.status === "awaiting_gate") ??
+      (run.status === "awaiting_gate"
+        ? (tasks.find((item) => getTaskNodeKind(item) === "human_gate") ?? null)
+        : null),
+    [tasks, run.status],
+  );
+  const runStructuredOutputs = useMemo(
+    () => collectRunStructuredOutputs(tasks),
+    [tasks],
+  );
+  const showSaveAsWorkflowCard = Boolean(
+    onSaveAsWorkflow &&
+      (run.status === "completed" || run.status === "awaiting_gate"),
+  );
   const nowMs = useTeamworkDurationClock(run, tasks);
   const runActive = isTeamworkRunActive(run);
   const runDuration = computeTeamworkRunDuration(run, nowMs);
@@ -753,6 +820,32 @@ export default function TeamworkDagGraph({
         className="max-w-5xl mx-auto"
       />
 
+      {workflowRun && (
+        <WorkflowRunHeaderStrip
+          run={run}
+          tasks={tasks}
+          stages={stages}
+          notes={notes}
+          workerNodes={workerNodes}
+          runDuration={runDuration}
+          onSelectTask={(taskId) => setInspectedTaskId(taskId)}
+        />
+      )}
+
+      {awaitingGateTask && (
+        <WorkflowHumanGateHeroCard
+          run={run}
+          gateTask={awaitingGateTask}
+          tasks={tasks}
+          notes={notes}
+          variant="hero"
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onGateResolved={onGateResolved}
+          onInspectTask={(taskId) => setInspectedTaskId(taskId)}
+          className="max-w-5xl mx-auto"
+        />
+      )}
+
       {run.status === "synthesizing" && (
         <div
           role="status"
@@ -968,9 +1061,25 @@ export default function TeamworkDagGraph({
 
               <div className="flex flex-wrap justify-center gap-4">
                 {stageTasks.map((task) => {
+                  const nodeKind = getTaskNodeKind(task);
+                  const shellCheck =
+                    nodeKind === "check"
+                      ? parseShellCheckSummary(task, notes)
+                      : null;
+                  const loopSummary =
+                    nodeKind === "loop"
+                      ? parseLoopExecutionSummary(task, notes)
+                      : null;
                   const roleMeta = getRoleVisualMeta(task.assigned_role);
                   const roleAccent = getRolePromoAccent(task.assigned_role);
-                  const RoleIcon = roleMeta.Icon;
+                  const RoleIcon =
+                    nodeKind === "check"
+                      ? Terminal
+                      : nodeKind === "loop"
+                        ? RefreshCw
+                        : nodeKind === "human_gate"
+                          ? Shield
+                          : roleMeta.Icon;
                   const isBlockedOrFailed =
                     task.status === "blocked" || task.status === "failed";
                   const hasMergeConflict = Boolean(
@@ -1001,7 +1110,10 @@ export default function TeamworkDagGraph({
                   const isPending = task.status === "pending";
                   const isDoneOrSkipped =
                     task.status === "completed" || task.status === "skipped";
-                  const canConfigureOrRestart = run.status !== "cancelled";
+                  const canConfigureOrRestart =
+                    run.status !== "cancelled" &&
+                    nodeKind !== "check" &&
+                    nodeKind !== "human_gate";
                   const modelConfigOpt = resolveConfigOptionForCommand(
                     "model",
                     probedByAgent[draftAgentId] ?? [],
@@ -1015,6 +1127,7 @@ export default function TeamworkDagGraph({
                       key={task.id}
                       data-stage={stageIdx + 1}
                       data-task-key={task.task_key}
+                      data-node-kind={nodeKind}
                       role="button"
                       tabIndex={0}
                       onClick={() => setInspectedTaskId(task.id)}
@@ -1030,6 +1143,7 @@ export default function TeamworkDagGraph({
                           task.status,
                           roleAccent,
                           hasMergeConflict,
+                          nodeKind,
                         ),
                       )}
                     >
@@ -1046,53 +1160,85 @@ export default function TeamworkDagGraph({
                         />
                       )}
                       <div className="p-3.5 text-xs space-y-2.5 flex-1">
-                        {/* Header row: solid task-key chip + role label (with tooltip) | status pill */}
+                        {/* Header row: solid task-key chip + role/node label | status pill */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
                               data-testid="task-key-chip"
                               className={cn(
                                 "inline-flex items-center px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold tracking-tight shrink-0",
-                                roleAccent.keyChipClass,
+                                nodeKind === "check"
+                                  ? "bg-emerald-500 text-slate-950"
+                                  : nodeKind === "loop"
+                                    ? "bg-violet-400 text-slate-950"
+                                    : nodeKind === "human_gate"
+                                      ? "bg-amber-400 text-slate-950"
+                                      : roleAccent.keyChipClass,
                               )}
                             >
                               {task.task_key}
                             </span>
-                            <div className="relative group/role inline-flex items-center min-w-0">
+                            {nodeKind === "check" ? (
                               <span
-                                tabIndex={0}
-                                onClick={(e) => e.stopPropagation()}
-                                className={cn(
-                                  "inline-flex items-center gap-1 text-[11px] font-semibold cursor-default truncate",
-                                  roleAccent.roleTextClass,
-                                )}
+                                data-testid="dag-node-check-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
                               >
-                                <RoleIcon className="h-3 w-3 shrink-0" />
-                                <span className="truncate">
-                                  {resolveRoleLabel(
-                                    task.assigned_role,
-                                    run.config_json,
-                                  )}
-                                </span>
+                                <Terminal className="h-2.5 w-2.5 shrink-0" />
+                                {t("workflows:liveRun.check.localCheck")}
                               </span>
-                              <div
-                                role="tooltip"
-                                className="pointer-events-none opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100 transition-opacity absolute left-0 bottom-full mb-1.5 z-30 w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 shadow-lg text-[10px] text-popover-foreground space-y-0.5"
+                            ) : nodeKind === "loop" ? (
+                              <span
+                                data-testid="dag-node-loop-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300 text-[10px] font-semibold"
                               >
-                                <div className="font-semibold text-foreground">
-                                  {execMeta.agentName}
-                                </div>
-                                <div className="text-muted-foreground font-mono truncate">
-                                  Model:{" "}
-                                  {execMeta.model ?? "Default / Inherited"}
-                                </div>
-                                {execMeta.thinking && (
-                                  <div className="text-muted-foreground font-mono">
-                                    Thinking: {execMeta.thinking}
+                                <RefreshCw className="h-2.5 w-2.5 shrink-0" />
+                                {t("workflows:liveRun.loop.badge")}
+                              </span>
+                            ) : nodeKind === "human_gate" ? (
+                              <span
+                                data-testid="dag-node-gate-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold"
+                              >
+                                <Shield className="h-2.5 w-2.5 shrink-0" />
+                                {t("workflows:editor.stepKinds.human_gate")}
+                              </span>
+                            ) : (
+                              <div className="relative group/role inline-flex items-center min-w-0">
+                                <span
+                                  tabIndex={0}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={cn(
+                                    "inline-flex items-center gap-1 text-[11px] font-semibold cursor-default truncate",
+                                    roleAccent.roleTextClass,
+                                  )}
+                                >
+                                  <RoleIcon className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">
+                                    {resolveRoleLabel(
+                                      task.assigned_role,
+                                      run.config_json,
+                                    )}
+                                  </span>
+                                </span>
+                                <div
+                                  role="tooltip"
+                                  className="pointer-events-none opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100 transition-opacity absolute left-0 bottom-full mb-1.5 z-30 w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 shadow-lg text-[10px] text-popover-foreground space-y-0.5"
+                                >
+                                  <div className="font-semibold text-foreground">
+                                    {execMeta.agentName}
                                   </div>
-                                )}
+                                  <div className="text-muted-foreground font-mono truncate">
+                                    Model:{" "}
+                                    {execMeta.model ?? "Default / Inherited"}
+                                  </div>
+                                  {execMeta.thinking && (
+                                    <div className="text-muted-foreground font-mono">
+                                      Thinking: {execMeta.thinking}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </div>
 
                           <span
@@ -1107,6 +1253,9 @@ export default function TeamworkDagGraph({
                             {task.status === "completed" && (
                               <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
                             )}
+                            {task.status === "awaiting_gate" && (
+                              <Shield className="h-2.5 w-2.5 text-amber-500" />
+                            )}
                             {isBlockedOrFailed && (
                               <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
                             )}
@@ -1119,14 +1268,125 @@ export default function TeamworkDagGraph({
                           <div className="text-[13px] font-semibold text-foreground leading-snug">
                             {task.title}
                           </div>
-                          {task.description && (
-                            <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                              {task.description}
-                            </p>
+                          {nodeKind === "check" && shellCheck ? (
+                            <div className="space-y-1.5 pt-0.5">
+                              {shellCheck.command && (
+                                <div className="rounded-md border border-emerald-500/25 bg-muted/50 dark:bg-slate-950/70 px-2 py-1 font-mono text-[10.5px] text-foreground/90 line-clamp-2 break-all">
+                                  $ {shellCheck.command}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                {shellCheck.timedOut ? (
+                                  <span
+                                    data-testid="dag-check-exit-pill"
+                                    className="px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300 font-mono font-bold"
+                                  >
+                                    {t("workflows:liveRun.check.timedOut")}
+                                  </span>
+                                ) : shellCheck.exitCode !== null ? (
+                                  <span
+                                    data-testid="dag-check-exit-pill"
+                                    className={cn(
+                                      "px-1.5 py-0.5 rounded border font-mono font-bold",
+                                      shellCheck.passed
+                                        ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "border-red-500/45 bg-red-500/15 text-red-700 dark:text-red-300",
+                                    )}
+                                  >
+                                    {shellCheck.expectedFailure
+                                      ? t(
+                                          "workflows:liveRun.check.exitCodeExpected",
+                                          { code: shellCheck.exitCode },
+                                        )
+                                      : t("workflows:liveRun.check.exitCode", {
+                                          code: shellCheck.exitCode,
+                                        })}
+                                  </span>
+                                ) : null}
+                                {shellCheck.durationMs !== null && (
+                                  <span className="inline-flex items-center gap-1 font-mono text-muted-foreground">
+                                    <Clock className="h-2.5 w-2.5" />
+                                    {formatStatDuration(shellCheck.durationMs)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : nodeKind === "loop" && loopSummary ? (
+                            <div className="space-y-1.5 pt-0.5">
+                              <div className="text-[11px] text-muted-foreground font-medium">
+                                {loopSummary.evaluatorRole
+                                  ? formatRoleLabel(loopSummary.evaluatorRole)
+                                  : t("workflows:liveRun.loop.evaluator")}{" "}
+                                ⇄{" "}
+                                {loopSummary.optimizerRole
+                                  ? formatRoleLabel(loopSummary.optimizerRole)
+                                  : t("workflows:liveRun.loop.optimizer")}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span
+                                  data-testid="dag-loop-pass-pill"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-violet-500/45 bg-violet-500/15 text-violet-700 dark:text-violet-300 font-mono font-bold"
+                                >
+                                  {t("workflows:liveRun.loop.passBadge", {
+                                    current: Math.max(
+                                      1,
+                                      loopSummary.currentIteration,
+                                    ),
+                                    max: loopSummary.maxIterations,
+                                  })}
+                                </span>
+                                {loopSummary.verdict && (
+                                  <span
+                                    data-testid="dag-loop-verdict-pill"
+                                    className={cn(
+                                      "px-1.5 py-0.5 rounded-full border font-mono font-bold uppercase",
+                                      loopSummary.passed
+                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                                    )}
+                                  >
+                                    {loopSummary.verdict}
+                                  </span>
+                                )}
+                                {loopSummary.onExhausted && (
+                                  <span className="px-1.5 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono text-[9.5px]">
+                                    {loopSummary.onExhausted === "human_gate"
+                                      ? t("workflows:editor.canvas.escalateGate")
+                                      : t("workflows:editor.canvas.escalateFail")}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : nodeKind === "human_gate" ? (
+                            <div className="space-y-1">
+                              {task.description && (
+                                <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                                  {task.description}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                {task.status === "awaiting_gate" ? (
+                                  <span className="px-1.5 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium">
+                                    {t("workflows:liveRun.gate.syncedToInbox")}
+                                  </span>
+                                ) : task.result_summary ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                                    {task.result_summary}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : (
+                            task.description && (
+                              <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                                {task.description}
+                              </p>
+                            )
                           )}
                         </div>
 
                         {/* Metadata & worktree row */}
+                        {nodeKind !== "check" && nodeKind !== "human_gate" && (
                         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
@@ -1241,6 +1501,7 @@ export default function TeamworkDagGraph({
                             </div>
                           )}
                         </div>
+                        )}
 
                         {hasMergeConflict && task.worktree_merge_error && (
                           <div
@@ -1293,6 +1554,7 @@ export default function TeamworkDagGraph({
                         {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
                           taskDuration ||
                           task.worker_session_id ||
+                          nodeKind === "check" ||
                           canConfigureOrRestart) && (
                           <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-border/40 text-[10px]">
                             {(tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
@@ -1346,6 +1608,21 @@ export default function TeamworkDagGraph({
                               <span aria-hidden="true" />
                             )}
                             <div className="flex items-center gap-1.5">
+                              {nodeKind === "check" && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setInspectedTaskId(task.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 font-medium transition-colors"
+                                >
+                                  <Terminal className="h-2.5 w-2.5" />
+                                  <span>
+                                    {t("workflows:liveRun.check.inspectOutput")}
+                                  </span>
+                                </button>
+                              )}
                               {canConfigureOrRestart && (
                                 <button
                                   type="button"
@@ -1664,6 +1941,35 @@ export default function TeamworkDagGraph({
           })}
         </div>
       </div>
+      {/* Bottom Row: Structured Step Outputs + Save as Workflow CTA */}
+      {(runStructuredOutputs.length > 0 || showSaveAsWorkflowCard) && (
+        <div
+          data-testid="dag-workflow-footer-row"
+          className={cn(
+            "max-w-5xl mx-auto grid grid-cols-1 gap-3",
+            runStructuredOutputs.length > 0 &&
+              showSaveAsWorkflowCard &&
+              "md:grid-cols-[1.25fr_1fr]",
+          )}
+        >
+          {runStructuredOutputs.length > 0 && (
+            <WorkflowStructuredOutputsPanel
+              items={runStructuredOutputs}
+              onInspectTask={(taskId) => setInspectedTaskId(taskId)}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+            />
+          )}
+          {showSaveAsWorkflowCard && onSaveAsWorkflow && (
+            <SaveAsWorkflowCard
+              run={run}
+              tasks={tasks}
+              notes={notes}
+              onSaveAsWorkflow={onSaveAsWorkflow}
+            />
+          )}
+        </div>
+      )}
+
       {inspectedTask && (
         <TeamworkTaskModal
           task={inspectedTask}
