@@ -5,14 +5,14 @@
   "packageManager": "pnpm@10.34.10",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && tsc -p tsconfig.node.json && vite build",
+    "dev": "node scripts/ensure-node-modules.mjs && vite",
+    "build": "node scripts/ensure-node-modules.mjs && tsc && tsc -p tsconfig.node.json && vite build",
     "preview": "vite preview",
     "qa:serve": "node scripts/qa-mock-server.mjs",
     "qa:screenshot": "node scripts/qa-screenshot.mjs",
-    "test": "vitest run",
+    "test": "node scripts/ensure-node-modules.mjs && vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri"
+    "tauri": "node scripts/ensure-node-modules.mjs && tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
