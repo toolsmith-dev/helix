@@ -257,6 +257,89 @@ describe("i18n foundation", () => {
     expect(getLanguagePreference()).toBe("en");
   });
 
+  it("provides fallback settings and skip-reason copy in all five locales", () => {
+    const locales = ["en", "zh-CN", "es", "de", "fr"] as const;
+    const skipReasonKeys = [
+      "autoFallbackDisabled",
+      "sessionFallbackDisabled",
+      "noChainForAgent",
+      "triggerDisabled",
+      "failureNotClassified",
+      "remoteWorkerSession",
+      "handoffFailed",
+      "candidatesExhausted",
+    ];
+    const chatFallbackKeys = [
+      "skippedChip",
+      "skippedChipWithDetail",
+      "skippedTooltip",
+      "skippedTooltipWithDetail",
+      "disabledChip",
+      "disabledTooltip",
+    ];
+    const settingsFallbackKeys = [
+      "chainHeading",
+      "statusActive",
+      "statusInertWithReason",
+      "inertReasonFallbackOff",
+      "inertReasonNoTriggers",
+      "inertReasonAgentUnavailable",
+      "missingTargetWarning",
+      "unknownAgent",
+      "autoEnabledNotice",
+      "autoEnabledNoticeDismiss",
+      "sourceAgentLabel",
+      "sourceAgentHint",
+      "targetAgentLabel",
+      "targetAgentHint",
+      "targetModelLabel",
+    ];
+
+    for (const locale of locales) {
+      const chat = resources[locale].chat as unknown as JsonObject;
+      const chatFallback = chat.fallback as JsonObject;
+      const skipReasons = chatFallback.skipReasons as JsonObject;
+      for (const key of chatFallbackKeys) {
+        expect(
+          typeof chatFallback[key],
+          `${locale}/chat.json fallback.${key}`,
+        ).toBe("string");
+        expect(
+          (chatFallback[key] as string).trim().length,
+          `${locale}/chat.json fallback.${key} is empty`,
+        ).toBeGreaterThan(0);
+      }
+      for (const key of skipReasonKeys) {
+        expect(
+          typeof skipReasons[key],
+          `${locale}/chat.json fallback.skipReasons.${key}`,
+        ).toBe("string");
+        expect(
+          (skipReasons[key] as string).trim().length,
+          `${locale}/chat.json fallback.skipReasons.${key} is empty`,
+        ).toBeGreaterThan(0);
+      }
+
+      const settings = resources[locale].settings as unknown as JsonObject;
+      const settingsChat = settings.chat as JsonObject;
+      const modelFallback = settingsChat.modelFallback as JsonObject;
+      for (const key of settingsFallbackKeys) {
+        expect(
+          typeof modelFallback[key],
+          `${locale}/settings.json chat.modelFallback.${key}`,
+        ).toBe("string");
+        expect(
+          (modelFallback[key] as string).trim().length,
+          `${locale}/settings.json chat.modelFallback.${key} is empty`,
+        ).toBeGreaterThan(0);
+      }
+      expect(
+        typeof (modelFallback.triggers as JsonObject).providerUnavailable,
+        `${locale}/settings.json chat.modelFallback.triggers.providerUnavailable`,
+      ).toBe("string");
+    }
+  });
+
   it("falls back cleanly to English when a key is missing in non-English locales", async () => {
     i18n.addResource("en", "common", "__testFallbackOnly__", "English fallback text");
     try {

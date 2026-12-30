@@ -9,6 +9,7 @@ import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import * as backend from "../backend";
 import type { CaptainWorkstreamSummary, Project, Session, SessionConfigOption } from "../types";
+import { FALLBACK_SKIP_REASONS } from "../types";
 import { baseSession, resetSessionViewMocks, sampleOptions } from "./sessionViewTestHelpers";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -2757,6 +2758,234 @@ describe("SessionView (composer)", () => {
       expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
         "Fallback: claude-haiku-4-5 · rate limited (429)",
       );
+    });
+
+    it("localizes model_error fallback reasons in the indicator chip", () => {
+      render(
+        <SessionView
+          session={{
+            ...baseSession,
+            fallback_used: true,
+            active_model: "homelab/auto",
+            fallback_reason: "model_error",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
+        "Fallback: homelab/auto · model unavailable",
+      );
+    });
+
+    it("renders the localized fallback-skipped chip with detail from session state and clears it when a new turn starts", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(
+        <SessionView
+          session={{
+            ...baseSession,
+            fallback_skipped_reason: "no_chain_for_agent",
+            fallback_skipped_detail: "a1",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const skipped = screen.getByTestId("session-fallback-skipped");
+      expect(skipped).toHaveTextContent(
+        "Fallback skipped: no fallback chain configured for this agent (a1)",
+      );
+      expect(skipped).toHaveAttribute(
+        "title",
+        "Automatic fallback did not run: no fallback chain configured for this agent (a1)",
+      );
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+      await user.type(composer, "Next turn");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "Next turn",
+          undefined,
+        );
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("session-fallback-skipped"),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    it("shows modelFallbackSkipped event chips, clears them on modelFallback, and clears live state when session skipped fields reset", async () => {
+      let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+        }
+        return () => {};
+      });
+
+      const skippedSession = {
+        ...baseSession,
+        fallback_skipped_reason: "auto_fallback_disabled",
+      };
+      const { rerender } = render(
+        <SessionView session={skippedSession} onBack={vi.fn()} />,
+      );
+
+      expect(screen.getByTestId("session-fallback-skipped")).toHaveTextContent(
+        "Fallback skipped: automatic fallback is turned off",
+      );
+
+      await waitFor(() => {
+        expect(promptUpdateHandler).toBeDefined();
+      });
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: baseSession.id,
+            type: "modelFallbackSkipped",
+            reason: "trigger_disabled",
+            detail: "rate_limit",
+          },
+        });
+      });
+      const skippedWithDetail = screen.getByTestId(
+        "session-fallback-skipped",
+      );
+      expect(skippedWithDetail).toHaveTextContent(
+        "Fallback skipped: this failure type is not an enabled trigger (rate_limit)",
+      );
+      expect(skippedWithDetail).toHaveAttribute(
+        "title",
+        "Automatic fallback did not run: this failure type is not an enabled trigger (rate_limit)",
+      );
+
+      rerender(
+        <SessionView
+          session={{ ...baseSession, fallback_skipped_reason: null }}
+          onBack={vi.fn()}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("session-fallback-skipped"),
+        ).not.toBeInTheDocument();
+      });
+
+      rerender(<SessionView session={skippedSession} onBack={vi.fn()} />);
+      expect(screen.getByTestId("session-fallback-skipped")).toHaveTextContent(
+        "Fallback skipped: automatic fallback is turned off",
+      );
+
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: baseSession.id,
+            type: "modelFallbackSkipped",
+            reason: "remote_worker_session",
+          },
+        });
+      });
+      expect(screen.getByTestId("session-fallback-skipped")).toHaveTextContent(
+        "Fallback skipped: remote worker sessions do not support local fallback",
+      );
+
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: baseSession.id,
+            type: "modelFallback",
+            originalModel: "gemini-4-neon",
+            activeModel: "homelab/auto",
+            reason: "credits",
+          },
+        });
+      });
+      expect(
+        screen.queryByTestId("session-fallback-skipped"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
+        "Fallback: homelab/auto · credits exhausted",
+      );
+    });
+
+    it("maps every fallback skip reason code to localized copy", () => {
+      const expectedReasons = [
+        "automatic fallback is turned off",
+        "fallback is disabled for this session",
+        "no fallback chain configured for this agent",
+        "this failure type is not an enabled trigger",
+        "the failure could not be classified",
+        "remote worker sessions do not support local fallback",
+        "could not switch to the fallback agent",
+        "all fallback candidates were tried",
+        "the initial agent connection failed",
+      ];
+      expect(FALLBACK_SKIP_REASONS).toHaveLength(expectedReasons.length);
+
+      const { rerender } = render(
+        <SessionView
+          session={{
+            ...baseSession,
+            fallback_skipped_reason: FALLBACK_SKIP_REASONS[0],
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+      FALLBACK_SKIP_REASONS.forEach((reason, index) => {
+        rerender(
+          <SessionView
+            session={{
+              ...baseSession,
+              fallback_skipped_reason: reason,
+            }}
+            onBack={vi.fn()}
+          />,
+        );
+        expect(screen.getByTestId("session-fallback-skipped")).toHaveTextContent(
+          `Fallback skipped: ${expectedReasons[index]}`,
+        );
+      });
+    });
+
+    it("shows a localized disabled fallback indicator when the session opts out", () => {
+      const { rerender } = render(
+        <SessionView
+          session={{ ...baseSession, fallback_disabled: true }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const disabled = screen.getByTestId("session-fallback-disabled");
+      expect(disabled).toHaveTextContent(
+        "Automatic fallback disabled for this session",
+      );
+      expect(disabled).toHaveAttribute(
+        "title",
+        "Automatic model fallback is disabled for this session.",
+      );
+
+      rerender(
+        <SessionView
+          session={{
+            ...baseSession,
+            fallback_disabled: true,
+            fallback_skipped_reason: "session_fallback_disabled",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("session-fallback-skipped")).toHaveTextContent(
+        "Fallback skipped: fallback is disabled for this session",
+      );
+      expect(
+        screen.queryByTestId("session-fallback-disabled"),
+      ).not.toBeInTheDocument();
     });
 
     it("keeps only Send/Queue inside the composer while busy, docks Stop on the working status bar above it, and hides both when idle", async () => {

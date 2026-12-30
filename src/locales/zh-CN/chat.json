@@ -119,12 +119,30 @@
     "indicatorTooltip": "当前使用回退模型 {{model}}（{{reason}}）",
     "indicatorTooltipWithOriginal": "已从 {{original}} 切换至 {{model}}（{{reason}}）",
     "switchedToast": "已切换至 {{model}}，原因：{{reason}}",
+    "skippedChip": "已跳过回退：{{reason}}",
+    "skippedChipWithDetail": "已跳过回退：{{reason}}（{{detail}}）",
+    "skippedTooltip": "未执行自动回退：{{reason}}",
+    "skippedTooltipWithDetail": "未执行自动回退：{{reason}}（{{detail}}）",
+    "disabledChip": "本会话已禁用自动回退",
+    "disabledTooltip": "本会话已禁用自动模型回退。",
     "reasons": {
       "credits": "额度耗尽",
       "quota": "配额超限",
       "rateLimit": "触发速率限制 (429)",
       "providerUnavailable": "提供商不可用",
+      "modelError": "模型不可用",
       "auth": "认证已过期"
+    },
+    "skipReasons": {
+      "autoFallbackDisabled": "自动回退已关闭",
+      "sessionFallbackDisabled": "本会话已禁用回退",
+      "noChainForAgent": "该代理未配置回退链",
+      "triggerDisabled": "该故障类型未启用为触发条件",
+      "failureNotClassified": "无法识别该故障类型",
+      "remoteWorkerSession": "远程工作节点会话不支持本地回退",
+      "handoffFailed": "无法切换到回退代理",
+      "candidatesExhausted": "已尝试所有回退候选",
+      "initialConnectFailed": "初始代理连接失败"
     }
   },
   "wakeup": {
