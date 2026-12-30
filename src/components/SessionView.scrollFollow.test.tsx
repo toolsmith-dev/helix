@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import * as api from "../api";
+import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import type { Message } from "../types";
 import { baseSession, resetSessionViewMocks } from "./sessionViewTestHelpers";
 
@@ -49,7 +50,7 @@ const CLIENT_HEIGHT = 500;
 
 type Listener = (event: { payload: unknown }) => void;
 
-async function renderStreamingTranscript() {
+async function renderStreamingTranscript(settings?: AppSettings) {
   const listeners: Record<string, Listener> = {};
   vi.mocked(listen).mockImplementation(async (eventName, cb) => {
     listeners[eventName] = cb as Listener;
@@ -57,7 +58,9 @@ async function renderStreamingTranscript() {
   });
   vi.mocked(api.listMessagesForSession).mockResolvedValue(INITIAL_MESSAGES);
 
-  render(<SessionView session={baseSession} onBack={vi.fn()} />);
+  const view = render(
+    <SessionView session={baseSession} settings={settings} onBack={vi.fn()} />,
+  );
   expect(await screen.findByText("Initial answer")).toBeInTheDocument();
   await waitFor(() => {
     expect(listeners["prompt-update"]).toBeDefined();
@@ -107,6 +110,7 @@ async function renderStreamingTranscript() {
   };
 
   return {
+    view,
     viewport,
     maxScrollTop,
     streamDelta,
@@ -247,22 +251,140 @@ describe("SessionView chat scroll follow", () => {
     expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
   });
 
-  it("suppresses auto-scroll during a pointer drag over the transcript and resumes at the bottom on release", async () => {
+  it("does not yank on pointer release over the transcript and resumes follow on the next streaming commit", async () => {
     const transcript = await renderStreamingTranscript();
     await transcript.streamDelta("First streaming chunk. ");
     const topBeforeInteraction = transcript.getScrollTop();
 
     fireEvent.pointerDown(transcript.viewport, { clientY: 200 });
-    await transcript.streamDelta("Second streaming chunk during text selection.");
+    await transcript.streamDelta("Second chunk.");
     expect(transcript.getScrollTop()).toBe(topBeforeInteraction);
 
-    // Still inside the near-bottom threshold after release, so follow resumes.
+    // Releasing a plain click/selection must not scroll synchronously.
     fireEvent.pointerUp(window);
-    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+    expect(transcript.getScrollTop()).toBe(topBeforeInteraction);
     expect(jumpButton()).not.toBeInTheDocument();
 
-    await transcript.streamDelta("Third streaming chunk after pointer release.");
+    await transcript.streamDelta("Third chunk.");
     expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+  });
+
+  it("does not clear a scrollbar-drag pause when the drag passes through the bottom and ends away from it", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+    expect(transcript.getScrollTop()).toBe(max);
+
+    const thumb = screen.getByTestId("overlay-scrollbar-thumb");
+    fireEvent.pointerDown(thumb, { clientY: 20 });
+
+    // Drag through the bottom, then back up and release.
+    transcript.setScrollTop(max);
+    fireEvent.scroll(transcript.viewport);
+    transcript.setScrollTop(max - 40);
+    fireEvent.scroll(transcript.viewport);
+    fireEvent.pointerUp(window);
+
+    expect(transcript.getScrollTop()).toBe(max - 40);
+    expect(jumpButton()).toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(max - 40);
+    expect(jumpButton()).toHaveTextContent("New messages");
+  });
+
+  it("keeps follow paused for a small wheel-up that lands inside the bottom epsilon", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    fireEvent.wheel(transcript.viewport, { deltaY: -12 });
+    transcript.setScrollTop(max - 5);
+    fireEvent.scroll(transcript.viewport);
+    expect(transcript.getScrollTop()).toBe(max - 5);
+    expect(jumpButton()).toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(max - 5);
+    expect(jumpButton()).toHaveTextContent("New messages");
+
+    // Moving down to the true bottom still resumes follow.
+    transcript.setScrollTop(transcript.maxScrollTop());
+    fireEvent.scroll(transcript.viewport);
+    await waitFor(() => {
+      expect(jumpButton()).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps follow paused when a touch pan ends inside the bottom epsilon after moving up", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const max = transcript.maxScrollTop();
+
+    fireEvent.touchStart(transcript.viewport, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(transcript.viewport, { touches: [{ clientY: 250 }] });
+    expect(jumpButton()).toBeInTheDocument();
+
+    transcript.setScrollTop(max - 5);
+    fireEvent.scroll(transcript.viewport);
+    fireEvent.touchEnd(window);
+
+    expect(transcript.getScrollTop()).toBe(max - 5);
+    expect(jumpButton()).toBeInTheDocument();
+
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(max - 5);
+    expect(jumpButton()).toHaveTextContent("New messages");
+  });
+
+  it("keeps legacy behavior when autoScrollChat is disabled", async () => {
+    const transcript = await renderStreamingTranscript({
+      ...DEFAULT_SETTINGS,
+      autoScrollChat: false,
+    });
+    const topBefore = transcript.getScrollTop();
+
+    fireEvent.wheel(transcript.viewport, { deltaY: -120 });
+    expect(jumpButton()).not.toBeInTheDocument();
+    await transcript.streamDelta("First chunk with auto-scroll off.");
+    expect(transcript.getScrollTop()).toBe(topBefore);
+    expect(jumpButton()).not.toBeInTheDocument();
+
+    fireEvent.pointerDown(transcript.viewport, { clientY: 100 });
+    fireEvent.pointerUp(window);
+    fireEvent.wheel(transcript.viewport, { deltaY: -120 });
+    expect(jumpButton()).not.toBeInTheDocument();
+    await transcript.streamDelta("Second chunk with auto-scroll off.");
+    expect(transcript.getScrollTop()).toBe(topBefore);
+  });
+
+  it("clears pointer interaction on pointercancel, blur, and unmount", async () => {
+    const transcript = await renderStreamingTranscript();
+    await transcript.streamDelta("First streaming chunk. ");
+    const before = transcript.getScrollTop();
+
+    fireEvent.pointerDown(transcript.viewport, { clientY: 200 });
+    await transcript.streamDelta("Second chunk.");
+    expect(transcript.getScrollTop()).toBe(before);
+
+    fireEvent.pointerCancel(window);
+    expect(transcript.getScrollTop()).toBe(before);
+    await transcript.streamDelta("Third chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+
+    const afterFollow = transcript.getScrollTop();
+    fireEvent.pointerDown(transcript.viewport, { clientY: 200 });
+    await transcript.streamDelta("Fourth chunk.");
+    expect(transcript.getScrollTop()).toBe(afterFollow);
+
+    fireEvent.blur(window);
+    await transcript.streamDelta("Fifth chunk.");
+    expect(transcript.getScrollTop()).toBe(transcript.maxScrollTop());
+
+    // Unmounting during an active pointer interaction removes window listeners.
+    fireEvent.pointerDown(transcript.viewport, { clientY: 200 });
+    transcript.view.unmount();
+    expect(() => fireEvent.pointerUp(window)).not.toThrow();
   });
 
   it("pauses follow when touch pans upward and stays paused until the bottom is reached", async () => {

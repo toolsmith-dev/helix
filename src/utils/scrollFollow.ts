@@ -165,6 +165,7 @@ export function useScrollFollow({
       initializedRef.current = false;
       hadContentRef.current = hasContent;
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el?.scrollTop ?? 0;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
     }
@@ -188,8 +189,11 @@ export function useScrollFollow({
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       onReturnRef.current?.();
-      if (el && enabled && hasContent) {
-        scrollToBottom();
+      if (el) {
+        lastKnownScrollTopRef.current = el.scrollTop;
+        if (enabled && hasContent) {
+          scrollToBottom();
+        }
       }
       return;
     }
@@ -198,6 +202,7 @@ export function useScrollFollow({
 
     if (!hasContent) {
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el.scrollTop;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       onReturnRef.current?.();
@@ -208,6 +213,7 @@ export function useScrollFollow({
     // the initial load rather than an unread append while the user is at bottom.
     if (contentChanged && wasEmpty) {
       isNearBottomRef.current = true;
+      lastKnownScrollTopRef.current = el.scrollTop;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       if (enabled) {
@@ -217,14 +223,16 @@ export function useScrollFollow({
     }
 
     // Detect a manual scroll-up even if no scroll event landed between
-    // content updates (native scrollbar drag, touch, or wheel race).
+    // content updates (native scrollbar drag, touch, or wheel race). Ignore
+    // decreases caused by browser clamping when content shrinks at bottom.
     const scrolledUp =
       enabled &&
-      el.scrollTop < lastKnownScrollTopRef.current - 2;
+      el.scrollTop < lastKnownScrollTopRef.current - 2 &&
+      distanceFromBottom(el) > 8;
 
     if (!contentChanged) {
       if (enabled && isNearBottomRef.current) {
-        if (scrolledUp && distanceFromBottom(el) > 8) {
+        if (scrolledUp) {
           isNearBottomRef.current = false;
           lastKnownScrollTopRef.current = el.scrollTop;
           if (hasScrollOverflow(el)) {
@@ -241,9 +249,7 @@ export function useScrollFollow({
       scrollToBottom();
       return;
     }
-    if (scrolledUp) {
-      lastKnownScrollTopRef.current = el.scrollTop;
-    }
+    lastKnownScrollTopRef.current = el.scrollTop;
 
     // Scrolled up or auto-scroll disabled: never yank; surface the affordance.
     isNearBottomRef.current = false;
