@@ -471,6 +471,7 @@ async fn setup_paused_gate_harness(slug: &str) -> GateHarness {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

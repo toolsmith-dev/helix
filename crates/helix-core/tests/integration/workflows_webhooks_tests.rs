@@ -1188,6 +1188,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1276,6 +1277,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1793,6 +1795,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

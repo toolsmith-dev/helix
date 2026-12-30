@@ -2911,12 +2911,13 @@ async fn dispatch_command_core(
             Ok(Value::Null)
         }
         "create_agent_connection" => {
-            let res = service::create_agent_connection(
+            let res = service::create_agent_connection_with_kind(
                 db,
                 str_arg(args, "name")?,
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
                 opt_str_arg(args, "defaultConfigOptions"),
+                opt_str_arg(args, "agentKind"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -2930,7 +2931,7 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_agent_connection" => {
-            let res = service::update_agent_connection(
+            let res = service::update_agent_connection_with_kind(
                 db,
                 acp,
                 str_arg(args, "id")?,
@@ -2938,6 +2939,7 @@ async fn dispatch_command_core(
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
                 opt_str_arg(args, "defaultConfigOptions"),
+                opt_str_arg(args, "agentKind"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

@@ -228,6 +228,7 @@ async fn compile_yaml(
         goal_override: None,
         agent_connection_id: agent_connection_id.map(str::to_string),
         config_options,
+        binding_policy_override: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None)?;
     compile_workflow_plan(db, &record, &input, &resolved).await
@@ -363,6 +364,8 @@ async fn setup_binding_fixture() -> BindingFixture {
                     role: "reviewer".to_string(),
                     label: "Reviewer".to_string(),
                     agent_connection_id: Some(claude.id.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([
                         ("model".to_string(), "Claude Opus 4.5".to_string()),
                         ("thought_level".to_string(), "high".to_string()),
@@ -376,6 +379,8 @@ async fn setup_binding_fixture() -> BindingFixture {
                     role: "implementer".to_string(),
                     label: "Implementer".to_string(),
                     agent_connection_id: Some(gemini.id.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([
                         ("model".to_string(), "Gemini 2.5 Pro".to_string()),
                         ("effort".to_string(), "low".to_string()),

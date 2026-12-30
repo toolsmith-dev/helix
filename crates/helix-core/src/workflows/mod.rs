@@ -12,9 +12,17 @@ pub mod webhooks;
 
 pub use bindings::{
     build_binding_layers, config_options_from_json, find_preset_role,
-    find_workflow_role_binding, normalize_role_key, resolve_binding_layers, resolve_loop_actor_role,
-    resolve_step_role, AgentBindingLayer, BindingLayerRequest, BindingSource, ModelStatus,
-    ResolvedAgentBinding, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
+    find_workflow_role_binding, is_uuid_shaped, load_agent_binding_overrides,
+    normalize_agent_kind, normalize_agent_name, normalize_role_key,
+    parse_agent_binding_overrides,
+    resolve_agent_ref_fields, resolve_agent_ref_for_layer, resolve_binding_layers,
+    resolve_global_default_agent, resolve_loop_actor_role, resolve_step_role,
+    walk_agent_binding_layers, AgentBindingLayer, AgentBindingReport, AgentBindingWalk,
+    AgentCandidateSummary, AgentLayerFailure, AgentRefKind, AgentResolutionContext,
+    AgentResolutionError, BindingLayerRequest, BindingReportEntry, BindingSource, BindingWarning,
+    ModelBindingReport, ModelStatus, ResolvedAgentBinding, ResolvedAgentReference,
+    SkippedBindingLayer, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_MODEL_OPTION_ID, DEFAULT_REVIEWER_ROLE,
+    WORKFLOW_AGENT_BINDING_OVERRIDES_KEY,
 };
 pub use blueprints::{find_builtin_blueprint, BuiltinBlueprint, BUILTIN_BLUEPRINTS};
 pub use compiler::{
@@ -43,8 +51,9 @@ pub use schema::{
     HumanGateAction, HumanGateActions, LoopAgentSpec, LoopCheckSpec, LoopExhaustedPolicy,
     SaveWorkflowInput, StartWorkflowRunInput, WorkflowCounts, WorkflowDefinition,
     WorkflowRoleBinding,
-    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec, WorkflowInputType,
-    WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord, WorkflowSourceKind,
+    WorkflowBindingPolicy, WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec,
+    WorkflowInputType, WorkflowMode, WorkflowOutputField, WorkflowOutputType, WorkflowRecord,
+    WorkflowSourceKind,
     WorkflowStage, WorkflowStagePreview, WorkflowStep, WorkflowStepKind, WorkflowSummary,
     WorkflowTargetScope, WorkflowTeamDefaults, WorkflowTrigger, WorkflowTriggers,
     WorkflowValidationDiagnostic, WorkflowValidationResult, WorkflowWebhookTriggerConfig,

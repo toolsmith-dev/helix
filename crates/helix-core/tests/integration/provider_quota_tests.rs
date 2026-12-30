@@ -162,6 +162,7 @@ fn detects_provider_from_agent_connection_and_checks_permission_policy() {
         is_default: true,
         default_config_options: "{}".into(),
         created_at: now,
+        agent_kind: None,
     };
     assert_eq!(
         detect_provider_for_agent(&claude_agent),
@@ -176,6 +177,7 @@ fn detects_provider_from_agent_connection_and_checks_permission_policy() {
         is_default: false,
         default_config_options: "{}".into(),
         created_at: now,
+        agent_kind: None,
     };
     assert_eq!(
         detect_provider_for_agent(&agy_agent),

@@ -13,8 +13,9 @@ use uuid::Uuid;
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
     cap_live_tool_command, cap_live_tool_output, cap_live_tool_title, normalize_subagent_status,
-    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
-    PromptContentBlock, SessionConfigOption, SessionUpdate, SubagentStateSnapshot,
+    AcpListedSession, AvailableCommand, ConfigOptionChoice, PermissionOption,
+    PermissionRequestParams, PlanEntry, PromptContentBlock, SessionConfigOption, SessionUpdate,
+    SubagentStateSnapshot,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -1848,57 +1849,169 @@ pub fn find_session_config_option<'a>(
     }
 }
 
+/// Structured failure for matching a raw config-option value against its catalog choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigOptionValueMatchError {
+    Empty {
+        option_id: String,
+        option_name: String,
+    },
+    /// The raw value matched more than one catalog choice by display name or prefix.
+    Ambiguous {
+        option_id: String,
+        option_name: String,
+        raw: String,
+        matching_values: Vec<String>,
+    },
+    /// No catalog choice matched the raw value.
+    Unknown {
+        option_id: String,
+        option_name: String,
+        raw: String,
+        valid_values: Vec<String>,
+    },
+}
+
+impl ConfigOptionValueMatchError {
+    pub fn message(&self) -> String {
+        match self {
+            ConfigOptionValueMatchError::Empty {
+                option_name, ..
+            } => format!("Value for '{}' cannot be empty.", option_name),
+            ConfigOptionValueMatchError::Ambiguous {
+                option_id,
+                option_name,
+                raw,
+                matching_values,
+            } => format!(
+                "Ambiguous value '{}' for '{}' ({}); matches multiple choices: {}",
+                raw,
+                option_id,
+                option_name,
+                matching_values.join(", ")
+            ),
+            ConfigOptionValueMatchError::Unknown {
+                option_id,
+                option_name,
+                raw,
+                valid_values,
+            } => format!(
+                "Invalid value '{}' for '{}' ({}). Valid values: {}",
+                raw,
+                option_id,
+                option_name,
+                valid_values.join(", ")
+            ),
+        }
+    }
+}
+
+/// Matches and canonicalizes a raw config-option value against its advertised choices:
+/// exact value -> case-insensitive value -> unique case-insensitive display name ->
+/// unique case-insensitive prefix of value or display name. Duplicate display-name or
+/// prefix matches return `Ambiguous` (never first-match).
+pub fn match_config_option_value(
+    option: &SessionConfigOption,
+    raw_value: &str,
+) -> Result<String, ConfigOptionValueMatchError> {
+    let clean = raw_value.trim();
+    if clean.is_empty() {
+        return Err(ConfigOptionValueMatchError::Empty {
+            option_id: option.id.clone(),
+            option_name: option.name.clone(),
+        });
+    }
+    if option.options.is_empty() {
+        return Ok(clean.to_string());
+    }
+    let valid_values = || {
+        option
+            .options
+            .iter()
+            .map(|c| c.value.clone())
+            .collect::<Vec<_>>()
+    };
+    if let Some(choice) = option.options.iter().find(|c| c.value == clean) {
+        return Ok(choice.value.clone());
+    }
+    let lower = clean.to_ascii_lowercase();
+
+    let ci_value_matches: Vec<&ConfigOptionChoice> = option
+        .options
+        .iter()
+        .filter(|c| c.value.to_ascii_lowercase() == lower)
+        .collect();
+    match ci_value_matches.len() {
+        0 => {}
+        1 => return Ok(ci_value_matches[0].value.clone()),
+        _ => {
+            return Err(ConfigOptionValueMatchError::Ambiguous {
+                option_id: option.id.clone(),
+                option_name: option.name.clone(),
+                raw: clean.to_string(),
+                matching_values: ci_value_matches
+                    .iter()
+                    .map(|c| c.value.clone())
+                    .collect(),
+            });
+        }
+    }
+
+    let ci_name_matches: Vec<&ConfigOptionChoice> = option
+        .options
+        .iter()
+        .filter(|c| c.name.trim().to_ascii_lowercase() == lower)
+        .collect();
+    match ci_name_matches.len() {
+        0 => {}
+        1 => return Ok(ci_name_matches[0].value.clone()),
+        _ => {
+            return Err(ConfigOptionValueMatchError::Ambiguous {
+                option_id: option.id.clone(),
+                option_name: option.name.clone(),
+                raw: clean.to_string(),
+                matching_values: ci_name_matches
+                    .iter()
+                    .map(|c| c.value.clone())
+                    .collect(),
+            });
+        }
+    }
+
+    let prefix_matches: Vec<&ConfigOptionChoice> = option
+        .options
+        .iter()
+        .filter(|c| {
+            c.value.to_ascii_lowercase().starts_with(&lower)
+                || c.name.trim().to_ascii_lowercase().starts_with(&lower)
+        })
+        .collect();
+    match prefix_matches.len() {
+        0 => Err(ConfigOptionValueMatchError::Unknown {
+            option_id: option.id.clone(),
+            option_name: option.name.clone(),
+            raw: clean.to_string(),
+            valid_values: valid_values(),
+        }),
+        1 => Ok(prefix_matches[0].value.clone()),
+        _ => Err(ConfigOptionValueMatchError::Ambiguous {
+            option_id: option.id.clone(),
+            option_name: option.name.clone(),
+            raw: clean.to_string(),
+            matching_values: prefix_matches
+                .iter()
+                .map(|c| c.value.clone())
+                .collect(),
+        }),
+    }
+}
+
 /// Validate and canonicalize a config option value against its advertised choices.
 pub fn validate_config_option_value(
     option: &SessionConfigOption,
     raw_value: &str,
 ) -> Result<String, String> {
-    let clean = raw_value.trim();
-    if clean.is_empty() {
-        return Err(format!("Value for '{}' cannot be empty.", option.name));
-    }
-    if option.options.is_empty() {
-        return Ok(clean.to_string());
-    }
-    if let Some(choice) = option.options.iter().find(|c| c.value == clean) {
-        return Ok(choice.value.clone());
-    }
-    let lower = clean.to_ascii_lowercase();
-    if let Some(choice) = option
-        .options
-        .iter()
-        .find(|c| c.value.to_ascii_lowercase() == lower)
-    {
-        return Ok(choice.value.clone());
-    }
-    if let Some(choice) = option
-        .options
-        .iter()
-        .find(|c| c.name.to_ascii_lowercase() == lower)
-    {
-        return Ok(choice.value.clone());
-    }
-    let prefix_matches: Vec<_> = option
-        .options
-        .iter()
-        .filter(|c| {
-            c.value.to_ascii_lowercase().starts_with(&lower)
-                || c.name.to_ascii_lowercase().starts_with(&lower)
-        })
-        .collect();
-    if prefix_matches.len() == 1 {
-        return Ok(prefix_matches[0].value.clone());
-    }
-    let valid = option
-        .options
-        .iter()
-        .map(|c| c.value.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(format!(
-        "Invalid value '{}' for '{}' ({}). Valid values: {}",
-        clean, option.id, option.name, valid
-    ))
+    match_config_option_value(option, raw_value).map_err(|e| e.message())
 }
 
 pub fn resolved_config_from_options(options: &[SessionConfigOption]) -> ResolvedSessionConfig {
@@ -5586,12 +5699,48 @@ pub async fn fetch_default_agent_id(db: &Db) -> Option<String> {
         .map(|(id,)| id)
 }
 
+/// Normalizes an explicit agent kind to the canonical lowercase discovery preset id form.
+pub fn normalize_agent_kind(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_agent_kind_for_create(
+    transport: &str,
+    config: &str,
+    explicit_agent_kind: Option<&str>,
+) -> Option<String> {
+    normalize_agent_kind(explicit_agent_kind)
+        .or_else(|| crate::acp::discovery::infer_preset_id_from_transport_config(transport, config))
+}
+
 pub async fn create_agent_connection(
     db: &Db,
     name: String,
     transport: String,
     config: String,
     default_config_options: Option<String>,
+) -> Result<AgentConnection, String> {
+    create_agent_connection_with_kind(
+        db,
+        name,
+        transport,
+        config,
+        default_config_options,
+        None,
+    )
+    .await
+}
+
+/// Creates an agent connection, persisting an explicit `agent_kind` when supplied
+/// (normalized to canonical preset id form) or inferring it from the config otherwise.
+pub async fn create_agent_connection_with_kind(
+    db: &Db,
+    name: String,
+    transport: String,
+    config: String,
+    default_config_options: Option<String>,
+    agent_kind: Option<String>,
 ) -> Result<AgentConnection, String> {
     let (count,): (i64,) = query_as("SELECT COUNT(*) FROM agent_connections")
         .fetch_one(db)
@@ -5601,8 +5750,9 @@ pub async fn create_agent_connection(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     let config_opts_json = default_config_options.unwrap_or_else(|| "{}".to_string());
+    let resolved_kind = resolve_agent_kind_for_create(&transport, &config, agent_kind.as_deref());
     query(
-        "INSERT INTO agent_connections (id, name, transport, config, is_default, default_config_options, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO agent_connections (id, name, transport, config, is_default, default_config_options, created_at, agent_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -5611,6 +5761,7 @@ pub async fn create_agent_connection(
     .bind(is_default)
     .bind(&config_opts_json)
     .bind(&now)
+    .bind(resolved_kind.as_deref())
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -5673,8 +5824,10 @@ pub enum AgentRefError {
 }
 
 /// Resolves a workflow-level agent reference to its canonical `AgentConnection`:
-/// an exact connection id wins; otherwise an exact unique connection name resolves.
-/// Unknown references and ambiguous names return structured errors.
+/// an exact connection id wins; otherwise a unique normalized (trim + case-insensitive)
+/// connection name resolves. Unknown references and ambiguous names return structured errors.
+/// Workflow bindings should prefer the richer shared resolver in
+/// `workflows::bindings::resolve_agent_ref_fields` (kind/name/pin + disambiguation).
 pub async fn resolve_agent_connection_ref(
     db: &Db,
     raw_ref: &str,
@@ -5701,9 +5854,10 @@ pub async fn resolve_agent_connection_ref(
     .fetch_all(db)
     .await
     .unwrap_or_default();
+    let normalized = trimmed.to_ascii_lowercase();
     let matches: Vec<AgentConnection> = agents
         .into_iter()
-        .filter(|agent| agent.name.trim() == trimmed)
+        .filter(|agent| agent.name.trim().to_ascii_lowercase() == normalized)
         .collect();
     match matches.len() {
         0 => Err(AgentRefError::NotFound {
@@ -5827,19 +5981,70 @@ pub async fn update_agent_connection(
     config: String,
     default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
+    update_agent_connection_with_kind(
+        db,
+        acp_manager,
+        id,
+        name,
+        transport,
+        config,
+        default_config_options,
+        None,
+    )
+    .await
+}
+
+/// Updates an agent connection. When `agent_kind` is supplied it is persisted
+/// (blank values clear/re-infer from config); otherwise an existing explicit kind is
+/// preserved unless the runtime config changed, in which case it is re-inferred.
+pub async fn update_agent_connection_with_kind(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+    name: String,
+    transport: String,
+    config: String,
+    default_config_options: Option<String>,
+    agent_kind: Option<String>,
+) -> Result<AgentConnection, String> {
     // Serialize the agent-row mutation with catalog invalidation/eviction under
     // the generation guard so a fresh-open commit cannot interleave its
     // post-insert session persistence with this update.
     let mut generations = acp_manager.agent_generations.lock().await;
     let existing = fetch_agent_connection(db, &id).await?;
     let runtime_changed = existing.transport != transport || existing.config != config;
+    let existing_kind = existing
+        .agent_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let resolved_kind = match agent_kind.as_deref() {
+        Some(explicit) => normalize_agent_kind(Some(explicit)).or_else(|| {
+            crate::acp::discovery::infer_preset_id_from_transport_config(&transport, &config)
+                .or_else(|| existing_kind.clone())
+        }),
+        None => {
+            if runtime_changed {
+                crate::acp::discovery::infer_preset_id_from_transport_config(&transport, &config)
+                    .or(existing_kind)
+            } else {
+                existing_kind.or_else(|| {
+                    crate::acp::discovery::infer_preset_id_from_transport_config(
+                        &transport, &config,
+                    )
+                })
+            }
+        }
+    };
     let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
 
-    query("UPDATE agent_connections SET name = ?, transport = ?, config = ?, default_config_options = ? WHERE id = ?")
+    query("UPDATE agent_connections SET name = ?, transport = ?, config = ?, default_config_options = ?, agent_kind = ? WHERE id = ?")
         .bind(&name)
         .bind(&transport)
         .bind(&config)
         .bind(&config_opts_json)
+        .bind(resolved_kind.as_deref())
         .bind(&id)
         .execute(db)
         .await
@@ -16931,7 +17136,15 @@ pub async fn bulk_create_agent_connections(
         } else {
             spec.transport.trim().to_string()
         };
-        let conn = create_agent_connection(db, name, transport, config_json, None).await?;
+        let conn = create_agent_connection_with_kind(
+            db,
+            name,
+            transport,
+            config_json,
+            None,
+            spec.preset_id.clone(),
+        )
+        .await?;
         created.push(conn);
     }
     Ok(created)

@@ -753,6 +753,8 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: session.agent_connection_id.clone(),
+            agent_kind: None,
+            agent_name: None,
             config_options: inherited_config_options.clone(),
             instructions: "Design tailored worker roles for this goal and decompose the work into a minimal, clear DAG of tasks.".to_string(),
             enabled: true,

@@ -1148,7 +1148,8 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "configOptions": {
                     "type": ["object", "null"],
                     "additionalProperties": { "type": "string" }
-                }
+                },
+                "bindingPolicyOverride": { "type": ["string", "null"], "enum": ["strict", "fallback", null] }
             }
         }),
     );

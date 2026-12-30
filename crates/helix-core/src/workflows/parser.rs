@@ -7,10 +7,11 @@ use serde_yaml::Value as YamlValue;
 use super::bindings::normalize_role_key;
 use super::schema::{
     is_valid_identifier, CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec,
-    LoopCheckSpec, LoopExhaustedPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity,
-    WorkflowFormat, WorkflowInputSpec, WorkflowMode, WorkflowOutputField, WorkflowRoleBinding,
-    WorkflowStage, WorkflowStep, WorkflowStepKind, WorkflowTeamDefaults, WorkflowTriggers,
-    WorkflowValidationDiagnostic, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    LoopCheckSpec, LoopExhaustedPolicy, WorkflowBindingPolicy, WorkflowDefinition,
+    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowInputSpec, WorkflowMode,
+    WorkflowOutputField, WorkflowRoleBinding, WorkflowStage, WorkflowStep, WorkflowStepKind,
+    WorkflowTeamDefaults, WorkflowTriggers, WorkflowValidationDiagnostic, MAX_LOOP_ITERATIONS,
+    MIN_LOOP_ITERATIONS,
 };
 
 #[derive(Debug, Clone)]
@@ -171,11 +172,96 @@ fn yaml_str<'a>(val: &'a YamlValue, key: &str) -> Option<&'a str> {
     yaml_get(val, key)?.as_str()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_optional_string_field(
+    parent: &YamlValue,
+    key: &str,
+    path: &str,
+    fallback_path: &str,
+    line_map: &HashMap<String, usize>,
+    code: &str,
+    message: String,
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+) {
+    if let Some(v) = yaml_get(parent, key) {
+        if !v.is_string() {
+            diags.push(WorkflowValidationDiagnostic {
+                path: path.to_string(),
+                line: line_map
+                    .get(path)
+                    .or_else(|| line_map.get(fallback_path))
+                    .copied(),
+                severity: WorkflowDiagnosticSeverity::Error,
+                code: code.to_string(),
+                message,
+            });
+        }
+    }
+}
+
+fn check_target_node_conflict(
+    parent: &YamlValue,
+    base_path: &str,
+    line_map: &HashMap<String, usize>,
+    diags: &mut Vec<WorkflowValidationDiagnostic>,
+) {
+    let Some(id_val) = yaml_get(parent, "targetNodeId") else {
+        return;
+    };
+    let Some(name_val) = yaml_get(parent, "targetNodeName") else {
+        return;
+    };
+    let (Some(id), Some(name)) = (id_val.as_str(), name_val.as_str()) else {
+        return;
+    };
+    let id = id.trim();
+    let name = name.trim();
+    if !id.is_empty() && !name.is_empty() && id != name {
+        let path = format!("{}.targetNodeName", base_path);
+        diags.push(WorkflowValidationDiagnostic {
+            path: path.clone(),
+            line: line_map
+                .get(&path)
+                .or_else(|| line_map.get(base_path))
+                .copied(),
+            severity: WorkflowDiagnosticSeverity::Error,
+            code: "CONFLICTING_TARGET_NODE".to_string(),
+            message: format!(
+                "targetNodeName '{}' conflicts with targetNodeId '{}'; specify only one target node reference",
+                name, id
+            ),
+        });
+    }
+}
+
 fn inspect_raw_yaml_schema(
     root: &YamlValue,
     line_map: &HashMap<String, usize>,
 ) -> Vec<WorkflowValidationDiagnostic> {
     let mut diags = Vec::new();
+
+    if let Some(policy_val) = yaml_get(root, "bindingPolicy") {
+        match policy_val.as_str() {
+            Some("strict" | "fallback") => {}
+            Some(other) => diags.push(WorkflowValidationDiagnostic {
+                path: "bindingPolicy".to_string(),
+                line: line_map.get("bindingPolicy").copied(),
+                severity: WorkflowDiagnosticSeverity::Error,
+                code: "INVALID_BINDING_POLICY".to_string(),
+                message: format!(
+                    "Invalid bindingPolicy '{}'; expected 'strict' or 'fallback'",
+                    other
+                ),
+            }),
+            None => diags.push(WorkflowValidationDiagnostic {
+                path: "bindingPolicy".to_string(),
+                line: line_map.get("bindingPolicy").copied(),
+                severity: WorkflowDiagnosticSeverity::Error,
+                code: "INVALID_BINDING_POLICY".to_string(),
+                message: "bindingPolicy must be a string ('strict' or 'fallback')".to_string(),
+            }),
+        }
+    }
 
     if let Some(mode_val) = yaml_get(root, "mode") {
         match mode_val.as_str() {
@@ -215,6 +301,26 @@ fn inspect_raw_yaml_schema(
                 });
             }
         }
+        check_optional_string_field(
+            team_val,
+            "defaultAgentKind",
+            "team.defaultAgentKind",
+            "team",
+            line_map,
+            "INVALID_AGENT_KIND",
+            "team.defaultAgentKind must be a string".to_string(),
+            &mut diags,
+        );
+        check_optional_string_field(
+            team_val,
+            "defaultAgentName",
+            "team.defaultAgentName",
+            "team",
+            line_map,
+            "INVALID_AGENT_NAME",
+            "team.defaultAgentName must be a string".to_string(),
+            &mut diags,
+        );
         if let Some(v) = yaml_get(team_val, "defaultModel") {
             if !v.is_string() {
                 diags.push(WorkflowValidationDiagnostic {
@@ -286,12 +392,32 @@ fn inspect_raw_yaml_schema(
                         severity: WorkflowDiagnosticSeverity::Error,
                         code: "INVALID_ROLE_BINDING".to_string(),
                         message: format!(
-                            "Role binding for '{}' must be a mapping with agentConnectionId, model, and/or configOptions",
+                            "Role binding for '{}' must be a mapping with agentConnectionId, agentKind, agentName, model, and/or configOptions",
                             role_key
                         ),
                     });
                     continue;
                 }
+                check_optional_string_field(
+                    v,
+                    "agentKind",
+                    &format!("{}.agentKind", role_path),
+                    &role_path,
+                    line_map,
+                    "INVALID_AGENT_KIND",
+                    format!("roles.{}.agentKind must be a string", role_key),
+                    &mut diags,
+                );
+                check_optional_string_field(
+                    v,
+                    "agentName",
+                    &format!("{}.agentName", role_path),
+                    &role_path,
+                    line_map,
+                    "INVALID_AGENT_NAME",
+                    format!("roles.{}.agentName must be a string", role_key),
+                    &mut diags,
+                );
                 if let Some(agent_val) = yaml_get(v, "agentConnectionId") {
                     if !agent_val.is_string() {
                         let path = format!("{}.agentConnectionId", role_path);
@@ -498,6 +624,37 @@ fn inspect_raw_yaml_schema(
                             });
                         }
                     }
+                    check_optional_string_field(
+                        step_val,
+                        "agentKind",
+                        &format!("{}.agentKind", step_path),
+                        &step_path,
+                        line_map,
+                        "INVALID_AGENT_KIND",
+                        "Step 'agentKind' must be a string".to_string(),
+                        &mut diags,
+                    );
+                    check_optional_string_field(
+                        step_val,
+                        "agentName",
+                        &format!("{}.agentName", step_path),
+                        &step_path,
+                        line_map,
+                        "INVALID_AGENT_NAME",
+                        "Step 'agentName' must be a string".to_string(),
+                        &mut diags,
+                    );
+                    check_optional_string_field(
+                        step_val,
+                        "targetNodeName",
+                        &format!("{}.targetNodeName", step_path),
+                        &step_path,
+                        line_map,
+                        "INVALID_TARGET_NODE_NAME",
+                        "Step 'targetNodeName' must be a string".to_string(),
+                        &mut diags,
+                    );
+                    check_target_node_conflict(step_val, &step_path, line_map, &mut diags);
                     for (sub_name, sub_val) in [
                         ("evaluator", yaml_get(step_val, "evaluator")),
                         (
@@ -548,6 +705,38 @@ fn inspect_raw_yaml_schema(
                                 });
                             }
                         }
+                        let sub_base = format!("{}.{}", step_path, sub_name);
+                        check_optional_string_field(
+                            sub_val,
+                            "agentKind",
+                            &format!("{}.agentKind", sub_base),
+                            &sub_base,
+                            line_map,
+                            "INVALID_AGENT_KIND",
+                            "Loop substep 'agentKind' must be a string".to_string(),
+                            &mut diags,
+                        );
+                        check_optional_string_field(
+                            sub_val,
+                            "agentName",
+                            &format!("{}.agentName", sub_base),
+                            &sub_base,
+                            line_map,
+                            "INVALID_AGENT_NAME",
+                            "Loop substep 'agentName' must be a string".to_string(),
+                            &mut diags,
+                        );
+                        check_optional_string_field(
+                            sub_val,
+                            "targetNodeName",
+                            &format!("{}.targetNodeName", sub_base),
+                            &sub_base,
+                            line_map,
+                            "INVALID_TARGET_NODE_NAME",
+                            "Loop substep 'targetNodeName' must be a string".to_string(),
+                            &mut diags,
+                        );
+                        check_target_node_conflict(sub_val, &sub_base, line_map, &mut diags);
                     }
                     if let Some(max_iter_val) = yaml_get(step_val, "maxIterations") {
                         if let Some(n) = max_iter_val.as_i64() {
@@ -623,6 +812,28 @@ fn inspect_raw_yaml_schema(
                     }
 
                     if let Some(pfc) = yaml_get(step_val, "postFixCheck") {
+                        if let Some(target_val) = yaml_get(pfc, "targetNodeName") {
+                            if !target_val.is_string() {
+                                diags.push(WorkflowValidationDiagnostic {
+                                    path: format!("{}.postFixCheck.targetNodeName", step_path),
+                                    line: line_map
+                                        .get(&format!("{}.postFixCheck.targetNodeName", step_path))
+                                        .or_else(|| line_map.get(&format!("{}.postFixCheck", step_path)))
+                                        .or_else(|| line_map.get(&step_path))
+                                        .copied(),
+                                    severity: WorkflowDiagnosticSeverity::Error,
+                                    code: "INVALID_TARGET_NODE_NAME".to_string(),
+                                    message: "postFixCheck 'targetNodeName' must be a string"
+                                        .to_string(),
+                                });
+                            }
+                        }
+                        check_target_node_conflict(
+                            pfc,
+                            &format!("{}.postFixCheck", step_path),
+                            line_map,
+                            &mut diags,
+                        );
                         if let Some(expect_val) = yaml_get(pfc, "expect") {
                             match expect_val.as_str() {
                                 Some("exit_0" | "exit_nonzero" | "output_matches") => {}
@@ -1024,6 +1235,8 @@ struct MarkdownFrontmatter {
     #[serde(default)]
     pub mode: WorkflowMode,
     #[serde(default)]
+    pub binding_policy: WorkflowBindingPolicy,
+    #[serde(default)]
     pub team: Option<WorkflowTeamDefaults>,
     #[serde(default)]
     pub roles: BTreeMap<String, WorkflowRoleBinding>,
@@ -1239,6 +1452,7 @@ pub fn parse_workflow_markdown(raw: &str) -> Result<ParsedWorkflow, ParseWorkflo
             version: fm.version,
             category: fm.category,
             mode: fm.mode,
+            binding_policy: fm.binding_policy,
             team: fm.team,
             roles: fm.roles,
             inputs: fm.inputs,
@@ -1481,8 +1695,11 @@ fn parse_markdown_step(
     let mut skills: Vec<String> = Vec::new();
     let mut use_worktree: Option<bool> = None;
     let mut agent_connection_id: Option<String> = None;
+    let mut agent_kind: Option<String> = None;
+    let mut agent_name: Option<String> = None;
     let mut model: Option<String> = None;
     let mut target_node_id: Option<String> = None;
+    let mut target_node_name: Option<String> = None;
     let mut config_options: BTreeMap<String, String> = BTreeMap::new();
     let mut acceptance_criteria: Option<String> = None;
     let mut outputs: BTreeMap<String, WorkflowOutputField> = BTreeMap::new();
@@ -1589,6 +1806,18 @@ fn parse_markdown_step(
         if let Some(v) = yaml_get(&val, "agentConnectionId") {
             agent_connection_id = v.as_str().map(str::to_string);
         }
+        if let Some(v) = yaml_get(&val, "agentKind") {
+            agent_kind = v
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if let Some(v) = yaml_get(&val, "agentName") {
+            agent_name = v
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
         if let Some(v) = yaml_get(&val, "model") {
             match v.as_str() {
                 Some(s) => {
@@ -1610,6 +1839,107 @@ fn parse_markdown_step(
         }
         if let Some(v) = yaml_get(&val, "targetNodeId") {
             target_node_id = v.as_str().map(str::to_string);
+        }
+        if let Some(v) = yaml_get(&val, "targetNodeName") {
+            if !v.is_string() {
+                return Err(vec![WorkflowValidationDiagnostic {
+                    path: format!("{}.targetNodeName", step_path),
+                    line: line_map
+                        .get(&format!("{}.targetNodeName", step_path))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_TARGET_NODE_NAME".to_string(),
+                    message: "Step 'targetNodeName' must be a string".to_string(),
+                }]);
+            }
+            target_node_name = v
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if let (Some(id), Some(name)) = (target_node_id.as_deref(), target_node_name.as_deref()) {
+            let id = id.trim();
+            let name = name.trim();
+            if !id.is_empty() && !name.is_empty() && id != name {
+                return Err(vec![WorkflowValidationDiagnostic {
+                    path: format!("{}.targetNodeName", step_path),
+                    line: line_map
+                        .get(&format!("{}.targetNodeName", step_path))
+                        .or_else(|| line_map.get(&format!("{}.targetNodeId", step_path)))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "CONFLICTING_TARGET_NODE".to_string(),
+                    message: format!(
+                        "targetNodeName '{}' conflicts with targetNodeId '{}'; specify only one target node reference",
+                        name, id
+                    ),
+                }]);
+            }
+        }
+        for sub_name in ["evaluator", "optimizer"] {
+            let sub_val = match sub_name {
+                "evaluator" => yaml_get(&val, "evaluator"),
+                _ => yaml_get(&val, "optimizer").or_else(|| yaml_get(&val, "fixer")),
+            };
+            let Some(sub_val) = sub_val else { continue };
+            if !sub_val.is_mapping() {
+                continue;
+            }
+            let (Some(sub_id), Some(sub_node_name)) = (
+                yaml_get(sub_val, "targetNodeId"),
+                yaml_get(sub_val, "targetNodeName"),
+            ) else {
+                continue;
+            };
+            let (Some(sub_id), Some(sub_node_name)) = (sub_id.as_str(), sub_node_name.as_str())
+            else {
+                continue;
+            };
+            let sub_id = sub_id.trim();
+            let sub_node_name = sub_node_name.trim();
+            if !sub_id.is_empty() && !sub_node_name.is_empty() && sub_id != sub_node_name {
+                let base = format!("{}.{}", step_path, sub_name);
+                return Err(vec![WorkflowValidationDiagnostic {
+                    path: format!("{}.targetNodeName", base),
+                    line: line_map
+                        .get(&format!("{}.targetNodeName", base))
+                        .or_else(|| line_map.get(&format!("{}.targetNodeId", base)))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "CONFLICTING_TARGET_NODE".to_string(),
+                    message: format!(
+                        "targetNodeName '{}' conflicts with targetNodeId '{}'; specify only one target node reference",
+                        sub_node_name, sub_id
+                    ),
+                }]);
+            }
+        }
+        if let Some(pfc) = yaml_get(&val, "postFixCheck") {
+            if pfc.is_mapping() {
+                if let (Some(id), Some(name)) = (
+                    yaml_get(pfc, "targetNodeId").and_then(|v| v.as_str()),
+                    yaml_get(pfc, "targetNodeName").and_then(|v| v.as_str()),
+                ) {
+                    let id = id.trim();
+                    let name = name.trim();
+                    if !id.is_empty() && !name.is_empty() && id != name {
+                        let base = format!("{}.postFixCheck", step_path);
+                        return Err(vec![WorkflowValidationDiagnostic {
+                            path: format!("{}.targetNodeName", base),
+                            line: line_map
+                                .get(&format!("{}.targetNodeName", base))
+                                .or_else(|| line_map.get(&format!("{}.targetNodeId", base)))
+                                .copied(),
+                            severity: WorkflowDiagnosticSeverity::Error,
+                            code: "CONFLICTING_TARGET_NODE".to_string(),
+                            message: format!(
+                                "targetNodeName '{}' conflicts with targetNodeId '{}'; specify only one target node reference",
+                                name, id
+                            ),
+                        }]);
+                    }
+                }
+            }
         }
         if let Some(v) = yaml_get(&val, "configOptions") {
             config_options = serde_yaml::from_value(v.clone()).unwrap_or_default();
@@ -1804,8 +2134,11 @@ fn parse_markdown_step(
         skills,
         use_worktree,
         agent_connection_id,
+        agent_kind,
+        agent_name,
         model,
         target_node_id,
+        target_node_name,
         config_options,
         prompt,
         acceptance_criteria,
@@ -1838,8 +2171,11 @@ fn is_known_step_meta_key(key: &str) -> bool {
             | "skills"
             | "useWorktree"
             | "agentConnectionId"
+            | "agentKind"
+            | "agentName"
             | "model"
             | "targetNodeId"
+            | "targetNodeName"
             | "configOptions"
             | "prompt"
             | "acceptanceCriteria"

@@ -1708,9 +1708,10 @@ fn model_declaration_path(
             };
             join_diag_path(base, &suffix)
         }
-        BindingSource::RuntimeDefaults | BindingSource::AgentDefault => {
-            join_diag_path(step_base, &suffix)
-        }
+        BindingSource::RuntimeDefaults
+        | BindingSource::ProjectDefaults
+        | BindingSource::AgentDefault
+        | BindingSource::GlobalDefault => join_diag_path(step_base, &suffix),
     }
 }
 
@@ -1822,6 +1823,21 @@ async fn validate_binding_layers_against_catalog(
             format!(
                 "Agent {} has no cached model catalog yet; model '{}' was not validated and will be passed through as-is",
                 label, raw
+            ),
+        ),
+        ModelStatus::Ambiguous {
+            raw,
+            matching_values,
+        } => push_err(
+            diags,
+            line_map,
+            &model_path,
+            "AMBIGUOUS_MODEL",
+            format!(
+                "Model '{}' is ambiguous on agent {}; it matches multiple catalog values ({}). Use the canonical value instead",
+                raw,
+                label,
+                matching_values.join(", ")
             ),
         ),
         ModelStatus::Unknown { raw, valid_values } => {
@@ -2030,7 +2046,10 @@ pub async fn validate_definition_with_db(
                         team_defaults: def.team.as_ref(),
                         runtime_agent_connection_id: project_default_agent_id.as_deref(),
                         runtime_config_options: None,
+                        project_agent_connection_id: None,
+                        project_config_options: None,
                         agent_default_config_options: None,
+                        global_default_agent_connection_id: None,
                     });
                     validate_binding_layers_against_catalog(
                         db,
@@ -2073,7 +2092,10 @@ pub async fn validate_definition_with_db(
                             team_defaults: def.team.as_ref(),
                             runtime_agent_connection_id: project_default_agent_id.as_deref(),
                             runtime_config_options: None,
+                            project_agent_connection_id: None,
+                            project_config_options: None,
                             agent_default_config_options: None,
+                            global_default_agent_connection_id: None,
                         });
                         let actor_path = format!("{}.{}", step_path, sub_name);
                         validate_binding_layers_against_catalog(
@@ -2112,7 +2134,10 @@ pub async fn validate_definition_with_db(
             team_defaults: def.team.as_ref(),
             runtime_agent_connection_id: project_default_agent_id.as_deref(),
             runtime_config_options: None,
+            project_agent_connection_id: None,
+            project_config_options: None,
             agent_default_config_options: None,
+            global_default_agent_connection_id: None,
         });
         validate_binding_layers_against_catalog(
             db,
