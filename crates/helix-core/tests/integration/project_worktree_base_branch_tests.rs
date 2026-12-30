@@ -691,3 +691,95 @@ async fn session_worktree_supports_explicit_remote_slash_branch_ref_end_to_end()
     assert!(wt_path.join("release.txt").exists());
     assert!(!wt_path.join("stale.txt").exists());
 }
+
+#[tokio::test]
+async fn session_worktree_fetch_updates_origin_ref_when_clone_fetch_refspec_mismatches() {
+    let (tmp, initial_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Narrow the clone's default fetch refspec so `refs/heads/main` no longer maps to
+    // `refs/remotes/origin/main`, and unset origin/HEAD to force the tier-3 origin/main path.
+    git(
+        &local_repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/unrelated:refs/remotes/origin/unrelated",
+        ],
+    );
+    git(&local_repo, &["remote", "set-head", "origin", "-d"]);
+    assert_eq!(
+        git(&local_repo, &["rev-parse", "refs/remotes/origin/main"]),
+        initial_sha
+    );
+
+    // Switch the local checkout to a stale feature branch with an unrelated commit.
+    git(&local_repo, &["checkout", "-b", "feature/stale"]);
+    std::fs::write(local_repo.join("stale.txt"), "stale\n").expect("write stale");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "stale commit"]);
+
+    // Advance upstream main via the seed repo.
+    let seed = tmp.path().join("seed");
+    std::fs::write(seed.join("main2.txt"), "latest main\n").expect("write main2");
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "main commit 2"]);
+    let new_sha = git(&seed, &["rev-parse", "HEAD"]);
+    git(&seed, &["push", "origin", "main"]);
+    assert_ne!(new_sha, initial_sha);
+    assert_ne!(
+        git(&local_repo, &["rev-parse", "refs/remotes/origin/main"]),
+        new_sha,
+        "remote-tracking ref should be stale before the worktree fetch"
+    );
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Mismatched Fetch Refspec".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = create_session(&db, Some(project.id.clone()), "Mismatch".to_string(), None)
+        .await
+        .expect("create session");
+
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/mismatched-refspec".to_string()),
+    )
+    .await
+    .expect("create session worktree");
+
+    assert_eq!(
+        git(&local_repo, &["rev-parse", "refs/remotes/origin/main"]),
+        new_sha,
+        "explicit refspec should update origin/main even with a mismatched fetch config"
+    );
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(
+        git(wt_path, &["rev-parse", "HEAD"]),
+        new_sha,
+        "worktree should branch from the fetched upstream commit"
+    );
+    assert!(wt_path.join("main2.txt").exists());
+    assert!(!wt_path.join("stale.txt").exists());
+}

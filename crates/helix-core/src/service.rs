@@ -24899,7 +24899,9 @@ pub fn resolve_session_working_dir(
     extract_working_dir_opt(project, agent_config)
 }
 
-const WORKTREE_BASE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+const WORKTREE_BASE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const WORKTREE_BASE_FETCH_MIN_REMAINING: std::time::Duration =
+    std::time::Duration::from_millis(100);
 
 fn git_ref_exists(repo_root: &str, rev: &str) -> bool {
     if rev.is_empty() || rev.starts_with('-') {
@@ -24930,20 +24932,29 @@ fn git_list_remotes(repo_root: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Best-effort, non-fatal `git fetch --no-tags <remote> <branch>` with a short timeout
-/// so offline or slow remotes never hang or fail worktree creation.
+/// Best-effort, non-fatal `git fetch --no-tags -- <remote> <refspec>` with an explicit
+/// `+refs/heads/<branch>:refs/remotes/<remote>/<branch>` refspec so the remote-tracking ref is
+/// updated even when the clone's configured fetch refspec does not cover `<branch>`. `timeout`
+/// is the remaining shared fetch budget; failures are logged as WARN and never fail worktree
+/// creation.
 fn git_fetch_ref_with_timeout(
     repo_root: &str,
     remote: &str,
     branch: &str,
     timeout: std::time::Duration,
 ) -> bool {
+    let remaining_budget = timeout.as_secs_f64();
     if remote.is_empty() || remote.starts_with('-') || branch.is_empty() || branch.starts_with('-')
     {
+        eprintln!(
+            "[helix][worktree] WARN: Non-fatal git fetch skipped while resolving worktree base branch: invalid remote/branch (repo={}, remote={}, branch={}, remaining_budget={:.1}s)",
+            repo_root, remote, branch, remaining_budget
+        );
         return false;
     }
+    let refspec = format!("+refs/heads/{}:refs/remotes/{}/{}", branch, remote, branch);
     let mut cmd = git_command(repo_root);
-    cmd.args(["fetch", "--no-tags", "--", remote, branch])
+    cmd.args(["fetch", "--no-tags", "--", remote, refspec.as_str()])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -24953,8 +24964,8 @@ fn git_fetch_ref_with_timeout(
         Ok(c) => c,
         Err(err) => {
             eprintln!(
-                "[helix][worktree] WARN: Non-fatal git fetch spawn failed while resolving worktree base branch (repo={}, remote={}, branch={}): {}",
-                repo_root, remote, branch, err
+                "[helix][worktree] WARN: Non-fatal git fetch spawn failed while resolving worktree base branch (repo={}, remote={}, branch={}, remaining_budget={:.1}s): {}",
+                repo_root, remote, branch, remaining_budget, err
             );
             return false;
         }
@@ -24963,42 +24974,88 @@ fn git_fetch_ref_with_timeout(
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => {
+                if status.success() {
+                    return true;
+                }
+                eprintln!(
+                    "[helix][worktree] WARN: Non-fatal git fetch failed while resolving worktree base branch (repo={}, remote={}, branch={}, remaining_budget={:.1}s, status={}); continuing with cached refs / local HEAD",
+                    repo_root, remote, branch, remaining_budget, status
+                );
+                return false;
+            }
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     eprintln!(
-                        "[helix][worktree] WARN: Non-fatal git fetch timed out after {}s while resolving worktree base branch (repo={}, remote={}, branch={})",
-                        timeout.as_secs(),
+                        "[helix][worktree] WARN: Non-fatal git fetch timed out after {:.1}s while resolving worktree base branch (repo={}, remote={}, branch={}, remaining_budget={:.1}s); continuing with cached refs / local HEAD",
+                        timeout.as_secs_f64(),
                         repo_root,
                         remote,
-                        branch
+                        branch,
+                        remaining_budget
                     );
                     return false;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(_) => {
+            Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                eprintln!(
+                    "[helix][worktree] WARN: Non-fatal git fetch wait failed while resolving worktree base branch (repo={}, remote={}, branch={}, remaining_budget={:.1}s): {}",
+                    repo_root, remote, branch, remaining_budget, err
+                );
                 return false;
             }
         }
     }
 }
 
+/// Runs one best-effort fetch against the shared `fetch_deadline`, skipping once the remaining
+/// budget is negligible so tiers share a single timeout instead of accumulating per-tier waits.
+fn fetch_worktree_base_ref_with_deadline(
+    repo_root: &str,
+    remote: &str,
+    branch: &str,
+    fetch_deadline: std::time::Instant,
+) -> bool {
+    let remaining = fetch_deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining < WORKTREE_BASE_FETCH_MIN_REMAINING {
+        eprintln!(
+            "[helix][worktree] WARN: Skipping non-fatal git fetch while resolving worktree base branch: shared fetch budget exhausted (repo={}, remote={}, branch={}, remaining_budget={:.1}s); continuing with cached refs / local HEAD",
+            repo_root,
+            remote,
+            branch,
+            remaining.as_secs_f64()
+        );
+        return false;
+    }
+    git_fetch_ref_with_timeout(repo_root, remote, branch, remaining)
+}
+
+fn warn_cached_worktree_base_ref(repo_root: &str, ref_name: &str, remote: &str, branch: &str) {
+    eprintln!(
+        "[helix][worktree] WARN: Returning cached '{}' after failed git fetch; it may be stale (repo={}, remote={}, branch={})",
+        ref_name, repo_root, remote, branch
+    );
+}
+
 /// Resolves the Git base ref for creating a new worktree using a 4-tier strategy:
 /// 1. Explicit project `worktree_base_branch` (accepting `<branch>` or `<remote>/<branch>`),
-///    with non-fatal quick fetch and fallback to tiers 2-4 with a warning if not found.
+///    with non-fatal best-effort fetch and fallback to tiers 2-4 with a warning if not found.
 /// 2. Auto-detect remote default branch via `git symbolic-ref refs/remotes/origin/HEAD`
-///    (e.g. `origin/develop`, `origin/main`, `origin/master`) with non-fatal quick fetch.
+///    (e.g. `origin/develop`, `origin/main`, `origin/master`) with non-fatal best-effort fetch.
 /// 3. Graceful remote fallback chain: `origin/main` -> `origin/master`.
 /// 4. Local `HEAD` fallback (for local-only or offline repos with no remote).
+/// All fetches share a single 60s budget (`WORKTREE_BASE_FETCH_TIMEOUT`) so a dead or slow
+/// network adds at most ~60s of latency to worktree creation.
 pub fn resolve_worktree_base_ref(
     repo_root: &str,
     configured_base_branch: Option<&str>,
 ) -> String {
+    let fetch_deadline = std::time::Instant::now() + WORKTREE_BASE_FETCH_TIMEOUT;
     let remotes = git_list_remotes(repo_root);
     let has_origin = remotes.iter().any(|r| r == "origin");
 
@@ -25013,14 +25070,19 @@ pub fn resolve_worktree_base_ref(
                     .map(|branch| (remote.as_str(), branch))
             });
 
+            let mut fetch_failed = false;
+
             if let Some((remote, branch)) = matched_remote {
-                let _ = git_fetch_ref_with_timeout(
+                fetch_failed = !fetch_worktree_base_ref_with_deadline(
                     repo_root,
                     remote,
                     branch,
-                    WORKTREE_BASE_FETCH_TIMEOUT,
+                    fetch_deadline,
                 );
                 if git_ref_exists(repo_root, &configured) {
+                    if fetch_failed {
+                        warn_cached_worktree_base_ref(repo_root, &configured, remote, branch);
+                    }
                     return configured;
                 }
                 if git_ref_exists(repo_root, branch) {
@@ -25028,14 +25090,22 @@ pub fn resolve_worktree_base_ref(
                 }
             } else {
                 if has_origin {
-                    let _ = git_fetch_ref_with_timeout(
+                    fetch_failed = !fetch_worktree_base_ref_with_deadline(
                         repo_root,
                         "origin",
                         &configured,
-                        WORKTREE_BASE_FETCH_TIMEOUT,
+                        fetch_deadline,
                     );
                     let origin_ref = format!("origin/{}", configured);
                     if git_ref_exists(repo_root, &origin_ref) {
+                        if fetch_failed {
+                            warn_cached_worktree_base_ref(
+                                repo_root,
+                                &origin_ref,
+                                "origin",
+                                &configured,
+                            );
+                        }
                         return origin_ref;
                     }
                 }
@@ -25044,10 +25114,14 @@ pub fn resolve_worktree_base_ref(
                 }
             }
 
-            eprintln!(
-                "[helix][worktree] WARN: Configured worktree_base_branch '{}' was not found in '{}'; falling back to auto-detection",
-                configured, repo_root
-            );
+            // A failed fetch already emitted a WARN; avoid a second warning claiming the
+            // configured branch is missing when we may simply be offline.
+            if !fetch_failed {
+                eprintln!(
+                    "[helix][worktree] WARN: Configured worktree_base_branch '{}' was not found in '{}'; falling back to auto-detection",
+                    configured, repo_root
+                );
+            }
         }
         Ok(None) => {}
         Err(reason) => {
@@ -25070,14 +25144,22 @@ pub fn resolve_worktree_base_ref(
                     if let Ok(Some(branch)) =
                         crate::models::validate_and_normalize_worktree_base_branch(Some(raw_branch))
                     {
-                        let _ = git_fetch_ref_with_timeout(
+                        let fetched = fetch_worktree_base_ref_with_deadline(
                             repo_root,
                             "origin",
                             &branch,
-                            WORKTREE_BASE_FETCH_TIMEOUT,
+                            fetch_deadline,
                         );
                         let origin_ref = format!("origin/{}", branch);
                         if git_ref_exists(repo_root, &origin_ref) {
+                            if !fetched {
+                                warn_cached_worktree_base_ref(
+                                    repo_root,
+                                    &origin_ref,
+                                    "origin",
+                                    &branch,
+                                );
+                            }
                             return origin_ref;
                         }
                         if git_ref_exists(repo_root, &branch) {
@@ -25092,12 +25174,15 @@ pub fn resolve_worktree_base_ref(
         for candidate in ["main", "master"] {
             let origin_ref = format!("origin/{}", candidate);
             if git_ref_exists(repo_root, &origin_ref) {
-                let _ = git_fetch_ref_with_timeout(
+                let fetched = fetch_worktree_base_ref_with_deadline(
                     repo_root,
                     "origin",
                     candidate,
-                    WORKTREE_BASE_FETCH_TIMEOUT,
+                    fetch_deadline,
                 );
+                if !fetched {
+                    warn_cached_worktree_base_ref(repo_root, &origin_ref, "origin", candidate);
+                }
                 return origin_ref;
             }
         }
