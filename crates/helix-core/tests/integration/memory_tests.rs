@@ -948,6 +948,7 @@ fn multi_agent_memory_detection_and_ownership_rules() {
         is_default: false,
         default_config_options: "{}".to_string(),
         created_at: now,
+        agent_kind: None,
     };
 
     let tmp_home = std::env::temp_dir().join(format!(

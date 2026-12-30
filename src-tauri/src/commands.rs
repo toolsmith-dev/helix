@@ -962,8 +962,17 @@ pub async fn create_agent_connection(
     transport: String,
     config: String,
     default_config_options: Option<String>,
+    agent_kind: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::create_agent_connection(&db, name, transport, config, default_config_options).await
+    service::create_agent_connection_with_kind(
+        &db,
+        name,
+        transport,
+        config,
+        default_config_options,
+        agent_kind,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -988,8 +997,9 @@ pub async fn update_agent_connection(
     transport: String,
     config: String,
     default_config_options: Option<String>,
+    agent_kind: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::update_agent_connection(
+    service::update_agent_connection_with_kind(
         &db,
         &acp_manager,
         id,
@@ -997,6 +1007,7 @@ pub async fn update_agent_connection(
         transport,
         config,
         default_config_options,
+        agent_kind,
     )
     .await
 }

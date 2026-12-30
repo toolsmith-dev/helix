@@ -435,6 +435,18 @@ async fn resolve_compilation_binding(
         ModelStatus::Default
         | ModelStatus::Canonical { .. }
         | ModelStatus::CatalogUnavailable { .. } => {}
+        ModelStatus::Ambiguous {
+            raw,
+            matching_values,
+        } => {
+            return Err(format!(
+                "{}: model '{}' is ambiguous on agent {}; matches multiple catalog values ({})",
+                context,
+                raw,
+                label,
+                matching_values.join(", ")
+            ));
+        }
         ModelStatus::Unknown { raw, valid_values } => {
             let valid = if valid_values.is_empty() {
                 "<none>".to_string()
@@ -489,7 +501,10 @@ async fn resolve_loop_agent_spec(
         team_defaults,
         runtime_agent_connection_id,
         runtime_config_options: None,
+        project_agent_connection_id: None,
+        project_config_options: None,
         agent_default_config_options: None,
+        global_default_agent_connection_id: None,
     });
     let context = format!("Workflow task '{}' ({})", step.id.trim(), actor_name);
     let binding = resolve_compilation_binding(db, &layers, caches, &context).await?;
@@ -666,6 +681,8 @@ pub async fn compile_workflow_plan(
                     role: role_key.clone(),
                     label: label.clone(),
                     agent_connection_id: None,
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::new(),
                     instructions: format!(
                         "Execute workflow steps assigned to the {} role accurately and report structured outputs.",
@@ -709,7 +726,10 @@ pub async fn compile_workflow_plan(
             team_defaults: def.team.as_ref(),
             runtime_agent_connection_id: runtime_agent_connection_id.as_deref(),
             runtime_config_options: None,
+            project_agent_connection_id: None,
+            project_config_options: None,
             agent_default_config_options: None,
+            global_default_agent_connection_id: None,
         });
         let context = format!("Workflow role '{}'", role.role);
         let resolved = resolve_compilation_binding(db, &layers, &mut caches, &context).await?;
@@ -853,7 +873,10 @@ pub async fn compile_workflow_plan(
                         team_defaults: def.team.as_ref(),
                         runtime_agent_connection_id: runtime_agent_connection_id.as_deref(),
                         runtime_config_options: None,
+                        project_agent_connection_id: None,
+                        project_config_options: None,
                         agent_default_config_options: None,
+                        global_default_agent_connection_id: None,
                     });
                     let context = format!("Workflow task '{}'", task_key);
                     let binding =

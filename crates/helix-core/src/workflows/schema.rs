@@ -71,6 +71,30 @@ impl WorkflowMode {
     }
 }
 
+/// How unresolved workflow bindings are handled at validation/compile/launch time.
+/// `strict` (default) fails when a declared binding cannot be resolved; `fallback`
+/// skips the unresolved layer and walks the remaining lower layers, recording each skip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowBindingPolicy {
+    #[default]
+    Strict,
+    Fallback,
+}
+
+impl WorkflowBindingPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WorkflowBindingPolicy::Strict => "strict",
+            WorkflowBindingPolicy::Fallback => "fallback",
+        }
+    }
+}
+
+fn is_default_binding_policy(policy: &WorkflowBindingPolicy) -> bool {
+    *policy == WorkflowBindingPolicy::Strict
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowSourceKind {
@@ -145,6 +169,10 @@ pub struct WorkflowRoleBinding {
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub agent_connection_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config_options: BTreeMap<String, String>,
@@ -165,6 +193,10 @@ pub struct WorkflowTeamDefaults {
     pub max_retries: Option<i64>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub default_agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub default_agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub default_agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub default_model: Option<String>,
 }
@@ -573,9 +605,15 @@ pub struct LoopAgentSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub target_node_name: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config_options: BTreeMap<String, String>,
     #[serde(default)]
@@ -607,6 +645,8 @@ pub struct LoopCheckSpec {
     pub timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub target_node_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -628,9 +668,15 @@ pub struct WorkflowStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
+    pub target_node_name: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config_options: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -711,6 +757,8 @@ pub struct WorkflowDefinition {
     pub category: String,
     #[serde(default)]
     pub mode: WorkflowMode,
+    #[serde(default, skip_serializing_if = "is_default_binding_policy")]
+    pub binding_policy: WorkflowBindingPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<WorkflowTeamDefaults>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -901,4 +949,6 @@ pub struct StartWorkflowRunInput {
     pub agent_connection_id: Option<String>,
     #[serde(default)]
     pub config_options: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub binding_policy_override: Option<WorkflowBindingPolicy>,
 }

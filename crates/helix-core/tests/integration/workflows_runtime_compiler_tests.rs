@@ -316,6 +316,7 @@ stages:
             goal_override: Some("Ship OAuth2 login".into()),
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -437,6 +438,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -469,6 +471,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -506,6 +509,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -530,6 +534,7 @@ expect: exit_0
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -615,6 +620,8 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
                 role: "reviewer".into(),
                 label: "Reviewer".into(),
                 agent_connection_id: Some(agent_reviewer.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: reviewer_opts,
                 instructions: "Review carefully.".into(),
                 enabled: true,
@@ -641,6 +648,8 @@ async fn stage_dag_compiler_resolves_preset_role_model_and_worker_bindings() {
                 role: "reviewer".into(),
                 label: "Override Reviewer".into(),
                 agent_connection_id: Some(agent_reviewer.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::from([(
                     "model".to_string(),
                     "override-preset-model".to_string(),
@@ -724,6 +733,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -788,6 +798,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: Some(run_opts),
+            binding_policy_override: None,
         },
     )
     .await
@@ -1062,6 +1073,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1216,6 +1228,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1253,6 +1266,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1441,6 +1455,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1606,6 +1621,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1718,6 +1734,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -1875,6 +1892,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2318,6 +2336,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2638,6 +2657,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await
@@ -2750,6 +2770,8 @@ async fn loop_compiler_resolves_fixer_pass_when_clamping_bindings_and_blueprints
                     role: "reviewer".into(),
                     label: "Reviewer".into(),
                     agent_connection_id: Some(agent_reviewer.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([(
                         "model".to_string(),
                         "reviewer-model".to_string(),
@@ -2762,6 +2784,8 @@ async fn loop_compiler_resolves_fixer_pass_when_clamping_bindings_and_blueprints
                     role: "implementer".into(),
                     label: "Implementer".into(),
                     agent_connection_id: Some(agent_fixer.clone()),
+                    agent_kind: None,
+                    agent_name: None,
                     config_options: HashMap::from([(
                         "model".to_string(),
                         "fixer-model".to_string(),
@@ -2851,6 +2875,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: Some(run_opts),
+            binding_policy_override: None,
         },
     )
     .await
@@ -2938,6 +2963,7 @@ stages:
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         },
     )
     .await

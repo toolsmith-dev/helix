@@ -256,6 +256,8 @@ async fn setup_validation_fixture() -> ValidationFixture {
                 role: "reviewer".to_string(),
                 label: "Reviewer".to_string(),
                 agent_connection_id: Some(claude.id.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::from([(
                     "model".to_string(),
                     "Claude Opus 4.5".to_string(),
@@ -532,6 +534,8 @@ stages:
 
     let blank_binding = WorkflowRoleBinding {
         agent_connection_id: Some("   ".to_string()),
+        agent_kind: Some("   ".to_string()),
+        agent_name: Some("".to_string()),
         model: Some("".to_string()),
         config_options: BTreeMap::new(),
     };
@@ -913,6 +917,8 @@ fn role_helpers_normalize_lookup_and_parse_config_option_json() {
         role: "Code-Reviewer".to_string(),
         label: "Code Reviewer".to_string(),
         agent_connection_id: Some("agent-1".to_string()),
+        agent_kind: None,
+        agent_name: None,
         config_options: HashMap::new(),
         instructions: String::new(),
         enabled: true,
@@ -1000,6 +1006,8 @@ fn preset_role() -> TeamRoleConfig {
         role: "reviewer".to_string(),
         label: "Reviewer".to_string(),
         agent_connection_id: Some("preset-agent".to_string()),
+        agent_kind: None,
+        agent_name: None,
         config_options: HashMap::from([
             ("model".to_string(), "preset-model".to_string()),
             ("k_preset".to_string(), "preset".to_string()),
@@ -1052,7 +1060,10 @@ fn resolver_agent_precedence_contract_matrix() {
         team_defaults: def.team.as_ref(),
         runtime_agent_connection_id: Some("runtime-agent"),
         runtime_config_options: Some(&runtime_options()),
+        project_agent_connection_id: None,
+        project_config_options: None,
         agent_default_config_options: Some(&agent_default_options()),
+        global_default_agent_connection_id: None,
     });
     let sources: Vec<&BindingSource> = full_layers.iter().map(|l| &l.source).collect();
     assert_eq!(
@@ -1145,7 +1156,10 @@ fn resolver_model_precedence_first_class_model_and_config_option_merge() {
         team_defaults: def.team.as_ref(),
         runtime_agent_connection_id: Some("runtime-agent"),
         runtime_config_options: Some(&runtime_options()),
+        project_agent_connection_id: None,
+        project_config_options: None,
         agent_default_config_options: Some(&agent_default_options()),
+        global_default_agent_connection_id: None,
     });
     assert_eq!(full_layers.len(), 7);
 
@@ -1297,7 +1311,10 @@ fn resolver_loop_precedence_loop_substep_over_parent_step_and_role() {
             team_defaults: def.team.as_ref(),
             runtime_agent_connection_id: Some("runtime-agent"),
             runtime_config_options: None,
+            project_agent_connection_id: None,
+            project_config_options: None,
             agent_default_config_options: None,
+            global_default_agent_connection_id: None,
         })
     };
 
@@ -1401,25 +1418,40 @@ fn resolver_catalog_statuses_detect_model_option_id_and_canonicalize_choices() {
     let resolved = resolve_binding_layers(&layers, Some(&catalog));
     assert_eq!(resolved.resolved_model(), Some("claude-sonnet-4-5"));
 
-    // Ambiguous prefix and unknown model both report Unknown with valid catalog values.
-    for raw in ["claude", "gpt-5"] {
-        let layers = vec![make_step_layer(Some(raw), &[])];
-        let resolved = resolve_binding_layers(&layers, Some(&catalog));
-        match resolved.model_status {
-            ModelStatus::Unknown {
-                raw: got,
-                valid_values,
-            } => {
-                assert_eq!(got, raw);
-                assert_eq!(valid_values, vec!["claude-opus-4-5", "claude-sonnet-4-5"]);
-            }
-            other => panic!("expected Unknown for '{}', got {:?}", raw, other),
+    // Ambiguous prefix reports Ambiguous (never first-match); unknown model reports Unknown.
+    let layers = vec![make_step_layer(Some("claude"), &[])];
+    let resolved = resolve_binding_layers(&layers, Some(&catalog));
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::Ambiguous {
+            raw: "claude".to_string(),
+            matching_values: vec![
+                "claude-opus-4-5".to_string(),
+                "claude-sonnet-4-5".to_string(),
+            ],
         }
-        assert_eq!(
-            resolved.config_options.get("model").map(String::as_str),
-            Some(raw)
-        );
+    );
+    assert_eq!(
+        resolved.config_options.get("model").map(String::as_str),
+        Some("claude")
+    );
+
+    let layers = vec![make_step_layer(Some("gpt-5"), &[])];
+    let resolved = resolve_binding_layers(&layers, Some(&catalog));
+    match resolved.model_status {
+        ModelStatus::Unknown {
+            raw: got,
+            valid_values,
+        } => {
+            assert_eq!(got, "gpt-5");
+            assert_eq!(valid_values, vec!["claude-opus-4-5", "claude-sonnet-4-5"]);
+        }
+        other => panic!("expected Unknown for 'gpt-5', got {:?}", other),
     }
+    assert_eq!(
+        resolved.config_options.get("model").map(String::as_str),
+        Some("gpt-5")
+    );
 
     // Catalog unavailable -> raw preserved + CatalogUnavailable.
     let layers = vec![make_step_layer(Some("my-model"), &[])];
@@ -1508,6 +1540,114 @@ fn resolver_catalog_statuses_detect_model_option_id_and_canonicalize_choices() {
     assert!(!resolved.config_options.contains_key("model"));
 }
 
+#[test]
+fn resolver_model_duplicate_display_names_are_ambiguous_and_unique_prefixes_canonicalize() {
+    let catalog = model_catalog(
+        "model",
+        "homelab/auto",
+        &[
+            ("nvidia/deepseek-ai/deepseek-v4-flash", "DeepSeek V4 Flash"),
+            ("lite/DeepSeek-V4-Flash", "DeepSeek V4 Flash"),
+            ("homelab/auto", "Auto (Homelab)"),
+            ("claude-opus-4-5", "Claude Opus 4.5"),
+        ],
+    );
+    let make_step_layer = |model: &str| {
+        let mut layer = AgentBindingLayer::new(BindingSource::Step);
+        layer.model = Some(model.to_string());
+        layer
+    };
+
+    // Duplicate display name -> Ambiguous (never first-match), raw kept in config options.
+    let resolved =
+        resolve_binding_layers(&[make_step_layer("DeepSeek V4 Flash")], Some(&catalog));
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::Ambiguous {
+            raw: "DeepSeek V4 Flash".to_string(),
+            matching_values: vec![
+                "nvidia/deepseek-ai/deepseek-v4-flash".to_string(),
+                "lite/DeepSeek-V4-Flash".to_string(),
+            ],
+        }
+    );
+    assert_eq!(resolved.model_status.report_status(), "ambiguous");
+    assert_eq!(
+        resolved.config_options.get("model").map(String::as_str),
+        Some("DeepSeek V4 Flash")
+    );
+
+    // Exact value match canonicalizes as-is.
+    let resolved = resolve_binding_layers(
+        &[make_step_layer("nvidia/deepseek-ai/deepseek-v4-flash")],
+        Some(&catalog),
+    );
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::Canonical {
+            value: "nvidia/deepseek-ai/deepseek-v4-flash".to_string()
+        }
+    );
+
+    // Case-insensitive value match canonicalizes to the catalog value.
+    let resolved = resolve_binding_layers(
+        &[make_step_layer("LITE/DEEPSEEK-V4-FLASH")],
+        Some(&catalog),
+    );
+    assert_eq!(resolved.resolved_model(), Some("lite/DeepSeek-V4-Flash"));
+
+    // Unique display-name prefix canonicalizes.
+    let resolved = resolve_binding_layers(&[make_step_layer("Auto (Hom")], Some(&catalog));
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::Canonical {
+            value: "homelab/auto".to_string()
+        }
+    );
+
+    // Ambiguous prefix shared by duplicate display names -> Ambiguous.
+    let resolved = resolve_binding_layers(&[make_step_layer("DeepSeek")], Some(&catalog));
+    match resolved.model_status {
+        ModelStatus::Ambiguous {
+            raw,
+            matching_values,
+        } => {
+            assert_eq!(raw, "DeepSeek");
+            assert_eq!(matching_values.len(), 2);
+        }
+        other => panic!(
+            "expected Ambiguous for duplicate display-name prefix, got {:?}",
+            other
+        ),
+    }
+
+    // Unique value prefix canonicalizes.
+    let resolved = resolve_binding_layers(&[make_step_layer("claude-opus")], Some(&catalog));
+    assert_eq!(resolved.resolved_model(), Some("claude-opus-4-5"));
+
+    // Catalog unavailable stays distinct (strict block vs fallback raw + MODEL_UNVERIFIED).
+    let resolved = resolve_binding_layers(&[make_step_layer("anything")], None);
+    assert_eq!(
+        resolved.model_status,
+        ModelStatus::CatalogUnavailable {
+            raw: "anything".to_string()
+        }
+    );
+    assert_eq!(resolved.model_status.report_status(), "unverified");
+    assert_eq!(
+        resolved.model_status.strict_error_code(),
+        Some("AGENT_CATALOG_UNAVAILABLE")
+    );
+    assert_eq!(
+        resolved.model_status.fallback_warning_code(),
+        Some("MODEL_UNVERIFIED")
+    );
+    assert_eq!(
+        resolved.config_options.get("model").map(String::as_str),
+        Some("anything")
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 4. Catalog-aware validation with seeded persisted catalog rows
 // ---------------------------------------------------------------------------
@@ -1594,6 +1734,80 @@ async fn validation_db_resolves_agent_ids_names_and_friendly_model_names() {
         }
         other => panic!("expected Ambiguous, got {:?}", other),
     }
+}
+
+#[tokio::test]
+async fn validation_db_resolves_models_only_against_winning_agent_catalog() {
+    let fx = setup_validation_fixture().await;
+    let steps = agent_step(
+        "do_work",
+        Some("implementer"),
+        &format!(
+            "        agentConnectionId: {}\n        model: gemini-2.5-pro\n",
+            fx.claude.id
+        ),
+    );
+    let yaml = build_workflow_yaml("", "", &steps);
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "UNKNOWN_MODEL").expect("UNKNOWN_MODEL diagnostic");
+    assert_eq!(diag.path, "stages[0].steps[0].model");
+    assert!(diag.message.contains("claude-opus-4-5"));
+    assert!(diag.message.contains("claude-sonnet-4-5"));
+    assert!(
+        diag.message.contains("Valid models: claude-opus-4-5, claude-sonnet-4-5"),
+        "valid models must come only from the winning agent's catalog: {}",
+        diag.message
+    );
+    assert!(
+        !diag.message.contains("gemini-2.5-flash"),
+        "must not list another agent's catalog values: {}",
+        diag.message
+    );
+}
+
+#[tokio::test]
+async fn validation_db_reports_ambiguous_model_without_first_match() {
+    let fx = setup_validation_fixture().await;
+    let dup = seed_agent(&fx.db, "Dup Models Agent").await;
+    seed_catalog(
+        &fx.db,
+        &dup.id,
+        &model_catalog(
+            "model",
+            "vendor/a",
+            &[("vendor/a", "Same Name"), ("vendor/b", "Same Name")],
+        ),
+    )
+    .await;
+    let steps = agent_step(
+        "do_work",
+        Some("implementer"),
+        &format!(
+            "        agentConnectionId: {}\n        model: Same Name\n",
+            dup.id
+        ),
+    );
+    let yaml = build_workflow_yaml("", "", &steps);
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(!result.valid);
+    let diag = find_diag(&result.diagnostics, "AMBIGUOUS_MODEL").expect("AMBIGUOUS_MODEL");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
+    assert_eq!(diag.path, "stages[0].steps[0].model");
+    assert!(diag.message.contains("vendor/a"));
+    assert!(diag.message.contains("vendor/b"));
 }
 
 #[tokio::test]
@@ -2111,6 +2325,8 @@ async fn validation_db_project_default_agent_and_team_preset_context() {
                 role: "reviewer".to_string(),
                 label: "Reviewer".to_string(),
                 agent_connection_id: Some(fx.claude.id.clone()),
+                agent_kind: None,
+                agent_name: None,
                 config_options: HashMap::from([(
                     "model".to_string(),
                     "bogus-preset-model".to_string(),

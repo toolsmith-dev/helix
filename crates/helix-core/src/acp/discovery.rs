@@ -41,6 +41,9 @@ pub struct BulkAgentSpec {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Canonical agent kind (discovery preset id) detected for this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 }
 
 fn default_stdio_transport() -> String {
@@ -657,6 +660,66 @@ fn normalized_command_stem(cmd: &str) -> String {
     lower
 }
 
+/// Returns true if an existing connection's transport + config matches this preset's
+/// command/args signature (the matcher used by discovery and kind backfill).
+pub fn connection_matches_preset(
+    preset_id: &str,
+    detected_command: &str,
+    detected_args: &[String],
+    transport: &str,
+    config: &str,
+) -> bool {
+    if transport != "stdio" {
+        return false;
+    }
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(config) else {
+        return false;
+    };
+    let Some(cmd) = parsed.get("command").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let args: Vec<String> = parsed
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let target_stem = normalized_command_stem(detected_command);
+    let existing_stem = normalized_command_stem(cmd);
+    if existing_stem == "npx" && target_stem == "npx" {
+        // Compare the npm package name inside args
+        let target_pkg = detected_args.iter().find(|a| !a.starts_with('-'));
+        let existing_pkg = args.iter().find(|a| !a.starts_with('-'));
+        if target_pkg.is_some() && target_pkg == existing_pkg {
+            return true;
+        }
+        if preset_id == "codex"
+            && target_pkg.is_some_and(|p| p.contains("codex-acp"))
+            && existing_pkg.is_some_and(|p| p.contains("codex-acp"))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    if existing_stem == target_stem {
+        return true;
+    }
+
+    // Cross-match dedicated binary vs npx preset (e.g. existing `npx @agentclientprotocol/claude-agent-acp` vs detected `claude-agent-acp`)
+    let joined_args = args.join(" ").to_ascii_lowercase();
+    match preset_id {
+        "claude-code" if joined_args.contains("claude-agent-acp") => true,
+        "codex" if joined_args.contains("codex-acp") => true,
+        "gemini-cli" if joined_args.contains("gemini-cli") || existing_stem == "gemini" => true,
+        _ => false,
+    }
+}
+
 /// Returns true if an existing `AgentConnection` already represents this detected preset.
 pub fn is_preset_already_configured(
     preset_id: &str,
@@ -664,60 +727,64 @@ pub fn is_preset_already_configured(
     detected_args: &[String],
     existing: &[AgentConnection],
 ) -> bool {
-    let target_stem = normalized_command_stem(detected_command);
-    for conn in existing {
-        if conn.transport != "stdio" {
+    existing.iter().any(|conn| {
+        connection_matches_preset(
+            preset_id,
+            detected_command,
+            detected_args,
+            &conn.transport,
+            &conn.config,
+        )
+    })
+}
+
+/// Infers the canonical agent kind (discovery preset id) for a connection from its
+/// transport + config using the same command/args matcher used by discovery.
+pub fn infer_preset_id_from_transport_config(transport: &str, config: &str) -> Option<String> {
+    if !transport.eq_ignore_ascii_case("stdio") {
+        return None;
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(config).ok()?;
+    let command = parsed.get("command").and_then(|v| v.as_str())?;
+    let normalized_cmd = command.trim().replace('\\', "/").to_ascii_lowercase();
+
+    // Exact app-bundle path matches take precedence over generic command stems
+    // (e.g. Devin Desktop's nested `devin.exe` vs the Devin CLI `devin` binary).
+    for spec in PRESET_SCAN_SPECS {
+        if !spec.check_app_bundle {
             continue;
         }
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&conn.config) else {
-            continue;
-        };
-        let Some(cmd) = parsed.get("command").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let args: Vec<String> = parsed
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let existing_stem = normalized_command_stem(cmd);
-        if existing_stem == "npx" && target_stem == "npx" {
-            // Compare the npm package name inside args
-            let target_pkg = detected_args.iter().find(|a| !a.starts_with('-'));
-            let existing_pkg = args.iter().find(|a| !a.starts_with('-'));
-            if target_pkg.is_some() && target_pkg == existing_pkg {
-                return true;
+        for cand in app_bundle_candidates(spec.preset_id) {
+            let cand_norm = cand
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if normalized_cmd == cand_norm {
+                return Some(spec.preset_id.to_string());
             }
-            if preset_id == "codex"
-                && target_pkg.is_some_and(|p| p.contains("codex-acp"))
-                && existing_pkg.is_some_and(|p| p.contains("codex-acp"))
-            {
-                return true;
-            }
-            continue;
-        }
-
-        if existing_stem == target_stem {
-            return true;
-        }
-
-        // Cross-match dedicated binary vs npx preset (e.g. existing `npx @agentclientprotocol/claude-agent-acp` vs detected `claude-agent-acp`)
-        let joined_args = args.join(" ").to_ascii_lowercase();
-        match preset_id {
-            "claude-code" if joined_args.contains("claude-agent-acp") => return true,
-            "codex" if joined_args.contains("codex-acp") => return true,
-            "gemini-cli" if joined_args.contains("gemini-cli") || existing_stem == "gemini" => {
-                return true
-            }
-            _ => {}
         }
     }
-    false
+
+    for spec in PRESET_SCAN_SPECS {
+        if !spec.binary.is_empty() {
+            let args: Vec<String> = spec.args.iter().map(|s| s.to_string()).collect();
+            if connection_matches_preset(spec.preset_id, spec.binary, &args, transport, config) {
+                return Some(spec.preset_id.to_string());
+            }
+        }
+        if let Some(npx_args) = spec.npx_package {
+            let args: Vec<String> = npx_args.iter().map(|s| s.to_string()).collect();
+            if connection_matches_preset(spec.preset_id, "npx", &args, transport, config) {
+                return Some(spec.preset_id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Infers the canonical agent kind (discovery preset id) for an existing connection.
+pub fn infer_preset_id_for_connection(conn: &AgentConnection) -> Option<String> {
+    infer_preset_id_from_transport_config(&conn.transport, &conn.config)
 }
 
 struct PresetScanSpec {

@@ -323,6 +323,7 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
             goal_override: None,
             agent_connection_id: None,
             config_options: None,
+            binding_policy_override: None,
         };
         let compiled = compile_workflow_plan(&db, repo_rec, &launch_input, &resolved_inputs)
             .await

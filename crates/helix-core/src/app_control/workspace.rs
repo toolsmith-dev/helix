@@ -5623,6 +5623,8 @@ pub async fn handle_start_teamwork(
                     role: role_key,
                     label,
                     agent_connection_id: role_agent_id,
+                    agent_kind: None,
+                    agent_name: None,
                     config_options,
                     instructions,
                     enabled: true,
@@ -7679,6 +7681,7 @@ pub async fn handle_start_workflow(
         } else {
             Some(merged_config_options)
         },
+        binding_policy_override: None,
     };
 
     let run = crate::workflows::start_workflow_run(
@@ -8173,6 +8176,8 @@ pub async fn handle_manage_team_preset(
                         role: role_key,
                         label,
                         agent_connection_id: role_agent_id,
+                        agent_kind: None,
+                        agent_name: None,
                         config_options,
                         instructions,
                         enabled: true,

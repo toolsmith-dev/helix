@@ -2736,6 +2736,7 @@ async fn launch_workflow_for_delivery(
         goal_override: None,
         agent_connection_id: None,
         config_options: None,
+        binding_policy_override: None,
     };
 
     match start_workflow_run(sink, db.clone(), acp_manager, launch_input).await {
