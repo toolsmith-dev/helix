@@ -22,7 +22,8 @@ use helix_core::app_control::mcp::{
     AppControlMcpServer, WORKSPACE_TOOL_NAMES,
 };
 use helix_core::captain::{
-    list_captain_workstreams, CaptainWorkstreamState, CAPTAIN_TOOL_NAMES,
+    list_captain_workstreams, list_pending_captain_events, persist_pending_captain_event,
+    CaptainChildEventKind, CaptainPendingChildEvent, CaptainWorkstreamState, CAPTAIN_TOOL_NAMES,
 };
 use helix_core::app_control::workspace::REDACTED_SECRET;
 use helix_core::app_control::{
@@ -1363,6 +1364,31 @@ async fn sessions_crud_filtering_self_target_and_inline_approvals() {
         .collect();
     assert_eq!(kinds, vec!["allow_once", "reject_once"]);
 
+    // Durable Captain pending events for the cancelled session must be cleared through
+    // the app-control Stop surface (`ctx.db`), not just the in-memory buffer.
+    let durable_event = CaptainPendingChildEvent {
+        captain_session_id: old_sess.id.clone(),
+        child_session_id: "durable-child".to_string(),
+        child_title: "Durable Child".to_string(),
+        project_id: old_sess.project_id.clone(),
+        project_name: None,
+        worktree_branch: None,
+        event_kind: CaptainChildEventKind::TurnCompleted,
+        summary: Some("pending before app_cancel_session".to_string()),
+        timestamp: Utc::now().to_rfc3339(),
+        requeue_on_loop_guard: false,
+    };
+    persist_pending_captain_event(&h.db, &durable_event)
+        .await
+        .expect("persist durable captain event");
+    assert_eq!(
+        list_pending_captain_events(&h.db, Some(&old_sess.id), false)
+            .await
+            .expect("list pending before cancel")
+            .len(),
+        1
+    );
+
     h.approve_permissions.store(true, Ordering::SeqCst);
     let cancel_ok = h
         .call_tool(
@@ -1373,6 +1399,13 @@ async fn sessions_crud_filtering_self_target_and_inline_approvals() {
         .await;
     assert!(cancel_ok["result"].get("isError").is_none());
     assert_eq!(parse_tool_text(&cancel_ok)["data"]["cancelled"], true);
+    assert!(
+        list_pending_captain_events(&h.db, Some(&old_sess.id), false)
+            .await
+            .expect("list pending after cancel")
+            .is_empty(),
+        "app_cancel_session must clear durable Captain pending events"
+    );
 
     // 9. app_delete_sessions: single delete with denial leaves session intact
     h.approve_permissions.store(false, Ordering::SeqCst);

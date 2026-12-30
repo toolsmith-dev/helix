@@ -360,6 +360,9 @@ pub struct UiSettings {
     /// `{ "agentConnectionId", "modelId" }` objects. No settings SQL migration is needed.
     #[serde(default, deserialize_with = "deserialize_agent_fallback_models")]
     pub agent_fallback_models: BTreeMap<String, Vec<FallbackTarget>>,
+    /// Opt-in automatic resumption of sessions interrupted by a crash or restart (default `false`).
+    #[serde(default)]
+    pub auto_resume_interrupted_sessions: bool,
 }
 
 impl Default for UiSettings {
@@ -414,6 +417,7 @@ impl Default for UiSettings {
             auto_fallback_on_provider_unavailable: true,
             auto_fallback_on_auth: true,
             agent_fallback_models: BTreeMap::new(),
+            auto_resume_interrupted_sessions: false,
         }
     }
 }

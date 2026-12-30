@@ -45,5 +45,27 @@
     "offlineHint": "Your device appears to be offline. Reconnect will start automatically once you're back online.",
     "retryNow": "Retry now",
     "serversLabel": "Servers ({{server}})"
+  },
+  "recovery": {
+    "bannerTitleOne": "1 session was interrupted by a restart",
+    "bannerTitleMany": "{{count}} sessions were interrupted by a restart",
+    "bannerSubtitle": "Inspect and resume them safely with a continuation check, or dismiss.",
+    "crashLoopSummary": "{{count}} auto-resume paused",
+    "chooseSessions": "Choose sessions",
+    "hideDetails": "Hide list",
+    "resumeAll": "Resume interrupted sessions",
+    "resumeSelected": "Resume selected ({{count}})",
+    "resuming": "Resuming…",
+    "dismissAll": "Dismiss",
+    "dismissSelected": "Dismiss ({{count}})",
+    "dismissAria": "Dismiss interrupted sessions banner",
+    "selectedCount": "{{selected}} of {{total}} selected",
+    "nudgeHint": "Resuming asks each agent to inspect git status and recent edits before continuing.",
+    "selectSessionAria": "Select {{title}}",
+    "crashLoopBadge": "Auto-resume paused ({{count}} interruptions)",
+    "resumeOne": "Resume",
+    "dismissOne": "Dismiss",
+    "resumeFailed": "Failed to resume interrupted sessions.",
+    "dismissFailed": "Failed to dismiss interrupted sessions."
   }
 }

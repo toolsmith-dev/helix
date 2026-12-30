@@ -12895,12 +12895,6 @@ export default function SessionView({
                   }
                   size="icon"
                   aria-label="Open terminal"
-                  title={(() => {
-                    const hint = formatShortcutForDisplay(
-                      activeSettings.workspaceShortcuts.toggleTerminal,
-                    );
-                    return hint ? `Interactive terminal (${hint})` : "Interactive terminal";
-                  })()}
                   onClick={() => {
                     if (showSidePanel && sidePanelTab === "terminal") {
                       setShowSidePanel(false);
@@ -12964,12 +12958,6 @@ export default function SessionView({
                   variant={showSidePanel ? "secondary" : "ghost"}
                   size="icon"
                   aria-label="Toggle side panel"
-                  title={(() => {
-                    const hint = formatShortcutForDisplay(
-                      activeSettings.workspaceShortcuts.toggleDiffReview,
-                    );
-                    return hint ? `Toggle side panel (${hint})` : "Toggle side panel";
-                  })()}
                   onClick={() => setShowSidePanel((v) => !v)}
                   className={cn(
                     "h-7 w-7 relative",

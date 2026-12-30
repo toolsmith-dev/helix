@@ -2649,9 +2649,14 @@ pub async fn handle_cancel_session(
 
     request_inline_approval(ctx, "app_cancel_session", title, raw_input).await?;
 
-    service::cancel_prompt(ctx.sink.cloned(), &ctx.acp_manager, session.id.clone())
-        .await
-        .map_err(AppControlError::action_failed)?;
+    service::cancel_prompt_for_session(
+        ctx.sink.cloned(),
+        Some(ctx.db),
+        &ctx.acp_manager,
+        session.id.clone(),
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
 
     emit_app_control_changed(ctx.sink, "sessions");
 

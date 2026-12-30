@@ -411,7 +411,10 @@
       "roleBindingOptionValuePlaceholder": "z. B. high",
       "roleBindingOptionValueAria": "Wert für {{key}}",
       "roleBindingAddOption": "Option hinzufügen",
-      "roleBindingRemoveOptionAria": "Option {{key}} entfernen"
+      "roleBindingRemoveOptionAria": "Option {{key}} entfernen",
+      "loopParentBindingTitle": "Loop-Schritt-Bindung",
+      "loopParentBindingBadge": "Evaluator + Optimizer",
+      "loopParentBindingSubtitle": "Gemeinsamer Agent und gemeinsames Modell, die beide Akteure erben, sofern ein Akteur-Tab sie nicht überschreibt."
     },
     "stepKinds": {
       "agent": "Agent",

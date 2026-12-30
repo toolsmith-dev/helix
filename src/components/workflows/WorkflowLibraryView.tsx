@@ -354,7 +354,9 @@ const CARD_INTERACTIVE_SELECTOR =
 /**
  * True when a click/keyboard event originated inside an interactive control
  * nested within the card (button, link, input, etc.) rather than on the card
- * surface itself. The card itself carries `role="button"`, so it is excluded.
+ * surface itself. The card container is non-interactive; its dedicated overlay
+ * opener button handles keyboard focus/activation, while clicks on card content
+ * fall through to this guard.
  */
 function isInteractiveCardDescendant(
   target: EventTarget | null,
@@ -1272,17 +1274,6 @@ export function WorkflowLibraryView({
                   data-testid={`workflow-card-${workflow.slug}`}
                   data-workflow-id={workflow.workflowId}
                   data-source-kind={workflow.sourceKind}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={
-                    workflow.isReadOnly
-                      ? tWf("library.card.openInEditorAria", {
-                          name: workflow.name,
-                        })
-                      : tWf("library.card.editWorkflowAria", {
-                          name: workflow.name,
-                        })
-                  }
                   onClick={(event) => {
                     if (
                       isInteractiveCardDescendant(
@@ -1294,14 +1285,8 @@ export function WorkflowLibraryView({
                     }
                     onEditWorkflow(workflow);
                   }}
-                  onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget) return;
-                    if (event.key !== "Enter" && event.key !== " ") return;
-                    event.preventDefault();
-                    onEditWorkflow(workflow);
-                  }}
                   className={cn(
-                    "group/card rounded-xl border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                    "group/card relative rounded-xl border p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 transition-all cursor-pointer hover:shadow-md",
                     !workflow.valid
                       ? "border-danger/45 bg-card hover:border-danger/70"
                       : isFeatured
@@ -1309,6 +1294,31 @@ export function WorkflowLibraryView({
                         : "border-border/80 bg-card hover:border-border hover:shadow-md",
                   )}
                 >
+                  {/*
+                   * Dedicated card-level opener layered behind the visible content.
+                   * Keeping it a real button (sibling, not ancestor) gives keyboard
+                   * Enter/Space + focus ring without nesting interactive controls
+                   * inside a widget-role card or masking visible title/description copy.
+                   */}
+                  <button
+                    type="button"
+                    data-testid={`workflow-card-open-${workflow.slug}`}
+                    aria-label={
+                      workflow.isReadOnly
+                        ? tWf("library.card.openInEditorAria", {
+                            name: workflow.name,
+                          })
+                        : tWf("library.card.editWorkflowAria", {
+                            name: workflow.name,
+                          })
+                    }
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onEditWorkflow(workflow);
+                    }}
+                    className="absolute inset-0 z-0 rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  />
+                  <div className="relative z-10 flex flex-col gap-3 min-w-0">
                   {/* Card Header */}
                   <div className="flex items-start justify-between gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
@@ -1464,6 +1474,7 @@ export function WorkflowLibraryView({
                     {isConfirmingDelete ? (
                       <div
                         data-testid={`workflow-delete-confirm-${workflow.slug}`}
+                        onClick={(event) => event.stopPropagation()}
                         className="flex items-center justify-between gap-2 flex-wrap rounded-lg border border-danger/35 bg-danger/10 px-2.5 py-1.5"
                       >
                         <span className="text-[11px] font-medium text-danger min-w-0 break-words">
@@ -1697,6 +1708,7 @@ export function WorkflowLibraryView({
                         </div>
                       </div>
                     )}
+                  </div>
                   </div>
                 </article>
               );

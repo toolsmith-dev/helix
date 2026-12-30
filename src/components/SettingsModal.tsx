@@ -1402,6 +1402,18 @@ export default function SettingsModal({
                       }
                     />
 
+                    <ToggleRow
+                      id="setting-captain-auto-resume-interrupted-sessions"
+                      label={t("settings:captain.autoResumeInterruptedLabel")}
+                      description={t(
+                        "settings:captain.autoResumeInterruptedDescription",
+                      )}
+                      checked={settings.autoResumeInterruptedSessions}
+                      onChange={(v) =>
+                        onUpdateSettings({ autoResumeInterruptedSessions: v })
+                      }
+                    />
+
                     <div
                       data-setting-id="setting-captain-default-scope"
                       className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"

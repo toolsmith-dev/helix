@@ -293,7 +293,9 @@
     "unavailableAgent": "Nicht verfügbarer Agent ({{id}})",
     "loadingAgentOptions": "Modell- und Konfigurationsoptionen des Agents werden geladen…",
     "noAgentOptionsHint": "Dieser Agent meldet keine konfigurierbaren Modell- oder Modusoptionen.",
-    "resetChildDefaults": "Auf Erben zurücksetzen"
+    "resetChildDefaults": "Auf Erben zurücksetzen",
+    "autoResumeInterruptedLabel": "Unterbrochene Sitzungen beim Start automatisch fortsetzen",
+    "autoResumeInterruptedDescription": "Setzt Sitzungen, die durch einen Absturz oder Neustart unterbrochen wurden, beim Start automatisch fort (auf 2 aufeinanderfolgende Unterbrechungen pro Sitzung begrenzt und durch lokale Parallelitätslimits gedrosselt). Standardmäßig aus."
   },
   "shortcuts": {
     "workspaceTitle": "Tastenkürzel für die Arbeitsbereich-Navigation",

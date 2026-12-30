@@ -293,7 +293,9 @@
     "unavailableAgent": "Unavailable agent ({{id}})",
     "loadingAgentOptions": "Loading agent model and config options…",
     "noAgentOptionsHint": "No configurable model or mode options reported for this agent.",
-    "resetChildDefaults": "Reset to Inherit"
+    "resetChildDefaults": "Reset to Inherit",
+    "autoResumeInterruptedLabel": "Auto-resume interrupted sessions on startup",
+    "autoResumeInterruptedDescription": "Automatically resume sessions left mid-turn after a crash or restart (capped at 2 consecutive interruptions per session and throttled by local concurrency limits). Off by default."
   },
   "shortcuts": {
     "workspaceTitle": "Workspace Navigation Shortcuts",

@@ -1759,6 +1759,106 @@ describe("WorkflowEditorModal", () => {
     expect(optimizerBlock).toContain("model: gpt-5-codex");
   });
 
+  it("preserves loop step parent agent/model/worker bindings through visual edits and lets authors edit them", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "loop-parent-bindings",
+      name: "Loop Parent Bindings",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "quality",
+          name: "Quality",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review & Fix",
+              role: "reviewer",
+              agentConnectionId: "agent-claude",
+              model: "remote-model-a",
+              targetNodeId: "node-linux-1",
+              configOptions: { effort: "high" },
+              maxIterations: 2,
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                prompt: "Evaluate the change.",
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                prompt: "Fix the findings.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        workerNodes={sampleWorkers}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-loop-parent-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("inspector-loop-parent-binding")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("inspector-loop-parent-agent-select"),
+    ).toHaveTextContent("Claude Code");
+    expect(
+      screen.getByTestId("inspector-loop-parent-model-select"),
+    ).toHaveTextContent("Remote Model A");
+
+    // Visual style change must not drop parent loop fields.
+    fireEvent.change(screen.getByTestId("inspector-step-title-input"), {
+      target: { value: "Review Loop Updated" },
+    });
+    const yaml = getEditorYaml();
+    const loopStart = yaml.indexOf("- id: review_fix");
+    const evaluatorStart = yaml.indexOf("evaluator:");
+    const parentBlock = yaml.slice(loopStart, evaluatorStart);
+    expect(parentBlock).toContain("title: Review Loop Updated");
+    expect(parentBlock).toContain("role: reviewer");
+    expect(parentBlock).toContain("agentConnectionId: agent-claude");
+    expect(parentBlock).toContain("model: remote-model-a");
+    expect(parentBlock).toContain("targetNodeId: node-linux-1");
+    expect(parentBlock).toContain("effort: high");
+
+    // Parent model picker edits the loop parent binding, not the actor overrides.
+    fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
+    chooseSelectOption("inspector-loop-parent-model-select", "Remote Model B");
+    const updatedYaml = getEditorYaml();
+    const updatedLoopStart = updatedYaml.indexOf("- id: review_fix");
+    const updatedEvaluatorStart = updatedYaml.indexOf("evaluator:");
+    const updatedParentBlock = updatedYaml.slice(
+      updatedLoopStart,
+      updatedEvaluatorStart,
+    );
+    expect(updatedParentBlock).toContain("model: remote-model-b");
+    expect(updatedParentBlock).toContain("agentConnectionId: agent-claude");
+    expect(updatedParentBlock).toContain("targetNodeId: node-linux-1");
+    expect(updatedYaml.slice(updatedEvaluatorStart)).not.toContain(
+      "model: remote-model-b",
+    );
+  });
+
   it("edits workflow-level role bindings (agent, model, config options), supports custom roles, and clears keys", async () => {
     const def: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",

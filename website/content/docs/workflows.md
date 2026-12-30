@@ -214,8 +214,8 @@ Any agent-involving step — including a loop's `evaluator` and `optimizer` — 
 | --- | --- | --- |
 | `roles.<role>` | `agentConnectionId`, `model`, `configOptions` | Shared binding for every agent step or loop actor whose `role` resolves to `<role>`. |
 | Agent step (`steps[].kind: agent`) | `agentConnectionId`, `model`, `configOptions` | That step only. |
-| Loop step (`steps[].kind: loop`) | `agentConnectionId`, `model`, `configOptions` | Parent loop binding inherited by both `evaluator` and `optimizer`. |
-| Loop actor (`evaluator`, `optimizer` / `fixer`) | `role`, `agentConnectionId`, `model`, `configOptions` | That actor only; takes precedence over the step and role bindings. |
+| Loop step (`steps[].kind: loop`) | `role`, `agentConnectionId`, `model`, `targetNodeId`, `configOptions` | Parent loop binding inherited by both `evaluator` and `optimizer`. The visual editor/formatter preserves all parent fields; **Loop Step Binding** in the Step Inspector edits the shared parent `agentConnectionId` and `model`. Parent `role`, `targetNodeId`, `skills`, and `useWorktree` are set in YAML (role/target selectors in the actor tabs edit the active evaluator/optimizer), and parent `configOptions` are preserved in YAML/parent layer. |
+| Loop actor (`evaluator`, `optimizer` / `fixer`) | `role`, `agentConnectionId`, `model`, `targetNodeId`, `configOptions` | That actor only; takes precedence over the step and role bindings. |
 | `team` | `defaultAgentConnectionId`, `defaultModel` | Workflow-wide fallback applied when no higher layer binds an agent or model. |
 
 ```yaml
@@ -290,8 +290,20 @@ In the loop above, `optimizer` declares only `model`; its `agentConnectionId` is
 | Agent catalog has never been probed/cached | Warning; the raw model passes through unvalidated | `AGENT_CATALOG_UNAVAILABLE` |
 | `team.preset` cannot be resolved, so preset role bindings cannot be checked | Warning | `UNRESOLVED_TEAM_PRESET` |
 | An explicit model exists, but no agent can be resolved from the workflow, preset, or project default | Warning; runtime defaults apply | `UNRESOLVED_DEFAULT_AGENT` |
+| Actor resolves to a remote worker target statically (`targetNodeId` on the actor/loop step or a preset role's `targetNodeId`) | No local agent lookup, catalog validation, or canonicalization; remote agent/model refs pass through opaquely to the worker. Local runtime/session/project default agents are not inherited. | — |
 
-Validation checks every effective per-actor binding (loop actor, step, workflow `roles`, preset role from `team.preset`, and `team` defaults) against persisted agent catalogs — it never spawns an agent — and reports diagnostics at the declaration path (for example `roles.reviewer.model`, `stages[0].steps[1].model`, or `stages[0].steps[1].evaluator.model`).
+Validation checks every effective per-actor binding (loop container parent step, loop actor, agent step, workflow `roles`, preset role from `team.preset`, and `team` defaults) against persisted agent catalogs — it never spawns an agent — and reports diagnostics at the declaration path (for example `roles.reviewer.model`, `stages[0].steps[1].model`, or `stages[0].steps[1].evaluator.model`).
+
+**Remote-targeted actors:** when an agent step, loop step/actor, or preset role statically targets a remote worker (`targetNodeId` on the actor/loop step, or a preset role's `targetNodeId`), Helix treats its agent connection id, model values, and config options as opaque remote values. Validation and saving skip local `UNKNOWN_AGENT_CONNECTION`/`UNKNOWN_MODEL` checks for that actor, compilation preserves the raw references instead of canonicalizing them locally, and dispatch forwards them to the worker. Remote-targeted actors also **never inherit the local session/project/runtime default agent** (or local agent-connection defaults): if no workflow, preset, run-launch, or team layer names an agent/model, the reference stays unset so the remote worker can resolve its mapped agent/node/worker default.
+
+Remote-ref rules and limitations:
+
+- **Remote agent references must be agent connection IDs on the remote worker.** Friendly connection names resolve locally only; remote-targeted values are forwarded verbatim and the remote worker looks up the agent by ID. Declaring a static `targetNodeId` makes validation/save treat the reference as opaque, but does not translate a friendly name for the remote worker.
+- **First-class remote `model` is forwarded under the config-option id `model`.** If the remote agent's model option id differs (for example `devinVersion` or a provider-specific id), declare `configOptions.<remoteOptionId>` instead; a first-class `model` and a lower `configOptions.<id>` may both forward if both are present.
+- **Run `workerNodeId` overrides are applied at launch time, not save-time validation.** Validation/save only sees static `targetNodeId` values (actor/loop step and preset role targets). A targetless actor whose workflow role names a remote-only agent must be saved with a static `targetNodeId` (or local-valid agent binding); launching a saved targetless workflow later with a remote `workerNodeId` cannot bypass save-time validation. When an agent step targets a remote worker, or every actor in a loop targets a remote worker, compilation omits the local runtime default agent so the remote worker can resolve its own mapped default. A role shared by both local and remote actors also omits local runtime defaults from its role-level config; local actors still resolve runtime defaults at their own task layer, and remote loop substeps never inherit the local parent task's agent.
+- **Loop container targeting:** a non-executing loop container is not a local role consumer. If the container role is inherited from a remote-only evaluator or optimizer while another actor runs locally, the container resolves only its explicit parent-step layer; remote role bindings are resolved per actual actor. When a loop container itself targets a remote worker (`step.targetNodeId`) or all of its actors target remote workers, an explicit container role distinct from the actor roles resolves opaquely like remote actor roles, matching validation even when actors override to local.
+
+Local-targeted actors still resolve agents and validate models against local persisted catalogs exactly as above. A local unknown agent, local unknown model, or local catalog mismatch remains an error.
 
 ### Markdown Frontmatter Shorthand (`.md`)
 
@@ -413,16 +425,17 @@ Open the **Workflow Library** to browse, filter, and manage all discovered workf
 - Filter by source (**All Workflows**, **Repo Workflows**, **Workspace**, **Blueprints**) or by category (**Shipping**, **PR & Review**, **Debugging**, **QA**, **Release**, **Ops**, **General**).
 - Inspect mini Stage-DAG strips, run telemetry (pass rate, average duration, run count), and Git modification badges (`Modified` when a `.helix/workflows/` file has uncommitted changes).
 - **Fork to Repo / Workspace** or **Promote to Repo** in one click to customize any Built-in Blueprint (`feature-ship`, `pr-review-fix`, `bug-repro-fix`) or copy a personal workflow into `.helix/workflows/`.
-- **Edit from anywhere on a card**: Every workflow card is a keyboard-focusable edit target (`role="button"` with a visible focus ring and hover cue). Click the card, or focus it with `Tab` and press `Enter` or `Space`, to open the **Workflow Editor**; the explicit card action is labeled **Edit workflow**. Inner controls — Edit, Copy YAML, Fork, Duplicate, Delete, Run, and overflow menus — stop event propagation so clicking them never triggers the card.
+- **Edit from anywhere on a card**: Each workflow card renders its visible content inside a non-interactive `<article>` and layers a dedicated, focusable **Edit workflow** / **Open in editor** opener `<button>` behind the content (sibling to the inner controls, never their ancestor). Click any non-control area of the card, or focus the opener button with `Tab` and press `Enter`/`Space`, to open the **Workflow Editor** with a visible focus ring and hover cue. Inner controls — Edit, Copy YAML, Fork, Duplicate, Delete, Run, confirmation buttons, and overflow menus — stop event propagation so activating them never triggers the card opener. The card does not put a widget role or `aria-label` on the article container, so the visible title, description, badges, and pipeline strip remain exposed to assistive technology.
 - **Import YAML**: Paste a `helix.workflow/v1` definition or load a `.yaml`, `.yml`, or `.md` file straight into the editor.
 
 ### Visual / YAML / Split Editor
 
-Click **New Workflow**, the **Edit workflow** button, or anywhere on a workflow card (or press `Enter`/`Space` on a focused card) to open the **Workflow Editor**:
+Click **New Workflow**, the **Edit workflow** button, or any non-control area of a workflow card (or focus the card's **Edit workflow** / **Open in editor** opener button with `Tab` and press `Enter`/`Space`) to open the **Workflow Editor**:
 
 - Switch seamlessly between **Visual** (auto-laid-out Stage-DAG canvas + **Step Inspector**), **YAML**, and **Split** side-by-side modes with lossless YAML synchronization.
 - Live debounced validation (`validate_workflow`) highlights schema errors and warnings with exact line numbers before saving.
-- Format YAML with one click and save directly to **Repo (`.helix/workflows/`)** or **Workspace**.
+- Per-step/per-role agent and model selectors, a workflow **Role Bindings** panel, a **Loop Step Binding** panel (shared evaluator/optimizer defaults), and a **Workflow Defaults** bar show the effective agent/model and its source (Step, Role, Preset, Workflow default, or Default) in the Step Inspector and DAG preview.
+- Format YAML with one click and save directly to **Repo (`.helix/workflows/`)** or **Workspace**. The visual editor preserves loop parent `role`, `agentConnectionId`, `model`, `targetNodeId`, `skills`, `useWorktree`, and `configOptions` fields through formatting and visual edits.
 
 ### Save as Workflow (1-Click Run Extraction)
 

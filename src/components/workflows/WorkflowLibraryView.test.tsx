@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import {
   fireEvent,
   render,
@@ -236,6 +237,36 @@ describe("WorkflowLibraryView", () => {
     vi.restoreAllMocks();
   });
 
+  function expectAccessibleCardStructure(
+    card: HTMLElement,
+    opener: HTMLElement,
+    expectedLabel: string,
+    visibleTitle: string,
+  ) {
+    // The card itself is not a widget role and does not mask its visible content.
+    expect(card.tagName).toBe("ARTICLE");
+    expect(card).not.toHaveAttribute("role");
+    expect(card).not.toHaveAttribute("tabindex");
+    expect(card).not.toHaveAttribute("aria-label");
+    expect(
+      within(card).getByRole("heading", { name: visibleTitle }),
+    ).toBeInTheDocument();
+
+    // The dedicated overlay opener is a real button with a focus ring.
+    expect(opener.tagName).toBe("BUTTON");
+    expect(opener).toHaveAttribute("type", "button");
+    expect(opener).toHaveAttribute("aria-label", expectedLabel);
+    expect(opener.className).toContain("focus-visible:ring-2");
+    expect(opener.querySelector("button")).toBeNull();
+
+    // No interactive widget ancestor may contain another interactive control.
+    const nestedRoleWidgets = card.querySelectorAll(
+      '[role="button"] button, [role="button"] a, [role="link"] button, [role="link"] a',
+    );
+    expect(nestedRoleWidgets).toHaveLength(0);
+    expect(card.querySelectorAll("button button")).toHaveLength(0);
+  }
+
   function renderControlled(
     overrides: Partial<React.ComponentProps<typeof WorkflowLibraryView>> = {},
   ) {
@@ -303,17 +334,19 @@ describe("WorkflowLibraryView", () => {
       within(ciCard).getByTestId("workflow-path-ci-auto-healer"),
     ).toHaveTextContent("Workspace · Shared across local projects");
 
-    // Workflow cards expose the whole-card edit affordance with accessible focus + label
-    expect(featureCard.tagName).toBe("ARTICLE");
-    expect(featureCard).toHaveAttribute("role", "button");
-    expect(featureCard).toHaveAttribute("tabindex", "0");
-    expect(featureCard).toHaveAttribute(
-      "aria-label",
-      "Edit workflow Feature Ship Pipeline",
+    // Workflow cards expose a non-interactive article with a dedicated, focusable
+    // overlay opener button — no widget-role container nesting inner controls.
+    const featureOpener = within(featureCard).getByTestId(
+      "workflow-card-open-feature-ship",
     );
-    expect(featureCard.className).toContain("focus-visible:ring-2");
+    expectAccessibleCardStructure(
+      featureCard,
+      featureOpener,
+      "Edit workflow Feature Ship Pipeline",
+      "Feature Ship Pipeline",
+    );
     expect(featureCard.className).toContain("cursor-pointer");
-    expect(featureCard.querySelectorAll("button button")).toHaveLength(0);
+    expect(featureCard.className).toContain("hover:border-");
     expect(
       within(featureCard).getByTestId("workflow-edit-btn-feature-ship"),
     ).toHaveTextContent("Edit workflow");
@@ -323,9 +356,14 @@ describe("WorkflowLibraryView", () => {
     expect(
       within(blueprintCard).getByTestId("workflow-source-badge-design-mockup-build"),
     ).toHaveTextContent("Blueprint");
-    expect(blueprintCard).toHaveAttribute(
-      "aria-label",
+    const blueprintOpener = within(blueprintCard).getByTestId(
+      "workflow-card-open-design-mockup-build",
+    );
+    expectAccessibleCardStructure(
+      blueprintCard,
+      blueprintOpener,
       "Open Design Mockup → Approval → Build in editor",
+      "Design Mockup → Approval → Build",
     );
     expect(
       within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
@@ -409,49 +447,55 @@ describe("WorkflowLibraryView", () => {
     expect(props.onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
   });
 
-  it("opens the editor from the whole card surface via click and Enter/Space on the focused card", () => {
+  it("opens the editor from the whole card surface and via its dedicated focusable opener (click + Enter/Space)", async () => {
+    const user = userEvent.setup();
     const onEditWorkflow = vi.fn();
     renderControlled({ onEditWorkflow });
 
     const featureCard = screen.getByTestId("workflow-card-feature-ship");
-    expect(featureCard).toHaveAttribute("role", "button");
-    expect(featureCard).toHaveAttribute("tabindex", "0");
-    expect(featureCard).toHaveAttribute(
-      "aria-label",
-      "Edit workflow Feature Ship Pipeline",
+    const opener = within(featureCard).getByTestId(
+      "workflow-card-open-feature-ship",
     );
-    expect(featureCard.className).toContain("focus-visible:ring-2");
+    expectAccessibleCardStructure(
+      featureCard,
+      opener,
+      "Edit workflow Feature Ship Pipeline",
+      "Feature Ship Pipeline",
+    );
     expect(featureCard.className).toContain("cursor-pointer");
-    expect(featureCard.className).toContain("hover:shadow-md");
+    expect(featureCard.className).toContain("hover:border-");
 
-    // Clicking non-interactive card content (title, description, pipeline) opens the editor
+    // Clicking non-interactive card content opens the editor exactly once.
     fireEvent.click(within(featureCard).getByText("Feature Ship Pipeline"));
     expect(onEditWorkflow).toHaveBeenCalledTimes(1);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
 
+    // Clicking the card surface / overlay opener opens once (no double-fire).
     fireEvent.click(featureCard);
     expect(onEditWorkflow).toHaveBeenCalledTimes(2);
-    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
-
-    // Keyboard activation only on the focused card itself
-    featureCard.focus();
-    expect(featureCard).toHaveFocus();
-    fireEvent.keyDown(featureCard, { key: "Enter" });
+    fireEvent.click(opener);
     expect(onEditWorkflow).toHaveBeenCalledTimes(3);
-    fireEvent.keyDown(featureCard, { key: " " });
-    expect(onEditWorkflow).toHaveBeenCalledTimes(4);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
 
-    // Non-activation keys do nothing
-    fireEvent.keyDown(featureCard, { key: "Escape" });
-    fireEvent.keyDown(featureCard, { key: "a" });
+    // Keyboard Enter/Space on the focused dedicated opener opens the editor.
+    opener.focus();
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(onEditWorkflow).toHaveBeenCalledTimes(4);
+    await user.keyboard(" ");
+    expect(onEditWorkflow).toHaveBeenCalledTimes(5);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
 
-    // Read-only blueprint card keeps renamed label and remains openable from its surface
+    // Read-only blueprint card keeps renamed label and remains openable from its surface.
     const blueprintCard = screen.getByTestId("workflow-card-design-mockup-build");
-    expect(blueprintCard).toHaveAttribute(
-      "aria-label",
+    const blueprintOpener = within(blueprintCard).getByTestId(
+      "workflow-card-open-design-mockup-build",
+    );
+    expectAccessibleCardStructure(
+      blueprintCard,
+      blueprintOpener,
       "Open Design Mockup → Approval → Build in editor",
+      "Design Mockup → Approval → Build",
     );
     expect(
       within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
@@ -459,10 +503,11 @@ describe("WorkflowLibraryView", () => {
     fireEvent.click(
       within(blueprintCard).getByText("Design Mockup → Approval → Build"),
     );
-    expect(onEditWorkflow).toHaveBeenCalledTimes(5);
-    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
-    fireEvent.keyDown(blueprintCard, { key: "Enter" });
     expect(onEditWorkflow).toHaveBeenCalledTimes(6);
+    expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
+    blueprintOpener.focus();
+    await user.keyboard("{Enter}");
+    expect(onEditWorkflow).toHaveBeenCalledTimes(7);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
   });
 
@@ -484,6 +529,12 @@ describe("WorkflowLibraryView", () => {
     const { container } = renderControlled({ onEditWorkflow, onRunWorkflow });
 
     const featureCard = screen.getByTestId("workflow-card-feature-ship");
+    expectAccessibleCardStructure(
+      featureCard,
+      within(featureCard).getByTestId("workflow-card-open-feature-ship"),
+      "Edit workflow Feature Ship Pipeline",
+      "Feature Ship Pipeline",
+    );
 
     // Keyboard Enter/Space on inner buttons must not bubble into card activation
     const innerButtonTestIds = [
@@ -545,6 +596,9 @@ describe("WorkflowLibraryView", () => {
     const confirmBar = screen.getByTestId(
       "workflow-delete-confirm-feature-ship",
     );
+    // Clicking the confirmation surface itself must not open the editor either.
+    fireEvent.click(confirmBar);
+    expect(onEditWorkflow).not.toHaveBeenCalled();
     fireEvent.click(within(confirmBar).getByText("Cancel"));
     expect(
       screen.queryByTestId("workflow-delete-confirm-feature-ship"),

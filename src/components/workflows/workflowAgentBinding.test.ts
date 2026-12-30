@@ -15,16 +15,19 @@ import {
   displayModelName,
   explicitModelFromBinding,
   findModelConfigOption,
+  findSelectedPreset,
   findWorkflowRoleBindingKey,
   modelFromConfigOptions,
   normalizeConfigOptionKey,
   normalizeRoleKey,
   resolveCatalogModelChoice,
   resolveLoopEffectiveBinding,
+  resolveLoopParentEffectiveBinding,
   resolveRoleEffectiveBinding,
   resolveStepEffectiveBinding,
   resolveTeamDefaultsEffectiveBinding,
   sanitizeRoleBinding,
+  stripModelConfigOptions,
   withModelAssignment,
 } from "./workflowAgentBinding";
 
@@ -296,6 +299,147 @@ describe("workflowAgentBinding precedence", () => {
         roleDef.stages[0].steps[0],
       ).model,
     ).toBe("role-first");
+  });
+
+  it("recognizes detected/legacy model option ids (devinVersion and catalog-provided ids)", () => {
+    const legacyConfig = { devinVersion: "devin-1.5", effort: "high" };
+    expect(modelFromConfigOptions(legacyConfig)).toBe("devin-1.5");
+    expect(
+      explicitModelFromBinding({ configOptions: legacyConfig }),
+    ).toBe("devin-1.5");
+    expect(stripModelConfigOptions(legacyConfig)).toEqual({ effort: "high" });
+    expect(
+      withModelAssignment(
+        { configOptions: legacyConfig },
+        "devin-2.0",
+      ),
+    ).toEqual({ model: "devin-2.0", configOptions: { effort: "high" } });
+
+    // Generic catalog-provided model option id works when callers pass it.
+    const customConfig = { engineModel: "opus-5", effort: "low" };
+    expect(modelFromConfigOptions(customConfig, "engineModel")).toBe("opus-5");
+    expect(stripModelConfigOptions(customConfig, "engineModel")).toEqual({
+      effort: "low",
+    });
+    expect(
+      withModelAssignment(
+        { configOptions: customConfig },
+        "sonnet-5",
+        "engineModel",
+      ),
+    ).toEqual({
+      model: "sonnet-5",
+      configOptions: { effort: "low" },
+    });
+
+    // Effective preview lifts devinVersion as an explicit step model.
+    const step = makeAgentStep({ configOptions: legacyConfig });
+    const def = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [step] }],
+    });
+    const resolved = resolveStepEffectiveBinding(
+      { definition: def, agentConnections: [claudeAgent] },
+      step,
+    );
+    expect(resolved.model).toBe("devin-1.5");
+    expect(resolved.modelSource).toBe("step");
+    expect(resolved.modelExplicit).toBe(true);
+  });
+
+  it("resolves loop parent binding fields separately from actor roles", () => {
+    const parentOnly = makeLoopStep({}, {}, {
+      agentConnectionId: "agent-codex",
+      model: "parent-model",
+      configOptions: { effort: "medium" },
+    });
+    const parentDef = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [parentOnly] }],
+      roles: {
+        reviewer: { model: "role-model" },
+      },
+    });
+    const parentResolved = resolveLoopParentEffectiveBinding(
+      { definition: parentDef, agentConnections: [claudeAgent, codexAgent] },
+      parentOnly,
+    );
+    expect(parentResolved.agentConnectionId).toBe("agent-codex");
+    expect(parentResolved.model).toBe("parent-model");
+    expect(parentResolved.modelSource).toBe("step");
+
+    // A loop step with a role resolves that role's default binding locally.
+    const withRole = makeLoopStep({}, {}, { role: "reviewer" });
+    const roleDef = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [withRole] }],
+      roles: { reviewer: { model: "role-model" } },
+    });
+    expect(
+      resolveLoopParentEffectiveBinding(
+        { definition: roleDef, agentConnections: [claudeAgent] },
+        withRole,
+      ).model,
+    ).toBe("role-model");
+
+    // Without a parent role, parent preview falls back to team/default rather than
+    // guessing one actor's default role.
+    const noRole = makeLoopStep({}, {}, { role: undefined });
+    const teamDef = makeDefinition({
+      stages: [{ id: "main", name: "Main", steps: [noRole] }],
+      team: { preset: "preset-fullstack", defaultModel: "team-model" },
+    });
+    const teamResolved = resolveLoopParentEffectiveBinding(
+      {
+        definition: teamDef,
+        teamPresets: [fullstackPreset],
+        agentConnections: [claudeAgent, codexAgent],
+        defaultAgentConnectionId: "agent-claude",
+      },
+      noRole,
+    );
+    expect(teamResolved.model).toBe("team-model");
+    expect(teamResolved.modelSource).toBe("team");
+  });
+
+  it("matches preset refs by id, case-insensitive name, and slug like the backend", () => {
+    const def = makeDefinition({ team: { preset: "fullstack squad" } });
+    expect(findSelectedPreset(def, [fullstackPreset])?.id).toBe(
+      "preset-fullstack",
+    );
+    expect(
+      findSelectedPreset(
+        makeDefinition({ team: { preset: "Fullstack-Squad" } }),
+        [fullstackPreset],
+      )?.id,
+    ).toBe("preset-fullstack");
+    expect(
+      findSelectedPreset(
+        makeDefinition({ team: { preset: "preset-fullstack" } }),
+        [fullstackPreset],
+      )?.id,
+    ).toBe("preset-fullstack");
+    expect(
+      findSelectedPreset(
+        makeDefinition({ team: { preset: "missing" } }),
+        [fullstackPreset],
+      ),
+    ).toBeNull();
+
+    // Resolution uses the slug-matched preset role instead of falling back to default.
+    const step = makeAgentStep({ role: "reviewer" });
+    const slugDef = makeDefinition({
+      team: { preset: "fullstack-squad" },
+      stages: [{ id: "main", name: "Main", steps: [step] }],
+    });
+    const resolved = resolveStepEffectiveBinding(
+      {
+        definition: slugDef,
+        teamPresets: [fullstackPreset],
+        agentConnections: [claudeAgent, codexAgent],
+      },
+      step,
+    );
+    expect(resolved.agentSource).toBe("preset");
+    expect(resolved.agentConnectionId).toBe("agent-codex");
+    expect(resolved.model).toBe("gpt-5");
   });
 
   it("resolves loop evaluator/optimizer with substep > parent step > role > preset > team > default", () => {
@@ -624,6 +768,33 @@ describe("workflowAgentBinding model catalog helpers", () => {
     );
     expect(displayModelName("friendly only", modelOption)).toBe("friendly only");
     expect(displayModelName(null, modelOption)).toBeNull();
+  });
+
+  it("classifies devinVersion and catalog-provided model option diagnostics as model fields", () => {
+    const diagnostics: WorkflowValidationDiagnostic[] = [
+      {
+        path: "roles.reviewer.configOptions.devinVersion",
+        severity: "error",
+        code: "UNKNOWN_MODEL",
+        message: "Unknown Devin version",
+      },
+      {
+        path: "roles.reviewer.configOptions.engineModel",
+        severity: "error",
+        code: "UNKNOWN_MODEL",
+        message: "Unknown engine model",
+      },
+    ];
+    expect(
+      collectActorFieldDiagnostics(diagnostics, "roles.reviewer").model,
+    ).toHaveLength(1);
+    expect(
+      collectActorFieldDiagnostics(diagnostics, "roles.reviewer").config,
+    ).toHaveLength(1);
+    expect(
+      collectActorFieldDiagnostics(diagnostics, "roles.reviewer", undefined, "engineModel")
+        .model,
+    ).toHaveLength(2);
   });
 
   it("finds model options across provider naming conventions", () => {

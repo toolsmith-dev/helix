@@ -293,7 +293,9 @@
     "unavailableAgent": "Agent indisponible ({{id}})",
     "loadingAgentOptions": "Chargement des options de modèle et de configuration de l'agent…",
     "noAgentOptionsHint": "Cet agent ne propose aucune option configurable de modèle ou de mode.",
-    "resetChildDefaults": "Réinitialiser sur Hériter"
+    "resetChildDefaults": "Réinitialiser sur Hériter",
+    "autoResumeInterruptedLabel": "Reprendre automatiquement les sessions interrompues au démarrage",
+    "autoResumeInterruptedDescription": "Reprend automatiquement les sessions interrompues en cours de tour après un crash ou un redémarrage (limité à 2 interruptions consécutives par session et régulé par la concurrence locale). Désactivé par défaut."
   },
   "shortcuts": {
     "workspaceTitle": "Raccourcis de navigation de l'espace de travail",
