@@ -1,0 +1,279 @@
+apiVersion: helix.workflow/v1
+id: feature-ship
+name: Helix Feature Ship Pipeline
+description: Spec -> Human Approval Gate -> Parallel Rust & Frontend Worktrees -> Deterministic Verification -> Bounded Review-Fix Loop -> Open PR
+version: 1
+category: shipping
+mode: strict
+
+team:
+  preset: full-stack-eng
+  maxParallelWorkers: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+
+inputs:
+  issue:
+    type: string
+    label: GitHub Issue / Ticket
+    placeholder: "#386 or https://github.com/toolsmith-dev/helix/issues/386"
+    required: true
+  goal:
+    type: text
+    label: Feature Requirements
+    placeholder: Describe the feature requirements, constraints, and acceptance criteria for toolsmith-dev/helix...
+    required: true
+    primary: true
+  target_branch:
+    type: string
+    label: Base Branch
+    default: main
+  include_backend:
+    type: boolean
+    label: Includes Rust Backend Changes
+    default: true
+  include_ui:
+    type: boolean
+    label: Includes Frontend UI Changes
+    default: true
+
+stages:
+  - id: design
+    name: Spec & Architecture
+    description: Analyze requirements and produce a concrete technical specification tailored to toolsmith-dev/helix.
+    steps:
+      - id: draft_spec
+        kind: agent
+        title: Draft Implementation Spec
+        role: architect
+        useWorktree: false
+        prompt: |
+          Analyze issue ${{ inputs.issue }} and the feature requirements for `toolsmith-dev/helix`:
+          ${{ inputs.goal }}
+
+          Inspect `AGENTS.md` and the affected areas across `crates/helix-core/`, `crates/helix-server/`,
+          `src-tauri/`, `src/`, and `website/`. Write a concise technical spec to
+          `${{ run.artifactsDir }}/spec.md` covering:
+          - Exact target files and ownership boundaries between backend and frontend
+          - Tauri v2 `camelCase` invoke / HTTP RPC / WebSocket event contracts (if applicable)
+          - `AppSettings` (`src/settings.ts`) and `UiSettings` (`crates/helix-core/src/ui_preferences.rs`) parity
+          - SQLite migration requirements and backward-compatibility notes
+          - Rust integration test (`crates/*/tests/integration/`) and Vitest / visual QA verification plan
+        outputs:
+          spec_path:
+            type: file_path
+            required: true
+          backend_files:
+            type: string_array
+            required: true
+          frontend_files:
+            type: string_array
+            required: false
+          risk_level:
+            type: enum
+            values: [low, medium, high]
+            required: true
+
+  - id: spec_gate
+    name: Human Approval Gate
+    description: Durable sign-off gate before parallel implementation worktrees begin.
+    steps:
+      - id: approve_spec
+        kind: human_gate
+        title: Approve Technical Spec Before Coding
+        prompt: |
+          Review the proposed technical spec for ${{ inputs.issue }} (Risk: **${{ steps.draft_spec.outputs.risk_level }}**).
+          Approve to start parallel backend and frontend implementation worktrees, send back for revisions, or cancel the run.
+        previewArtifacts:
+          - ${{ steps.draft_spec.outputs.spec_path }}
+        actions:
+          approve:
+            label: Approve & Implement
+            next: continue
+          rework:
+            label: Revise Spec
+            routeTo: draft_spec
+          reject:
+            label: Cancel Run
+            next: cancel
+        timeoutHours: 48
+
+  - id: implement
+    name: Parallel Implementation
+    description: Execute Rust backend and React frontend tasks concurrently in isolated git worktrees.
+    steps:
+      - id: impl_backend
+        kind: agent
+        title: Implement Rust Backend & Integration Tests
+        role: backend_engineer
+        when: "${{ inputs.include_backend == true }}"
+        useWorktree: true
+        prompt: |
+          Implement the Rust backend portion of `${{ steps.draft_spec.outputs.spec_path }}` in `toolsmith-dev/helix`.
+          Target files: ${{ steps.draft_spec.outputs.backend_files }}.
+
+          Follow `AGENTS.md` strictly:
+          - Place all new Rust tests in separate modules under `crates/helix-core/tests/integration/`,
+            `crates/helix-server/tests/integration/`, or `src-tauri/tests/integration/` and register
+            each module in that crate's `tests/integration/main.rs` (never add `#[cfg(test)] mod tests` in `src/`).
+          - Keep Tauri v2 `snake_case` command arguments aligned with `src/api.ts` `camelCase`.
+          - Mirror any new `AppSettings` fields in `crates/helix-core/src/ui_preferences.rs`.
+        outputs:
+          changed_files:
+            type: string_array
+            required: true
+          test_command:
+            type: string
+            required: true
+
+      - id: impl_frontend
+        kind: agent
+        title: Implement Frontend UI & Vitest Tests
+        role: frontend_engineer
+        when: "${{ inputs.include_ui == true }}"
+        useWorktree: true
+        prompt: |
+          Implement the React + TypeScript frontend portion of `${{ steps.draft_spec.outputs.spec_path }}` in `toolsmith-dev/helix`.
+          Target files: ${{ steps.draft_spec.outputs.frontend_files }}.
+
+          Follow `AGENTS.md` strictly:
+          - Use `SearchableConfigSelect` instead of native `<select>` elements.
+          - Follow the portaled modal CRUD pattern for Settings panels (`createPortal` to `document.body`).
+          - Keep all 5 locales (`en`, `zh-CN`, `es`, `de`, `fr`) synchronized for any new or changed copy.
+          - Add targeted Vitest component/API tests and capture dark + light visual QA screenshots
+            using `pnpm run qa:screenshot -- --out <dir> --theme both` saved under `${{ run.artifactsDir }}/screenshots`
+            (never commit temporary screenshot directories to the repository).
+        outputs:
+          changed_files:
+            type: string_array
+            required: true
+          screenshots:
+            type: file_path_array
+            required: false
+
+  - id: verify
+    name: Deterministic Verification
+    description: Run Rust and frontend test, typecheck, and production build checks with automatic rework routing on failure.
+    steps:
+      - id: check_backend
+        kind: check
+        title: Rust Core & Server Tests
+        when: "${{ inputs.include_backend == true }}"
+        command: cargo nextest run -p helix-core -p helix-server
+        expect: exit_0
+        timeoutSeconds: 900
+        onFail:
+          routeTo: impl_backend
+          maxIterations: 3
+
+      - id: check_frontend_typecheck
+        kind: check
+        title: Frontend TypeScript Typecheck
+        when: "${{ inputs.include_ui == true }}"
+        command: pnpm exec tsc --noEmit
+        expect: exit_0
+        timeoutSeconds: 300
+        onFail:
+          routeTo: impl_frontend
+          maxIterations: 3
+
+      - id: check_frontend_tests
+        kind: check
+        title: Frontend Vitest Suite
+        when: "${{ inputs.include_ui == true }}"
+        dependsOn:
+          - check_frontend_typecheck
+        command: pnpm test
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          routeTo: impl_frontend
+          maxIterations: 3
+
+      - id: check_frontend_build
+        kind: check
+        title: Frontend Production Build
+        when: "${{ inputs.include_ui == true }}"
+        dependsOn:
+          - check_frontend_tests
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 300
+        onFail:
+          routeTo: impl_frontend
+          maxIterations: 3
+
+  - id: quality_loop
+    name: Bounded Review-Fix Loop
+    description: Independent code review paired with bounded worktree fixes and post-fix verification.
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Code Review & Fix Cycle
+        maxIterations: 3
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'pass' }}"
+        onExhausted: human_gate
+        evaluator:
+          kind: agent
+          role: reviewer
+          useWorktree: false
+          prompt: |
+            Perform a thorough review of the integrated diff for ${{ inputs.issue }} against
+            `${{ steps.draft_spec.outputs.spec_path }}` and `AGENTS.md` (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}).
+
+            Verify:
+            - Correctness, security boundaries, edge cases, and backward compatibility
+            - Rust tests live in `crates/*/tests/integration/` and are registered in `main.rs`
+            - UI changes include Vitest coverage, 5-locale parity, and visual QA screenshots (${{ steps.impl_frontend.outputs.screenshots }})
+            - No untracked scratch files, temp DBs, or screenshot directories left in the worktree
+            - Previous findings resolved: ${{ loop.previousFindings }}
+            - Last post-fix check stderr: ${{ loop.lastCheckStderr }}
+
+            Return verdict `pass` when ready to open a PR, or `needs_rework` with concrete `file:line` findings.
+          outputs:
+            verdict:
+              type: enum
+              values: [pass, needs_rework]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          kind: agent
+          role: implementer
+          useWorktree: true
+          prompt: |
+            Address every finding reported by Reviewer (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}):
+            ${{ loop.lastEvaluatorOutputs.findings }}
+
+            Last post-fix check stderr:
+            ${{ loop.lastCheckStderr }}
+
+            Keep changes minimal, well-tested, and compliant with `AGENTS.md`.
+        postFixCheck:
+          kind: check
+          title: Post-Fix Build Verification
+          command: pnpm run build
+          expect: exit_0
+          timeoutSeconds: 300
+
+  - id: ship
+    name: Open Pull Request
+    description: Push the integration branch and open a pull request without auto-merging.
+    steps:
+      - id: open_pr
+        kind: agent
+        title: Push Integration Branch & Open Pull Request
+        role: release_engineer
+        useWorktree: false
+        prompt: |
+          Verify `git status` is clean (no temporary screenshot folders or scratch databases),
+          push integration branch `${{ run.integrationBranch }}` to origin, write the PR description
+          to `${{ run.artifactsDir }}/pr-body.md` (including `Closes ${{ inputs.issue }}`, the spec
+          summary, verification check results, and review verdict `${{ steps.review_fix.outputs.verdict }}`),
+          and open a pull request targeting `${{ inputs.target_branch }}` using `gh pr create --body-file`.
+          Do not auto-merge the pull request.
+        outputs:
+          pr_url:
+            type: url
+            required: true
