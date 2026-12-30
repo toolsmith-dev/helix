@@ -45,5 +45,27 @@
     "offlineHint": "Tu dispositivo parece estar sin conexión. La reconexión comenzará automáticamente cuando vuelvas a estar en línea.",
     "retryNow": "Reintentar ahora",
     "serversLabel": "Servidores ({{server}})"
+  },
+  "recovery": {
+    "bannerTitleOne": "1 sesión se interrumpió por un reinicio",
+    "bannerTitleMany": "{{count}} sesiones se interrumpieron por un reinicio",
+    "bannerSubtitle": "Revísalas y reanúdalas de forma segura con una comprobación previa, o descártalas.",
+    "crashLoopSummary": "{{count}} con reanudación automática pausada",
+    "chooseSessions": "Elegir sesiones",
+    "hideDetails": "Ocultar lista",
+    "resumeAll": "Reanudar sesiones interrumpidas",
+    "resumeSelected": "Reanudar seleccionadas ({{count}})",
+    "resuming": "Reanudando…",
+    "dismissAll": "Descartar",
+    "dismissSelected": "Descartar ({{count}})",
+    "dismissAria": "Descartar el aviso de sesiones interrumpidas",
+    "selectedCount": "{{selected}} de {{total}} seleccionadas",
+    "nudgeHint": "Al reanudar se pide a cada agente inspeccionar git status y los cambios recientes antes de continuar.",
+    "selectSessionAria": "Seleccionar {{title}}",
+    "crashLoopBadge": "Reanudación automática pausada ({{count}} interrupciones)",
+    "resumeOne": "Reanudar",
+    "dismissOne": "Descartar",
+    "resumeFailed": "No se pudieron reanudar las sesiones interrumpidas.",
+    "dismissFailed": "No se pudieron descartar las sesiones interrumpidas."
   }
 }

@@ -303,6 +303,12 @@ pub struct Session {
     #[serde(default)]
     pub failure_category: Option<String>,
     #[serde(default)]
+    pub active_turn_started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub interrupted_turn_count: i64,
+    #[serde(default)]
+    pub last_interrupted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub resolved_model: Option<String>,
     #[serde(default)]
     pub resolved_mode: Option<String>,

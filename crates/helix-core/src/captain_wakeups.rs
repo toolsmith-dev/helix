@@ -2294,12 +2294,15 @@ pub async fn process_due_captain_wakeups_tick(
                 requeue_on_loop_guard: item.heartbeat.is_some(),
             };
 
-            acp_manager.captain_manager.enqueue_child_event(
-                db.clone(),
-                Arc::downgrade(acp_manager),
-                sink.cloned(),
-                event,
-            );
+            acp_manager
+                .captain_manager
+                .enqueue_child_event_durable(
+                    db.clone(),
+                    Arc::downgrade(acp_manager),
+                    sink.cloned(),
+                    event,
+                )
+                .await;
             continue;
         }
 

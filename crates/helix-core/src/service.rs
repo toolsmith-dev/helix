@@ -242,6 +242,8 @@ pub(crate) struct ActiveTurnGuard {
     turn_id: u64,
     last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
     sink: Option<Arc<dyn EventSink>>,
+    db: Option<Db>,
+    disarmed: AtomicBool,
 }
 
 impl ActiveTurnGuard {
@@ -256,6 +258,7 @@ impl ActiveTurnGuard {
         entry: ActiveTurnEntry,
         last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
         sink: Option<Arc<dyn EventSink>>,
+        db: Option<Db>,
     ) -> Self {
         let inserted = if let Ok(mut active) = active_turns.lock() {
             active.insert(session_id.clone(), entry);
@@ -272,7 +275,15 @@ impl ActiveTurnGuard {
             turn_id,
             last_activity,
             sink,
+            db,
+            disarmed: AtomicBool::new(false),
         }
+    }
+
+    /// Mark the DB in-flight turn state as already finalized by `record_session_completion`
+    /// so `Drop` skips spawning a redundant SQLite cleanup query.
+    pub(crate) fn disarm_db_cleanup(&self) {
+        self.disarmed.store(true, Ordering::Release);
     }
 }
 
@@ -298,6 +309,24 @@ impl Drop for ActiveTurnGuard {
             false
         };
         if removed {
+            if !self.disarmed.load(Ordering::Acquire) {
+                if let Some(db) = self.db.clone() {
+                    let sid = self.session_id.clone();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            let _ = query(
+                                "UPDATE sessions
+                                 SET active_turn_started_at = NULL,
+                                     completion_state = CASE WHEN completion_state = 'running' THEN NULL ELSE completion_state END
+                                 WHERE id = ? AND (active_turn_started_at IS NOT NULL OR completion_state = 'running')",
+                            )
+                            .bind(&sid)
+                            .execute(&db)
+                            .await;
+                        });
+                    }
+                }
+            }
             crate::app_control::workspace::emit_app_control_changed(self.sink.as_ref(), "sessions");
         }
     }
@@ -727,7 +756,7 @@ impl AcpSessionManager {
             map.remove(session_id);
         }
         let _ = query(
-            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL WHERE id = ?",
+            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL, active_turn_started_at = NULL WHERE id = ?",
         )
         .bind(session_id)
         .execute(db)
@@ -1438,8 +1467,35 @@ pub fn classify_turn_completion(
     ("completed".to_string(), None, None)
 }
 
+/// Persist in-flight turn start metadata in SQLite so a crash or restart mid-turn can be
+/// detected and reconciled on next startup.
+pub async fn mark_session_turn_started(
+    acp_manager: &AcpSessionManager,
+    db: &Db,
+    session_id: &str,
+) {
+    let now = Utc::now();
+    acp_manager.record_completion_state(session_id, "running", None, None);
+    let _ = query(
+        "UPDATE sessions
+         SET completion_state = 'running',
+             completion_error = NULL,
+             failure_category = NULL,
+             active_turn_started_at = ?,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
 /// Record a terminal turn outcome in memory (for live-state/status queries) and in the
 /// `sessions` table (survives restarts and powers session list summaries).
+/// Clears `active_turn_started_at` and resets `interrupted_turn_count` when a turn
+/// completes normally or is explicitly cancelled by the user.
 pub async fn record_session_completion(
     acp_manager: &AcpSessionManager,
     db: &Db,
@@ -1449,15 +1505,39 @@ pub async fn record_session_completion(
     failure_category: Option<&str>,
 ) {
     acp_manager.record_completion_state(session_id, state, error, failure_category);
-    let _ = query(
-        "UPDATE sessions SET completion_state = ?, completion_error = ?, failure_category = ? WHERE id = ?",
-    )
-    .bind(state)
-    .bind(error)
-    .bind(failure_category)
-    .bind(session_id)
-    .execute(db)
-    .await;
+    if state == "completed" || state == "cancelled" {
+        let _ = query(
+            "UPDATE sessions
+             SET completion_state = ?,
+                 completion_error = ?,
+                 failure_category = ?,
+                 active_turn_started_at = NULL,
+                 interrupted_turn_count = 0,
+                 last_interrupted_at = NULL
+             WHERE id = ?",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(failure_category)
+        .bind(session_id)
+        .execute(db)
+        .await;
+    } else {
+        let _ = query(
+            "UPDATE sessions
+             SET completion_state = ?,
+                 completion_error = ?,
+                 failure_category = ?,
+                 active_turn_started_at = NULL
+             WHERE id = ?",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(failure_category)
+        .bind(session_id)
+        .execute(db)
+        .await;
+    }
 }
 
 /// Returns true when `category` is a recoverable provider failure enabled in `settings`.
@@ -10066,9 +10146,17 @@ pub async fn cancel_prompt_for_session(
         }
     }
 
-    // Clear any buffered Captain autonomous wakeup events so a pending debounce timer or
-    // post-turn flush cannot immediately restart Captain after the user clicks Stop.
-    acp_manager.captain_manager.clear_pending_wakeups(&session_id);
+    // Clear any buffered Captain autonomous wakeup events (both in-memory and persisted
+    // in SQLite) so a pending debounce timer, post-turn flush, or restart replay cannot
+    // immediately restart Captain after the user clicks Stop.
+    if let Some(db) = db {
+        acp_manager
+            .captain_manager
+            .clear_pending_wakeups_durable(db, &session_id)
+            .await;
+    } else {
+        acp_manager.captain_manager.clear_pending_wakeups(&session_id);
+    }
 
     let cleared_perms = acp_manager
         .clear_pending_permissions_for_sessions(&[session_id.clone()])
@@ -13340,7 +13428,9 @@ async fn send_prompt_inner(
         active_turn_entry,
         Some(cached.last_activity.clone()),
         sink.clone(),
+        Some(db.clone()),
     );
+    mark_session_turn_started(acp_manager, db, &session_id).await;
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();
@@ -15319,6 +15409,7 @@ async fn send_prompt_inner(
             .bind(&session_id)
             .execute(db)
             .await;
+        active_turn_guard.disarm_db_cleanup();
         drop(active_turn_guard);
         if force_cancelled {
             let final_content = assistant_content
@@ -15883,6 +15974,7 @@ async fn send_prompt_inner(
     )
     .await;
 
+    active_turn_guard.disarm_db_cleanup();
     drop(active_turn_guard);
 
     emit_event(

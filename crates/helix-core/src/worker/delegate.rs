@@ -1799,7 +1799,16 @@ async fn execute_remote_delegation(
         active_turn_entry.clone(),
         None,
         sink.clone(),
+        Some(db.clone()),
     );
+    let _ = sqlx::query(
+        "UPDATE sessions SET completion_state = 'running', completion_error = NULL, failure_category = NULL, active_turn_started_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(Utc::now())
+    .bind(Utc::now())
+    .bind(&child_session.id)
+    .execute(db)
+    .await;
 
     let (cancel_tx, cancel_rx) = tokio::sync::mpsc::unbounded_channel();
     remote_session_cancels

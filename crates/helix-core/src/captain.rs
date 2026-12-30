@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, Mutex as TokioMutex};
@@ -884,6 +884,7 @@ pub enum CaptainChildEventKind {
     PermissionRequested,
     QuestionAsked,
     Cancelled,
+    Interrupted,
     ProjectCaptainMilestone,
     ProjectCaptainBlocker,
     ScheduledWakeup,
@@ -897,6 +898,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::PermissionRequested => "permission_requested",
             CaptainChildEventKind::QuestionAsked => "question_asked",
             CaptainChildEventKind::Cancelled => "cancelled",
+            CaptainChildEventKind::Interrupted => "interrupted",
             CaptainChildEventKind::ProjectCaptainMilestone => "project_captain_milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "project_captain_blocker",
             CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
@@ -910,6 +912,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::PermissionRequested => "permission_requested",
             CaptainChildEventKind::QuestionAsked => "question",
             CaptainChildEventKind::Cancelled => "cancelled",
+            CaptainChildEventKind::Interrupted => "interrupted",
             CaptainChildEventKind::ProjectCaptainMilestone => "milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "blocker",
             CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
@@ -917,7 +920,26 @@ impl CaptainChildEventKind {
     }
 }
 
-#[derive(Debug, Clone)]
+pub const CAPTAIN_PENDING_EVENT_STATUS_PENDING: &str = "pending";
+pub const CAPTAIN_PENDING_EVENT_STATUS_DELIVERING: &str = "delivering";
+pub const CAPTAIN_PENDING_EVENT_STATUS_ACKNOWLEDGED: &str = "acknowledged";
+pub const CAPTAIN_PENDING_EVENT_STATUS_CLEARED: &str = "cleared";
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainPendingEventRecord {
+    pub id: String,
+    pub captain_session_id: String,
+    pub child_session_id: String,
+    pub event_kind: String,
+    pub payload_json: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub delivered_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptainPendingChildEvent {
     pub captain_session_id: String,
     pub child_session_id: String,
@@ -931,7 +953,345 @@ pub struct CaptainPendingChildEvent {
     /// When the autonomous loop guard is paused or trips, requeue this event
     /// instead of dropping it. Used by built-in heartbeat wakeups so a
     /// delta-only child state change is not lost.
+    #[serde(default)]
     pub requeue_on_loop_guard: bool,
+}
+
+/// Write-ahead persist a Captain pending child event to SQLite (`captain_pending_events`).
+/// Coalesces multiple pending events for the same `(captain_session_id, child_session_id, event_kind)`.
+pub async fn persist_pending_captain_event(
+    db: &Db,
+    event: &CaptainPendingChildEvent,
+) -> Result<String, String> {
+    let id = Uuid::new_v4().to_string();
+    let payload_json =
+        serde_json::to_string(event).map_err(|e| format!("Failed to serialize captain event: {}", e))?;
+    let now = Utc::now();
+    let persisted_id: String = sqlx::query_scalar(
+        "INSERT INTO captain_pending_events (
+             id, captain_session_id, child_session_id, event_kind, payload_json, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+         ON CONFLICT(captain_session_id, child_session_id, event_kind) WHERE status = 'pending'
+         DO UPDATE SET
+             payload_json = excluded.payload_json,
+             created_at = excluded.created_at
+         RETURNING id",
+    )
+    .bind(&id)
+    .bind(&event.captain_session_id)
+    .bind(&event.child_session_id)
+    .bind(event.event_kind.as_str())
+    .bind(&payload_json)
+    .bind(now)
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to persist captain pending event: {}", e))?;
+
+    Ok(persisted_id)
+}
+
+/// List durable Captain pending events from SQLite (primarily for diagnostics and tests).
+pub async fn list_pending_captain_events(
+    db: &Db,
+    captain_session_id: Option<&str>,
+    include_all_statuses: bool,
+) -> Result<Vec<CaptainPendingEventRecord>, String> {
+    match (captain_session_id, include_all_statuses) {
+        (Some(cid), true) => sqlx::query_as::<_, CaptainPendingEventRecord>(
+            "SELECT * FROM captain_pending_events WHERE captain_session_id = ? ORDER BY created_at ASC",
+        )
+        .bind(cid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string()),
+        (Some(cid), false) => sqlx::query_as::<_, CaptainPendingEventRecord>(
+            "SELECT * FROM captain_pending_events
+             WHERE captain_session_id = ? AND status IN ('pending', 'delivering')
+             ORDER BY created_at ASC",
+        )
+        .bind(cid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string()),
+        (None, true) => sqlx::query_as::<_, CaptainPendingEventRecord>(
+            "SELECT * FROM captain_pending_events ORDER BY created_at ASC",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string()),
+        (None, false) => sqlx::query_as::<_, CaptainPendingEventRecord>(
+            "SELECT * FROM captain_pending_events
+             WHERE status IN ('pending', 'delivering')
+             ORDER BY created_at ASC",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string()),
+    }
+}
+
+/// Mark all pending/delivering durable events for a Captain session as cleared (e.g. on user Stop).
+pub async fn clear_all_pending_captain_events_in_db(
+    db: &Db,
+    captain_session_id: &str,
+) -> Result<u64, String> {
+    let now = Utc::now();
+    let res = sqlx::query(
+        "UPDATE captain_pending_events
+         SET status = 'cleared', acknowledged_at = ?
+         WHERE captain_session_id = ? AND status IN ('pending', 'delivering')",
+    )
+    .bind(now)
+    .bind(captain_session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
+async fn mark_captain_events_delivering(
+    db: &Db,
+    captain_session_id: &str,
+    events: &[CaptainPendingChildEvent],
+) -> Vec<String> {
+    if events.is_empty() {
+        return Vec::new();
+    }
+    let now = Utc::now();
+    let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> = sqlx::QueryBuilder::new(
+        "UPDATE captain_pending_events SET status = 'delivering', delivered_at = ",
+    );
+    qb.push_bind(now);
+    qb.push(" WHERE captain_session_id = ");
+    qb.push_bind(captain_session_id);
+    qb.push(" AND status = 'pending' AND (");
+    for (idx, ev) in events.iter().enumerate() {
+        if idx > 0 {
+            qb.push(" OR ");
+        }
+        qb.push("(child_session_id = ");
+        qb.push_bind(&ev.child_session_id);
+        qb.push(" AND event_kind = ");
+        qb.push_bind(ev.event_kind.as_str());
+        qb.push(")");
+    }
+    qb.push(") RETURNING id");
+
+    qb.build_query_scalar::<String>()
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+}
+
+async fn mark_captain_events_acknowledged(db: &Db, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let now = Utc::now();
+    let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> = sqlx::QueryBuilder::new(
+        "UPDATE captain_pending_events SET status = 'acknowledged', acknowledged_at = ",
+    );
+    qb.push_bind(now);
+    qb.push(" WHERE status = 'delivering' AND id IN (");
+    let mut sep = qb.separated(", ");
+    for id in ids {
+        sep.push_bind(id);
+    }
+    sep.push_unseparated(")");
+    let _ = qb.build().execute(db).await;
+}
+
+async fn revert_delivering_captain_events_to_pending(db: &Db, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let now = Utc::now();
+    for id in ids {
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT captain_session_id, child_session_id, event_kind
+             FROM captain_pending_events
+             WHERE id = ? AND status = 'delivering'
+             LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        let Some((cap_id, child_id, kind)) = row else {
+            continue;
+        };
+        let has_newer_pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM captain_pending_events
+             WHERE captain_session_id = ? AND child_session_id = ? AND event_kind = ? AND status = 'pending'",
+        )
+        .bind(&cap_id)
+        .bind(&child_id)
+        .bind(&kind)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+        if has_newer_pending > 0 {
+            let _ = sqlx::query(
+                "UPDATE captain_pending_events SET status = 'cleared', acknowledged_at = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(id)
+            .execute(db)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE captain_pending_events
+                 SET status = 'pending', delivered_at = NULL
+                 WHERE id = ? AND status = 'delivering'",
+            )
+            .bind(id)
+            .execute(db)
+            .await;
+        }
+    }
+}
+
+async fn clear_captain_pending_events_for_keys(
+    db: &Db,
+    captain_session_id: &str,
+    events: &[CaptainPendingChildEvent],
+) {
+    if events.is_empty() {
+        return;
+    }
+    let now = Utc::now();
+    for ev in events {
+        let _ = sqlx::query(
+            "UPDATE captain_pending_events
+             SET status = 'cleared', acknowledged_at = ?
+             WHERE captain_session_id = ? AND child_session_id = ? AND event_kind = ? AND status = 'pending'",
+        )
+        .bind(now)
+        .bind(captain_session_id)
+        .bind(&ev.child_session_id)
+        .bind(ev.event_kind.as_str())
+        .execute(db)
+        .await;
+    }
+}
+
+/// Replay unacknowledged Captain child events persisted in SQLite on startup
+/// (including any events that were mid-delivery when Helix crashed or restarted).
+/// Returns the number of replayed events enqueued for Captain wakeup delivery.
+pub async fn replay_pending_captain_events(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<Arc<dyn EventSink>>,
+) -> Result<usize, String> {
+    // Prune ancient acknowledged/cleared rows (> 7 days old) to keep the table compact.
+    let cutoff = Utc::now() - chrono::Duration::days(7);
+    let _ = sqlx::query(
+        "DELETE FROM captain_pending_events
+         WHERE status IN ('acknowledged', 'cleared') AND created_at < ?",
+    )
+    .bind(cutoff)
+    .execute(db)
+    .await;
+
+    // Recover any rows stuck in `delivering` from an interrupted wakeup turn.
+    let stuck_delivering: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, captain_session_id, child_session_id, event_kind
+         FROM captain_pending_events
+         WHERE status = 'delivering'
+         ORDER BY created_at ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let now = Utc::now();
+    for (id, cap_id, child_id, kind) in stuck_delivering {
+        let has_pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM captain_pending_events
+             WHERE captain_session_id = ? AND child_session_id = ? AND event_kind = ? AND status = 'pending'",
+        )
+        .bind(&cap_id)
+        .bind(&child_id)
+        .bind(&kind)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+        if has_pending > 0 {
+            let _ = sqlx::query(
+                "UPDATE captain_pending_events SET status = 'cleared', acknowledged_at = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(&id)
+            .execute(db)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE captain_pending_events SET status = 'pending', delivered_at = NULL WHERE id = ?",
+            )
+            .bind(&id)
+            .execute(db)
+            .await;
+        }
+    }
+
+    let pending_rows = sqlx::query_as::<_, CaptainPendingEventRecord>(
+        "SELECT * FROM captain_pending_events
+         WHERE status = 'pending'
+         ORDER BY created_at ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if pending_rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut grouped: BTreeMap<String, Vec<CaptainPendingChildEvent>> = BTreeMap::new();
+    let mut invalid_ids: Vec<String> = Vec::new();
+    for row in pending_rows {
+        match serde_json::from_str::<CaptainPendingChildEvent>(&row.payload_json) {
+            Ok(ev) => {
+                grouped
+                    .entry(row.captain_session_id.clone())
+                    .or_default()
+                    .push(ev);
+            }
+            Err(_) => {
+                invalid_ids.push(row.id);
+            }
+        }
+    }
+
+    for id in invalid_ids {
+        let _ = sqlx::query(
+            "UPDATE captain_pending_events SET status = 'cleared', acknowledged_at = ? WHERE id = ?",
+        )
+        .bind(now)
+        .bind(&id)
+        .execute(db)
+        .await;
+    }
+
+    let mut replayed_count = 0usize;
+    let weak = Arc::downgrade(acp_manager);
+    for (captain_id, events) in grouped {
+        if !is_captain_session(db, &captain_id).await {
+            let _ = clear_all_pending_captain_events_in_db(db, &captain_id).await;
+            continue;
+        }
+        replayed_count += events.len();
+        acp_manager.captain_manager.enqueue_replayed_batch(
+            db.clone(),
+            weak.clone(),
+            sink.clone(),
+            captain_id,
+            events,
+        );
+    }
+
+    Ok(replayed_count)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1425,6 +1785,81 @@ impl CaptainManager {
         map.remove(captain_session_id);
     }
 
+    /// Discard both in-memory buffered wakeups and SQLite-persisted pending/delivering
+    /// Captain events (e.g. when the user explicitly clicks Stop).
+    pub async fn clear_pending_wakeups_durable(&self, db: &Db, captain_session_id: &str) {
+        self.clear_pending_wakeups(captain_session_id);
+        let _ = clear_all_pending_captain_events_in_db(db, captain_session_id).await;
+    }
+
+    fn enqueue_in_memory_and_maybe_flush(
+        &self,
+        db: Db,
+        acp_manager: Option<Weak<AcpSessionManager>>,
+        sink: Option<Arc<dyn EventSink>>,
+        event: CaptainPendingChildEvent,
+    ) {
+        let captain_id = event.captain_session_id.clone();
+        let should_spawn = {
+            let mut map = self
+                .pending_wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let batch = map.entry(captain_id.clone()).or_default();
+            batch
+                .events
+                .insert((event.child_session_id.clone(), event.event_kind), event);
+            if acp_manager.is_none() || batch.timer_scheduled {
+                false
+            } else {
+                batch.timer_scheduled = true;
+                true
+            }
+        };
+
+        if should_spawn {
+            if let Some(weak) = acp_manager {
+                let debounce_ms = self.wakeup_debounce_ms();
+                Self::spawn_wakeup_flush(db, weak, sink, captain_id, debounce_ms);
+            }
+        }
+    }
+
+    fn enqueue_replayed_batch(
+        &self,
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        captain_id: String,
+        events: Vec<CaptainPendingChildEvent>,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let should_spawn = {
+            let mut map = self
+                .pending_wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let batch = map.entry(captain_id.clone()).or_default();
+            for event in events {
+                batch
+                    .events
+                    .insert((event.child_session_id.clone(), event.event_kind), event);
+            }
+            if batch.timer_scheduled {
+                false
+            } else {
+                batch.timer_scheduled = true;
+                true
+            }
+        };
+        if should_spawn {
+            let debounce_ms = self.wakeup_debounce_ms();
+            Self::spawn_wakeup_flush(db, acp_manager, sink, captain_id, debounce_ms);
+        }
+    }
+
     /// Re-buffer guard-protected events (built-in heartbeat wakeups) after the
     /// loop guard paused or tripped so they are delivered once monitoring is
     /// resumed. Other events remain dropped, preserving the idle-loop-guard
@@ -1457,8 +1892,34 @@ impl CaptainManager {
         count
     }
 
+    /// Write-ahead persist a child event to SQLite before buffering it into the
+    /// per-Captain coalescer and scheduling a debounced flush.
+    pub async fn enqueue_child_event_durable(
+        &self,
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        event: CaptainPendingChildEvent,
+    ) {
+        self.enqueue_child_event_opt_flush_durable(db, Some(acp_manager), sink, event)
+            .await;
+    }
+
+    /// Write-ahead persist a child event to SQLite before buffering it into the
+    /// per-Captain coalescer and optionally scheduling a debounced flush.
+    pub async fn enqueue_child_event_opt_flush_durable(
+        &self,
+        db: Db,
+        acp_manager: Option<Weak<AcpSessionManager>>,
+        sink: Option<Arc<dyn EventSink>>,
+        event: CaptainPendingChildEvent,
+    ) {
+        let _ = persist_pending_captain_event(&db, &event).await;
+        self.enqueue_in_memory_and_maybe_flush(db, acp_manager, sink, event);
+    }
+
     /// Buffer a child event into the per-Captain coalescer and schedule a debounced
-    /// flush task if one is not already active.
+    /// flush task if one is not already active (also persists asynchronously to SQLite).
     pub fn enqueue_child_event(
         &self,
         db: Db,
@@ -1470,7 +1931,8 @@ impl CaptainManager {
     }
 
     /// Buffer a child event into the per-Captain coalescer and optionally schedule a
-    /// debounced flush task when a `Weak<AcpSessionManager>` handle is available.
+    /// debounced flush task when a `Weak<AcpSessionManager>` handle is available
+    /// (also persists asynchronously to SQLite when a Tokio runtime is active).
     pub fn enqueue_child_event_opt_flush(
         &self,
         db: Db,
@@ -1478,30 +1940,14 @@ impl CaptainManager {
         sink: Option<Arc<dyn EventSink>>,
         event: CaptainPendingChildEvent,
     ) {
-        let captain_id = event.captain_session_id.clone();
-        let should_spawn = {
-            let mut map = self
-                .pending_wakeups
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let batch = map.entry(captain_id.clone()).or_default();
-            batch
-                .events
-                .insert((event.child_session_id.clone(), event.event_kind), event);
-            if acp_manager.is_none() || batch.timer_scheduled {
-                false
-            } else {
-                batch.timer_scheduled = true;
-                true
-            }
-        };
-
-        if should_spawn {
-            if let Some(weak) = acp_manager {
-                let debounce_ms = self.wakeup_debounce_ms();
-                Self::spawn_wakeup_flush(db, weak, sink, captain_id, debounce_ms);
-            }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let db_persist = db.clone();
+            let ev_persist = event.clone();
+            handle.spawn(async move {
+                let _ = persist_pending_captain_event(&db_persist, &ev_persist).await;
+            });
         }
+        self.enqueue_in_memory_and_maybe_flush(db, acp_manager, sink, event);
     }
 
     /// Trigger an immediate flush of buffered wakeups regardless of any pending
@@ -1633,6 +2079,7 @@ impl CaptainManager {
             }
 
             if !is_captain_session(&db, &captain_session_id).await {
+                let _ = clear_all_pending_captain_events_in_db(&db, &captain_session_id).await;
                 return;
             }
 
@@ -1668,8 +2115,10 @@ impl CaptainManager {
                 .try_begin_autonomous_wakeup(&captain_session_id, active_children > 0)
             {
                 WakeupGateDecision::Allowed { .. } => {
+                    let delivering_ids =
+                        mark_captain_events_delivering(&db, &captain_session_id, &drained).await;
                     let wakeup_prompt = build_captain_wakeup_prompt(&drained);
-                    let _ = crate::service::send_captain_turn(
+                    let turn_res = crate::service::send_captain_turn(
                         sink,
                         &db,
                         &acp,
@@ -1679,8 +2128,20 @@ impl CaptainManager {
                         CaptainTurnKind::AutonomousWakeup,
                     )
                     .await;
+                    if turn_res.is_ok() {
+                        mark_captain_events_acknowledged(&db, &delivering_ids).await;
+                    } else {
+                        revert_delivering_captain_events_to_pending(&db, &delivering_ids).await;
+                    }
                 }
                 WakeupGateDecision::LoopGuardTripped { cap } => {
+                    let dropped_events: Vec<CaptainPendingChildEvent> = drained
+                        .iter()
+                        .filter(|ev| !ev.requeue_on_loop_guard)
+                        .cloned()
+                        .collect();
+                    clear_captain_pending_events_for_keys(&db, &captain_session_id, &dropped_events)
+                        .await;
                     let requeued = acp
                         .captain_manager
                         .requeue_guard_protected_events(&captain_session_id, drained);
@@ -1761,6 +2222,13 @@ impl CaptainManager {
                     );
                 }
                 WakeupGateDecision::AlreadyPaused => {
+                    let dropped_events: Vec<CaptainPendingChildEvent> = drained
+                        .iter()
+                        .filter(|ev| !ev.requeue_on_loop_guard)
+                        .cloned()
+                        .collect();
+                    clear_captain_pending_events_for_keys(&db, &captain_session_id, &dropped_events)
+                        .await;
                     let _ = acp
                         .captain_manager
                         .requeue_guard_protected_events(&captain_session_id, drained);
@@ -1927,7 +2395,7 @@ impl CaptainManager {
                     },
                 );
 
-                self.enqueue_child_event(
+                self.enqueue_child_event_durable(
                     db.clone(),
                     Arc::downgrade(acp_manager),
                     sink.cloned(),
@@ -1943,7 +2411,8 @@ impl CaptainManager {
                         timestamp: now,
                         requeue_on_loop_guard: false,
                     },
-                );
+                )
+                .await;
             }
             "inbox:updated" => {
                 let reason = payload.get("reason").and_then(|v| v.as_str()).unwrap_or("");
@@ -1980,7 +2449,7 @@ impl CaptainManager {
                         timestamp: now.clone(),
                     },
                 );
-                self.enqueue_child_event(
+                self.enqueue_child_event_durable(
                     db.clone(),
                     Arc::downgrade(acp_manager),
                     sink.cloned(),
@@ -1996,7 +2465,8 @@ impl CaptainManager {
                         timestamp: now,
                         requeue_on_loop_guard: false,
                     },
-                );
+                )
+                .await;
             }
             "acp-permission-request" => {
                 // Child permission requests are forwarded directly to the user inline
@@ -2932,23 +3402,26 @@ pub async fn notify_captain_teamwork_run_event(
         },
     );
 
-    acp_manager.captain_manager.enqueue_child_event(
-        db.clone(),
-        Arc::downgrade(acp_manager),
-        sink.cloned(),
-        CaptainPendingChildEvent {
-            captain_session_id: parent_id.to_string(),
-            child_session_id: child.id.clone(),
-            child_title: child.title.clone(),
-            project_id: child.project_id.clone(),
-            project_name,
-            worktree_branch: child.worktree_branch.clone(),
-            event_kind,
-            summary: Some(text),
-            timestamp: now,
-            requeue_on_loop_guard: false,
-        },
-    );
+    acp_manager
+        .captain_manager
+        .enqueue_child_event_durable(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+            CaptainPendingChildEvent {
+                captain_session_id: parent_id.to_string(),
+                child_session_id: child.id.clone(),
+                child_title: child.title.clone(),
+                project_id: child.project_id.clone(),
+                project_name,
+                worktree_branch: child.worktree_branch.clone(),
+                event_kind,
+                summary: Some(text),
+                timestamp: now,
+                requeue_on_loop_guard: false,
+            },
+        )
+        .await;
 }
 
 pub fn build_captain_nudge_prompt() -> String {
@@ -4560,23 +5033,26 @@ pub async fn rollup_project_captain_event(
             },
         );
 
-        acp_manager.captain_manager.enqueue_child_event_opt_flush(
-            db.clone(),
-            acp_weak.clone(),
-            sink.cloned(),
-            CaptainPendingChildEvent {
-                captain_session_id: del.workspace_captain_session_id,
-                child_session_id: pc_session.id.clone(),
-                child_title: pc_session.title.clone(),
-                project_id: pc_session.project_id.clone(),
-                project_name: project_name.clone(),
-                worktree_branch: pc_session.worktree_branch.clone(),
-                event_kind,
-                summary: summary.clone(),
-                timestamp: now.clone(),
-                requeue_on_loop_guard: false,
-            },
-        );
+        acp_manager
+            .captain_manager
+            .enqueue_child_event_opt_flush_durable(
+                db.clone(),
+                acp_weak.clone(),
+                sink.cloned(),
+                CaptainPendingChildEvent {
+                    captain_session_id: del.workspace_captain_session_id,
+                    child_session_id: pc_session.id.clone(),
+                    child_title: pc_session.title.clone(),
+                    project_id: pc_session.project_id.clone(),
+                    project_name: project_name.clone(),
+                    worktree_branch: pc_session.worktree_branch.clone(),
+                    event_kind,
+                    summary: summary.clone(),
+                    timestamp: now.clone(),
+                    requeue_on_loop_guard: false,
+                },
+            )
+            .await;
     }
 
     if !notified_captains.is_empty() {

@@ -2901,4 +2901,33 @@ describe("SettingsModal", () => {
       vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
     }
   });
+
+  it("toggles autoResumeInterruptedSessions in Captain settings", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: /auto-resume interrupted sessions on startup/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    await user.click(toggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      autoResumeInterruptedSessions: true,
+    });
+  });
 });

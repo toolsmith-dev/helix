@@ -2840,6 +2840,33 @@ async fn dispatch_command_core(
             }
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_interrupted_sessions" => {
+            let res = helix_core::recovery::list_interrupted_sessions(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "resume_interrupted_sessions" => {
+            let session_ids: Option<Vec<String>> = opt_json_arg(args, "sessionIds")?;
+            let res = helix_core::recovery::resume_interrupted_sessions(
+                Some(state.event_sink.clone()),
+                db,
+                acp,
+                session_ids,
+                false,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "dismiss_interrupted_sessions" => {
+            let session_ids: Option<Vec<String>> = opt_json_arg(args, "sessionIds")?;
+            let res = helix_core::recovery::dismiss_interrupted_sessions(
+                Some(&state.event_sink),
+                db,
+                Some(acp.as_ref()),
+                session_ids,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_host_resource_snapshot" => {
             let res = service::get_host_resource_snapshot(db, acp).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

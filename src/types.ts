@@ -770,6 +770,9 @@ export interface Session {
   completion_state?: string | null;
   completion_error?: string | null;
   failure_category?: string | null;
+  active_turn_started_at?: string | null;
+  interrupted_turn_count?: number;
+  last_interrupted_at?: string | null;
   resolved_model?: string | null;
   resolved_mode?: string | null;
   resolved_thought_level?: string | null;
@@ -783,6 +786,39 @@ export interface Session {
   fallback_models_override?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface InterruptedSessionInfo {
+  sessionId: string;
+  title: string;
+  projectId: string | null;
+  projectName: string | null;
+  parentSessionId: string | null;
+  sessionKind: string;
+  worktreeBranch: string | null;
+  completionError: string | null;
+  interruptedTurnCount: number;
+  lastInterruptedAt: string | null;
+  updatedAt: string;
+  crashLoopBlocked: boolean;
+}
+
+export interface ResumeInterruptedSessionItem {
+  sessionId: string;
+  status: string;
+  detail: string | null;
+}
+
+export interface ResumeInterruptedSessionsResult {
+  resumedCount: number;
+  queuedCount: number;
+  skippedCount: number;
+  items: ResumeInterruptedSessionItem[];
+}
+
+export interface InterruptedSessionsUpdatedEvent {
+  reason: string;
+  timestamp: string;
 }
 
 export interface CreateSessionWorkerOptions {
