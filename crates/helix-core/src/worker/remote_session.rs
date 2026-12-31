@@ -1591,6 +1591,7 @@ pub async fn send_remote_bound_prompt_with_timing(
         None,
         sink.clone(),
         Some(db.clone()),
+        Some(Arc::downgrade(acp_manager)),
     );
     let turn_started_at = Utc::now();
     active_turn_guard.set_turn_started_at(turn_started_at);
