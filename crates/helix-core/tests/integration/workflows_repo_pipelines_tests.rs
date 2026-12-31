@@ -682,12 +682,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .roles
                     .get("ux_describer")
                     .expect("ux workflow must declare a 'ux_describer' role");
-                assert_eq!(describer_role.agent_kind.as_deref(), Some("copilot"));
-                assert_eq!(
-                    describer_role.agent_name.as_deref(),
-                    Some("GitHub Copilot CLI")
-                );
-                assert_eq!(describer_role.model.as_deref(), Some("gemini-4-neon"));
+                assert_eq!(describer_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(describer_role.agent_name, None);
+                assert_eq!(describer_role.model.as_deref(), Some("homelab/auto"));
 
                 let reviewer_role = def
                     .roles
@@ -801,7 +798,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     evaluator
                         .prompt
                         .contains("steps.describe_views.outputs.descriptions_path"),
-                    "evaluator prompt must read the Neon view descriptions"
+                    "evaluator prompt must read the view descriptions"
                 );
                 assert!(evaluator.outputs.contains_key("feedback"));
                 assert!(evaluator.outputs.contains_key("improvements"));

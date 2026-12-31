@@ -1,16 +1,16 @@
 apiVersion: helix.workflow/v1
 id: ux-world-class-iteration
 name: UX Review Iteration
-description: Build and run the app -> OMP exercises each requested view and screenshots every state -> GitHub Copilot CLI Neon describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says "looking good".
+description: Build and run the app -> OMP exercises each requested view and screenshots every state -> OMP describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says "looking good".
 version: 1
 category: review
 mode: strict
 
 # -- Configure your agent/model here -------------------------------------------
 # Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
-# capture, optimizer, and report agents, GitHub Copilot CLI + gemini-4-neon for
-# the view describer, and GitHub Copilot CLI + gemini-4-hydrogen for the UX
-# reviewer. To use another stack, change team.defaultAgentKind / team.defaultModel
+# capture, view describer, optimizer, and report agents, and GitHub Copilot CLI +
+# gemini-4-hydrogen for the UX reviewer. To use another stack, change
+# team.defaultAgentKind / team.defaultModel
 # (and the ux_engineer `thinking` option), and point roles.ux_describer and
 # roles.ux_reviewer at the agents/models you want. bindingPolicy: fallback skips
 # layers that do not resolve on the executing machine and lets session/project
@@ -28,9 +28,8 @@ team:
 
 roles:
   ux_describer:
-    agentKind: copilot
-    agentName: GitHub Copilot CLI
-    model: gemini-4-neon
+    agentKind: omp
+    model: homelab/auto
   ux_reviewer:
     agentKind: copilot
     agentName: GitHub Copilot CLI
@@ -149,12 +148,12 @@ stages:
             description: Every PNG screenshot captured
 
   - id: describe
-    name: Describe Views with GitHub Copilot CLI Neon
-    description: Neon inspects the captured state screenshots and describes what each view actually does.
+    name: Describe Views with OMP
+    description: OMP inspects the captured state screenshots and describes what each view actually does.
     steps:
       - id: describe_views
         kind: agent
-        title: Describe What Each View Does (Neon)
+        title: Describe What Each View Does (OMP)
         role: ux_describer
         useWorktree: false
         prompt: |
@@ -189,7 +188,7 @@ stages:
 
   - id: iterate
     name: UX Review and Improve Loop
-    description: GitHub Copilot CLI Hydrogen reviews the current screenshots and Neon's view descriptions, OMP applies the improvements and recaptures every state, repeating until Hydrogen says the UX is looking good.
+    description: GitHub Copilot CLI Hydrogen reviews the current screenshots and OMP's view descriptions, OMP applies the improvements and recaptures every state, repeating until Hydrogen says the UX is looking good.
     steps:
       - id: ux_review_loop
         kind: loop
@@ -208,7 +207,7 @@ stages:
             Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
-            View descriptions written by the Neon describer:
+            View descriptions written by the OMP describer:
             `${{ steps.describe_views.outputs.descriptions_path }}`
 
             Screenshots of the current build:
