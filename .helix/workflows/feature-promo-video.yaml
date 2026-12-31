@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-promo-video
 name: Feature Promo Video
-description: Capture screenshots of the requested views/features -> GitHub Copilot CLI Neon reviews the images and writes the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded Hydrogen review / OMP fix loop until Hydrogen says "looking good" -> report. Music defaults to a synthesized 2-act Helix bed, or pass a custom track path / none.
+description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized 2-act Helix bed, or pass a custom track path / none.
 version: 1
 category: media
 mode: strict
@@ -64,7 +64,7 @@ inputs:
     type: number
     label: Target Duration (seconds)
     placeholder: "24"
-    description: Approximate total video length (intro + demo scenes + outro). 18-40 seconds works best; Neon sizes scenes to fit.
+    description: Approximate total video length (intro + demo scenes + outro). 18-40 seconds works best; the planner sizes scenes to fit.
     default: 24
   theme:
     type: enum
@@ -116,7 +116,7 @@ stages:
 
   - id: capture
     name: Capture Showcase Screenshots
-    description: OMP runs the built app in QA mode, exercises the requested views/features, and captures clean 1440x900 showcase screenshots plus a manifest for Neon.
+    description: Runs the built app in QA mode, exercises the requested views/features, and captures clean 1440x900 showcase screenshots plus a manifest for the storyboard step.
     steps:
       - id: capture_screenshots
         kind: agent
@@ -177,11 +177,11 @@ stages:
 
   - id: storyboard
     name: Write Transcript, Shot List, Storyboard, and Music Direction
-    description: GitHub Copilot CLI Neon reviews every captured screenshot and authors the video transcript/storyline, shot list, storyboard.json for the renderer, and music direction.
+    description: Reviews every captured screenshot and authors the video transcript/storyline, shot list, storyboard.json for the renderer, and music direction.
     steps:
       - id: write_storyboard
         kind: agent
-        title: Review Screenshots and Write Storyboard (Neon)
+        title: Review Screenshots and Write Storyboard
         role: video_planner
         useWorktree: false
         prompt: |
@@ -290,7 +290,7 @@ stages:
 
   - id: iterate
     name: Video Review and Polish Loop
-    description: GitHub Copilot CLI Hydrogen reviews the rendered video metadata, frames, and contact sheet plus the storyboard/script, OMP applies fixes and re-renders, repeating until Hydrogen says the video is looking good.
+    description: Reviews the rendered video metadata, frames, and contact sheet plus the storyboard/script, applies fixes and re-renders, repeating until the video is looking good.
     steps:
       - id: video_review_loop
         kind: loop
@@ -300,7 +300,7 @@ stages:
         onExhausted: human_gate
         evaluator:
           kind: agent
-          title: Video Review (GitHub Copilot CLI - Gemini 4 Hydrogen)
+          title: Video Review
           role: video_reviewer
           useWorktree: false
           prompt: |
@@ -351,7 +351,7 @@ stages:
 
             Return:
             - `feedback`: full review feedback for the current render (what works and exactly what to change)
-            - `improvements`: concrete, actionable improvements for OMP to apply (storyboard timing/captions/order,
+            - `improvements`: concrete, actionable improvements for the optimizer to apply (storyboard timing/captions/order,
               title/closing text, zoom, renderer layout/visuals/audio, etc.)
             - `verdict`: `looking good` ONLY when every requirement above already meets the bar; otherwise
               `needs work`.
@@ -371,7 +371,7 @@ stages:
               description: looking good only when every requirement meets the bar
         optimizer:
           kind: agent
-          title: Apply Video Fixes and Re-render (OMP)
+          title: Apply Video Fixes and Re-render
           role: video_engineer
           useWorktree: true
           prompt: |
@@ -465,7 +465,7 @@ stages:
           - Final verdict and iterations used, with per-iteration changes and files touched
           - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
             resolution, fps, video/audio codecs, and final MP4 path
-          - Music: Neon's music direction and how the audio was produced (synthesized 2-act Helix bed via
+          - Music: the planner's music direction and how the audio was produced (synthesized 2-act Helix bed via
             `scripts/demo-video/generate-ambient-music.mjs` timed to the intro/demo transition for `auto`,
             custom track path muxed/faded, or silent for `none`), noting that the music direction is guidance
             for swapping in a studio track

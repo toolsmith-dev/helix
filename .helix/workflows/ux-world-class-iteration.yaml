@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: ux-world-class-iteration
 name: UX Review Iteration
-description: Build and run the app -> OMP exercises each requested view and screenshots every state -> OMP describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says "looking good".
+description: Build and run the app -> exercise each requested view and capture screenshots of every state -> describe what each view does -> review the UX -> apply improvements and recapture every state -> repeat until the UX is "looking good".
 version: 1
 category: review
 mode: strict
@@ -81,7 +81,7 @@ stages:
 
   - id: capture
     name: Exercise Views and Capture Screenshots
-    description: OMP runs the app in QA mode, exercises every control on the requested views, and screenshots every state for the selected theme(s) (the `themes` input, dark by default).
+    description: Runs the app in QA mode, exercises every control on the requested views, and screenshots every state for the selected theme(s) (the `themes` input, dark by default).
     steps:
       - id: capture_baseline
         kind: agent
@@ -148,12 +148,12 @@ stages:
             description: Every PNG screenshot captured
 
   - id: describe
-    name: Describe Views with OMP
-    description: OMP inspects the captured state screenshots and describes what each view actually does.
+    name: Describe Views
+    description: Inspects the captured state screenshots and describes what each view actually does.
     steps:
       - id: describe_views
         kind: agent
-        title: Describe What Each View Does (OMP)
+        title: Describe Views
         role: ux_describer
         useWorktree: false
         prompt: |
@@ -188,7 +188,7 @@ stages:
 
   - id: iterate
     name: UX Review and Improve Loop
-    description: GitHub Copilot CLI Hydrogen reviews the current screenshots and OMP's view descriptions, OMP applies the improvements and recaptures every state, repeating until Hydrogen says the UX is looking good.
+    description: Reviews the current screenshots and view descriptions, applies the improvements and recaptures every state, repeating until the UX is looking good.
     steps:
       - id: ux_review_loop
         kind: loop
@@ -198,7 +198,7 @@ stages:
         onExhausted: human_gate
         evaluator:
           kind: agent
-          title: UX Review (GitHub Copilot CLI - Gemini 4 Hydrogen)
+          title: UX Review
           role: ux_reviewer
           useWorktree: false
           prompt: |
@@ -207,7 +207,7 @@ stages:
             Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
-            View descriptions written by the OMP describer:
+            View descriptions written by the describer:
             `${{ steps.describe_views.outputs.descriptions_path }}`
 
             Screenshots of the current build:
@@ -249,7 +249,7 @@ stages:
               description: looking good only when every reviewed view and state meets the world-class bar
         optimizer:
           kind: agent
-          title: Apply UX Improvements (OMP)
+          title: Apply UX Improvements
           role: ux_engineer
           useWorktree: true
           prompt: |
@@ -281,7 +281,7 @@ stages:
                `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/<view-slug>/<NN>-<state-slug>-<theme>.png`.
                Write the matching manifest to `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/manifest.json`
                recording the captured theme(s) and covering the same views, states, and selected theme(s) as the
-               baseline so the next Hydrogen review can compare every state.
+               baseline so the next review can compare every state.
                Stop the server and browser and remove temporary browser profiles when done.
             Do not commit screenshots or scratch scripts. Return `summary`, `updated_files`, and `screenshots`.
           outputs:
