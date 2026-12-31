@@ -45,9 +45,13 @@ import {
 import {
   extractStructuredOutputs,
   getTaskNodeKind,
+  isTaskFieldTemplateUnresolved,
   parseGatePayload,
   parseLoopExecutionSummary,
   parseShellCheckSummary,
+  resolveTaskAcceptanceCriteria,
+  resolveTaskDescription,
+  resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
@@ -418,13 +422,24 @@ export default function TeamworkTaskModal({
     [notes, task.id],
   );
 
+  const displayTitle = resolveTaskTitle(task);
+  const briefText = resolveTaskDescription(task);
+  const criteriaText = resolveTaskAcceptanceCriteria(task);
+  const briefUnresolved = isTaskFieldTemplateUnresolved(
+    task.description,
+    task.resolved_description,
+  );
+  const criteriaUnresolved = isTaskFieldTemplateUnresolved(
+    task.acceptance_criteria,
+    task.resolved_acceptance_criteria,
+  );
   const formattedBrief = useMemo(
-    () => formatTaskSpecificationMarkdown(task.description),
-    [task.description],
+    () => formatTaskSpecificationMarkdown(briefText),
+    [briefText],
   );
   const formattedCriteria = useMemo(
-    () => formatTaskSpecificationMarkdown(task.acceptance_criteria),
-    [task.acceptance_criteria],
+    () => formatTaskSpecificationMarkdown(criteriaText),
+    [criteriaText],
   );
 
   const totalMs = (taskStats?.llmMs ?? 0) + (taskStats?.toolMs ?? 0);
@@ -461,7 +476,7 @@ export default function TeamworkTaskModal({
                   {task.task_key}
                 </span>
                 <span className="text-muted-foreground mr-1.5">·</span>
-                <span>{task.title}</span>
+                <span>{displayTitle}</span>
               </h2>
             </div>
             <button
@@ -1320,9 +1335,19 @@ export default function TeamworkTaskModal({
           {activeTab === "details" && (
             <>
               <section className="space-y-1.5 pt-4 first:pt-0">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Task Brief
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Task Brief
+                  </h3>
+                  {briefUnresolved && (
+                    <span
+                      data-testid="task-brief-unresolved"
+                      className="inline-flex items-center gap-1 rounded-full border border-warning/45 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+                    >
+                      {t("teamwork:taskModal.templateUnresolved")}
+                    </span>
+                  )}
+                </div>
                 {formattedBrief ? (
                   <div className="text-foreground/90">
                     <MarkdownMessage content={formattedBrief} />
@@ -1336,9 +1361,19 @@ export default function TeamworkTaskModal({
 
           {formattedCriteria && (
             <section className="space-y-1.5 pt-4">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Acceptance Criteria
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Acceptance Criteria
+                </h3>
+                {criteriaUnresolved && (
+                  <span
+                    data-testid="task-criteria-unresolved"
+                    className="inline-flex items-center gap-1 rounded-full border border-warning/45 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+                  >
+                    {t("teamwork:taskModal.templateUnresolved")}
+                  </span>
+                )}
+              </div>
               <div className="text-foreground/90">
                 <MarkdownMessage content={formattedCriteria} />
               </div>

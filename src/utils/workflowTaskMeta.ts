@@ -469,6 +469,42 @@ export function parseTaskOutputSchema(
 }
 
 /**
+ * Resolved display title for a Teamwork task. Workflow tasks carry a
+ * backend-interpolated `resolved_title`; plain tasks and unresolved templates
+ * fall back to the raw title.
+ */
+export function resolveTaskTitle(
+  task: Pick<TeamworkTask, "title" | "resolved_title">,
+): string {
+  return task.resolved_title ?? task.title;
+}
+
+/** Resolved display brief for a Teamwork task, falling back to the raw description. */
+export function resolveTaskDescription(
+  task: Pick<TeamworkTask, "description" | "resolved_description">,
+): string {
+  return task.resolved_description ?? task.description;
+}
+
+/** Resolved display acceptance criteria, falling back to the raw criteria. */
+export function resolveTaskAcceptanceCriteria(
+  task: Pick<TeamworkTask, "acceptance_criteria" | "resolved_acceptance_criteria">,
+): string {
+  return task.resolved_acceptance_criteria ?? task.acceptance_criteria;
+}
+
+/**
+ * True when a task field still shows raw `${{ ... }}` template text that the
+ * backend could not resolve yet (e.g. pending `steps.*.outputs.*` references).
+ */
+export function isTaskFieldTemplateUnresolved(
+  raw: string | null | undefined,
+  resolved: string | null | undefined,
+): boolean {
+  return Boolean(raw && raw.includes("${{") && resolved == null);
+}
+
+/**
  * Crash-safe parser for `teamwork_tasks.gate_payload_json`.
  * Supports both camelCase (direct serde serialization of `WorkflowGatePayload`)
  * and graceful defaults for missing arrays.
@@ -483,6 +519,8 @@ export function parseGatePayload(
     | "description"
     | "gate_payload_json"
     | "created_at"
+    | "resolved_title"
+    | "resolved_description"
   >,
 ): WorkflowApprovalGateActionPayload | null {
   const obj = safeParseJsonObject(task.gate_payload_json);
@@ -544,8 +582,15 @@ export function parseGatePayload(
     workflowName: asTrimmedNonEmpty(obj.workflowName) ?? null,
     stageId: asTrimmedNonEmpty(obj.stageId) ?? null,
     stageName: asTrimmedNonEmpty(obj.stageName) ?? null,
-    title: asTrimmedNonEmpty(obj.title) ?? task.title,
-    prompt: asString(obj.prompt) ?? task.description ?? "",
+    title:
+      asTrimmedNonEmpty(obj.title) ??
+      asTrimmedNonEmpty(task.resolved_title) ??
+      task.title,
+    prompt:
+      asString(obj.prompt) ??
+      task.resolved_description ??
+      task.description ??
+      "",
     summary: asTrimmedNonEmpty(obj.summary) ?? null,
     previewArtifacts,
     upstreamOutputs,
@@ -1087,7 +1132,7 @@ export function collectRunStructuredOutputs(
       items.push({
         taskId: task.id,
         taskKey: task.task_key,
-        taskTitle: task.title,
+        taskTitle: resolveTaskTitle(task),
         path: `steps.${task.task_key}.outputs.${entry.key}`,
         entry,
       });

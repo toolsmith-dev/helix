@@ -24,7 +24,8 @@ use crate::service::{
 use crate::workflows::{
     clamp_loop_max_iterations, evaluate_template_value, evaluate_when_expr, interpolate_template,
     normalize_role_key, parse_output_schema_json, parse_workflow_node_config,
-    resolve_agent_ref_fields, validate_step_outputs, AgentResolutionContext, CheckExpectation,
+    resolve_agent_ref_fields, resolve_task_prompt_fields, validate_step_outputs,
+    AgentResolutionContext, CheckExpectation,
     LoopAgentSpec, LoopCheckSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext,
     WorkflowBindingPolicy, WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE,
     DEFAULT_REVIEWER_ROLE,
@@ -8088,29 +8089,10 @@ pub async fn build_worker_prompt_checked(
 ) -> Result<String, String> {
     let all_tasks = list_teamwork_tasks(db, &run.id).await.unwrap_or_default();
     let working_dir = resolve_run_working_dir(db, run).await.ok();
-    let is_workflow = task.node_kind != "loop_substep"
-        && (matches!(
-            run.execution_mode.as_str(),
-            EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
-        ) || task.node_config_json.is_some());
-
     let template_ctx = TemplateContext::from_run_and_tasks(run, &all_tasks, working_dir.as_deref());
 
-    let effective_title = if is_workflow && task.title.contains("${{") {
-        interpolate_template(&task.title, &template_ctx)?
-    } else {
-        task.title.clone()
-    };
-    let effective_desc = if is_workflow {
-        interpolate_template(&task.description, &template_ctx)?
-    } else {
-        task.description.clone()
-    };
-    let effective_criteria = if is_workflow && !task.acceptance_criteria.trim().is_empty() {
-        interpolate_template(&task.acceptance_criteria, &template_ctx)?
-    } else {
-        task.acceptance_criteria.clone()
-    };
+    let (effective_title, effective_desc, effective_criteria) =
+        resolve_task_prompt_fields(run, task, &template_ctx)?;
 
     let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
     let skills_section = match node_cfg.as_ref() {
@@ -10622,7 +10604,19 @@ pub fn build_workflow_gate_payload_fallback(
 
     let (upstream_outputs, summary_pills) = build_gate_upstream_context(task, all_tasks);
     let available_actions = build_gate_available_actions(task, all_tasks, node_cfg.as_ref());
-    let summary = derive_gate_summary(&task.description, stage_name.as_deref());
+    let template_ctx = TemplateContext::from_run_and_tasks(run, all_tasks, working_dir);
+    let gate_title = if task.title.contains("${{") {
+        interpolate_template(&task.title, &template_ctx).unwrap_or_else(|_| task.title.clone())
+    } else {
+        task.title.clone()
+    };
+    let gate_prompt = if task.description.contains("${{") {
+        interpolate_template(&task.description, &template_ctx)
+            .unwrap_or_else(|_| task.description.clone())
+    } else {
+        task.description.clone()
+    };
+    let summary = derive_gate_summary(&gate_prompt, stage_name.as_deref());
 
     WorkflowGatePayload {
         run_id: run.id.clone(),
@@ -10634,8 +10628,8 @@ pub fn build_workflow_gate_payload_fallback(
         workflow_name,
         stage_id,
         stage_name,
-        title: task.title.clone(),
-        prompt: task.description.clone(),
+        title: gate_title,
+        prompt: gate_prompt,
         summary,
         preview_artifacts,
         upstream_outputs,

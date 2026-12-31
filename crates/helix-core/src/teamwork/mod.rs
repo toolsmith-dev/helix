@@ -239,6 +239,19 @@ pub struct TeamworkTask {
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Resolved (interpolated) display text for workflow tasks. Computed on read via
+    /// the same template context as worker prompts; never persisted, so raw templates
+    /// remain intact for re-resolution. `None` when the raw text has no template or
+    /// interpolation failed (e.g. pending `steps.*` outputs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub resolved_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub resolved_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub resolved_acceptance_criteria: Option<String>,
 }
 
 fn default_empty_json_object() -> String {
@@ -1950,7 +1963,7 @@ pub async fn get_teamwork_run(db: &Db, run_id: &str) -> Result<TeamworkRun, Stri
         .map_err(|e| e.to_string())
 }
 
-pub async fn list_teamwork_tasks(db: &Db, run_id: &str) -> Result<Vec<TeamworkTask>, String> {
+async fn list_teamwork_tasks_raw(db: &Db, run_id: &str) -> Result<Vec<TeamworkTask>, String> {
     query_as::<_, TeamworkTask>(
         "SELECT * FROM teamwork_tasks WHERE run_id = ? ORDER BY position ASC, created_at ASC",
     )
@@ -1960,12 +1973,47 @@ pub async fn list_teamwork_tasks(db: &Db, run_id: &str) -> Result<Vec<TeamworkTa
     .map_err(|e| e.to_string())
 }
 
+async fn populate_resolved_task_fields_for_run(
+    db: &Db,
+    run_id: &str,
+    tasks: &mut [TeamworkTask],
+) {
+    if !tasks
+        .iter()
+        .any(crate::workflows::task_has_template_placeholders)
+    {
+        return;
+    }
+    let Ok(run) = get_teamwork_run(db, run_id).await else {
+        return;
+    };
+    let working_dir = engine::resolve_run_working_dir(db, &run).await.ok();
+    crate::workflows::populate_resolved_task_fields(&run, tasks, working_dir.as_deref());
+}
+
+pub async fn list_teamwork_tasks(db: &Db, run_id: &str) -> Result<Vec<TeamworkTask>, String> {
+    let mut tasks = list_teamwork_tasks_raw(db, run_id).await?;
+    populate_resolved_task_fields_for_run(db, run_id, &mut tasks).await;
+    Ok(tasks)
+}
+
 pub async fn get_teamwork_task(db: &Db, task_id: &str) -> Result<TeamworkTask, String> {
-    query_as::<_, TeamworkTask>("SELECT * FROM teamwork_tasks WHERE id = ?")
+    let task = query_as::<_, TeamworkTask>("SELECT * FROM teamwork_tasks WHERE id = ?")
         .bind(task_id)
         .fetch_one(db)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if !crate::workflows::task_has_template_placeholders(&task) {
+        return Ok(task);
+    }
+    let Ok(mut tasks) = list_teamwork_tasks_raw(db, &task.run_id).await else {
+        return Ok(task);
+    };
+    populate_resolved_task_fields_for_run(db, &task.run_id, &mut tasks).await;
+    Ok(tasks
+        .into_iter()
+        .find(|candidate| candidate.id == task.id)
+        .unwrap_or(task))
 }
 
 pub async fn list_teamwork_notes(db: &Db, run_id: &str) -> Result<Vec<TeamworkNote>, String> {

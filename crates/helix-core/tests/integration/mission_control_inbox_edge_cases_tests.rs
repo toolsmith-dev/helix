@@ -908,6 +908,9 @@ async fn teamwork_blocked_filters_running_needs_rework_surfaces_failed_runs_and_
         completed_at: None,
         created_at: now,
         updated_at: now,
+        resolved_title: None,
+        resolved_description: None,
+        resolved_acceptance_criteria: None,
     };
     teamwork::emit_task_updated(Some(&sink), &sample_task);
     assert!(sink_rec

@@ -1895,6 +1895,10 @@ export interface TeamworkTask {
   completed_at?: string | null;
   created_at: string;
   updated_at: string;
+  /** Backend-interpolated display text for workflow tasks; absent when raw has no template or resolution failed. */
+  resolved_title?: string | null;
+  resolved_description?: string | null;
+  resolved_acceptance_criteria?: string | null;
 }
 
 export interface TeamworkNote {

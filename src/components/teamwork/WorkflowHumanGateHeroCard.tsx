@@ -34,6 +34,8 @@ import {
   parseGatePayload,
   parseLoopExecutionSummary,
   parseShellCheckSummary,
+  resolveTaskDescription,
+  resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
 import MarkdownMessage from "../MarkdownMessage";
 import { Button } from "../ui/button";
@@ -155,9 +157,12 @@ export default function WorkflowHumanGateHeroCard({
 
   const payload = useMemo(() => parseGatePayload(gateTask), [gateTask]);
 
-  const title = payload?.title?.trim() || gateTask.title;
+  const title = payload?.title?.trim() || resolveTaskTitle(gateTask);
   const summary = payload?.summary?.trim() || "";
-  const prompt = payload?.prompt?.trim() || gateTask.description?.trim() || "";
+  const prompt =
+    payload?.prompt?.trim() ||
+    resolveTaskDescription(gateTask).trim() ||
+    "";
   const showPrompt =
     Boolean(prompt) &&
     prompt.toLowerCase() !== title.toLowerCase() &&
@@ -201,7 +206,10 @@ export default function WorkflowHumanGateHeroCard({
       (pill ? pill.tone === "passed" || pill.tone === "emerald" : true);
 
     return {
-      label: pill?.label || upstreamCheckTask?.title || t("workflows:liveRun.check.badge"),
+      label:
+        pill?.label ||
+        (upstreamCheckTask ? resolveTaskTitle(upstreamCheckTask) : "") ||
+        t("workflows:liveRun.check.badge"),
       badge: exitLabel,
       passed,
       detail:

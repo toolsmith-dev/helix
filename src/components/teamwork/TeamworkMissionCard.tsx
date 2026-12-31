@@ -45,6 +45,7 @@ import {
   getTaskNodeKind,
   isWorkflowRun,
   parseWorkflowInputs,
+  resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
@@ -698,7 +699,7 @@ export default function TeamworkMissionCard({
               >
                 <span className="truncate">
                   <strong className="text-foreground">{t.task_key}</strong>{" "}
-                  {t.title}
+                  {resolveTaskTitle(t)}
                 </span>
                 <span className="flex items-center gap-1 shrink-0">
                   {t.use_worktree && (

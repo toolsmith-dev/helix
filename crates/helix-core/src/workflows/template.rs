@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 use crate::teamwork::engine::teamwork_run_artifacts_dir;
 use crate::teamwork::{TeamworkRun, TeamworkTask};
 
-use super::compiler::parse_workflow_node_config;
+use super::compiler::{
+    parse_workflow_node_config, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
+};
 use super::schema::{
     LoopExhaustedPolicy, WorkflowDefinition, WorkflowInputType, WorkflowOutputField,
     WorkflowOutputType, CHECK_HUMAN_GATE_OUTPUT_FIELDS, LOOP_BUILTIN_OUTPUT_FIELDS,
@@ -279,6 +281,99 @@ impl TemplateContext {
         }
 
         ctx
+    }
+}
+
+/// Whether a task's title/description/acceptance criteria hold workflow template
+/// expressions that should be interpolated. Mirrors `build_worker_prompt_checked` and
+/// `pause_human_gate_task` rules: plain teamwork tasks are never interpolated, and the
+/// ephemeral `loop_substep` worker task is excluded.
+pub fn is_workflow_template_task(run: &TeamworkRun, task: &TeamworkTask) -> bool {
+    task.node_kind != "loop_substep"
+        && (matches!(
+            run.execution_mode.as_str(),
+            EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
+        ) || task.node_config_json.is_some())
+}
+
+/// True when any user-visible task field contains a `${{ ... }}` template expression.
+pub fn task_has_template_placeholders(task: &TeamworkTask) -> bool {
+    task.title.contains("${{")
+        || task.description.contains("${{")
+        || task.acceptance_criteria.contains("${{")
+}
+
+/// Resolves the effective title, description and acceptance criteria a workflow task's
+/// worker prompt receives. Returns the raw values for plain (non-template) tasks and an
+/// error when a template reference cannot be resolved (e.g. unknown `steps.*` outputs).
+pub fn resolve_task_prompt_fields(
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    ctx: &TemplateContext,
+) -> Result<(String, String, String), String> {
+    let is_workflow = is_workflow_template_task(run, task);
+    let title = if is_workflow && task.title.contains("${{") {
+        interpolate_template(&task.title, ctx)?
+    } else {
+        task.title.clone()
+    };
+    let description = if is_workflow {
+        interpolate_template(&task.description, ctx)?
+    } else {
+        task.description.clone()
+    };
+    let acceptance_criteria = if is_workflow && !task.acceptance_criteria.trim().is_empty() {
+        interpolate_template(&task.acceptance_criteria, ctx)?
+    } else {
+        task.acceptance_criteria.clone()
+    };
+    Ok((title, description, acceptance_criteria))
+}
+
+/// Populates the optional `resolved_title` / `resolved_description` /
+/// `resolved_acceptance_criteria` display fields on `tasks` for the UI using the exact
+/// same interpolation context and rules as worker prompt construction. A field is set
+/// only when its raw text contains a template expression and interpolation succeeds;
+/// unresolved fields stay `None` so the UI can show the raw template with an indicator
+/// (e.g. a pending task referencing `steps.<key>.outputs.<field>` from an unfinished
+/// upstream step). Non-workflow tasks with literal `${{` text resolve to the raw text
+/// because that is what the worker receives.
+pub fn populate_resolved_task_fields(
+    run: &TeamworkRun,
+    tasks: &mut [TeamworkTask],
+    working_dir: Option<&str>,
+) {
+    if !tasks.iter().any(task_has_template_placeholders) {
+        return;
+    }
+    let ctx = TemplateContext::from_run_and_tasks(run, tasks, working_dir);
+    let resolved: Vec<(Option<String>, Option<String>, Option<String>)> = tasks
+        .iter()
+        .map(|task| {
+            let is_workflow = is_workflow_template_task(run, task);
+            let interpolate = |raw: &str| {
+                if !raw.contains("${{") {
+                    None
+                } else if is_workflow {
+                    interpolate_template(raw, &ctx).ok()
+                } else {
+                    Some(raw.to_string())
+                }
+            };
+            let title = interpolate(&task.title);
+            let description = interpolate(&task.description);
+            let acceptance_criteria = if task.acceptance_criteria.trim().is_empty() {
+                None
+            } else {
+                interpolate(&task.acceptance_criteria)
+            };
+            (title, description, acceptance_criteria)
+        })
+        .collect();
+    for (task, (title, description, acceptance_criteria)) in tasks.iter_mut().zip(resolved) {
+        task.resolved_title = title;
+        task.resolved_description = description;
+        task.resolved_acceptance_criteria = acceptance_criteria;
     }
 }
 

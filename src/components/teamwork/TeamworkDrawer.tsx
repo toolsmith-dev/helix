@@ -61,6 +61,8 @@ import {
   getTaskNodeKind,
   parseLoopExecutionSummary,
   parseShellCheckSummary,
+  resolveTaskDescription,
+  resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
@@ -1015,12 +1017,12 @@ export default function TeamworkDrawer({
                             {task.task_key}
                           </span>
                           <span className="font-medium text-foreground truncate">
-                            {task.title}
+                            {resolveTaskTitle(task)}
                           </span>
                         </div>
-                        {task.description && (
+                        {resolveTaskDescription(task) && (
                           <p className="mt-0.5 text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                            {task.description}
+                            {resolveTaskDescription(task)}
                           </p>
                         )}
                       </div>

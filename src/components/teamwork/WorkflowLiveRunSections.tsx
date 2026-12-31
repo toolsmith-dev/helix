@@ -31,6 +31,7 @@ import {
   parseShellCheckSummary,
   parseWorkflowInputs,
   parseWorkflowNodeConfig,
+  resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
 import { Button } from "../ui/button";
 import { isTaskRunning } from "./TeamworkTaskModal";
@@ -127,7 +128,7 @@ function buildStageSummaryPills(
 
     const title = isParallel
       ? cfg?.stageName || `${stageTasks.length}|| Parallel`
-      : first.title;
+      : resolveTaskTitle(first);
 
     let rightText = "";
     let meta = "";

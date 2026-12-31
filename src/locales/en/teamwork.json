@@ -208,6 +208,9 @@
     "noWorkersTitle": "No worker sessions yet",
     "noWorkersDescription": "Workers appear here once the Planner dispatches tasks to the team."
   },
+  "taskModal": {
+    "templateUnresolved": "Template — not resolved yet"
+  },
   "readOnlyFooter": {
     "agent": " · Agent: {{name}}",
     "model": " · Model: {{name}}",

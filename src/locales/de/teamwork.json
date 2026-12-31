@@ -208,6 +208,9 @@
     "noWorkersTitle": "Noch keine Worker-Sitzungen",
     "noWorkersDescription": "Worker erscheinen hier, sobald der Planer Aufgaben an das Team verteilt."
   },
+  "taskModal": {
+    "templateUnresolved": "Vorlage — noch nicht aufgelöst"
+  },
   "readOnlyFooter": {
     "agent": " · Agent: {{name}}",
     "model": " · Modell: {{name}}",

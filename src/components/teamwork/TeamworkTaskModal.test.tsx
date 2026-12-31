@@ -732,4 +732,84 @@ describe("TeamworkTaskModal", () => {
     });
     expect(patch.roleOverrides.evaluator).toBeUndefined();
   });
+
+  it("renders raw workflow template text with an unresolved indicator when resolved fields are absent", () => {
+    const templateTask: TeamworkTask = {
+      ...task,
+      task_key: "qa_dogfood",
+      title: "QA ${{ inputs.release_version }}",
+      description: "You are QA for ${{ inputs.release_version }}.",
+      acceptance_criteria: "Report covers ${{ inputs.release_version }}",
+      node_kind: "agent",
+      node_config_json: "{}",
+    };
+    render(
+      <TeamworkTaskModal
+        task={templateTask}
+        allTasks={[templateTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "qa_dogfood task details",
+    });
+    expect(dialog).toHaveTextContent("QA ${{ inputs.release_version }}");
+    expect(dialog).toHaveTextContent(
+      "You are QA for ${{ inputs.release_version }}.",
+    );
+    expect(dialog).toHaveTextContent("Report covers ${{ inputs.release_version }}");
+    expect(screen.getByTestId("task-brief-unresolved")).toHaveTextContent(
+      "Template — not resolved yet",
+    );
+    expect(screen.getByTestId("task-criteria-unresolved")).toHaveTextContent(
+      "Template — not resolved yet",
+    );
+  });
+
+  it("renders resolved title, brief, and acceptance criteria from backend interpolation", () => {
+    const resolvedTask: TeamworkTask = {
+      ...task,
+      task_key: "qa_dogfood",
+      status: "completed",
+      title: "QA ${{ inputs.release_version }}",
+      description: "Raw brief for ${{ inputs.release_version }}",
+      acceptance_criteria: "Raw criteria for ${{ inputs.release_version }}",
+      node_kind: "agent",
+      node_config_json: "{}",
+      resolved_title: "QA v0.1.149",
+      resolved_description:
+        "You are the independent QA/dogfood engineer for Helix release v0.1.149.",
+      resolved_acceptance_criteria: "Report covers v0.1.149",
+    };
+    render(
+      <TeamworkTaskModal
+        task={resolvedTask}
+        allTasks={[resolvedTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "qa_dogfood task details",
+    });
+    expect(dialog).toHaveTextContent("QA v0.1.149");
+    expect(dialog).toHaveTextContent(
+      "You are the independent QA/dogfood engineer for Helix release v0.1.149.",
+    );
+    expect(dialog).toHaveTextContent("Report covers v0.1.149");
+    expect(dialog).not.toHaveTextContent("${{");
+    expect(screen.queryByTestId("task-brief-unresolved")).toBeNull();
+    expect(screen.queryByTestId("task-criteria-unresolved")).toBeNull();
+  });
 });

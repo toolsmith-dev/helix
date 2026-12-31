@@ -70,6 +70,8 @@ import {
   isWorkflowRun,
   parseLoopExecutionSummary,
   parseShellCheckSummary,
+  resolveTaskDescription,
+  resolveTaskTitle,
   type WorkflowNodeKind,
 } from "../../utils/workflowTaskMeta";
 import LoopRoleConfigurator from "./LoopRoleConfigurator";
@@ -1768,7 +1770,7 @@ export default function TeamworkDagGraph({
                         {/* Title + compact 2-line description */}
                         <div className="space-y-1">
                           <div className="text-[13px] font-semibold text-foreground leading-snug">
-                            {task.title}
+                            {resolveTaskTitle(task)}
                           </div>
                           {nodeKind === "check" && shellCheck ? (
                             <div className="space-y-1.5 pt-0.5">
@@ -1963,9 +1965,9 @@ export default function TeamworkDagGraph({
                             </div>
                           ) : nodeKind === "human_gate" ? (
                             <div className="space-y-1">
-                              {task.description && (
+                              {resolveTaskDescription(task) && (
                                 <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                                  {task.description}
+                                  {resolveTaskDescription(task)}
                                 </p>
                               )}
                               <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -1981,9 +1983,9 @@ export default function TeamworkDagGraph({
                               </div>
                             </div>
                           ) : (
-                            task.description && (
+                            resolveTaskDescription(task) && (
                               <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                                {task.description}
+                                {resolveTaskDescription(task)}
                               </p>
                             )
                           )}

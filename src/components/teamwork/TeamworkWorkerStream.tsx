@@ -34,6 +34,7 @@ import {
   formatStatDuration,
 } from "../../utils/sessionStats";
 import { formatRoleLabel } from "../../utils/roleLabels";
+import { resolveTaskTitle } from "../../utils/workflowTaskMeta";
 import MarkdownMessage from "../MarkdownMessage";
 import PlanChecklistCard from "../PlanChecklistCard";
 import { Button } from "../ui/button";
@@ -694,10 +695,10 @@ export default function TeamworkWorkerStream({
               {task.task_key}
             </span>
             <span
-              title={task.title}
+              title={resolveTaskTitle(task)}
               className="text-xs font-semibold text-foreground truncate"
             >
-              {task.title}
+              {resolveTaskTitle(task)}
             </span>
           </div>
           {isRunning && (

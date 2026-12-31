@@ -97,9 +97,10 @@ pub use store::{
     validate_workflow_with_context,
 };
 pub use template::{
-    evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
-    validate_and_resolve_inputs, validate_step_outputs, TemplateContext, TemplateLoopContext,
-    TemplateRunContext,
+    evaluate_template_value, evaluate_when_expr, interpolate_template, is_workflow_template_task,
+    parse_output_schema_json, populate_resolved_task_fields, resolve_task_prompt_fields,
+    task_has_template_placeholders, validate_and_resolve_inputs, validate_step_outputs,
+    TemplateContext, TemplateLoopContext, TemplateRunContext,
 };
 pub use validator::{
     validate_definition, validate_definition_with_db, validate_definition_with_db_scoped,

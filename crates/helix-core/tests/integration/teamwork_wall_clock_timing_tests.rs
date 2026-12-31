@@ -575,6 +575,9 @@ async fn remote_snapshot_sync_preserves_and_updates_wall_clock_timestamps() {
         completed_at: Some(task_completed),
         created_at: run_started,
         updated_at: task_completed,
+        resolved_title: None,
+        resolved_description: None,
+        resolved_acceptance_criteria: None,
     };
 
     let snap1 = TeamworkRunSnapshot {

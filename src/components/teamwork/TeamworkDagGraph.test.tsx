@@ -101,6 +101,31 @@ describe("TeamworkDagGraph", () => {
     expect(onInspect).toHaveBeenCalledWith("2");
   });
 
+  it("renders resolved workflow task titles while keeping raw templates off the DAG", () => {
+    const gateTask: TeamworkTask = {
+      ...makeTask("1", "approve_release", "reviewer", [], "pending"),
+      title: "Approve Release ${{ inputs.release_version }}",
+      resolved_title: "Approve Release v0.1.149",
+      node_kind: "human_gate",
+      node_config_json: "{}",
+    };
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[gateTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText("Approve Release v0.1.149").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/inputs\.release_version/)).toBeNull();
+  });
+
   it("shows synthesizing banner when run status is synthesizing", () => {
     render(
       <TeamworkDagGraph

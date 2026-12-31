@@ -208,6 +208,9 @@
     "noWorkersTitle": "暂无执行者会话",
     "noWorkersDescription": "规划器向团队分派任务后，执行者将显示在此处。"
   },
+  "taskModal": {
+    "templateUnresolved": "模板 — 尚未解析"
+  },
   "readOnlyFooter": {
     "agent": " · 智能体：{{name}}",
     "model": " · 模型：{{name}}",

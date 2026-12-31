@@ -126,6 +126,7 @@ mod teamwork_engine_tests;
 mod teamwork_integration_worktree_tests;
 mod teamwork_queued_task_lifecycle_tests;
 mod teamwork_recovery_tests;
+mod teamwork_resolved_brief_tests;
 mod teamwork_remote_executor_tests;
 mod teamwork_wall_clock_timing_tests;
 mod teamwork_worker_wakeups_tests;

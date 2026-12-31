@@ -13,6 +13,7 @@ import type { TeamworkNote, TeamworkTask } from "../../types";
 import { cn } from "../../lib/utils";
 import MarkdownMessage from "../MarkdownMessage";
 import { Button } from "../ui/button";
+import { resolveTaskTitle } from "../../utils/workflowTaskMeta";
 import { getRoleVisualMeta } from "./roleVisualMeta";
 import { formatTaskSpecificationMarkdown } from "./TeamworkTaskModal";
 
@@ -228,7 +229,7 @@ export default function TeamworkNoteModal({
                   <span className="font-mono text-primary mr-1.5">
                     {linkedTask.task_key}
                   </span>
-                  <span>{linkedTask.title}</span>
+                  <span>{resolveTaskTitle(linkedTask)}</span>
                 </p>
               )}
             </div>
