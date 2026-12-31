@@ -41,12 +41,15 @@ import type {
   TeamworkTask,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
+  UpdateTeamworkRoleOverrides,
   WorkerNode,
 } from "../../types";
 import { cn } from "../../lib/utils";
-import { resolveRoleLabel } from "../../utils/roleLabels";
+import { formatRoleLabel, resolveRoleLabel } from "../../utils/roleLabels";
 import {
   parseTeamworkRunConfig,
+  resolveLoopActorMeta,
+  resolveLoopLiveStatus,
   resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
 import {
@@ -104,6 +107,7 @@ interface TeamworkDrawerProps {
     role?: string | null,
     agentId?: string | null,
     configOptions?: Record<string, string> | null,
+    roleOverrides?: UpdateTeamworkRoleOverrides | null,
   ) => void;
   onSkipTask: (taskId: string) => void;
   onMergeWorktree: (taskId: string) => Promise<void> | void;
@@ -933,6 +937,57 @@ export default function TeamworkDrawer({
                   run.config_json,
                   workerNodes,
                 );
+                const loopEvaluatorActor = loopSummary
+                  ? resolveLoopActorMeta(
+                      loopSummary.evaluatorSpec,
+                      agents,
+                      run.config_json,
+                    )
+                  : null;
+                const loopOptimizerActor = loopSummary
+                  ? resolveLoopActorMeta(
+                      loopSummary.optimizerSpec,
+                      agents,
+                      run.config_json,
+                    )
+                  : null;
+                const loopLive = loopSummary
+                  ? resolveLoopLiveStatus(
+                      task,
+                      loopSummary,
+                      agents,
+                      run.config_json,
+                    )
+                  : null;
+                const loopLiveRoleLabel = loopLive?.roleKey
+                  ? formatRoleLabel(loopLive.roleKey)
+                  : loopLive?.phase === "evaluator"
+                    ? t("workflows:liveRun.loop.phaseEvaluator")
+                    : loopLive?.phase === "optimizer"
+                      ? t("workflows:liveRun.loop.phaseOptimizer")
+                      : t("workflows:liveRun.loop.phasePostFixCheck");
+                const loopLivePhaseLabel =
+                  loopLive?.phase === "evaluator"
+                    ? t("workflows:liveRun.loop.phaseEvaluator")
+                    : loopLive?.phase === "optimizer"
+                      ? t("workflows:liveRun.loop.phaseOptimizer")
+                      : t("workflows:liveRun.loop.phasePostFixCheck");
+                const loopLiveDescription =
+                  loopLive?.phase === "post_fix_check"
+                    ? loopLivePhaseLabel
+                    : loopLive?.actor
+                      ? `${loopLivePhaseLabel} — ${loopLiveRoleLabel} (${loopLive.actor.readout})`
+                      : loopLive?.roleKey
+                        ? `${loopLivePhaseLabel} — ${loopLiveRoleLabel}`
+                        : loopLivePhaseLabel;
+                const loopLiveNextStepKey =
+                  loopLive?.nextStep === "apply_fixes"
+                    ? "nextStepApplyFixes"
+                    : loopLive?.nextStep === "post_fix_check"
+                      ? "nextStepPostFixCheck"
+                      : loopLive?.nextStep === "final_verdict"
+                        ? "nextStepFinalVerdict"
+                        : "nextStepReReview";
 
                 return (
                   <div
@@ -1120,6 +1175,38 @@ export default function TeamworkDrawer({
                                   {loopSummary.verdict}
                                 </span>
                               )}
+                              {loopSummary && (
+                                <span
+                                  data-testid={`drawer-loop-roles-${task.task_key}`}
+                                  className="inline-flex flex-wrap items-center gap-1 min-w-0 text-[10px] text-muted-foreground"
+                                >
+                                  <span className="font-semibold text-foreground">
+                                    {loopSummary.evaluatorRole
+                                      ? formatRoleLabel(
+                                          loopSummary.evaluatorRole,
+                                        )
+                                      : t("workflows:liveRun.loop.evaluator")}
+                                  </span>
+                                  {loopEvaluatorActor && (
+                                    <span className="font-mono break-words [overflow-wrap:anywhere]">
+                                      {loopEvaluatorActor.readout}
+                                    </span>
+                                  )}
+                                  <span aria-hidden="true">⇄</span>
+                                  <span className="font-semibold text-foreground">
+                                    {loopSummary.optimizerRole
+                                      ? formatRoleLabel(
+                                          loopSummary.optimizerRole,
+                                        )
+                                      : t("workflows:liveRun.loop.optimizer")}
+                                  </span>
+                                  {loopOptimizerActor && (
+                                    <span className="font-mono break-words [overflow-wrap:anywhere]">
+                                      {loopOptimizerActor.readout}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
                             </>
                           ) : nodeKind === "human_gate" ? (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300 font-medium">
@@ -1222,6 +1309,27 @@ export default function TeamworkDrawer({
                         </button>
                       )}
                     </div>
+
+                    {loopSummary && loopLive?.active && loopLive.phase && (
+                      <div
+                        data-testid={`drawer-loop-live-phase-${task.task_key}`}
+                        className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-loop/35 bg-loop/10 px-2 py-1 text-[10px] text-loop min-w-0"
+                      >
+                        <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                        <span className="min-w-0 font-medium break-words [overflow-wrap:anywhere]">
+                          {t("workflows:liveRun.loop.currentlyExecuting", {
+                            actor: loopLiveDescription,
+                          })}
+                        </span>
+                        <span className="font-mono text-muted-foreground">
+                          {t("workflows:liveRun.loop.nextStep", {
+                            step: t(
+                              `workflows:liveRun.loop.${loopLiveNextStepKey}`,
+                            ),
+                          })}
+                        </span>
+                      </div>
+                    )}
 
                     {task.worktree_branch && (() => {
                       const hasMergeConflict = Boolean(
@@ -1579,6 +1687,7 @@ export default function TeamworkDrawer({
           agents={agents}
           workerNodes={workerNodes}
           onUpdateTask={onUpdateTask}
+          onRetryTask={onRetryTask}
           onMergeWorktree={triggerMerge}
           mergingTaskIds={effectiveMergingTaskIds}
           mergeErrorsByTaskId={effectiveMergeErrorsByTaskId}

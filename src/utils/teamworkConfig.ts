@@ -1,4 +1,13 @@
-import type { AgentConnection, TeamworkTask, WorkerNode } from "../types";
+import type {
+  AgentConnection,
+  LoopAgentSpec,
+  TeamworkTask,
+  WorkerNode,
+} from "../types";
+import type {
+  LoopExecutionSummary,
+  LoopLivePhase,
+} from "./workflowTaskMeta";
 
 export interface ParsedTeamRoleConfig {
   role: string;
@@ -137,6 +146,134 @@ export function resolveTaskExecutionMeta(
     thinking: mergedOpts.thinking ?? mergedOpts.reasoning_effort ?? null,
     configOptions: mergedOpts,
   };
+}
+
+export interface ResolvedLoopActorMeta {
+  role: string | null;
+  agentId: string | null;
+  agentName: string;
+  model: string | null;
+  configOptions: Record<string, string>;
+  /** Compact `Agent · model` readout. */
+  readout: string;
+}
+
+/**
+ * Resolves the agent + model for one bounded-loop actor role (`evaluator` or
+ * `optimizer`) from its compiled/overridden `LoopAgentSpec`, falling back to the
+ * run role config and the selected agent's default model.
+ */
+export function resolveLoopActorMeta(
+  spec: LoopAgentSpec | null | undefined,
+  agents: AgentConnection[],
+  runConfigJson?: string | null,
+): ResolvedLoopActorMeta | null {
+  if (!spec) return null;
+  const role = spec.role?.trim() || null;
+  const runCfg = parseTeamworkRunConfig(runConfigJson);
+  const roleCfg = role
+    ? runCfg.roles.find((r) => r.role === role)
+    : undefined;
+  const specAgentId = spec.agentConnectionId?.trim() || null;
+  const agentId =
+    specAgentId ||
+    roleCfg?.agentConnectionId?.trim() ||
+    agents.find((a) => a.is_default)?.id ||
+    null;
+  const agent = agentId ? agents.find((a) => a.id === agentId) : undefined;
+  const agentName =
+    agent?.name ||
+    spec.agentName?.trim() ||
+    roleCfg?.agentName?.trim() ||
+    (agentId ? "Custom Agent" : "Project / Session Default");
+
+  const mergedOpts: Record<string, string> = {
+    ...(roleCfg?.configOptions ?? {}),
+    ...(spec.configOptions ?? {}),
+  };
+  const explicitModel = spec.model?.trim() || mergedOpts.model?.trim() || "";
+  if (explicitModel) mergedOpts.model = explicitModel;
+  if (!mergedOpts.model && agent?.default_config_options) {
+    try {
+      const def = JSON.parse(agent.default_config_options) as Record<
+        string,
+        string
+      >;
+      if (def.model && !mergedOpts.model) mergedOpts.model = def.model;
+    } catch {
+      // ignore invalid default_config_options JSON
+    }
+  }
+  const model = mergedOpts.model?.trim() || null;
+  return {
+    role,
+    agentId,
+    agentName,
+    model,
+    configOptions: mergedOpts,
+    readout: model ? `${agentName} · ${model}` : agentName,
+  };
+}
+
+export interface ResolvedLoopLiveStatus {
+  active: boolean;
+  phase: LoopLivePhase | null;
+  roleKey: string | null;
+  actor: ResolvedLoopActorMeta | null;
+  nextStep: "apply_fixes" | "re_review" | "post_fix_check" | "final_verdict";
+}
+
+/**
+ * Derives the live bounded-loop phase + currently executing actor from the
+ * persisted live-phase fields (falling back to the transiently-rewritten
+ * `assigned_role` for older payloads).
+ */
+export function resolveLoopLiveStatus(
+  task: TeamworkTask,
+  loopSummary: LoopExecutionSummary | null | undefined,
+  agents: AgentConnection[],
+  runConfigJson?: string | null,
+): ResolvedLoopLiveStatus {
+  const active =
+    Boolean(loopSummary) &&
+    (task.status === "in_progress" || task.status === "running");
+  const normalize = (role?: string | null) =>
+    (role ?? "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const assigned = normalize(task.assigned_role);
+  const phase =
+    active && loopSummary
+      ? (loopSummary.livePhase ??
+        (loopSummary.optimizerRole &&
+        assigned === normalize(loopSummary.optimizerRole)
+          ? "optimizer"
+          : loopSummary.evaluatorRole &&
+              assigned === normalize(loopSummary.evaluatorRole)
+            ? "evaluator"
+            : null))
+      : null;
+  const roleKey =
+    phase === "evaluator"
+      ? (loopSummary?.evaluatorRole ?? null)
+      : phase === "optimizer"
+        ? (loopSummary?.optimizerRole ?? null)
+        : null;
+  const actor =
+    phase === "evaluator"
+      ? resolveLoopActorMeta(loopSummary?.evaluatorSpec, agents, runConfigJson)
+      : phase === "optimizer"
+        ? resolveLoopActorMeta(loopSummary?.optimizerSpec, agents, runConfigJson)
+        : null;
+  const nextStep =
+    phase === "evaluator"
+      ? loopSummary && loopSummary.currentIteration >= loopSummary.maxIterations
+        ? "final_verdict"
+        : "apply_fixes"
+      : phase === "optimizer"
+        ? loopSummary?.hasPostFixCheck
+          ? "post_fix_check"
+          : "re_review"
+        : "re_review";
+  return { active, phase, roleKey, actor, nextStep };
 }
 
 export function formatRetryDisplay(

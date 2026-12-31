@@ -1088,7 +1088,14 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 }
             } else {
                 final_status = current.status.clone();
-                emit_task_updated(sink.as_ref(), &current);
+                // Loop substeps reuse the parent loop task row; their transient
+                // `completed` status is restored to `in_progress` by
+                // `WorkerExecutorLoopSubstepRunner::run_substep`, which emits the
+                // parent update. Emitting here would flicker the loop task to
+                // COMPLETED between iterations.
+                if task.node_kind != "loop_substep" {
+                    emit_task_updated(sink.as_ref(), &current);
+                }
             }
         }
 
@@ -2534,7 +2541,9 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
                 final_error = Some(err_msg);
             } else {
                 final_status = current.status.clone();
-                emit_task_updated(sink.as_ref(), &current);
+                if task.node_kind != "loop_substep" {
+                    emit_task_updated(sink.as_ref(), &current);
+                }
             }
         }
 

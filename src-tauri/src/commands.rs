@@ -4063,6 +4063,7 @@ pub async fn retry_teamwork_task(
     assigned_role: Option<String>,
     agent_connection_id: Option<String>,
     config_options: Option<std::collections::HashMap<String, String>>,
+    role_overrides: Option<helix_core::teamwork::UpdateTeamworkRoleOverrides>,
 ) -> Result<helix_core::teamwork::TeamworkTask, String> {
     helix_core::teamwork::engine::retry_teamwork_task(
         Some(sink_for(&app)),
@@ -4072,6 +4073,7 @@ pub async fn retry_teamwork_task(
         assigned_role,
         agent_connection_id,
         config_options,
+        role_overrides,
     )
     .await
 }

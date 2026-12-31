@@ -1325,6 +1325,7 @@ async fn retry_in_progress_task_updates_db_before_aborting_worker() {
         None,
         None,
         Some(HashMap::from([("model".to_string(), "new-model".to_string())])),
+        None,
     );
 
     let ((), retry_res) = tokio::join!(observer, retrier);
@@ -1406,6 +1407,7 @@ async fn retry_task_on_running_run_without_notifier_restarts_dag() {
         None,
         None,
         Some(HashMap::from([("model".to_string(), "new-model".to_string())])),
+        None,
     )
     .await
     .unwrap();

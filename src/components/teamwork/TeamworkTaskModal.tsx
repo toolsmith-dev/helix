@@ -27,6 +27,7 @@ import type {
   TeamworkTask,
   TeamworkTaskStats,
   UpdateTeamworkTaskPatch,
+  UpdateTeamworkRoleOverrides,
   WorkerNode,
 } from "../../types";
 import { cn } from "../../lib/utils";
@@ -36,6 +37,8 @@ import {
 } from "../../utils/sessionStats";
 import {
   formatRetryDisplay,
+  resolveLoopActorMeta,
+  resolveLoopLiveStatus,
   resolveTaskExecutionMeta,
   resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
@@ -49,6 +52,9 @@ import {
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
+import LoopRoleConfigurator, {
+  type LoopRoleKey,
+} from "./LoopRoleConfigurator";
 import { getRoleVisualMeta } from "./roleVisualMeta";
 import { formatRoleLabel } from "../../utils/roleLabels";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
@@ -65,6 +71,13 @@ interface TeamworkTaskModalProps {
   onClose: () => void;
   onViewOutput: (taskId: string) => void;
   onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
+  onRetryTask?: (
+    taskId: string,
+    role?: string | null,
+    agentId?: string | null,
+    configOptions?: Record<string, string> | null,
+    roleOverrides?: UpdateTeamworkRoleOverrides | null,
+  ) => void;
   onMergeWorktree?: (taskId: string) => Promise<void> | void;
   mergingTaskIds?: ReadonlySet<string>;
   mergeErrorsByTaskId?: Readonly<Record<string, string>>;
@@ -190,6 +203,7 @@ export default function TeamworkTaskModal({
   onClose,
   onViewOutput,
   onUpdateTask,
+  onRetryTask,
   onMergeWorktree,
   mergingTaskIds,
   mergeErrorsByTaskId,
@@ -230,10 +244,15 @@ export default function TeamworkTaskModal({
       : 1,
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showLoopSwitch, setShowLoopSwitch] = useState(false);
 
   useEffect(() => {
     setActiveTab(defaultTab);
   }, [task.id, defaultTab]);
+
+  useEffect(() => {
+    setShowLoopSwitch(false);
+  }, [task.id]);
 
   useEffect(() => {
     if (loopSummary && loopSummary.history.length > 0) {
@@ -273,6 +292,99 @@ export default function TeamworkTaskModal({
     () => resolveTaskExecutionTarget(task, runConfigJson, workerNodes),
     [task, runConfigJson, workerNodes],
   );
+  const [loopClockNow, setLoopClockNow] = useState(() => Date.now());
+  useEffect(() => {
+    const active =
+      task.status === "in_progress" || task.status === "running";
+    if (!active) return;
+    const timer = setInterval(() => setLoopClockNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [task.status]);
+  const loopEvaluatorActor = useMemo(
+    () =>
+      resolveLoopActorMeta(loopSummary?.evaluatorSpec, agents, runConfigJson),
+    [loopSummary?.evaluatorSpec, agents, runConfigJson],
+  );
+  const loopOptimizerActor = useMemo(
+    () =>
+      resolveLoopActorMeta(loopSummary?.optimizerSpec, agents, runConfigJson),
+    [loopSummary?.optimizerSpec, agents, runConfigJson],
+  );
+  const loopLive = useMemo(
+    () => resolveLoopLiveStatus(task, loopSummary, agents, runConfigJson),
+    [task, loopSummary, agents, runConfigJson],
+  );
+  const loopRoleName = (role: LoopRoleKey) => {
+    const spec =
+      role === "evaluator" ? loopSummary?.evaluatorSpec : loopSummary?.optimizerSpec;
+    const actor = role === "evaluator" ? loopEvaluatorActor : loopOptimizerActor;
+    const roleKey = actor?.role ?? spec?.role ?? null;
+    return roleKey
+      ? formatRoleLabel(roleKey)
+      : role === "evaluator"
+        ? t("workflows:liveRun.loop.phaseEvaluator")
+        : t("workflows:liveRun.loop.phaseOptimizer");
+  };
+  const loopPhaseLabel =
+    loopLive.phase === "evaluator"
+      ? t("workflows:liveRun.loop.phaseEvaluator")
+      : loopLive.phase === "optimizer"
+        ? t("workflows:liveRun.loop.phaseOptimizer")
+        : loopLive.phase === "post_fix_check"
+          ? t("workflows:liveRun.loop.phasePostFixCheck")
+          : "";
+  const loopRoleText = loopLive.roleKey
+    ? formatRoleLabel(loopLive.roleKey)
+    : loopPhaseLabel;
+  const loopLiveDescription =
+    loopLive.phase === "post_fix_check"
+      ? loopPhaseLabel
+      : loopLive.actor
+        ? `${loopPhaseLabel} — ${loopRoleText} (${loopLive.actor.readout})`
+        : loopLive.roleKey
+          ? `${loopPhaseLabel} — ${loopRoleText}`
+          : loopPhaseLabel;
+  const loopLiveNextStepKey =
+    loopLive.nextStep === "apply_fixes"
+      ? "nextStepApplyFixes"
+      : loopLive.nextStep === "post_fix_check"
+        ? "nextStepPostFixCheck"
+        : loopLive.nextStep === "final_verdict"
+          ? "nextStepFinalVerdict"
+          : "nextStepReReview";
+  const loopPhaseStartMs = loopSummary?.phaseStartedAt
+    ? Date.parse(loopSummary.phaseStartedAt)
+    : Number.NaN;
+  const loopPhaseElapsedMs = Number.isFinite(loopPhaseStartMs)
+    ? Math.max(0, loopClockNow - loopPhaseStartMs)
+    : null;
+  const resolveHistoryActorReadout = (
+    iteration: NonNullable<typeof selectedLoopIter>,
+    role: LoopRoleKey,
+  ): string | null => {
+    const base =
+      role === "evaluator" ? loopEvaluatorActor : loopOptimizerActor;
+    const agentId =
+      (role === "evaluator"
+        ? iteration.evaluatorAgentConnectionId
+        : iteration.optimizerAgentConnectionId) ?? base?.agentId ?? null;
+    const agent = agentId ? agents.find((a) => a.id === agentId) : undefined;
+    const agentName =
+      agent?.name ??
+      (role === "evaluator"
+        ? iteration.evaluatorAgentName
+        : iteration.optimizerAgentName) ??
+      base?.agentName ??
+      null;
+    const model =
+      (role === "evaluator"
+        ? iteration.evaluatorModel
+        : iteration.optimizerModel) ?? base?.model ?? null;
+    if (!agentName) return null;
+    return model ? `${agentName} · ${model}` : agentName;
+  };
+  const loopEvaluatorReadout = loopEvaluatorActor?.readout ?? null;
+  const loopOptimizerReadout = loopOptimizerActor?.readout ?? null;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -399,20 +511,61 @@ export default function TeamworkTaskModal({
               </span>
             )}
 
-            <span
-              className={cn(
-                "px-2 py-0.5 rounded-full border font-medium",
-                roleMeta.activePillClass,
-              )}
-            >
-              {formatRoleLabel(task.assigned_role)}
-            </span>
-
-            {agents.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono text-[10px]">
-                {execMeta.agentName}
-                {execMeta.model ? ` · ${execMeta.model}` : ""}
+            {loopSummary ? (
+              <span
+                data-testid="modal-loop-roles"
+                className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-full border border-loop/35 bg-loop/10 text-[10px] min-w-0"
+              >
+                <span
+                  data-testid="modal-loop-role-evaluator"
+                  className="inline-flex flex-wrap items-center gap-1 min-w-0"
+                >
+                  <span className="font-semibold text-foreground">
+                    {loopSummary.evaluatorRole
+                      ? formatRoleLabel(loopSummary.evaluatorRole)
+                      : t("workflows:liveRun.loop.evaluator")}
+                  </span>
+                  {loopEvaluatorReadout && (
+                    <span className="font-mono text-muted-foreground">
+                      {loopEvaluatorReadout}
+                    </span>
+                  )}
+                </span>
+                <span aria-hidden="true">⇄</span>
+                <span
+                  data-testid="modal-loop-role-optimizer"
+                  className="inline-flex flex-wrap items-center gap-1 min-w-0"
+                >
+                  <span className="font-semibold text-foreground">
+                    {loopSummary.optimizerRole
+                      ? formatRoleLabel(loopSummary.optimizerRole)
+                      : t("workflows:liveRun.loop.optimizer")}
+                  </span>
+                  {loopOptimizerReadout && (
+                    <span className="font-mono text-muted-foreground">
+                      {loopOptimizerReadout}
+                    </span>
+                  )}
+                </span>
               </span>
+            ) : (
+              <>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full border font-medium",
+                    roleMeta.activePillClass,
+                  )}
+                >
+                  {formatRoleLabel(task.assigned_role)}
+                </span>
+
+                {agents.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono text-[10px]">
+                    {execMeta.agentName}
+                    {execMeta.model ? ` · ${execMeta.model}` : ""}
+                  </span>
+                )}
+              </>
             )}
 
             {(targetMeta.isRemote || targetMeta.osLabel) && (
@@ -700,19 +853,41 @@ export default function TeamworkTaskModal({
               className="space-y-4 divide-y-0"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop font-semibold">
-                    <RefreshCw className="h-3 w-3" />
-                    {loopSummary.evaluatorRole
-                      ? formatRoleLabel(loopSummary.evaluatorRole)
-                      : t("workflows:liveRun.loop.evaluator")}{" "}
-                    ⇄{" "}
-                    {loopSummary.optimizerRole
-                      ? formatRoleLabel(loopSummary.optimizerRole)
-                      : t("workflows:liveRun.loop.optimizer")}
+                <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+                  <span
+                    data-testid="modal-loop-role-pair"
+                    className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop font-semibold min-w-0"
+                  >
+                    <RefreshCw className="h-3 w-3 shrink-0" />
+                    <span className="inline-flex flex-wrap items-center gap-1 min-w-0">
+                      <span>
+                        {loopSummary.evaluatorRole
+                          ? formatRoleLabel(loopSummary.evaluatorRole)
+                          : t("workflows:liveRun.loop.evaluator")}
+                      </span>
+                      {loopEvaluatorReadout && (
+                        <span className="font-mono font-normal text-[10px] text-muted-foreground">
+                          {loopEvaluatorReadout}
+                        </span>
+                      )}
+                    </span>
+                    <span aria-hidden="true">⇄</span>
+                    <span className="inline-flex flex-wrap items-center gap-1 min-w-0">
+                      <span>
+                        {loopSummary.optimizerRole
+                          ? formatRoleLabel(loopSummary.optimizerRole)
+                          : t("workflows:liveRun.loop.optimizer")}
+                      </span>
+                      {loopOptimizerReadout && (
+                        <span className="font-mono font-normal text-[10px] text-muted-foreground">
+                          {loopOptimizerReadout}
+                        </span>
+                      )}
+                    </span>
                   </span>
                   {loopSummary.verdict && (
                     <span
+                      data-testid="modal-loop-verdict"
                       className={cn(
                         "px-2 py-0.5 rounded-full border font-mono text-[11px] font-bold uppercase",
                         loopSummary.passed
@@ -725,13 +900,49 @@ export default function TeamworkTaskModal({
                   )}
                 </div>
                 {loopSummary.onExhausted && (
-                  <span className="text-[11px] font-mono text-muted-foreground">
-                    {loopSummary.onExhausted === "human_gate"
-                      ? t("workflows:editor.canvas.escalateGate")
-                      : t("workflows:editor.canvas.escalateFail")}
+                  <span
+                    data-testid="modal-loop-exhaustion-policy"
+                    className="text-[11px] font-mono text-muted-foreground"
+                  >
+                    {t("workflows:liveRun.loop.onExhaustionPolicy", {
+                      policy:
+                        loopSummary.onExhausted === "human_gate"
+                          ? t("workflows:liveRun.loop.onExhaustionHumanGate")
+                          : t("workflows:liveRun.loop.onExhaustionFail"),
+                    })}
                   </span>
                 )}
               </div>
+
+              {loopLive.active && loopLive.phase && (
+                <div
+                  data-testid="modal-loop-live-phase"
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-loop/35 bg-loop/10 px-3 py-2 text-xs text-loop min-w-0"
+                >
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  <span className="min-w-0 font-medium break-words [overflow-wrap:anywhere]">
+                    {t("workflows:liveRun.loop.currentlyExecuting", {
+                      actor: loopLiveDescription,
+                    })}
+                  </span>
+                  {loopPhaseElapsedMs !== null && (
+                    <span
+                      className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-muted-foreground"
+                      title={t("workflows:liveRun.loop.activeStepElapsedTitle")}
+                    >
+                      <Clock className="h-3 w-3 shrink-0 opacity-80" />
+                      {formatStatDuration(loopPhaseElapsedMs)}
+                    </span>
+                  )}
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {t("workflows:liveRun.loop.nextStep", {
+                      step: t(
+                        `workflows:liveRun.loop.${loopLiveNextStepKey}`,
+                      ),
+                    })}
+                  </span>
+                </div>
+              )}
 
               {loopSummary.exhausted && (
                 <div
@@ -804,9 +1015,29 @@ export default function TeamworkTaskModal({
                       {/* Evaluator */}
                       <div className="rounded-xl border border-border/80 bg-card/70 p-3 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-foreground">
-                            {t("workflows:liveRun.loop.evaluatorSummary")}
-                          </span>
+                          <div className="min-w-0">
+                            <span className="font-semibold text-foreground">
+                              {t("workflows:liveRun.loop.historyPassRole", {
+                                pass: selectedLoopIter.iteration,
+                                role: t("workflows:liveRun.loop.phaseEvaluator"),
+                                name: loopRoleName("evaluator"),
+                              })}
+                            </span>
+                            {(() => {
+                              const readout = resolveHistoryActorReadout(
+                                selectedLoopIter,
+                                "evaluator",
+                              );
+                              return readout ? (
+                                <div
+                                  data-testid="loop-iteration-evaluator-actor"
+                                  className="font-mono text-[10px] text-muted-foreground"
+                                >
+                                  {readout}
+                                </div>
+                              ) : null;
+                            })()}
+                          </div>
                           <div className="flex items-center gap-2">
                             <span
                               className={cn(
@@ -854,9 +1085,31 @@ export default function TeamworkTaskModal({
                       {selectedLoopIter.optimizerSummary && (
                         <div className="rounded-xl border border-border/80 bg-card/70 p-3 space-y-1.5">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-foreground">
-                              {t("workflows:liveRun.loop.optimizerSummary")}
-                            </span>
+                            <div className="min-w-0">
+                              <span className="font-semibold text-foreground">
+                                {t("workflows:liveRun.loop.historyPassRole", {
+                                  pass: selectedLoopIter.iteration,
+                                  role: t(
+                                    "workflows:liveRun.loop.phaseOptimizer",
+                                  ),
+                                  name: loopRoleName("optimizer"),
+                                })}
+                              </span>
+                              {(() => {
+                                const readout = resolveHistoryActorReadout(
+                                  selectedLoopIter,
+                                  "optimizer",
+                                );
+                                return readout ? (
+                                  <div
+                                    data-testid="loop-iteration-optimizer-actor"
+                                    className="font-mono text-[10px] text-muted-foreground"
+                                  >
+                                    {readout}
+                                  </div>
+                                ) : null;
+                              })()}
+                            </div>
                             <div className="flex items-center gap-2">
                               {selectedLoopIter.optimizerWorktreeBranch && (
                                 <span className="inline-flex items-center gap-1 font-mono text-[10px] text-info">
@@ -1277,6 +1530,24 @@ export default function TeamworkTaskModal({
           </div>
         )}
 
+        {showLoopSwitch && loopSummary && (
+          <div
+            data-testid="modal-loop-switch-panel"
+            className="shrink-0 px-4 sm:px-5 py-2.5 border-t border-border/60 bg-card/40"
+          >
+            <LoopRoleConfigurator
+              task={task}
+              loopSummary={loopSummary}
+              runConfigJson={runConfigJson}
+              agents={agents}
+              workerNodes={workerNodes}
+              onCancel={() => setShowLoopSwitch(false)}
+              onUpdateTask={onUpdateTask}
+              onRetryTask={onRetryTask}
+            />
+          </div>
+        )}
+
         {/* Footer */}
         <div className="shrink-0 px-5 py-3 border-t border-border bg-card/50 flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
@@ -1336,6 +1607,20 @@ export default function TeamworkTaskModal({
             )}
           </div>
           <div className="flex items-center gap-2 ml-auto">
+            {loopSummary && (onUpdateTask || onRetryTask) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="modal-loop-switch-btn"
+                aria-pressed={showLoopSwitch}
+                className="h-8 text-xs"
+                onClick={() => setShowLoopSwitch((v) => !v)}
+              >
+                <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                {t("teamwork:dag.switch")}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"

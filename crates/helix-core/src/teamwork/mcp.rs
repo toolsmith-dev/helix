@@ -706,6 +706,12 @@ async fn handle_tool_call(
                 opts.insert("model".to_string(), model);
                 config_options = Some(opts);
             }
+            let role_overrides: Option<super::UpdateTeamworkRoleOverrides> = args
+                .get("roleOverrides")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| format!("Invalid roleOverrides: {}", e))?;
 
             let updated = super::engine::orchestrator_retry_teamwork_task(
                 sink.cloned(),
@@ -717,6 +723,7 @@ async fn handle_tool_call(
                 assigned_role,
                 agent_connection_id,
                 config_options,
+                role_overrides,
             )
             .await?;
             let run = get_teamwork_run(db, run_id).await?;

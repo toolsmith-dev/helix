@@ -39,6 +39,7 @@ import type {
   TeamworkRunStats,
   TeamworkTask,
   UpdateTeamworkTaskPatch,
+  UpdateTeamworkRoleOverrides,
   WorkerNode,
 } from "../../types";
 import { probeAgentConfigOptions } from "../../api";
@@ -59,6 +60,7 @@ import {
 import {
   formatRetryDisplay,
   parseTeamworkRunConfig,
+  resolveLoopActorMeta,
   resolveTaskExecutionMeta,
   resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
@@ -70,6 +72,7 @@ import {
   parseShellCheckSummary,
   type WorkflowNodeKind,
 } from "../../utils/workflowTaskMeta";
+import LoopRoleConfigurator from "./LoopRoleConfigurator";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
@@ -103,6 +106,7 @@ interface TeamworkDagGraphProps {
     role?: string | null,
     agentId?: string | null,
     configOptions?: Record<string, string> | null,
+    roleOverrides?: UpdateTeamworkRoleOverrides | null,
   ) => void;
   onSkipTask: (taskId: string) => void;
   onMergeWorktree: (taskId: string) => Promise<void> | void;
@@ -727,6 +731,9 @@ function WorktreeMergedBadge({ task, run, notes }: WorktreeMergedBadgeProps) {
 const DAG_FOOTER_ACTION_PILL_CLASS =
   "inline-flex items-center gap-1 h-5 px-2 py-0.5 rounded-full border text-[10px] leading-none font-medium whitespace-nowrap shrink-0 transition-colors";
 
+/** Container width (px) below which the DAG switches to its stacked narrow layout. */
+export const DAG_NARROW_CONTAINER_WIDTH = 520;
+
 export default function TeamworkDagGraph({
   run,
   tasks,
@@ -765,6 +772,8 @@ export default function TeamworkDagGraph({
   const [configuringTaskId, setConfiguringTaskId] = useState<string | null>(
     null,
   );
+  const [isNarrowDag, setIsNarrowDag] = useState(false);
+  const dagRootRef = useRef<HTMLDivElement | null>(null);
   const [draftAgentId, setDraftAgentId] = useState<string>("");
   const [draftModel, setDraftModel] = useState<string>("");
   const [draftTargetNodeId, setDraftTargetNodeId] = useState<string>("");
@@ -868,6 +877,25 @@ export default function TeamworkDagGraph({
     setMeasuredEdges(next);
   }, [dagEdges]);
 
+  useEffect(() => {
+    const el = dagRootRef.current;
+    if (!el) return;
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setIsNarrowDag(width < DAG_NARROW_CONTAINER_WIDTH);
+      }
+    };
+    updateWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   useLayoutEffect(() => {
     recomputeEdgeGeometry();
     const canvas = canvasRef.current;
@@ -906,6 +934,10 @@ export default function TeamworkDagGraph({
       setConfiguringTaskId(null);
       return;
     }
+    if (getTaskNodeKind(task) === "loop") {
+      setConfiguringTaskId(task.id);
+      return;
+    }
     const meta = resolveTaskExecutionMeta(task, run.config_json, agents);
     const targetMeta = resolveTaskExecutionTarget(
       task,
@@ -930,7 +962,11 @@ export default function TeamworkDagGraph({
       run.status === "failed");
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col bg-background">
+    <div
+      ref={dagRootRef}
+      data-dag-layout={isNarrowDag ? "narrow" : "wide"}
+      className="relative flex-1 min-h-0 flex flex-col bg-background"
+    >
       <div
         className={cn(
           "flex-1 overflow-y-auto pb-10",
@@ -1501,6 +1537,91 @@ export default function TeamworkDagGraph({
                   const agentReadout = execMeta.model
                     ? `${execMeta.agentName} · ${execMeta.model}`
                     : execMeta.agentName;
+                  const loopEvaluatorActor = loopSummary
+                    ? resolveLoopActorMeta(
+                        loopSummary.evaluatorSpec,
+                        agents,
+                        run.config_json,
+                      )
+                    : null;
+                  const loopOptimizerActor = loopSummary
+                    ? resolveLoopActorMeta(
+                        loopSummary.optimizerSpec,
+                        agents,
+                        run.config_json,
+                      )
+                    : null;
+                  const loopActive =
+                    nodeKind === "loop" && isTaskRunning(task.status);
+                  const normalizedAssignedRole = task.assigned_role
+                    .trim()
+                    .toLowerCase()
+                    .replace(/[-\s]+/g, "_");
+                  const normalizedRole = (role?: string | null) =>
+                    (role ?? "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+                  const effectiveLivePhase = loopSummary && loopActive
+                    ? (loopSummary.livePhase ??
+                      (loopSummary.optimizerRole &&
+                      normalizedAssignedRole ===
+                        normalizedRole(loopSummary.optimizerRole)
+                        ? "optimizer"
+                        : loopSummary.evaluatorRole &&
+                            normalizedAssignedRole ===
+                              normalizedRole(loopSummary.evaluatorRole)
+                          ? "evaluator"
+                          : null))
+                    : null;
+                  const livePhaseLabel =
+                    effectiveLivePhase === "evaluator"
+                      ? t("workflows:liveRun.loop.phaseEvaluator")
+                      : effectiveLivePhase === "optimizer"
+                        ? t("workflows:liveRun.loop.phaseOptimizer")
+                        : effectiveLivePhase === "post_fix_check"
+                          ? t("workflows:liveRun.loop.phasePostFixCheck")
+                          : "";
+                  const livePhaseRole = loopSummary
+                    ? effectiveLivePhase === "optimizer"
+                      ? loopSummary.optimizerRole
+                      : effectiveLivePhase === "evaluator"
+                        ? loopSummary.evaluatorRole
+                        : null
+                    : null;
+                  const liveActorMeta =
+                    effectiveLivePhase === "optimizer"
+                      ? loopOptimizerActor
+                      : effectiveLivePhase === "evaluator"
+                        ? loopEvaluatorActor
+                        : null;
+                  const liveActorDescription =
+                    effectiveLivePhase === "post_fix_check"
+                      ? livePhaseLabel
+                      : liveActorMeta
+                        ? `${livePhaseLabel} — ${livePhaseRole ? formatRoleLabel(livePhaseRole) : livePhaseLabel} (${liveActorMeta.readout})`
+                        : livePhaseRole
+                          ? `${livePhaseLabel} — ${formatRoleLabel(livePhaseRole)}`
+                          : livePhaseLabel;
+                  const parsedPhaseStart = loopSummary?.phaseStartedAt
+                    ? Date.parse(loopSummary.phaseStartedAt)
+                    : Number.NaN;
+                  const livePhaseElapsedMs = Number.isFinite(parsedPhaseStart)
+                    ? Math.max(0, nowMs - parsedPhaseStart)
+                    : null;
+                  const loopNextStepKey =
+                    effectiveLivePhase === "evaluator"
+                      ? loopSummary &&
+                        loopSummary.currentIteration >=
+                          loopSummary.maxIterations
+                        ? "nextStepFinalVerdict"
+                        : "nextStepApplyFixes"
+                      : effectiveLivePhase === "optimizer"
+                        ? loopSummary?.hasPostFixCheck
+                          ? "nextStepPostFixCheck"
+                          : "nextStepReReview"
+                        : "nextStepReReview";
+                  const lastCompletedPass =
+                    loopSummary && loopSummary.history.length > 0
+                      ? loopSummary.history[loopSummary.history.length - 1]
+                      : null;
 
                   return (
                     <div
@@ -1518,7 +1639,8 @@ export default function TeamworkDagGraph({
                         }
                       }}
                       className={cn(
-                        "relative w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "relative min-w-0 max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        isNarrowDag ? "w-full" : "w-[340px]",
                         getCardFrameClass(
                           task.status,
                           roleAccent,
@@ -1541,7 +1663,7 @@ export default function TeamworkDagGraph({
                       )}
                       <div className="p-3.5 text-xs space-y-2.5 flex-1">
                         {/* Header row: solid task-key chip + role/node label | status pill */}
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
                               data-testid="task-key-chip"
@@ -1692,17 +1814,80 @@ export default function TeamworkDagGraph({
                               </div>
                             </div>
                           ) : nodeKind === "loop" && loopSummary ? (
-                            <div className="space-y-1.5 pt-0.5">
-                              <div className="text-[11px] text-muted-foreground font-medium">
-                                {loopSummary.evaluatorRole
-                                  ? formatRoleLabel(loopSummary.evaluatorRole)
-                                  : t("workflows:liveRun.loop.evaluator")}{" "}
-                                ⇄{" "}
-                                {loopSummary.optimizerRole
-                                  ? formatRoleLabel(loopSummary.optimizerRole)
-                                  : t("workflows:liveRun.loop.optimizer")}
+                            <div className="space-y-1.5 pt-0.5 min-w-0">
+                              <div
+                                data-testid="dag-loop-roles"
+                                className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-muted-foreground font-medium min-w-0"
+                              >
+                                <span
+                                  data-testid="dag-loop-role-evaluator"
+                                  className="inline-flex flex-wrap items-center gap-1 min-w-0"
+                                >
+                                  <span className="font-semibold text-foreground">
+                                    {loopSummary.evaluatorRole
+                                      ? formatRoleLabel(
+                                          loopSummary.evaluatorRole,
+                                        )
+                                      : t("workflows:liveRun.loop.evaluator")}
+                                  </span>
+                                  {loopEvaluatorActor && (
+                                    <span className="font-mono text-[10px] text-muted-foreground/90 break-words [overflow-wrap:anywhere]">
+                                      {loopEvaluatorActor.readout}
+                                    </span>
+                                  )}
+                                </span>
+                                <span aria-hidden="true">⇄</span>
+                                <span
+                                  data-testid="dag-loop-role-optimizer"
+                                  className="inline-flex flex-wrap items-center gap-1 min-w-0"
+                                >
+                                  <span className="font-semibold text-foreground">
+                                    {loopSummary.optimizerRole
+                                      ? formatRoleLabel(
+                                          loopSummary.optimizerRole,
+                                        )
+                                      : t("workflows:liveRun.loop.optimizer")}
+                                  </span>
+                                  {loopOptimizerActor && (
+                                    <span className="font-mono text-[10px] text-muted-foreground/90 break-words [overflow-wrap:anywhere]">
+                                      {loopOptimizerActor.readout}
+                                    </span>
+                                  )}
+                                </span>
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                              {loopActive && effectiveLivePhase && (
+                                <div
+                                  data-testid="dag-loop-live-phase"
+                                  className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-loop/35 bg-loop/10 px-2 py-1 text-[10px] text-loop min-w-0"
+                                >
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                                  <span className="min-w-0 break-words [overflow-wrap:anywhere] font-medium">
+                                    {t(
+                                      "workflows:liveRun.loop.currentlyExecuting",
+                                      { actor: liveActorDescription },
+                                    )}
+                                  </span>
+                                  {livePhaseElapsedMs !== null && (
+                                    <span
+                                      className="inline-flex items-center gap-1 font-mono tabular-nums shrink-0"
+                                      title={t(
+                                        "workflows:liveRun.loop.activeStepElapsedTitle",
+                                      )}
+                                    >
+                                      <Clock className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                                      {formatStatDuration(livePhaseElapsedMs)}
+                                    </span>
+                                  )}
+                                  <span className="font-mono text-muted-foreground/90">
+                                    {t("workflows:liveRun.loop.nextStep", {
+                                      step: t(
+                                        `workflows:liveRun.loop.${loopNextStepKey}`,
+                                      ),
+                                    })}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] min-w-0">
                                 <span
                                   data-testid="dag-loop-pass-pill"
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-loop/45 bg-loop/15 text-loop font-mono font-bold"
@@ -1728,11 +1913,50 @@ export default function TeamworkDagGraph({
                                     {loopSummary.verdict}
                                   </span>
                                 )}
+                                {lastCompletedPass &&
+                                  (loopActive || !loopSummary.verdict) && (
+                                    <span
+                                      data-testid="dag-loop-last-result"
+                                      className="px-1.5 py-0.5 rounded-full border border-border/70 bg-muted/40 text-muted-foreground font-mono text-[9.5px] break-words [overflow-wrap:anywhere]"
+                                    >
+                                      {t(
+                                        "workflows:liveRun.loop.historyPassRole",
+                                        {
+                                          pass: lastCompletedPass.iteration,
+                                          role: t(
+                                            "workflows:liveRun.loop.phaseEvaluator",
+                                          ),
+                                          name: loopSummary.evaluatorRole
+                                            ? formatRoleLabel(
+                                                loopSummary.evaluatorRole,
+                                              )
+                                            : t(
+                                                "workflows:liveRun.loop.evaluator",
+                                              ),
+                                        },
+                                      )}
+                                      : {lastCompletedPass.verdict}
+                                    </span>
+                                  )}
                                 {loopSummary.onExhausted && (
-                                  <span className="px-1.5 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono text-[9.5px]">
-                                    {loopSummary.onExhausted === "human_gate"
-                                      ? t("workflows:editor.canvas.escalateGate")
-                                      : t("workflows:editor.canvas.escalateFail")}
+                                  <span
+                                    data-testid="dag-loop-exhaustion-policy"
+                                    className="px-1.5 py-0.5 rounded-full border border-border/70 bg-muted/30 text-muted-foreground font-mono text-[9.5px]"
+                                  >
+                                    {t(
+                                      "workflows:liveRun.loop.onExhaustionPolicy",
+                                      {
+                                        policy:
+                                          loopSummary.onExhausted ===
+                                          "human_gate"
+                                            ? t(
+                                                "workflows:liveRun.loop.onExhaustionHumanGate",
+                                              )
+                                            : t(
+                                                "workflows:liveRun.loop.onExhaustionFail",
+                                              ),
+                                      },
+                                    )}
                                   </span>
                                 )}
                               </div>
@@ -1771,7 +1995,7 @@ export default function TeamworkDagGraph({
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
                               data-testid="task-agent-readout"
-                              className="font-mono text-[10px] text-muted-foreground/90 truncate max-w-[230px]"
+                              className="font-mono text-[10px] text-muted-foreground/90 min-w-0 flex-1 truncate"
                               title={
                                 !targetMeta.isRemote && targetMeta.osLabel
                                   ? `${agentReadout} · ${targetMeta.osLabel}`
@@ -1812,10 +2036,10 @@ export default function TeamworkDagGraph({
                           </div>
 
                           {task.worktree_branch && (
-                            <div className="inline-flex items-center gap-1.5 ml-auto max-w-full">
+                            <div className="flex flex-wrap items-center gap-1.5 ml-auto max-w-full min-w-0">
                               <span
                                 className={cn(
-                                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-[10px] max-w-[140px] truncate",
+                                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-[10px] min-w-0 max-w-full",
                                   hasMergeConflict
                                     ? "border-danger/40 bg-danger/10 text-danger"
                                     : "border-info/30 bg-info/10 text-info",
@@ -1823,7 +2047,7 @@ export default function TeamworkDagGraph({
                                 title={task.worktree_branch}
                               >
                                 <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                                <span className="truncate">
+                                <span className="truncate min-w-0">
                                   {task.worktree_branch}
                                 </span>
                               </span>
@@ -1934,7 +2158,7 @@ export default function TeamworkDagGraph({
                           task.worker_session_id ||
                           nodeKind === "check" ||
                           canConfigureOrRestart) && (
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40 text-[10px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/40 text-[10px]">
                             {(tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
                             taskDuration ? (
                               <span className="min-w-0 inline-flex flex-wrap items-center gap-1 text-muted-foreground/85 font-mono tabular-nums">
@@ -1987,7 +2211,7 @@ export default function TeamworkDagGraph({
                             )}
                             <div
                               data-testid="dag-card-footer-actions"
-                              className="flex items-center gap-1.5 shrink-0"
+                              className="flex flex-wrap items-center gap-1.5 min-w-0"
                             >
                               {nodeKind === "check" && (
                                 <button
@@ -2059,7 +2283,22 @@ export default function TeamworkDagGraph({
                           </div>
                         )}
 
-                    {isConfiguring && (
+                    {isConfiguring &&
+                      nodeKind === "loop" &&
+                      loopSummary && (
+                        <LoopRoleConfigurator
+                          task={task}
+                          loopSummary={loopSummary}
+                          runConfigJson={run.config_json}
+                          agents={agents}
+                          workerNodes={workerNodes}
+                          onCancel={() => setConfiguringTaskId(null)}
+                          onUpdateTask={onUpdateTask}
+                          onRetryTask={onRetryTask}
+                        />
+                      )}
+
+                    {isConfiguring && nodeKind !== "loop" && (
                       <div
                         onClick={(e) => e.stopPropagation()}
                         className="rounded-lg border border-border bg-background/90 p-2.5 space-y-2 text-[11px]"
@@ -2332,16 +2571,19 @@ export default function TeamworkDagGraph({
       {(runStructuredOutputs.length > 0 || showSaveAsWorkflowCard) && (
         <div
           data-testid="dag-workflow-footer-row"
+          data-layout={isNarrowDag ? "narrow" : "wide"}
           className={cn(
             "max-w-5xl mx-auto grid grid-cols-1 gap-3",
             runStructuredOutputs.length > 0 &&
               showSaveAsWorkflowCard &&
-              "md:grid-cols-[1.25fr_1fr]",
+              !isNarrowDag &&
+              "grid-cols-[1.25fr_1fr]",
           )}
         >
           {runStructuredOutputs.length > 0 && (
             <WorkflowStructuredOutputsPanel
               items={runStructuredOutputs}
+              compact={isNarrowDag}
               onInspectTask={(taskId) => setInspectedTaskId(taskId)}
               onOpenWorkspaceFile={onOpenWorkspaceFile}
             />
@@ -2351,6 +2593,7 @@ export default function TeamworkDagGraph({
               run={run}
               tasks={tasks}
               notes={notes}
+              compact={isNarrowDag}
               onSaveAsWorkflow={onSaveAsWorkflow}
             />
           )}
@@ -2368,6 +2611,7 @@ export default function TeamworkDagGraph({
           workerNodes={workerNodes}
           onClose={() => setInspectedTaskId(null)}
           onUpdateTask={onUpdateTask}
+          onRetryTask={onRetryTask}
           onMergeWorktree={triggerMerge}
           mergingTaskIds={effectiveMergingTaskIds}
           mergeErrorsByTaskId={effectiveMergeErrorsByTaskId}

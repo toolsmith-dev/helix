@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use helix_core::activity::{get_inbox_summary, list_action_needed_items, ActionNeededKind};
-use helix_core::db::init_memory_db;
+use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
@@ -20,13 +20,15 @@ use helix_core::teamwork::engine::{
     cancel_teamwork_run, execute_loop_task_with_runner, execute_teamwork_dag_with_loop_runner,
     handle_worker_rework_or_failure, parse_loop_verdict_pass,
     reconcile_interrupted_teamwork_runs, resolve_effective_loop_max_iterations,
-    resolve_workflow_gate, LoopIterationRecord, LoopPostFixCheckRecord, LoopSubstepPhase,
-    LoopSubstepRequest, LoopSubstepResult, LoopSubstepRunner, LoopSubstepTelemetry,
+    resolve_workflow_gate, retry_teamwork_task, LoopIterationRecord, LoopPostFixCheckRecord,
+    LoopSubstepPhase, LoopSubstepRequest, LoopSubstepResult, LoopSubstepRunner,
+    LoopSubstepTelemetry,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_run_snapshot, get_teamwork_run_stats, get_teamwork_task,
-    ResolveWorkflowGateInput, TeamworkRunConfig, WorkflowGatePayload, EVENT_WORKFLOW_GATE_AWAITING,
-    EVENT_WORKFLOW_GATE_RESOLVED,
+    update_teamwork_task, LoopRoleOverridePatch, ResolveWorkflowGateInput, TeamworkRunConfig,
+    UpdateTeamworkRoleOverrides, UpdateTeamworkTaskPatch, WorkflowGatePayload,
+    EVENT_WORKFLOW_GATE_AWAITING, EVENT_WORKFLOW_GATE_RESOLVED,
 };
 use helix_core::workflows::{
     compile_and_persist_workflow_run, create_workflow_outbound_webhook,
@@ -1865,10 +1867,16 @@ stages:
                 ("findings".to_string(), json!(["iter1-finding"])),
             ]),
             evaluator_session_id: None,
+            evaluator_agent_connection_id: None,
+            evaluator_agent_name: None,
+            evaluator_model: None,
             evaluator_duration_ms: 50,
             evaluator_telemetry: LoopSubstepTelemetry::default(),
             optimizer_summary: Some("Iter 1 fix".to_string()),
             optimizer_session_id: None,
+            optimizer_agent_connection_id: None,
+            optimizer_agent_name: None,
+            optimizer_model: None,
             optimizer_worktree_branch: None,
             optimizer_duration_ms: Some(60),
             optimizer_telemetry: None,
@@ -1899,10 +1907,16 @@ stages:
                 ("findings".to_string(), json!(["iter2-persisted-finding"])),
             ]),
             evaluator_session_id: None,
+            evaluator_agent_connection_id: None,
+            evaluator_agent_name: None,
+            evaluator_model: None,
             evaluator_duration_ms: 45,
             evaluator_telemetry: LoopSubstepTelemetry::default(),
             optimizer_summary: None,
             optimizer_session_id: None,
+            optimizer_agent_connection_id: None,
+            optimizer_agent_name: None,
+            optimizer_model: None,
             optimizer_worktree_branch: None,
             optimizer_duration_ms: None,
             optimizer_telemetry: None,
@@ -3370,5 +3384,442 @@ stages:
             && stdout.contains("PFC_CMD=echo PFC_REAL_OK"),
         "downstream check must interpolate real lastPostFixCheck object fields, got: {}",
         stdout
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 14. Live Loop Phase Events & Transient Status (#462)
+// ---------------------------------------------------------------------------
+
+fn loop_task_updated_events(sink: &RecordingSink, loop_task_id: &str) -> Vec<Value> {
+    sink.events()
+        .into_iter()
+        .filter(|(name, payload)| {
+            name == "teamwork:task_updated"
+                && payload.get("id").and_then(Value::as_str) == Some(loop_task_id)
+        })
+        .map(|(_, payload)| payload)
+        .collect()
+}
+
+fn loop_phase_of(task_event: &Value) -> Option<String> {
+    task_event
+        .get("outputs_json")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|out| {
+            out.get("currentPhase")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+#[tokio::test]
+async fn loop_task_updated_events_never_complete_between_passes_and_track_live_phase() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-live-phase");
+    let (project_id, session_id, agent_id) =
+        setup_project_and_session(&db, &temp_dir.path, "Live Phase").await;
+    let postfix_cmd = cmd_echo_stdout("POSTFIX_OK");
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-live-phase-events
+name: Loop Live Phase Events
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review & Fix Cycle
+        maxIterations: 3
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          agentConnectionId: {agent_id}
+          useWorktree: false
+          prompt: "Eval iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+        postFixCheck:
+          command: |
+            {postfix_cmd}
+          expect: exit_0
+          timeoutSeconds: 30
+"#
+    );
+    let (run, tasks) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+    let loop_task_id = tasks[0].id.clone();
+
+    let runner = ScriptedLoopRunner::new(|req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "Found one issue",
+            Some(json!({"verdict": "NEEDS_FIX", "findings": ["iter1 issue"]})),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => Ok(ok_substep_result(
+            "Applied fix",
+            None,
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        (LoopSubstepPhase::Evaluator, 2) => Ok(ok_substep_result(
+            "Looks good now",
+            Some(json!({"verdict": "APPROVE", "findings": []})),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        (phase, iter) => panic!("unexpected substep {:?} on iteration {}", phase, iter),
+    });
+
+    let sink = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let acp = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(
+        Some(sink_dyn),
+        db.clone(),
+        acp,
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    let task_events = loop_task_updated_events(&sink, &loop_task_id);
+    assert!(!task_events.is_empty(), "loop task must emit task updates");
+
+    // No transient COMPLETED between iterations: exactly one completed event, last.
+    let completed_positions: Vec<usize> = task_events
+        .iter()
+        .enumerate()
+        .filter(|(_, ev)| ev.get("status").and_then(Value::as_str) == Some("completed"))
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(
+        completed_positions,
+        vec![task_events.len() - 1],
+        "only the final loop exit may emit completed; got events: {:?}",
+        task_events
+            .iter()
+            .map(|ev| (ev.get("status").cloned(), ev.get("loop_iteration").cloned()))
+            .collect::<Vec<_>>()
+    );
+    for (idx, ev) in task_events.iter().enumerate() {
+        if idx + 1 == task_events.len() {
+            continue;
+        }
+        assert_ne!(
+            ev.get("status").and_then(Value::as_str),
+            Some("completed"),
+            "unexpected completed event at index {}: {}",
+            idx,
+            ev
+        );
+        assert_eq!(
+            ev.get("status").and_then(Value::as_str),
+            Some("in_progress"),
+            "loop task must stay in_progress between substeps at index {}: {}",
+            idx,
+            ev
+        );
+    }
+
+    let phases: Vec<String> = task_events.iter().filter_map(loop_phase_of).collect();
+    assert!(
+        phases.iter().any(|p| p == "evaluator"),
+        "missing evaluator live phase: {:?}",
+        phases
+    );
+    assert!(
+        phases.iter().any(|p| p == "optimizer"),
+        "missing optimizer live phase: {:?}",
+        phases
+    );
+    assert!(
+        phases.iter().any(|p| p == "post_fix_check"),
+        "missing post_fix_check live phase: {:?}",
+        phases
+    );
+
+    // Pass 2's evaluator start must advance iterationsUsed + loop_iteration and clear stale verdict.
+    let pass2_eval = task_events
+        .iter()
+        .find(|ev| {
+            ev.get("loop_iteration").and_then(Value::as_i64) == Some(2)
+                && loop_phase_of(ev).as_deref() == Some("evaluator")
+        })
+        .expect("pass 2 evaluator live-phase event");
+    let pass2_out: Value =
+        serde_json::from_str(pass2_eval["outputs_json"].as_str().unwrap()).unwrap();
+    assert_eq!(pass2_out["iterationsUsed"], 2);
+    assert_eq!(pass2_out["verdict"], Value::Null);
+    assert_eq!(pass2_out["passed"], Value::Null);
+    assert_eq!(pass2_out["findings"], json!([]));
+    assert_eq!(pass2_out["currentPhase"], "evaluator");
+    assert_eq!(pass2_out["history"].as_array().unwrap().len(), 1);
+
+    let final_task = get_teamwork_task(&db, &loop_task_id).await.unwrap();
+    assert_eq!(final_task.status, "completed");
+    let final_outputs: Value =
+        serde_json::from_str(final_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(final_outputs["verdict"], "APPROVE");
+    assert_eq!(final_outputs["iterationsUsed"], 2);
+    assert!(final_outputs.get("currentPhase").is_none());
+    let history = final_outputs["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["verdict"], "NEEDS_FIX");
+    assert_eq!(history[0]["evaluatorAgentConnectionId"], agent_id);
+    assert_eq!(history[1]["verdict"], "APPROVE");
+}
+
+// ---------------------------------------------------------------------------
+// 15. Role-Scoped Overrides & Mid-Loop Config Pickup (#457)
+// ---------------------------------------------------------------------------
+
+struct MidLoopSwitchRunner {
+    db: Db,
+    task_id: String,
+    seen_evaluator_models: Mutex<Vec<Option<String>>>,
+    seen_optimizer_models: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl LoopSubstepRunner for MidLoopSwitchRunner {
+    async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
+        match req.phase {
+            LoopSubstepPhase::Evaluator => {
+                let call_index = {
+                    self.seen_evaluator_models
+                        .lock()
+                        .unwrap()
+                        .push(req.spec.model.clone());
+                    self.seen_evaluator_models.lock().unwrap().len()
+                };
+                if call_index == 1 {
+                    // Switch both roles while the evaluator substep is in flight.
+                    update_teamwork_task(
+                        &self.db,
+                        None,
+                        self.task_id.clone(),
+                        UpdateTeamworkTaskPatch {
+                            role_overrides: Some(UpdateTeamworkRoleOverrides {
+                                evaluator: Some(LoopRoleOverridePatch {
+                                    model: Some(Some("pass2-model".to_string())),
+                                    ..Default::default()
+                                }),
+                                optimizer: Some(LoopRoleOverridePatch {
+                                    model: Some(Some("fix-model-2".to_string())),
+                                    ..Default::default()
+                                }),
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                    Ok(ok_substep_result(
+                        "Needs another pass",
+                        Some(json!({"verdict": "NEEDS_FIX", "findings": ["x"]})),
+                        LoopSubstepTelemetry::default(),
+                        5,
+                    ))
+                } else {
+                    Ok(ok_substep_result(
+                        "Pass on iteration 2",
+                        Some(json!({"verdict": "APPROVE", "findings": []})),
+                        LoopSubstepTelemetry::default(),
+                        5,
+                    ))
+                }
+            }
+            LoopSubstepPhase::Optimizer => {
+                self.seen_optimizer_models
+                    .lock()
+                    .unwrap()
+                    .push(req.spec.model.clone());
+                Ok(ok_substep_result(
+                    "Applied fix",
+                    None,
+                    LoopSubstepTelemetry::default(),
+                    5,
+                ))
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn loop_role_overrides_persist_per_role_and_apply_without_restart() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-role-switch");
+    let (project_id, session_id, _agent_id) =
+        setup_project_and_session(&db, &temp_dir.path, "Role Switch").await;
+    let reviewer_b = service::create_agent_connection(
+        &db,
+        "Reviewer Agent B".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create second agent");
+
+    let wf_yaml = r#"apiVersion: helix.workflow/v1
+id: loop-role-override
+name: Loop Role Override
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review & Fix Cycle
+        maxIterations: 3
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Eval iter=${{ loop.iteration }}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{ loop.previousFindings }}"
+"#;
+    let (run, tasks) =
+        save_and_compile_yaml(&db, &project_id, &session_id, wf_yaml, BTreeMap::new()).await;
+    let loop_task_id = tasks[0].id.clone();
+
+    let before = get_teamwork_task(&db, &loop_task_id).await.unwrap();
+    let before_cfg: Value =
+        serde_json::from_str(before.node_config_json.as_deref().unwrap()).unwrap();
+    let original_optimizer = before_cfg["optimizer"].clone();
+
+    // Evaluator-only patch must not touch the optimizer spec.
+    let patched = update_teamwork_task(
+        &db,
+        None,
+        loop_task_id.clone(),
+        UpdateTeamworkTaskPatch {
+            role_overrides: Some(UpdateTeamworkRoleOverrides {
+                evaluator: Some(LoopRoleOverridePatch {
+                    agent_connection_id: Some(Some(reviewer_b.id.clone())),
+                    model: Some(Some("review-model".to_string())),
+                    config_options: Some(HashMap::from([
+                        ("model".to_string(), "review-model".to_string()),
+                        ("effort".to_string(), "high".to_string()),
+                    ])),
+                    target_node_id: None,
+                }),
+                optimizer: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let patched_cfg: Value =
+        serde_json::from_str(patched.node_config_json.as_deref().unwrap()).unwrap();
+    assert_eq!(patched_cfg["evaluator"]["agentConnectionId"], reviewer_b.id);
+    assert_eq!(patched_cfg["evaluator"]["agentName"], "Reviewer Agent B");
+    assert_eq!(patched_cfg["evaluator"]["model"], "review-model");
+    assert_eq!(
+        patched_cfg["evaluator"]["configOptions"]["model"], "review-model"
+    );
+    assert_eq!(patched_cfg["evaluator"]["configOptions"]["effort"], "high");
+    assert_eq!(
+        patched_cfg["optimizer"], original_optimizer,
+        "switching the evaluator must leave the optimizer config untouched"
+    );
+
+    let acp = new_ephemeral_acp_manager();
+    let runner = Arc::new(MidLoopSwitchRunner {
+        db: db.clone(),
+        task_id: loop_task_id.clone(),
+        seen_evaluator_models: Mutex::new(Vec::new()),
+        seen_optimizer_models: Mutex::new(Vec::new()),
+    });
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        acp.clone(),
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    // Pass 1 used the patched evaluator model; the mid-pass switch applied to
+    // pass 2's evaluator AND to pass 1's optimizer without restarting the loop.
+    assert_eq!(
+        *runner.seen_evaluator_models.lock().unwrap(),
+        vec![
+            Some("review-model".to_string()),
+            Some("pass2-model".to_string())
+        ]
+    );
+    assert_eq!(
+        *runner.seen_optimizer_models.lock().unwrap(),
+        vec![Some("fix-model-2".to_string())]
+    );
+
+    let final_task = get_teamwork_task(&db, &loop_task_id).await.unwrap();
+    assert_eq!(final_task.status, "completed");
+    let final_outputs: Value =
+        serde_json::from_str(final_task.outputs_json.as_deref().unwrap()).unwrap();
+    let history = final_outputs["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["evaluatorAgentConnectionId"], reviewer_b.id);
+    assert_eq!(history[0]["evaluatorModel"], "review-model");
+    assert_eq!(history[0]["optimizerModel"], "fix-model-2");
+    assert_eq!(history[1]["evaluatorModel"], "pass2-model");
+
+    // Retry contract also accepts role-scoped overrides and persists them.
+    let retried = retry_teamwork_task(
+        None,
+        db.clone(),
+        acp,
+        loop_task_id.clone(),
+        None,
+        None,
+        None,
+        Some(UpdateTeamworkRoleOverrides {
+            evaluator: None,
+            optimizer: Some(LoopRoleOverridePatch {
+                model: Some(Some("retry-opt-model".to_string())),
+                ..Default::default()
+            }),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried.status, "pending");
+    assert_eq!(retried.loop_iteration, 0);
+    let retried_cfg: Value =
+        serde_json::from_str(retried.node_config_json.as_deref().unwrap()).unwrap();
+    assert_eq!(retried_cfg["optimizer"]["model"], "retry-opt-model");
+    assert_eq!(
+        retried_cfg["evaluator"]["model"], "pass2-model",
+        "retrying with an optimizer override must keep the evaluator config"
     );
 }

@@ -635,7 +635,21 @@
       "iterationTab": "Pass {{index}}",
       "evaluatorSummary": "Evaluator Summary",
       "optimizerSummary": "Fixer Summary",
-      "noHistory": "No loop iterations recorded yet."
+      "noHistory": "No loop iterations recorded yet.",
+      "phaseEvaluator": "Evaluator",
+      "phaseOptimizer": "Optimizer",
+      "phasePostFixCheck": "Post-Fix Check",
+      "currentlyExecuting": "Currently executing: {{actor}}",
+      "activeStepElapsedTitle": "Elapsed time in this step",
+      "nextStep": "then: {{step}}",
+      "nextStepApplyFixes": "apply fixes",
+      "nextStepReReview": "re-review",
+      "nextStepPostFixCheck": "post-fix check",
+      "nextStepFinalVerdict": "final verdict",
+      "onExhaustionPolicy": "On exhaustion: {{policy}}",
+      "onExhaustionHumanGate": "Human Gate",
+      "onExhaustionFail": "Fail",
+      "historyPassRole": "Pass {{pass}} · {{role}} {{name}}"
     },
     "gate": {
       "heroBadge": "Human Approval Gate",

@@ -589,6 +589,7 @@ describe("api Tauri invoke wrappers", () => {
       assignedRole: "implementer",
       agentConnectionId: "a1",
       configOptions: null,
+      roleOverrides: null,
     });
 
     await api.mergeTeamworkTaskWorktree("t1");

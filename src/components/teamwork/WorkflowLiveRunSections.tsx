@@ -446,6 +446,7 @@ export interface WorkflowStructuredOutputsPanelProps {
   onInspectTask?: (taskId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
   maxVisible?: number;
+  compact?: boolean;
   className?: string;
 }
 
@@ -454,6 +455,7 @@ export function WorkflowStructuredOutputsPanel({
   onInspectTask,
   onOpenWorkspaceFile,
   maxVisible = 6,
+  compact = false,
   className,
 }: WorkflowStructuredOutputsPanelProps) {
   const { t } = useTranslation(["workflows"]);
@@ -465,23 +467,28 @@ export function WorkflowStructuredOutputsPanel({
   return (
     <section
       data-testid="workflow-structured-outputs-panel"
+      data-compact={compact ? "true" : "false"}
       aria-label={t("workflows:liveRun.outputs.sectionTitle")}
       className={cn(
-        "rounded-2xl border border-border/80 bg-card/85 p-3.5 flex flex-col gap-2 min-w-0",
+        "rounded-2xl border border-border/80 bg-card/85 flex flex-col gap-2 min-w-0 max-w-full",
+        compact ? "p-3" : "p-3.5",
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground min-w-0 break-words [overflow-wrap:anywhere]">
           {t("workflows:liveRun.outputs.sectionTitle")}
         </span>
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-success/35 bg-success/12 text-success text-[10px] font-semibold shrink-0">
+        <span
+          data-testid="structured-outputs-typed-contract-badge"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-success/35 bg-success/12 text-success text-[10px] font-semibold shrink-0"
+        >
           <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
           {t("workflows:liveRun.outputs.typedContract")}
         </span>
       </div>
 
-      <div className="space-y-1.5 min-w-0">
+      <div className="space-y-1.5 min-w-0 max-w-full">
         {visible.map((item) => {
           const isString = typeof item.entry.value === "string";
           const displayValue = isString
@@ -496,7 +503,7 @@ export function WorkflowStructuredOutputsPanel({
               data-testid={`structured-output-row-${item.taskKey}-${item.entry.key}`}
               onClick={() => onInspectTask?.(item.taskId)}
               className={cn(
-                "flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] min-w-0",
+                "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] min-w-0 max-w-full",
                 onInspectTask && "cursor-pointer hover:border-primary/40 transition-colors",
               )}
             >
@@ -543,6 +550,7 @@ export interface SaveAsWorkflowCardProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
   notes: TeamworkNote[];
+  compact?: boolean;
   onSaveAsWorkflow: (
     run: TeamworkRun,
     tasks: TeamworkTask[],
@@ -555,6 +563,7 @@ export function SaveAsWorkflowCard({
   run,
   tasks,
   notes,
+  compact = false,
   onSaveAsWorkflow,
   className,
 }: SaveAsWorkflowCardProps) {
@@ -563,8 +572,10 @@ export function SaveAsWorkflowCard({
   return (
     <section
       data-testid="save-as-workflow-card"
+      data-compact={compact ? "true" : "false"}
       className={cn(
-        "rounded-2xl border border-primary/40 bg-card p-3.5 flex flex-col justify-between gap-3 min-w-0",
+        "rounded-2xl border border-primary/40 bg-card flex flex-col justify-between gap-3 min-w-0 max-w-full",
+        compact ? "p-3" : "p-3.5",
         className,
       )}
     >
@@ -578,8 +589,15 @@ export function SaveAsWorkflowCard({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-mono text-[10.5px] text-muted-foreground">
+      <div
+        className={cn(
+          "flex gap-2 min-w-0",
+          compact
+            ? "flex-col items-stretch"
+            : "flex-wrap items-center justify-between",
+        )}
+      >
+        <span className="font-mono text-[10.5px] text-muted-foreground min-w-0 break-all [overflow-wrap:anywhere]">
           .helix/workflows/
         </span>
         <Button
@@ -589,9 +607,12 @@ export function SaveAsWorkflowCard({
           data-testid="dag-save-as-workflow-btn"
           title={t("workflows:saveAsWorkflow.extractTooltip")}
           onClick={() => onSaveAsWorkflow(run, tasks, notes)}
-          className="h-7 px-3 text-[11px] font-semibold border-primary/45 bg-primary/15 text-primary hover:bg-primary/25"
+          className={cn(
+            "h-7 px-3 text-[11px] font-semibold border-primary/45 bg-primary/15 text-primary hover:bg-primary/25 max-w-full",
+            compact && "w-full",
+          )}
         >
-          <Zap className="h-3 w-3 mr-1" />
+          <Zap className="h-3 w-3 mr-1 shrink-0" />
           {t("workflows:saveAsWorkflow.buttonLabel")}
         </Button>
       </div>

@@ -2381,11 +2381,301 @@ describe("TeamworkDagGraph", () => {
       expect(icon?.getAttribute("class")).toContain("shrink-0");
     }
 
-    // Footer action group resists compression while telemetry readout can shrink/wrap
+    // Narrow-safe footer: action pills wrap onto the next row instead of clipping,
+    // while the telemetry readout can shrink/wrap.
     const t1Actions = within(t1Card).getByTestId("dag-card-footer-actions");
-    expect(t1Actions.className).toContain("shrink-0");
+    expect(t1Actions.className).toContain("flex-wrap");
+    expect(t1Actions.className).toContain("min-w-0");
+    expect(t1Actions.className).not.toContain("shrink-0");
     const t1Telemetry = t1Card.querySelector("span.tabular-nums") as HTMLElement;
     expect(t1Telemetry.className).toContain("min-w-0");
+  });
+
+  it("renders bounded-loop live phase, both role actors, and role-scoped Switch updates", () => {
+    const agents = [
+      {
+        id: "agent-copilot",
+        name: "GitHub Copilot CLI",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+      {
+        id: "agent-omp",
+        name: "Oh My Pi (OMP)",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ];
+    const onUpdateTask = vi.fn();
+    const onRetryTask = vi.fn();
+    const loopTask: TeamworkTask = {
+      ...makeTask("loop-1", "ux_review_loop", "ux_engineer", [], "in_progress"),
+      title: "UX Review and Improve Loop",
+      node_kind: "loop",
+      loop_iteration: 2,
+      loop_max_iterations: 6,
+      node_config_json: JSON.stringify({
+        stageId: "ux_review",
+        stageName: "UX Review",
+        stageIndex: 0,
+        maxIterations: 6,
+        onExhausted: "human_gate",
+        evaluator: {
+          role: "ux_reviewer",
+          agentConnectionId: "agent-copilot",
+          agentName: "GitHub Copilot CLI",
+          model: "gemini-4-hydrogen",
+          prompt: "Review",
+        },
+        optimizer: {
+          role: "ux_engineer",
+          agentConnectionId: "agent-omp",
+          agentName: "Oh My Pi (OMP)",
+          model: "homelab/auto",
+          prompt: "Fix",
+          useWorktree: true,
+        },
+        postFixCheck: { command: "pnpm run build", expect: "exit_0" },
+      }),
+      outputs_json: JSON.stringify({
+        currentPhase: "optimizer",
+        phaseStartedAt: new Date(Date.now() - 12_000).toISOString(),
+        phaseIteration: 2,
+        // Stale counter from pass 1 must not regress the badge to Pass 1/6.
+        iterationsUsed: 1,
+        verdict: "NEEDS WORK",
+        passed: false,
+        findings: ["Contrast issue"],
+        maxIterations: 6,
+        history: [
+          {
+            iteration: 1,
+            verdict: "NEEDS WORK",
+            passed: false,
+            findings: ["Contrast issue"],
+            evaluatorSummary: "Pass 1 found issues",
+            evaluatorOutputs: { verdict: "NEEDS WORK" },
+            evaluatorAgentConnectionId: "agent-copilot",
+            evaluatorAgentName: "GitHub Copilot CLI",
+            evaluatorModel: "gemini-4-hydrogen",
+            optimizerSummary: "Applied pass 1 fixes",
+            optimizerAgentConnectionId: "agent-omp",
+            optimizerAgentName: "Oh My Pi (OMP)",
+            optimizerModel: "homelab/auto",
+          },
+        ],
+      }),
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[loopTask]}
+        agents={agents}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={onRetryTask}
+        onUpdateTask={onUpdateTask}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const card = container.querySelector(
+      '[data-task-key="ux_review_loop"]',
+    ) as HTMLElement;
+    expect(within(card).getByTestId("dag-loop-pass-pill")).toHaveTextContent(
+      "Pass 2/6",
+    );
+    const evaluatorRole = within(card).getByTestId("dag-loop-role-evaluator");
+    expect(evaluatorRole).toHaveTextContent("UX Reviewer");
+    expect(evaluatorRole).toHaveTextContent(
+      "GitHub Copilot CLI · gemini-4-hydrogen",
+    );
+    const optimizerRole = within(card).getByTestId("dag-loop-role-optimizer");
+    expect(optimizerRole).toHaveTextContent("UX Engineer");
+    expect(optimizerRole).toHaveTextContent("Oh My Pi (OMP) · homelab/auto");
+
+    const livePhase = within(card).getByTestId("dag-loop-live-phase");
+    expect(livePhase).toHaveTextContent(
+      "Currently executing: Optimizer — UX Engineer (Oh My Pi (OMP) · homelab/auto)",
+    );
+    expect(livePhase).toHaveTextContent("then: post-fix check");
+    expect(within(card).getByTestId("dag-loop-exhaustion-policy")).toHaveTextContent(
+      "On exhaustion: Human Gate",
+    );
+    expect(within(card).getByTestId("dag-loop-last-result")).toHaveTextContent(
+      "Pass 1 · Evaluator UX Reviewer: NEEDS WORK",
+    );
+
+    // Switch asks which role first, then scopes the picker to that role.
+    fireEvent.click(within(card).getByRole("button", { name: "Configure ux_review_loop" }));
+    const roleChooser = within(card).getByTestId("loop-role-configurator");
+    expect(roleChooser).toHaveTextContent("Switch which role?");
+    const evalChoice = within(roleChooser).getByTestId("loop-switch-role-evaluator");
+    expect(evalChoice).toHaveTextContent(
+      "Evaluator — UX Reviewer (current: GitHub Copilot CLI · gemini-4-hydrogen)",
+    );
+    expect(evalChoice.textContent).toContain("Evaluator — UX Reviewer");
+    expect(evalChoice).toHaveTextContent(
+      "current: GitHub Copilot CLI · gemini-4-hydrogen",
+    );
+    const optChoice = within(roleChooser).getByTestId("loop-switch-role-optimizer");
+    expect(optChoice).toHaveTextContent("Optimizer — UX Engineer");
+    expect(optChoice).toHaveTextContent(
+      "current: Oh My Pi (OMP) · homelab/auto",
+    );
+
+    // Save an evaluator-only override -> optimizer is untouched.
+    fireEvent.click(evalChoice);
+    const evalPanel = within(card).getByTestId("loop-role-configurator");
+    expect(evalPanel).toHaveTextContent("Switch Evaluator — UX Reviewer");
+    const evalModelInput = within(evalPanel).getByLabelText(
+      "Model override for UX Reviewer",
+    );
+    expect(evalModelInput).toHaveValue("gemini-4-hydrogen");
+    fireEvent.change(evalModelInput, { target: { value: "gemini-5" } });
+    fireEvent.click(within(evalPanel).getByRole("button", { name: "Save (next pass)" }));
+    expect(onUpdateTask).toHaveBeenCalledTimes(1);
+    const patch = onUpdateTask.mock.calls[0][1];
+    expect(patch.roleOverrides.evaluator).toEqual({
+      agentConnectionId: "agent-copilot",
+      model: "gemini-5",
+      configOptions: expect.objectContaining({ model: "gemini-5" }),
+    });
+    expect(patch.roleOverrides.optimizer).toBeUndefined();
+
+    // Restart targeting the optimizer sends only the optimizer override.
+    fireEvent.click(within(card).getByRole("button", { name: "Configure ux_review_loop" }));
+    fireEvent.click(
+      within(within(card).getByTestId("loop-role-configurator")).getByTestId(
+        "loop-switch-role-optimizer",
+      ),
+    );
+    const optPanel = within(card).getByTestId("loop-role-configurator");
+    expect(optPanel).toHaveTextContent("Switch Optimizer — UX Engineer");
+    fireEvent.change(
+      within(optPanel).getByLabelText("Model override for UX Engineer"),
+      { target: { value: "homelab/new" } },
+    );
+    fireEvent.click(within(optPanel).getByRole("button", { name: /restart & run/i }));
+    expect(onRetryTask).toHaveBeenCalledTimes(1);
+    const retryOverrides = onRetryTask.mock.calls[0][4];
+    expect(retryOverrides.optimizer).toEqual({
+      agentConnectionId: "agent-omp",
+      model: "homelab/new",
+      configOptions: expect.objectContaining({ model: "homelab/new" }),
+    });
+    expect(retryOverrides.evaluator).toBeUndefined();
+  });
+
+  it("adapts the DAG to narrow container widths without viewport breakpoints", () => {
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const onSaveAsWorkflow = vi.fn();
+    const tasks = [
+      {
+        ...makeTask("t1", "T1", "implementer", [], "completed"),
+        outputs_json: JSON.stringify({ report_path: "artifacts/report.md" }),
+      },
+      {
+        ...makeTask("t2", "T2", "check", ["T1"], "completed"),
+        node_kind: "check",
+        node_config_json: JSON.stringify({ command: "pnpm test", expect: "exit_0" }),
+        outputs_json: JSON.stringify({ exit_code: 0, passed: true }),
+      },
+    ];
+    try {
+      const { container } = render(
+        <TeamworkDagGraph
+          run={{
+            ...run,
+            status: "completed",
+            workflow_id: "repo:feature-ship",
+          }}
+          tasks={tasks}
+          agents={[]}
+          onApprove={vi.fn()}
+          onInspectWorker={vi.fn()}
+          onRetryTask={vi.fn()}
+          onSkipTask={vi.fn()}
+          onMergeWorktree={vi.fn()}
+          onSaveAsWorkflow={onSaveAsWorkflow}
+        />,
+      );
+
+      const root = container.firstElementChild as HTMLElement;
+      expect(root.getAttribute("data-dag-layout")).toBe("wide");
+      const card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
+      expect(card.className).toContain("w-[340px]");
+      expect(card.classList.contains("w-full")).toBe(false);
+
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 300 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      });
+
+      expect(root.getAttribute("data-dag-layout")).toBe("narrow");
+      expect(card.classList.contains("w-full")).toBe(true);
+      expect(card.className).not.toContain("w-[340px]");
+      const readout = within(card).getByTestId("task-agent-readout");
+      expect(readout.className).toContain("min-w-0");
+      expect(readout.className).toContain("flex-1");
+      expect(readout.className).toContain("truncate");
+      expect(readout.className).not.toContain("max-w-[230px]");
+
+      const footerRow = screen.getByTestId("dag-workflow-footer-row");
+      expect(footerRow.getAttribute("data-layout")).toBe("narrow");
+      expect(footerRow.className).toContain("grid-cols-1");
+      expect(footerRow.className).not.toContain("grid-cols-[1.25fr_1fr]");
+      expect(screen.getByTestId("workflow-structured-outputs-panel")).toHaveAttribute(
+        "data-compact",
+        "true",
+      );
+      expect(screen.getByTestId("save-as-workflow-card")).toHaveAttribute(
+        "data-compact",
+        "true",
+      );
+      const saveBtn = screen.getByTestId("dag-save-as-workflow-btn");
+      expect(saveBtn.classList.contains("w-full")).toBe(true);
+      const promoToken = screen.getByText(".helix/workflows/");
+      expect(promoToken.className).toContain("break-all");
+      const typedBadge = screen.getByTestId("structured-outputs-typed-contract-badge");
+      expect(typedBadge.className).toContain("shrink-0");
+      expect(typedBadge).toHaveTextContent("Typed Contract");
+
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 900 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      });
+      expect(root.getAttribute("data-dag-layout")).toBe("wide");
+      expect(card.className).toContain("w-[340px]");
+      expect(footerRow.className).toContain("grid-cols-[1.25fr_1fr]");
+      expect(saveBtn.classList.contains("w-full")).toBe(false);
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
+    }
   });
 
   it("localizes Output, Switch, and Watch Live DAG card footer pills across non-English locales", async () => {

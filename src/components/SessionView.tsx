@@ -2745,6 +2745,7 @@ export default function SessionView({
   const composerMenuRef = useRef<HTMLDivElement>(null);
   const composerColumnRef = useRef<HTMLDivElement>(null);
   const paneRootRef = useRef<HTMLDivElement>(null);
+  const contentColumnRef = useRef<HTMLDivElement>(null);
   const [isNarrowPane, setIsNarrowPane] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -12688,7 +12689,10 @@ export default function SessionView({
   ]);
 
   useEffect(() => {
-    const el = paneRootRef.current;
+    // Measure the actual chat/DAG content column (excluding static side panels
+    // and the Teamwork Board) so narrow-pane behavior keys off the width the
+    // main content really has.
+    const el = contentColumnRef.current ?? paneRootRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const updateWidth = (width: number) => {
       if (width > 0) {
@@ -13758,7 +13762,10 @@ export default function SessionView({
       )}
 
       <div className="relative flex-1 flex min-h-0">
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <div
+          ref={contentColumnRef}
+          className="flex-1 flex flex-col min-w-0 min-h-0"
+        >
           {!worktreeSetupDismissed && (
             <WorktreeSetupBanner
               state={worktreeSetupState}
@@ -13930,12 +13937,13 @@ export default function SessionView({
                 }}
                 onOpenWorkerSession={onOpenSession}
                 onOpenWorkspaceFile={openWorkspaceFile}
-                onRetryTask={(taskId, role, agentId, configOptions) => {
+                onRetryTask={(taskId, role, agentId, configOptions, roleOverrides) => {
                   void retryTeamworkTask(
                     taskId,
                     role,
                     agentId,
                     configOptions,
+                    roleOverrides,
                   ).catch((e) => setError(String(e)));
                 }}
                 onUpdateRunConfig={(runId, patch) => {
@@ -19693,12 +19701,13 @@ export default function SessionView({
                 )
                 .catch((e) => setError(String(e)));
             }}
-            onRetryTask={(taskId, role, agentId, configOptions) => {
+            onRetryTask={(taskId, role, agentId, configOptions, roleOverrides) => {
               void retryTeamworkTask(
                 taskId,
                 role,
                 agentId,
                 configOptions,
+                roleOverrides,
               ).catch((e) => setError(String(e)));
             }}
             onSkipTask={(taskId) => {

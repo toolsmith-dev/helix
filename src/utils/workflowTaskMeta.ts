@@ -94,6 +94,8 @@ export interface LoopPostFixCheckSummary {
   detail: string;
 }
 
+export type LoopLivePhase = "evaluator" | "optimizer" | "post_fix_check";
+
 export interface LoopIterationSummary {
   iteration: number;
   startedAt?: string | null;
@@ -104,10 +106,16 @@ export interface LoopIterationSummary {
   evaluatorSummary: string;
   evaluatorOutputs: Record<string, unknown>;
   evaluatorSessionId?: string | null;
+  evaluatorAgentConnectionId?: string | null;
+  evaluatorAgentName?: string | null;
+  evaluatorModel?: string | null;
   evaluatorDurationMs: number | null;
   evaluatorTelemetry?: LoopSubstepTelemetry | null;
   optimizerSummary?: string | null;
   optimizerSessionId?: string | null;
+  optimizerAgentConnectionId?: string | null;
+  optimizerAgentName?: string | null;
+  optimizerModel?: string | null;
   optimizerWorktreeBranch?: string | null;
   optimizerDurationMs?: number | null;
   optimizerTelemetry?: LoopSubstepTelemetry | null;
@@ -129,6 +137,15 @@ export interface LoopExecutionSummary {
   evaluatorRole?: string | null;
   optimizerRole?: string | null;
   onExhausted?: LoopExhaustedPolicy | string | null;
+  evaluatorSpec: LoopAgentSpec | null;
+  optimizerSpec: LoopAgentSpec | null;
+  /** Live phase while the loop task is actively executing; null otherwise. */
+  livePhase: LoopLivePhase | null;
+  phaseStartedAt: string | null;
+  phaseIteration: number | null;
+  /** Role currently executing, derived from the live phase. */
+  activeRole: string | null;
+  hasPostFixCheck: boolean;
 }
 
 export type StructuredOutputValueKind =
@@ -735,6 +752,18 @@ function parseLoopIterationRecord(raw: unknown): LoopIterationSummary | null {
       asTrimmedNonEmpty(obj.evaluatorSessionId) ??
       asTrimmedNonEmpty(obj.evaluator_session_id) ??
       null,
+    evaluatorAgentConnectionId:
+      asTrimmedNonEmpty(obj.evaluatorAgentConnectionId) ??
+      asTrimmedNonEmpty(obj.evaluator_agent_connection_id) ??
+      null,
+    evaluatorAgentName:
+      asTrimmedNonEmpty(obj.evaluatorAgentName) ??
+      asTrimmedNonEmpty(obj.evaluator_agent_name) ??
+      null,
+    evaluatorModel:
+      asTrimmedNonEmpty(obj.evaluatorModel) ??
+      asTrimmedNonEmpty(obj.evaluator_model) ??
+      null,
     evaluatorDurationMs:
       asFiniteNumber(obj.evaluatorDurationMs) ??
       asFiniteNumber(obj.evaluator_duration_ms) ??
@@ -749,6 +778,18 @@ function parseLoopIterationRecord(raw: unknown): LoopIterationSummary | null {
     optimizerSessionId:
       asTrimmedNonEmpty(obj.optimizerSessionId) ??
       asTrimmedNonEmpty(obj.optimizer_session_id) ??
+      null,
+    optimizerAgentConnectionId:
+      asTrimmedNonEmpty(obj.optimizerAgentConnectionId) ??
+      asTrimmedNonEmpty(obj.optimizer_agent_connection_id) ??
+      null,
+    optimizerAgentName:
+      asTrimmedNonEmpty(obj.optimizerAgentName) ??
+      asTrimmedNonEmpty(obj.optimizer_agent_name) ??
+      null,
+    optimizerModel:
+      asTrimmedNonEmpty(obj.optimizerModel) ??
+      asTrimmedNonEmpty(obj.optimizer_model) ??
       null,
     optimizerWorktreeBranch:
       asTrimmedNonEmpty(obj.optimizerWorktreeBranch) ??
@@ -804,33 +845,90 @@ export function parseLoopExecutionSummary(
     cfg?.maxIterations ??
     3;
 
-  const currentIteration =
+  const isActiveLoop =
+    task.status === "in_progress" || task.status === "running";
+  const liveLoopIteration =
+    typeof task.loop_iteration === "number" && task.loop_iteration > 0
+      ? task.loop_iteration
+      : 0;
+  const outputIteration =
     asFiniteNumber(outputs?.iterationsUsed) ??
     asFiniteNumber(outputs?.iterations_used) ??
     asFiniteNumber(outputs?.iterations) ??
-    (typeof task.loop_iteration === "number" && task.loop_iteration > 0
-      ? task.loop_iteration
-      : history.length);
+    null;
+  const historyIteration =
+    history.length > 0 ? history[history.length - 1].iteration : 0;
+  // Prefer the live `loop_iteration` counter (advanced when a pass starts) so
+  // stale `outputs.iterationsUsed` from the previous pass never regress the badge.
+  const currentIteration = Math.max(
+    liveLoopIteration,
+    outputIteration ?? 0,
+    historyIteration,
+  );
+
+  const rawPhase = asTrimmedNonEmpty(
+    outputs?.currentPhase ?? outputs?.current_phase,
+  );
+  const livePhase: LoopLivePhase | null =
+    isActiveLoop &&
+    (rawPhase === "evaluator" ||
+      rawPhase === "optimizer" ||
+      rawPhase === "post_fix_check")
+      ? rawPhase
+      : null;
+  const phaseStartedAt = livePhase
+    ? (asTrimmedNonEmpty(outputs?.phaseStartedAt) ??
+      asTrimmedNonEmpty(outputs?.phase_started_at) ??
+      null)
+    : null;
+  const phaseIteration = livePhase
+    ? (asFiniteNumber(outputs?.phaseIteration) ??
+      asFiniteNumber(outputs?.phase_iteration) ??
+      currentIteration)
+    : null;
+
+  const evaluatorRole = cfg?.evaluator?.role ?? null;
+  const optimizerRole = cfg?.optimizer?.role ?? null;
+  const activeRole =
+    livePhase === "evaluator"
+      ? evaluatorRole
+      : livePhase === "optimizer"
+        ? optimizerRole
+        : null;
+
+  // While a new pass is running, outputs from the previous pass (or a cleared
+  // live-start payload) must not leak a stale verdict/findings into the current pass.
+  const hasFreshPassOutputs =
+    !isActiveLoop ||
+    (livePhase !== "evaluator" &&
+      outputIteration !== null &&
+      (liveLoopIteration === 0 || outputIteration >= liveLoopIteration));
 
   const lastEntry = history.length > 0 ? history[history.length - 1] : null;
-  const verdict =
-    asTrimmedNonEmpty(outputs?.verdict) ?? lastEntry?.verdict ?? null;
+  const verdict = hasFreshPassOutputs
+    ? (asTrimmedNonEmpty(outputs?.verdict) ?? lastEntry?.verdict ?? null)
+    : null;
 
-  let passed = asBoolean(outputs?.passed);
-  if (passed === null && lastEntry) {
+  let passed = hasFreshPassOutputs ? asBoolean(outputs?.passed) : null;
+  if (passed === null && hasFreshPassOutputs && lastEntry) {
     passed = lastEntry.passed;
-  } else if (passed === null && task.status === "completed") {
+  } else if (passed === null && hasFreshPassOutputs && task.status === "completed") {
     passed = true;
   }
 
   const exhausted = asBoolean(outputs?.exhausted) ?? false;
-  let findings = asStringArray(outputs?.findings);
-  if (findings.length === 0 && lastEntry && lastEntry.findings.length > 0) {
+  let findings = hasFreshPassOutputs ? asStringArray(outputs?.findings) : [];
+  if (
+    hasFreshPassOutputs &&
+    findings.length === 0 &&
+    lastEntry &&
+    lastEntry.findings.length > 0
+  ) {
     findings = lastEntry.findings;
   }
 
   // Fallback: if no structured history yet but rework/finding notes exist for this loop task
-  if (findings.length === 0 && notes && notes.length > 0) {
+  if (hasFreshPassOutputs && findings.length === 0 && notes && notes.length > 0) {
     const noteFindings = notes
       .filter(
         (n) =>
@@ -865,9 +963,16 @@ export function parseLoopExecutionSummary(
     history,
     totalDurationMs,
     lastPostFixCheck,
-    evaluatorRole: cfg?.evaluator?.role ?? null,
-    optimizerRole: cfg?.optimizer?.role ?? null,
+    evaluatorRole,
+    optimizerRole,
     onExhausted: cfg?.onExhausted ?? null,
+    evaluatorSpec: cfg?.evaluator ?? null,
+    optimizerSpec: cfg?.optimizer ?? null,
+    livePhase,
+    phaseStartedAt,
+    phaseIteration,
+    activeRole,
+    hasPostFixCheck: Boolean(cfg?.postFixCheck?.command?.trim()),
   };
 }
 

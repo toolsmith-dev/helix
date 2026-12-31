@@ -635,7 +635,21 @@
       "iterationTab": "Durchlauf {{index}}",
       "evaluatorSummary": "Prüfer-Zusammenfassung",
       "optimizerSummary": "Beheber-Zusammenfassung",
-      "noHistory": "Noch keine Durchläufe aufgezeichnet."
+      "noHistory": "Noch keine Durchläufe aufgezeichnet.",
+      "phaseEvaluator": "Prüfer",
+      "phaseOptimizer": "Optimierer",
+      "phasePostFixCheck": "Prüfung nach Fix",
+      "currentlyExecuting": "Aktuell ausgeführt: {{actor}}",
+      "activeStepElapsedTitle": "Verstrichene Zeit in diesem Schritt",
+      "nextStep": "danach: {{step}}",
+      "nextStepApplyFixes": "Fixes anwenden",
+      "nextStepReReview": "erneut prüfen",
+      "nextStepPostFixCheck": "Prüfung nach Fix",
+      "nextStepFinalVerdict": "endgültiges Urteil",
+      "onExhaustionPolicy": "Bei Erschöpfung: {{policy}}",
+      "onExhaustionHumanGate": "Menschliches Gate",
+      "onExhaustionFail": "Fehlschlag",
+      "historyPassRole": "Durchlauf {{pass}} · {{role}} {{name}}"
     },
     "gate": {
       "heroBadge": "Freigabe-Gate",

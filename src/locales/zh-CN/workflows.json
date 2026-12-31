@@ -635,7 +635,21 @@
       "iterationTab": "第 {{index}} 轮",
       "evaluatorSummary": "评审摘要",
       "optimizerSummary": "修复摘要",
-      "noHistory": "暂未记录循环迭代历史。"
+      "noHistory": "暂未记录循环迭代历史。",
+      "phaseEvaluator": "评估者",
+      "phaseOptimizer": "优化者",
+      "phasePostFixCheck": "修复后检查",
+      "currentlyExecuting": "当前执行：{{actor}}",
+      "activeStepElapsedTitle": "此步骤已用时",
+      "nextStep": "然后：{{step}}",
+      "nextStepApplyFixes": "应用修复",
+      "nextStepReReview": "重新评审",
+      "nextStepPostFixCheck": "修复后检查",
+      "nextStepFinalVerdict": "最终结论",
+      "onExhaustionPolicy": "耗尽时：{{policy}}",
+      "onExhaustionHumanGate": "人工关卡",
+      "onExhaustionFail": "失败",
+      "historyPassRole": "第 {{pass}} 轮 · {{role}} {{name}}"
     },
     "gate": {
       "heroBadge": "人工审批关卡",

@@ -401,4 +401,123 @@ describe("workflowTaskMeta", () => {
     );
     expect(loopSummary?.findings).toEqual(["Missing null guard in handler"]);
   });
+
+  it("derives the active pass from live loop_iteration and suppresses stale verdicts during the evaluator phase", () => {
+    const liveLoopTask = makeTask({
+      id: "task-loop-live",
+      task_key: "ux_review_loop",
+      node_kind: "loop",
+      status: "in_progress",
+      assigned_role: "ux_reviewer",
+      loop_iteration: 2,
+      loop_max_iterations: 6,
+      node_config_json: JSON.stringify({
+        stageId: "ux_review",
+        stageName: "UX Review",
+        stageIndex: 4,
+        maxIterations: 6,
+        onExhausted: "human_gate",
+        evaluator: {
+          role: "ux_reviewer",
+          agentConnectionId: "agent-copilot",
+          agentName: "GitHub Copilot CLI",
+          model: "gemini-4-hydrogen",
+          prompt: "Review screenshots",
+        },
+        optimizer: {
+          role: "ux_engineer",
+          agentConnectionId: "agent-omp",
+          agentName: "Oh My Pi (OMP)",
+          model: "homelab/auto",
+          prompt: "Apply fixes",
+          useWorktree: true,
+        },
+        postFixCheck: { command: "pnpm run build", expect: "exit_0" },
+      }),
+      outputs_json: JSON.stringify({
+        currentPhase: "evaluator",
+        phaseStartedAt: "2026-12-31T12:44:00Z",
+        phaseIteration: 2,
+        iterationsUsed: 1,
+        verdict: "NEEDS WORK",
+        passed: false,
+        findings: ["stale finding from pass 1"],
+        maxIterations: 6,
+        history: [
+          {
+            iteration: 1,
+            verdict: "NEEDS WORK",
+            passed: false,
+            findings: ["Mobile chip overflows"],
+            evaluatorSummary: "Found issues",
+            evaluatorOutputs: { verdict: "NEEDS WORK" },
+            evaluatorAgentConnectionId: "agent-copilot",
+            evaluatorAgentName: "GitHub Copilot CLI",
+            evaluatorModel: "gemini-4-hydrogen",
+            optimizerSummary: "Applied fixes",
+            optimizerAgentConnectionId: "agent-omp",
+            optimizerAgentName: "Oh My Pi (OMP)",
+            optimizerModel: "homelab/auto",
+          },
+        ],
+      }),
+    });
+
+    const summary = parseLoopExecutionSummary(liveLoopTask);
+    expect(summary).not.toBeNull();
+    // Live loop_iteration (2) wins over stale outputs.iterationsUsed (1).
+    expect(summary?.currentIteration).toBe(2);
+    expect(summary?.maxIterations).toBe(6);
+    expect(summary?.livePhase).toBe("evaluator");
+    expect(summary?.phaseStartedAt).toBe("2026-12-31T12:44:00Z");
+    expect(summary?.activeRole).toBe("ux_reviewer");
+    expect(summary?.verdict).toBeNull();
+    expect(summary?.passed).toBeNull();
+    expect(summary?.findings).toEqual([]);
+    expect(summary?.hasPostFixCheck).toBe(true);
+    expect(summary?.evaluatorSpec?.model).toBe("gemini-4-hydrogen");
+    expect(summary?.optimizerSpec?.agentConnectionId).toBe("agent-omp");
+    // Completed pass history keeps the actor metadata for per-pass attribution.
+    expect(summary?.history[0].verdict).toBe("NEEDS WORK");
+    expect(summary?.history[0].evaluatorAgentConnectionId).toBe("agent-copilot");
+    expect(summary?.history[0].evaluatorAgentName).toBe("GitHub Copilot CLI");
+    expect(summary?.history[0].evaluatorModel).toBe("gemini-4-hydrogen");
+    expect(summary?.history[0].optimizerAgentName).toBe("Oh My Pi (OMP)");
+  });
+
+  it("keeps fresh optimizer-phase verdicts while the loop is live", () => {
+    const optimizerPhaseTask = makeTask({
+      id: "task-loop-opt",
+      task_key: "ux_review_loop",
+      node_kind: "loop",
+      status: "in_progress",
+      assigned_role: "ux_engineer",
+      loop_iteration: 2,
+      loop_max_iterations: 6,
+      node_config_json: JSON.stringify({
+        stageId: "ux_review",
+        stageName: "UX Review",
+        stageIndex: 4,
+        maxIterations: 6,
+        evaluator: { role: "ux_reviewer", prompt: "Review" },
+        optimizer: { role: "ux_engineer", prompt: "Fix" },
+      }),
+      outputs_json: JSON.stringify({
+        currentPhase: "optimizer",
+        phaseStartedAt: "2026-12-31T12:50:00Z",
+        iterationsUsed: 2,
+        verdict: "NEEDS WORK",
+        passed: false,
+        findings: ["Contrast issue"],
+        maxIterations: 6,
+      }),
+    });
+
+    const summary = parseLoopExecutionSummary(optimizerPhaseTask);
+    expect(summary?.currentIteration).toBe(2);
+    expect(summary?.livePhase).toBe("optimizer");
+    expect(summary?.activeRole).toBe("ux_engineer");
+    expect(summary?.verdict).toBe("NEEDS WORK");
+    expect(summary?.findings).toEqual(["Contrast issue"]);
+  });
 });

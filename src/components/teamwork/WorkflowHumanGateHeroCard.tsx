@@ -27,6 +27,7 @@ import type {
   WorkflowGateDecision,
   WorkflowGateSummaryPill,
 } from "../../types";
+import { formatRoleLabel } from "../../utils/roleLabels";
 import { formatStatDuration } from "../../utils/sessionStats";
 import {
   getTaskNodeKind,
@@ -271,6 +272,20 @@ export default function WorkflowHumanGateHeroCard({
             })
           : "");
 
+    const evaluatorSpec = loopSummary?.evaluatorSpec ?? null;
+    const roleLabel = loopSummary?.evaluatorRole
+      ? formatRoleLabel(loopSummary.evaluatorRole)
+      : t("workflows:liveRun.loop.phaseEvaluator");
+    const actorLabel =
+      [
+        latestIter?.evaluatorAgentConnectionId
+          ? null
+          : (latestIter?.evaluatorAgentName ?? evaluatorSpec?.agentName),
+        latestIter?.evaluatorModel ?? evaluatorSpec?.model,
+      ]
+        .filter((part): part is string => Boolean(part && part.trim()))
+        .join(" · ") || null;
+
     return {
       verdictText,
       passBadge,
@@ -282,6 +297,8 @@ export default function WorkflowHumanGateHeroCard({
             pill.tone === "violet"
           : true),
       detail,
+      roleLabel,
+      actorLabel,
       taskId: upstreamLoopTask?.id ?? null,
     };
   }, [payload?.summaryPills, tasks, notes, t]);
@@ -591,10 +608,17 @@ export default function WorkflowHumanGateHeroCard({
                       : "text-warning",
                   )}
                 >
-                  {loopCard.passed && !/^[✓✕✗]/.test(loopCard.verdictText)
+                  {loopCard.passed && !/^[✕✗]/.test(loopCard.verdictText) && !/^✓/.test(loopCard.verdictText)
                     ? "✓ "
                     : ""}
                   {loopCard.verdictText}
+                </div>
+                <div
+                  data-testid="gate-hero-loop-role"
+                  className="font-mono text-[10px] text-muted-foreground truncate"
+                >
+                  {loopCard.roleLabel}
+                  {loopCard.actorLabel ? ` · ${loopCard.actorLabel}` : ""}
                 </div>
                 {loopCard.detail && (
                   <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2 break-words">

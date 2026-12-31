@@ -6155,6 +6155,7 @@ pub async fn handle_manage_teamwork(
                 assigned_role,
                 agent_id,
                 config_options,
+                None,
             )
             .await
             .map_err(AppControlError::action_failed)?;

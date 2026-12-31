@@ -635,7 +635,21 @@
       "iterationTab": "Passage {{index}}",
       "evaluatorSummary": "Résumé de l'évaluateur",
       "optimizerSummary": "Résumé du correcteur",
-      "noHistory": "Aucune itération enregistrée pour le moment."
+      "noHistory": "Aucune itération enregistrée pour le moment.",
+      "phaseEvaluator": "Évaluateur",
+      "phaseOptimizer": "Optimiseur",
+      "phasePostFixCheck": "Vérification post-correction",
+      "currentlyExecuting": "En cours d'exécution : {{actor}}",
+      "activeStepElapsedTitle": "Temps écoulé pour cette étape",
+      "nextStep": "puis : {{step}}",
+      "nextStepApplyFixes": "appliquer les corrections",
+      "nextStepReReview": "réexaminer",
+      "nextStepPostFixCheck": "vérification post-correction",
+      "nextStepFinalVerdict": "verdict final",
+      "onExhaustionPolicy": "En cas d'épuisement : {{policy}}",
+      "onExhaustionHumanGate": "Passage humain",
+      "onExhaustionFail": "Échec",
+      "historyPassRole": "Passe {{pass}} · {{role}} {{name}}"
     },
     "gate": {
       "heroBadge": "Validation humaine",

@@ -548,6 +548,28 @@ fn default_role() -> String {
     "implementer".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopRoleOverridePatch {
+    #[serde(default)]
+    pub agent_connection_id: Option<Option<String>>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub config_options: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub target_node_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTeamworkRoleOverrides {
+    #[serde(default)]
+    pub evaluator: Option<LoopRoleOverridePatch>,
+    #[serde(default)]
+    pub optimizer: Option<LoopRoleOverridePatch>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTeamworkTaskPatch {
@@ -561,6 +583,139 @@ pub struct UpdateTeamworkTaskPatch {
     pub use_worktree: Option<bool>,
     #[serde(default)]
     pub target_node_id: Option<Option<String>>,
+    /// Role-scoped actor overrides for bounded-loop tasks, persisted into
+    /// `node_config_json.evaluator` / `.optimizer` without touching the sibling role.
+    #[serde(default)]
+    pub role_overrides: Option<UpdateTeamworkRoleOverrides>,
+}
+
+async fn apply_loop_role_override_to_spec(
+    db: &Db,
+    spec: &mut serde_json::Map<String, Value>,
+    patch: &LoopRoleOverridePatch,
+) -> Result<(), String> {
+    if let Some(agent_patch) = patch.agent_connection_id.as_ref() {
+        match agent_patch {
+            Some(id) => {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    spec.remove("agentConnectionId");
+                    spec.remove("agentKind");
+                    spec.remove("agentName");
+                } else {
+                    spec.insert("agentConnectionId".to_string(), json!(trimmed));
+                    match crate::service::get_agent_connection(db, trimmed.to_string()).await {
+                        Ok(agent) => {
+                            spec.insert("agentName".to_string(), json!(agent.name));
+                            if let Some(kind) = agent
+                                .agent_kind
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|k| !k.is_empty())
+                            {
+                                spec.insert("agentKind".to_string(), json!(kind));
+                            } else {
+                                spec.remove("agentKind");
+                            }
+                        }
+                        Err(_) => {
+                            spec.remove("agentKind");
+                            spec.remove("agentName");
+                        }
+                    }
+                }
+            }
+            None => {
+                spec.remove("agentConnectionId");
+                spec.remove("agentKind");
+                spec.remove("agentName");
+            }
+        }
+    }
+    if let Some(model_patch) = patch.model.as_ref() {
+        match model_patch {
+            Some(model) => {
+                let trimmed = model.trim();
+                if trimmed.is_empty() {
+                    spec.remove("model");
+                } else {
+                    spec.insert("model".to_string(), json!(trimmed));
+                }
+            }
+            None => {
+                spec.remove("model");
+            }
+        }
+    }
+    if let Some(opts) = patch.config_options.as_ref() {
+        if opts.is_empty() {
+            spec.remove("configOptions");
+        } else {
+            let val = serde_json::to_value(opts).map_err(|e| e.to_string())?;
+            spec.insert("configOptions".to_string(), val);
+        }
+    }
+    if let Some(target_patch) = patch.target_node_id.as_ref() {
+        match target_patch {
+            Some(id) => {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    spec.remove("targetNodeId");
+                } else {
+                    spec.insert("targetNodeId".to_string(), json!(trimmed));
+                }
+            }
+            None => {
+                spec.remove("targetNodeId");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Applies role-scoped evaluator/optimizer overrides to a loop task's
+/// `node_config_json` without touching the untouched sibling role.
+pub async fn apply_loop_role_overrides(
+    db: &Db,
+    node_config_json: Option<&str>,
+    overrides: &UpdateTeamworkRoleOverrides,
+) -> Result<String, String> {
+    let raw = node_config_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Loop task is missing node_config_json; cannot apply role overrides.".to_string()
+        })?;
+    let mut cfg_val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid loop node configuration: {}", e))?;
+    let root = cfg_val
+        .as_object_mut()
+        .ok_or_else(|| "Loop node configuration must be a JSON object.".to_string())?;
+
+    if let Some(evaluator_patch) = overrides.evaluator.as_ref() {
+        let Some(role_val) = root.get_mut("evaluator") else {
+            return Err("Loop configuration has no 'evaluator' role to override.".to_string());
+        };
+        let spec = role_val
+            .as_object_mut()
+            .ok_or_else(|| "Loop evaluator configuration must be a JSON object.".to_string())?;
+        apply_loop_role_override_to_spec(db, spec, evaluator_patch).await?;
+    }
+    if let Some(optimizer_patch) = overrides.optimizer.as_ref() {
+        let key = if root.contains_key("optimizer") || !root.contains_key("fixer") {
+            "optimizer"
+        } else {
+            "fixer"
+        };
+        let Some(role_val) = root.get_mut(key) else {
+            return Err("Loop configuration has no 'optimizer' role to override.".to_string());
+        };
+        let spec = role_val
+            .as_object_mut()
+            .ok_or_else(|| "Loop optimizer configuration must be a JSON object.".to_string())?;
+        apply_loop_role_override_to_spec(db, spec, optimizer_patch).await?;
+    }
+    Ok(serde_json::to_string(&cfg_val).map_err(|e| e.to_string())?)
 }
 
 #[derive(Debug, Clone)]
@@ -2196,6 +2351,19 @@ pub async fn update_teamwork_task(
         Some(opt) => opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         None => existing.target_node_id,
     };
+    let node_config_json = if let Some(overrides) = patch.role_overrides.as_ref() {
+        if existing.node_kind != "loop" {
+            return Err(format!(
+                "Role overrides are only supported for loop tasks (task '{}' has node_kind '{}').",
+                existing.task_key, existing.node_kind
+            ));
+        }
+        Some(
+            apply_loop_role_overrides(db, existing.node_config_json.as_deref(), overrides).await?,
+        )
+    } else {
+        existing.node_config_json.clone()
+    };
 
     let deps_json = match patch.depends_on {
         Some(deps) => {
@@ -2227,7 +2395,7 @@ pub async fn update_teamwork_task(
 
     let now = Utc::now();
     query(
-        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, node_config_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(title.trim())
     .bind(&description)
@@ -2238,6 +2406,7 @@ pub async fn update_teamwork_task(
     .bind(&deps_json)
     .bind(use_worktree)
     .bind(&target_node_id)
+    .bind(&node_config_json)
     .bind(&now)
     .bind(&task_id)
     .execute(db)

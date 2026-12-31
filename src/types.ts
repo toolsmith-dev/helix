@@ -1977,6 +1977,18 @@ export interface UpsertTeamworkTaskInput {
   targetNodeId?: string | null;
 }
 
+export interface LoopRoleOverridePatch {
+  agentConnectionId?: string | null;
+  model?: string | null;
+  configOptions?: Record<string, string> | null;
+  targetNodeId?: string | null;
+}
+
+export interface UpdateTeamworkRoleOverrides {
+  evaluator?: LoopRoleOverridePatch | null;
+  optimizer?: LoopRoleOverridePatch | null;
+}
+
 export interface UpdateTeamworkTaskPatch {
   title?: string;
   description?: string;
@@ -1987,6 +1999,7 @@ export interface UpdateTeamworkTaskPatch {
   dependsOn?: string[];
   useWorktree?: boolean;
   targetNodeId?: string | null;
+  roleOverrides?: UpdateTeamworkRoleOverrides | null;
 }
 
 export interface SecretMetadata {

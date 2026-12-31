@@ -251,6 +251,7 @@ import type {
   DelegateRemoteTaskResult,
   RemoteDelegationSnapshot,
   Transport,
+  UpdateTeamworkRoleOverrides,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
   UsageReport,
@@ -2266,12 +2267,14 @@ export const retryTeamworkTask = (
   assignedRole?: string | null,
   agentConnectionId?: string | null,
   configOptions?: Record<string, string> | null,
+  roleOverrides?: UpdateTeamworkRoleOverrides | null,
 ): Promise<TeamworkTask> =>
   invoke("retry_teamwork_task", {
     taskId,
     assignedRole: assignedRole ?? null,
     agentConnectionId: agentConnectionId ?? null,
     configOptions: configOptions ?? null,
+    roleOverrides: roleOverrides ?? null,
   });
 
 export const updateTeamworkRunConfig = (

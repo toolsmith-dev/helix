@@ -1469,4 +1469,99 @@ describe("TeamworkDrawer", () => {
     expect(verdictPill.className).toContain("amber");
     expect(verdictPill.className).not.toContain("emerald");
   });
+
+  it("renders bounded-loop role actors and the live executing phase in the board task list", () => {
+    const agents = [
+      {
+        id: "agent-copilot",
+        name: "GitHub Copilot CLI",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+      {
+        id: "agent-omp",
+        name: "Oh My Pi (OMP)",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ];
+    const wfTasks: TeamworkTask[] = [
+      {
+        ...tasks[0],
+        id: "t-loop-live",
+        task_key: "review_fix",
+        title: "Review ⇄ Fix",
+        assigned_role: "ux_engineer",
+        status: "in_progress",
+        node_kind: "loop",
+        loop_iteration: 2,
+        loop_max_iterations: 6,
+        node_config_json: JSON.stringify({
+          maxIterations: 6,
+          onExhausted: "human_gate",
+          evaluator: {
+            role: "ux_reviewer",
+            agentConnectionId: "agent-copilot",
+            agentName: "GitHub Copilot CLI",
+            model: "gemini-4-hydrogen",
+            prompt: "Review",
+          },
+          optimizer: {
+            role: "ux_engineer",
+            agentConnectionId: "agent-omp",
+            agentName: "Oh My Pi (OMP)",
+            model: "homelab/auto",
+            prompt: "Fix",
+          },
+          postFixCheck: { command: "pnpm run build", expect: "exit_0" },
+        }),
+        outputs_json: JSON.stringify({
+          currentPhase: "optimizer",
+          phaseStartedAt: "2026-12-31T12:50:00Z",
+          // Stale counter from pass 1 must not regress the badge to Pass 1/6.
+          iterationsUsed: 1,
+          verdict: "NEEDS WORK",
+          passed: false,
+          maxIterations: 6,
+        }),
+      },
+    ];
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running", workflow_id: "repo:feature-ship" }}
+        tasks={wfTasks}
+        notes={[]}
+        agents={agents}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Pass 2/6")).toBeInTheDocument();
+    expect(screen.queryByText("NEEDS WORK")).toBeNull();
+    const roles = screen.getByTestId("drawer-loop-roles-review_fix");
+    expect(roles).toHaveTextContent("UX Reviewer");
+    expect(roles).toHaveTextContent("GitHub Copilot CLI · gemini-4-hydrogen");
+    expect(roles).toHaveTextContent("UX Engineer");
+    expect(roles).toHaveTextContent("Oh My Pi (OMP) · homelab/auto");
+    const live = screen.getByTestId("drawer-loop-live-phase-review_fix");
+    expect(live).toHaveTextContent(
+      "Currently executing: Optimizer — UX Engineer (Oh My Pi (OMP) · homelab/auto)",
+    );
+    expect(live).toHaveTextContent("then: post-fix check");
+  });
 });

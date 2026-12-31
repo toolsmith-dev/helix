@@ -25,8 +25,9 @@ use crate::workflows::{
     clamp_loop_max_iterations, evaluate_template_value, evaluate_when_expr, interpolate_template,
     normalize_role_key, parse_output_schema_json, parse_workflow_node_config,
     resolve_agent_ref_fields, validate_step_outputs, AgentResolutionContext, CheckExpectation,
-    LoopAgentSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext, WorkflowBindingPolicy,
-    WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE, DEFAULT_REVIEWER_ROLE,
+    LoopAgentSpec, LoopCheckSpec, LoopExhaustedPolicy, TemplateContext, TemplateLoopContext,
+    WorkflowBindingPolicy, WorkflowNodeConfig, WorkflowOutputType, DEFAULT_IMPLEMENTER_ROLE,
+    DEFAULT_REVIEWER_ROLE,
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW, MAX_LOOP_ITERATIONS,
     MIN_LOOP_ITERATIONS,
 };
@@ -42,8 +43,9 @@ pub use super::executor::{
 };
 
 use super::{
-    add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
-    default_team_roles, dependency_would_cycle, emit_run_updated, emit_stats_updated,
+    add_teamwork_note, apply_auto_generated_roles, apply_loop_role_overrides,
+    build_team_generator_prompt_with_current, default_team_roles, dependency_would_cycle,
+    emit_run_updated, emit_stats_updated,
     emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, find_role_config,
     get_team_preset,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
@@ -51,9 +53,9 @@ use super::{
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
     validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, ResolveWorkflowGateInput,
     ResolveWorkflowGateResult, StartTeamworkRunInput, TeamRoleConfig, TeamworkRun,
-    TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask, UpsertTeamworkTaskInput,
-    WorkflowGateActionOption, WorkflowGateArtifactPreview, WorkflowGateAvailableActions,
-    WorkflowGatePayload, WorkflowGateSummaryPill,
+    TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask, UpdateTeamworkRoleOverrides,
+    UpsertTeamworkTaskInput, WorkflowGateActionOption, WorkflowGateArtifactPreview,
+    WorkflowGateAvailableActions, WorkflowGatePayload, WorkflowGateSummaryPill,
 };
 
 // ---------------------------------------------------------------------------
@@ -5267,6 +5269,12 @@ pub struct LoopIterationRecord {
     pub evaluator_outputs: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_model: Option<String>,
     #[serde(default)]
     pub evaluator_duration_ms: u64,
     #[serde(default)]
@@ -5275,6 +5283,12 @@ pub struct LoopIterationRecord {
     pub optimizer_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimizer_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_agent_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimizer_worktree_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5622,6 +5636,12 @@ impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
             .execute(&self.db)
             .await;
         }
+        // Substep completion must never be surfaced as the parent loop task
+        // completing: emit the restored parent row so UI status stays in_progress
+        // between iterations.
+        if let Ok(restored) = get_teamwork_task(&self.db, &before_task.id).await {
+            emit_task_updated(self.sink.as_ref(), &restored);
+        }
 
         let effective_status = if run_cancelled || after_task.status == "cancelled" {
             "cancelled".to_string()
@@ -5780,6 +5800,60 @@ fn aggregate_loop_telemetry(history: &[LoopIterationRecord]) -> (LoopSubstepTele
         total_duration_ms = total_duration_ms.saturating_add(entry.duration_ms);
     }
     (total, total_duration_ms)
+}
+
+fn loop_spec_actor_meta(spec: &LoopAgentSpec) -> (Option<String>, Option<String>, Option<String>) {
+    let clean = |raw: Option<&str>| {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let model = clean(spec.model.as_deref())
+        .or_else(|| clean(spec.config_options.get("model").map(String::as_str)));
+    (
+        clean(spec.agent_connection_id.as_deref()),
+        clean(spec.agent_name.as_deref()),
+        model,
+    )
+}
+
+fn set_loop_live_phase(
+    obj: &mut serde_json::Map<String, Value>,
+    phase: &str,
+    started_at: &str,
+    iteration: u32,
+) {
+    obj.insert("currentPhase".to_string(), json!(phase));
+    obj.insert("phaseStartedAt".to_string(), json!(started_at));
+    obj.insert("phaseIteration".to_string(), json!(iteration));
+}
+
+/// Re-reads the persisted `node_config_json` before each loop substep so
+/// role-scoped agent/model switches apply to subsequent passes without
+/// resetting loop progress.
+async fn refresh_loop_runtime_specs(
+    db: &Db,
+    task_id: &str,
+    evaluator_spec: &mut LoopAgentSpec,
+    optimizer_spec: &mut Option<LoopAgentSpec>,
+    pass_when: &mut Option<String>,
+    post_fix_check: &mut Option<LoopCheckSpec>,
+) {
+    let Ok(fresh_task) = get_teamwork_task(db, task_id).await else {
+        return;
+    };
+    let Some(fresh_cfg) = parse_workflow_node_config(fresh_task.node_config_json.as_deref())
+    else {
+        return;
+    };
+    if let Some(spec) = fresh_cfg.evaluator {
+        *evaluator_spec = spec;
+    }
+    if let Some(spec) = fresh_cfg.optimizer {
+        *optimizer_spec = Some(spec);
+    }
+    *pass_when = fresh_cfg.pass_when;
+    *post_fix_check = fresh_cfg.post_fix_check;
 }
 
 fn build_loop_outputs_value(
@@ -6490,7 +6564,7 @@ pub async fn execute_loop_task_with_runner(
         .on_exhausted
         .unwrap_or(LoopExhaustedPolicy::HumanGate);
 
-    let Some(evaluator_spec) = node_cfg.evaluator.clone() else {
+    let Some(mut evaluator_spec) = node_cfg.evaluator.clone() else {
         let msg = format!(
             "Review ⇄ Fix Loop '{}' is missing its `evaluator` step configuration.",
             task.task_key
@@ -6567,6 +6641,9 @@ pub async fn execute_loop_task_with_runner(
 
     let start_iter = persisted_iter.saturating_add(1).max(MIN_LOOP_ITERATIONS);
     let mut loop_ctx = build_loop_context_from_history(start_iter, max_iterations, &history);
+    let mut optimizer_spec: Option<LoopAgentSpec> = node_cfg.optimizer.clone();
+    let mut pass_when: Option<String> = node_cfg.pass_when.clone();
+    let mut post_fix_check_spec: Option<LoopCheckSpec> = node_cfg.post_fix_check.clone();
 
     for iter in start_iter..=max_iterations {
         if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
@@ -6578,12 +6655,45 @@ pub async fn execute_loop_task_with_runner(
         loop_ctx.iteration = iter;
         loop_ctx.max_iterations = max_iterations;
 
-        // Persist `loop_iteration` BEFORE running the evaluator so crashes never lose progress.
+        // Pick up role-scoped agent/model switches before each pass without
+        // resetting loop progress.
+        refresh_loop_runtime_specs(
+            &db,
+            &task_id,
+            &mut evaluator_spec,
+            &mut optimizer_spec,
+            &mut pass_when,
+            &mut post_fix_check_spec,
+        )
+        .await;
+
+        // Persist `loop_iteration` AND the live evaluator phase before running the
+        // evaluator so crashes never lose progress and the UI never shows stale
+        // pass/verdict data from the previous iteration while pass N is starting.
+        let phase_started_at = iter_started_at.to_rfc3339();
+        let mut live_start_outputs = build_loop_outputs_value(
+            "",
+            false,
+            false,
+            iter,
+            max_iterations,
+            &[],
+            &BTreeMap::new(),
+            &history,
+        );
+        if let Some(obj) = live_start_outputs.as_object_mut() {
+            obj.insert("verdict".to_string(), Value::Null);
+            obj.insert("passed".to_string(), Value::Null);
+            obj.insert("findings".to_string(), json!([]));
+            set_loop_live_phase(obj, "evaluator", &phase_started_at, iter);
+        }
+        let live_start_outputs_json = serde_json::to_string(&live_start_outputs).ok();
         let _ = query(
-            "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = ?, loop_max_iterations = ?, updated_at = ? WHERE id = ? AND status != 'cancelled'",
+            "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, completed_at = NULL, updated_at = ? WHERE id = ? AND status != 'cancelled'",
         )
         .bind(iter as i64)
         .bind(max_iterations as i64)
+        .bind(&live_start_outputs_json)
         .bind(&iter_started_at)
         .bind(&task_id)
         .execute(&db)
@@ -6904,8 +7014,7 @@ pub async fn execute_loop_task_with_runner(
         loop_ctx.last_evaluator_outputs = eval_outputs_map.clone();
         loop_ctx.previous_findings = findings.clone();
 
-        let (passed, verdict_label) = if let Some(pass_expr) = node_cfg
-            .pass_when
+        let (passed, verdict_label) = if let Some(pass_expr) = pass_when
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -7020,6 +7129,7 @@ pub async fn execute_loop_task_with_runner(
             }
         };
 
+        let (eval_agent_id, eval_agent_name, eval_model) = loop_spec_actor_meta(&evaluator_spec);
         let mut iter_record = LoopIterationRecord {
             iteration: iter,
             started_at: iter_started_at.to_rfc3339(),
@@ -7030,10 +7140,16 @@ pub async fn execute_loop_task_with_runner(
             evaluator_summary: eval_res.summary.clone(),
             evaluator_outputs: eval_outputs_map.clone(),
             evaluator_session_id: eval_res.worker_session_id.clone(),
+            evaluator_agent_connection_id: eval_agent_id,
+            evaluator_agent_name: eval_agent_name,
+            evaluator_model: eval_model,
             evaluator_duration_ms: eval_res.duration_ms,
             evaluator_telemetry: eval_res.telemetry.clone(),
             optimizer_summary: None,
             optimizer_session_id: None,
+            optimizer_agent_connection_id: None,
+            optimizer_agent_name: None,
+            optimizer_model: None,
             optimizer_worktree_branch: None,
             optimizer_duration_ms: None,
             optimizer_telemetry: None,
@@ -7123,11 +7239,13 @@ pub async fn execute_loop_task_with_runner(
             .await;
         }
 
-        // Persist incremental evaluator result before running fixer so mid-iteration crashes keep findings.
+        // Persist incremental evaluator result + live optimizer phase before running
+        // fixer so mid-iteration crashes keep findings and the UI shows the current step.
         {
             let mut preview_history = history.clone();
             preview_history.push(iter_record.clone());
-            let interim_outputs = serde_json::to_string(&build_loop_outputs_value(
+            let interim_now = Utc::now();
+            let mut interim_outputs_val = build_loop_outputs_value(
                 &verdict_label,
                 false,
                 false,
@@ -7136,16 +7254,22 @@ pub async fn execute_loop_task_with_runner(
                 &findings,
                 &eval_outputs_map,
                 &preview_history,
-            ))
-            .ok();
+            );
+            if let Some(obj) = interim_outputs_val.as_object_mut() {
+                set_loop_live_phase(obj, "optimizer", &interim_now.to_rfc3339(), iter);
+            }
+            let interim_outputs = serde_json::to_string(&interim_outputs_val).ok();
             let _ = query(
                 "UPDATE teamwork_tasks SET outputs_json = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&interim_outputs)
-            .bind(&Utc::now())
+            .bind(&interim_now)
             .bind(&task_id)
             .execute(&db)
             .await;
+            if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
         }
 
         let _ = add_teamwork_note(
@@ -7166,8 +7290,20 @@ pub async fn execute_loop_task_with_runner(
         )
         .await;
 
+        // Re-read node config before the fixer so a role switch made while the
+        // evaluator was running applies to this pass.
+        refresh_loop_runtime_specs(
+            &db,
+            &task_id,
+            &mut evaluator_spec,
+            &mut optimizer_spec,
+            &mut pass_when,
+            &mut post_fix_check_spec,
+        )
+        .await;
+
         // Run optimizer / fixer substep
-        let Some(optimizer_spec) = node_cfg.optimizer.clone() else {
+        let Some(optimizer_spec) = optimizer_spec.clone() else {
             history.push(iter_record);
             let msg = format!(
                 "Review ⇄ Fix Loop '{}' returned `{}` on iteration {}/{}, but has no `optimizer`/`fixer` step configured.",
@@ -7321,6 +7457,10 @@ pub async fn execute_loop_task_with_runner(
             }
         };
 
+        let (opt_agent_id, opt_agent_name, opt_model) = loop_spec_actor_meta(&optimizer_spec);
+        iter_record.optimizer_agent_connection_id = opt_agent_id;
+        iter_record.optimizer_agent_name = opt_agent_name;
+        iter_record.optimizer_model = opt_model;
         iter_record.optimizer_summary = Some(opt_res.summary.clone());
         iter_record.optimizer_session_id = opt_res.worker_session_id.clone();
         iter_record.optimizer_worktree_branch = opt_res.worktree_branch.clone();
@@ -7536,9 +7676,44 @@ pub async fn execute_loop_task_with_runner(
         }
 
         // Optional deterministic `postFixCheck` Shell Check in integration worktree
-        if let Some(ref check_spec) = node_cfg.post_fix_check {
+        if let Some(check_spec) = &post_fix_check_spec {
             let raw_cmd = check_spec.command.trim();
             if !raw_cmd.is_empty() {
+                // Emit the live post-fix check phase before running the shell check.
+                let check_phase_now = Utc::now();
+                let mut preview_history = history.clone();
+                preview_history.push(iter_record.clone());
+                let mut check_phase_outputs = build_loop_outputs_value(
+                    &verdict_label,
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &findings,
+                    &eval_outputs_map,
+                    &preview_history,
+                );
+                if let Some(obj) = check_phase_outputs.as_object_mut() {
+                    set_loop_live_phase(
+                        obj,
+                        "post_fix_check",
+                        &check_phase_now.to_rfc3339(),
+                        iter,
+                    );
+                }
+                if let Ok(check_phase_json) = serde_json::to_string(&check_phase_outputs) {
+                    let _ = query(
+                        "UPDATE teamwork_tasks SET outputs_json = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&check_phase_json)
+                    .bind(&check_phase_now)
+                    .bind(&task_id)
+                    .execute(&db)
+                    .await;
+                    if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                        emit_task_updated(sink.as_ref(), &updated);
+                    }
+                }
                 let mut check_template_ctx = eval_template_ctx.clone();
                 check_template_ctx.loop_ctx = Some(loop_ctx.clone());
                 let check_cmd = match interpolate_template(raw_cmd, &check_template_ctx) {
@@ -9443,6 +9618,7 @@ pub async fn retry_teamwork_task(
     assigned_role: Option<String>,
     agent_connection_id: Option<String>,
     config_options: Option<HashMap<String, String>>,
+    role_overrides: Option<UpdateTeamworkRoleOverrides>,
 ) -> Result<TeamworkTask, String> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let existing = get_teamwork_task(&db, &task_id).await?;
@@ -9457,10 +9633,22 @@ pub async fn retry_teamwork_task(
                 assigned_role,
                 agent_connection_id,
                 config_options,
+                role_overrides,
             )
             .await;
         }
     }
+    let node_config_json = if let Some(overrides) = role_overrides.as_ref() {
+        if existing.node_kind != "loop" {
+            return Err(format!(
+                "Role overrides are only supported for loop tasks (task '{}' has node_kind '{}').",
+                existing.task_key, existing.node_kind
+            ));
+        }
+        Some(apply_loop_role_overrides(&db, existing.node_config_json.as_deref(), overrides).await?)
+    } else {
+        existing.node_config_json.clone()
+    };
     let was_in_progress = existing.status == "in_progress";
     let old_worker_session_id = existing.worker_session_id.clone();
 
@@ -9492,11 +9680,12 @@ pub async fn retry_teamwork_task(
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     if existing.node_kind == "loop" {
         query(
-            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, node_config_json = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&role)
         .bind(&agent)
         .bind(&config_options_json)
+        .bind(&node_config_json)
         .bind(&Utc::now())
         .bind(&task_id)
         .execute(&db)
@@ -9675,6 +9864,7 @@ pub async fn orchestrator_retry_teamwork_task(
     assigned_role: Option<String>,
     agent_connection_id: Option<String>,
     config_options: Option<HashMap<String, String>>,
+    role_overrides: Option<UpdateTeamworkRoleOverrides>,
 ) -> Result<TeamworkTask, String> {
     let existing = get_teamwork_task(&db, &task_id).await?;
     let now = Utc::now();
@@ -9780,6 +9970,7 @@ pub async fn orchestrator_retry_teamwork_task(
         assigned_role,
         agent_connection_id,
         config_options,
+        role_overrides,
     )
     .await
 }

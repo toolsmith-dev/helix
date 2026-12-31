@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import TeamworkTaskModal, {
   isTaskRunning,
   taskStatusPillClass,
@@ -571,5 +571,157 @@ describe("TeamworkTaskModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /artifacts\/spec\.md/i }));
     expect(onOpenWorkspaceFile).toHaveBeenCalledWith("artifacts/spec.md");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("shows bounded-loop live phase, both role actors, pass-role history, and modal role-scoped Switch", () => {
+    const onUpdateTask = vi.fn();
+    const onRetryTask = vi.fn();
+    const agents = [
+      {
+        id: "agent-copilot",
+        name: "GitHub Copilot CLI",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+      {
+        id: "agent-omp",
+        name: "Oh My Pi (OMP)",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ];
+    const loopTask: TeamworkTask = {
+      ...task,
+      id: "t-loop-live",
+      task_key: "ux_review_loop",
+      title: "UX Review and Improve Loop",
+      assigned_role: "ux_engineer",
+      status: "in_progress",
+      node_kind: "loop",
+      loop_iteration: 2,
+      loop_max_iterations: 6,
+      node_config_json: JSON.stringify({
+        maxIterations: 6,
+        onExhausted: "human_gate",
+        evaluator: {
+          role: "ux_reviewer",
+          agentConnectionId: "agent-copilot",
+          agentName: "GitHub Copilot CLI",
+          model: "gemini-4-hydrogen",
+          prompt: "Review",
+        },
+        optimizer: {
+          role: "ux_engineer",
+          agentConnectionId: "agent-omp",
+          agentName: "Oh My Pi (OMP)",
+          model: "homelab/auto",
+          prompt: "Fix",
+          useWorktree: true,
+        },
+        postFixCheck: { command: "pnpm run build", expect: "exit_0" },
+      }),
+      outputs_json: JSON.stringify({
+        currentPhase: "optimizer",
+        phaseStartedAt: "2026-12-31T12:50:00Z",
+        phaseIteration: 2,
+        // Stale counter from pass 1 must not regress the badge to Pass 1/6.
+        iterationsUsed: 1,
+        verdict: "NEEDS WORK",
+        passed: false,
+        findings: ["Contrast issue"],
+        maxIterations: 6,
+        history: [
+          {
+            iteration: 1,
+            verdict: "NEEDS WORK",
+            passed: false,
+            findings: ["Contrast issue"],
+            evaluatorSummary: "Pass 1 found issues.",
+            evaluatorOutputs: { verdict: "NEEDS WORK" },
+            evaluatorAgentConnectionId: "agent-copilot",
+            evaluatorAgentName: "GitHub Copilot CLI",
+            evaluatorModel: "gemini-4-hydrogen",
+            optimizerSummary: "Applied pass 1 fixes.",
+            optimizerAgentConnectionId: "agent-omp",
+            optimizerAgentName: "Oh My Pi (OMP)",
+            optimizerModel: "homelab/auto",
+          },
+        ],
+      }),
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={loopTask}
+        allTasks={[loopTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={agents}
+        onUpdateTask={onUpdateTask}
+        onRetryTask={onRetryTask}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("modal-loop-pass-badge")).toHaveTextContent("Pass 2/6");
+    expect(screen.getByTestId("modal-loop-role-evaluator")).toHaveTextContent(
+      "UX Reviewer",
+    );
+    expect(screen.getByTestId("modal-loop-role-evaluator")).toHaveTextContent(
+      "GitHub Copilot CLI · gemini-4-hydrogen",
+    );
+    expect(screen.getByTestId("modal-loop-role-optimizer")).toHaveTextContent(
+      "UX Engineer",
+    );
+    expect(screen.getByTestId("modal-loop-role-optimizer")).toHaveTextContent(
+      "Oh My Pi (OMP) · homelab/auto",
+    );
+    expect(screen.getByTestId("modal-loop-live-phase")).toHaveTextContent(
+      "Currently executing: Optimizer — UX Engineer (Oh My Pi (OMP) · homelab/auto)",
+    );
+    expect(screen.getByTestId("modal-loop-live-phase")).toHaveTextContent(
+      "then: post-fix check",
+    );
+    expect(screen.getByTestId("modal-loop-exhaustion-policy")).toHaveTextContent(
+      "On exhaustion: Human Gate",
+    );
+
+    // Completed pass history is labelled with pass + role + actor metadata.
+    const evaluatorPanel = screen.getByTestId("loop-iteration-panel-1");
+    expect(evaluatorPanel).toHaveTextContent("Pass 1 · Evaluator UX Reviewer");
+    expect(screen.getByTestId("loop-iteration-evaluator-actor")).toHaveTextContent(
+      "GitHub Copilot CLI · gemini-4-hydrogen",
+    );
+
+    // Modal exposes the same role-scoped Switch flow.
+    fireEvent.click(screen.getByTestId("modal-loop-switch-btn"));
+    const switchPanel = screen.getByTestId("modal-loop-switch-panel");
+    expect(switchPanel).toHaveTextContent("Switch which role?");
+    fireEvent.click(within(switchPanel).getByTestId("loop-switch-role-optimizer"));
+    const optimizerPanel = screen.getByTestId("loop-role-configurator");
+    expect(optimizerPanel).toHaveTextContent("Switch Optimizer — UX Engineer");
+    fireEvent.change(
+      within(optimizerPanel).getByLabelText("Model override for UX Engineer"),
+      { target: { value: "homelab/new" } },
+    );
+    fireEvent.click(
+      within(optimizerPanel).getByRole("button", { name: "Save (next pass)" }),
+    );
+    expect(onUpdateTask).toHaveBeenCalledTimes(1);
+    const patch = onUpdateTask.mock.calls[0][1];
+    expect(patch.roleOverrides.optimizer).toEqual({
+      agentConnectionId: "agent-omp",
+      model: "homelab/new",
+      configOptions: expect.objectContaining({ model: "homelab/new" }),
+    });
+    expect(patch.roleOverrides.evaluator).toBeUndefined();
   });
 });

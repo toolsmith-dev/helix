@@ -5897,6 +5897,16 @@ async fn dispatch_command_tail(
             let config_options: Option<std::collections::HashMap<String, String>> = args
                 .get("configOptions")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let role_overrides = args
+                .get("roleOverrides")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    serde_json::from_value::<helix_core::teamwork::UpdateTeamworkRoleOverrides>(
+                        v.clone(),
+                    )
+                })
+                .transpose()
+                .map_err(|e| format!("Invalid roleOverrides: {}", e))?;
             let res = helix_core::teamwork::engine::retry_teamwork_task(
                 Some(state.event_sink.clone()),
                 db.clone(),
@@ -5905,6 +5915,7 @@ async fn dispatch_command_tail(
                 opt_str_arg(args, "assignedRole"),
                 opt_str_arg(args, "agentConnectionId"),
                 config_options,
+                role_overrides,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
