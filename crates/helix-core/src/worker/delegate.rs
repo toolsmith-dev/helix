@@ -1809,6 +1809,7 @@ async fn execute_remote_delegation(
         None,
         sink.clone(),
         Some(db.clone()),
+        None,
     );
     let turn_started_at = Utc::now();
     active_turn_guard.set_turn_started_at(turn_started_at);

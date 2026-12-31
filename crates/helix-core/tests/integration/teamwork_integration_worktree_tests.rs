@@ -1,22 +1,28 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use chrono::Utc;
+use helix_core::acp::client::AcpClient;
+use helix_core::acp::transports::{
+    Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
+};
 use helix_core::captain::{build_captain_wakeup_prompt, CaptainChildEventKind};
 use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
 use helix_core::models::SESSION_KIND_CAPTAIN;
 use helix_core::service::{
     create_project, create_session, delete_session, get_session, update_ui_settings,
-    AcpSessionManager,
+    AcpSessionManager, ActiveTurnEntry, CachedAcpSession,
 };
 use helix_core::teamwork::engine::{
     auto_merge_remaining_completed_worktrees_for_run_with_resolver,
     auto_merge_upstream_worktrees_for_task, build_planner_prompt_with_context,
     cancel_teamwork_run, cleanup_teamwork_run_integration_worktree,
     ensure_teamwork_run_integration_worktree, execute_teamwork_dag,
-    prepare_local_worker_workspace,
+    inject_worktree_cleanup_failure_for_path, prepare_local_worker_workspace,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_task, upsert_teamwork_tasks, TeamworkRunConfig,
@@ -113,6 +119,90 @@ async fn setup_run_with_integration_worktree(label: &str) -> RunWorktreeFixture 
         run_id,
         wt_path,
         wt_branch,
+    }
+}
+
+struct HoldingTransport {
+    closed: AtomicBool,
+}
+
+impl HoldingTransport {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            closed: AtomicBool::new(false),
+        })
+    }
+}
+
+#[async_trait]
+impl Transport for HoldingTransport {
+    async fn send(&self, _message: String) -> TransportResult<()> {
+        Ok(())
+    }
+
+    async fn recv(&self) -> TransportResult<Option<String>> {
+        Ok(None)
+    }
+
+    async fn request_response(&self, _request: String) -> TransportResult<String> {
+        Ok("{}".to_string())
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> TransportResult<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        _request: String,
+        _on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        _on_traffic: Option<TrafficLogger>,
+    ) -> TransportResult<String> {
+        Ok("{}".to_string())
+    }
+
+    async fn close(&self) -> TransportResult<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn cached_session_for_worktree(wt_path: &str, transport: Arc<dyn Transport>) -> CachedAcpSession {
+    CachedAcpSession {
+        agent_id: "test-agent".to_string(),
+        client: Arc::new(AcpClient::from_transport(transport)),
+        acp_session_id: "acp-test".to_string(),
+        config_options: Vec::new(),
+        context_sent: false,
+        needs_context_reinjection: false,
+        supports_images: false,
+        supports_audio: false,
+        supports_embedded_context: false,
+        supports_session_list: false,
+        supports_session_load: false,
+        supports_session_resume: false,
+        supports_session_fork: false,
+        working_dir: wt_path.to_string(),
+        last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
+    }
+}
+
+fn active_turn_entry() -> ActiveTurnEntry {
+    ActiveTurnEntry {
+        turn_id: 1,
+        started_at_ms: Utc::now().timestamp_millis(),
+        streaming_text: Arc::new(Mutex::new(String::new())),
+        streaming_thought: Arc::new(Mutex::new(String::new())),
+        tool_calls: Arc::new(Mutex::new(Vec::new())),
+        plan: Arc::new(Mutex::new(Vec::new())),
+        subagents: Arc::new(Mutex::new(Vec::new())),
+        compactions: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -1199,4 +1289,254 @@ async fn failed_run_applies_same_safe_cleanup_rule() {
         .await
         .unwrap();
     assert_eq!(dirty_session.worktree_path.as_deref(), Some(dirty.wt_path.as_str()));
+}
+
+#[tokio::test]
+async fn idle_cached_acp_child_holding_integration_worktree_is_evicted_before_removal() {
+    let fx = setup_run_with_integration_worktree("EvictIdleChild").await;
+    let transport = HoldingTransport::new();
+    fx.acp.sessions.lock().await.insert(
+        fx.host_session_id.clone(),
+        cached_session_for_worktree(&fx.wt_path, transport.clone()),
+    );
+    assert!(!transport.closed.load(Ordering::SeqCst));
+
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+
+    assert!(
+        transport.closed.load(Ordering::SeqCst),
+        "cached ACP child referencing the worktree must be closed before removal"
+    );
+    assert!(
+        !Path::new(&fx.wt_path).exists(),
+        "integration worktree must be removed even when a live cached ACP child held it"
+    );
+    assert!(
+        !local_branch_exists(&fx.repo_dir.to_string_lossy(), &fx.wt_branch),
+        "merged integration branch must be deleted"
+    );
+    assert!(
+        fx.acp.sessions.lock().await.get(&fx.host_session_id).is_none(),
+        "evicted cached session must be removed from the ACP session cache"
+    );
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert!(run.integration_worktree_path.is_none());
+    assert!(run.integration_branch.is_none());
+    let session = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    assert!(session.worktree_path.is_none());
+    assert!(session.worktree_branch.is_none());
+    assert!(fx.acp.deferred_worktree_cleanups.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn sharing_violation_failure_is_retried_then_cleanup_succeeds() {
+    let fx = setup_run_with_integration_worktree("SharedViolation").await;
+    inject_worktree_cleanup_failure_for_path(&fx.wt_path, 1);
+
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+
+    assert!(
+        !Path::new(&fx.wt_path).exists(),
+        "cleanup must retry a single Windows sharing violation and remove the worktree"
+    );
+    assert!(!local_branch_exists(
+        &fx.repo_dir.to_string_lossy(),
+        &fx.wt_branch
+    ));
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert!(run.integration_worktree_path.is_none());
+    assert!(run.integration_branch.is_none());
+    assert!(fx.acp.deferred_worktree_cleanups.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn persistent_sharing_violation_records_deferred_cleanup_and_retries_boundedly() {
+    let fx = setup_run_with_integration_worktree("PersistentLock").await;
+    inject_worktree_cleanup_failure_for_path(&fx.wt_path, 100);
+
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+
+    assert!(
+        Path::new(&fx.wt_path).exists(),
+        "worktree must remain when removal keeps failing with sharing violations"
+    );
+    let deferred = fx
+        .acp
+        .deferred_worktree_cleanups
+        .lock()
+        .await
+        .get(&fx.run_id)
+        .cloned()
+        .expect("deferred cleanup must be recorded, not silently dropped");
+    assert!(
+        deferred.reason.contains("os error 32") || deferred.reason.contains("sharing violation"),
+        "deferred reason should preserve the underlying lock error: {}",
+        deferred.reason
+    );
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert_eq!(
+        run.integration_worktree_path.as_deref(),
+        Some(fx.wt_path.as_str())
+    );
+
+    // Clear the simulated lock and retry the recorded deferred cleanup.
+    inject_worktree_cleanup_failure_for_path(&fx.wt_path, 0);
+    fx.acp.retry_deferred_worktree_cleanups().await;
+    assert!(!Path::new(&fx.wt_path).exists());
+    assert!(fx.acp.deferred_worktree_cleanups.lock().await.is_empty());
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert!(run.integration_worktree_path.is_none());
+    assert!(run.integration_branch.is_none());
+}
+
+#[tokio::test]
+async fn deferred_cleanup_completes_after_active_child_terminates() {
+    let fx = setup_run_with_integration_worktree("DeferredActiveChild").await;
+    let transport = HoldingTransport::new();
+    fx.acp.sessions.lock().await.insert(
+        fx.host_session_id.clone(),
+        cached_session_for_worktree(&fx.wt_path, transport.clone()),
+    );
+    fx.acp
+        .active_turns
+        .lock()
+        .unwrap()
+        .insert(fx.host_session_id.clone(), active_turn_entry());
+
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+
+    assert!(
+        Path::new(&fx.wt_path).exists(),
+        "worktree must not be removed while a referencing session has an active turn"
+    );
+    assert!(
+        !transport.closed.load(Ordering::SeqCst),
+        "active child must not be evicted mid-turn"
+    );
+    assert!(
+        fx.acp
+            .deferred_worktree_cleanups
+            .lock()
+            .await
+            .contains_key(&fx.run_id),
+        "deferred cleanup must be recorded while the active turn blocks cleanup"
+    );
+
+    // Active child terminates: its turn ends while the cached ACP client is still open.
+    fx.acp
+        .active_turns
+        .lock()
+        .unwrap()
+        .remove(&fx.host_session_id);
+    fx.acp.retry_deferred_worktree_cleanups().await;
+
+    assert!(
+        transport.closed.load(Ordering::SeqCst),
+        "idle cached ACP child must be evicted during deferred retry"
+    );
+    assert!(!Path::new(&fx.wt_path).exists());
+    assert!(!local_branch_exists(
+        &fx.repo_dir.to_string_lossy(),
+        &fx.wt_branch
+    ));
+    assert!(fx.acp.sessions.lock().await.get(&fx.host_session_id).is_none());
+    assert!(fx.acp.deferred_worktree_cleanups.lock().await.is_empty());
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert!(run.integration_worktree_path.is_none());
+    assert!(run.integration_branch.is_none());
+    let session = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    assert!(session.worktree_path.is_none());
+    assert!(session.worktree_branch.is_none());
+}
+
+#[tokio::test]
+async fn terminal_cleanup_evicts_live_task_worktree_child_and_removes_merged_task_worktree() {
+    let fx = setup_run_with_integration_worktree("TaskWorktreeChild").await;
+    let host = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    let worker = create_session(
+        &fx.db,
+        host.project_id.clone(),
+        "Worker T1".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Make an integration branch commit ahead of main so the integration worktree must be
+    // preserved (safety invariant), while the task worktree branch is merged into it.
+    std::fs::write(Path::new(&fx.wt_path).join("feature.txt"), "feature\n").unwrap();
+    run_git(Path::new(&fx.wt_path), &["add", "feature.txt"]);
+    run_git(
+        Path::new(&fx.wt_path),
+        &["commit", "-m", "integration work"],
+    );
+    let task_branch = format!("helix/tw-{}-t1", &fx.run_id[..8]);
+    let task_wt = fx
+        .repo_dir
+        .join(".helix-worktrees")
+        .join(format!("helix-tw-{}-t1", &fx.run_id[..8]));
+    let task_wt_str = task_wt.to_string_lossy().to_string();
+    run_git(
+        Path::new(&fx.wt_path),
+        &["worktree", "add", "-b", &task_branch, &task_wt_str],
+    );
+    sqlx::query("UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?")
+        .bind(&task_wt_str)
+        .bind(&task_branch)
+        .bind(&worker.id)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, depends_on_json, status, use_worktree, worktree_branch, worker_session_id, worktree_merged, retry_count, max_retries, position, created_at, updated_at) VALUES (?, ?, 'T1', 'Task worktree', '', '', 'implementer', '[]', 'completed', 1, ?, ?, 1, 0, 1, 0, ?, ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&fx.run_id)
+    .bind(&task_branch)
+    .bind(&worker.id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&fx.db)
+    .await
+    .unwrap();
+
+    let transport = HoldingTransport::new();
+    fx.acp.sessions.lock().await.insert(
+        worker.id.clone(),
+        cached_session_for_worktree(&task_wt_str, transport.clone()),
+    );
+
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+
+    assert!(
+        transport.closed.load(Ordering::SeqCst),
+        "cached ACP child holding the task worktree must be evicted"
+    );
+    assert!(
+        !task_wt.exists(),
+        "merged task worktree must be removed by terminal cleanup"
+    );
+    assert!(!local_branch_exists(
+        &fx.wt_path,
+        &task_branch
+    ));
+    let worker = get_session(&fx.db, worker.id.clone()).await.unwrap();
+    assert!(worker.worktree_path.is_none());
+    assert!(fx.acp.sessions.lock().await.get(&worker.id).is_none());
+    assert!(
+        Path::new(&fx.wt_path).exists(),
+        "integration worktree with commits ahead of main must be preserved"
+    );
+    let run = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert_eq!(
+        run.integration_worktree_path.as_deref(),
+        Some(fx.wt_path.as_str())
+    );
 }

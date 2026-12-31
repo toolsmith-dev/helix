@@ -247,6 +247,9 @@ pub(crate) struct ActiveTurnGuard {
     last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
     sink: Option<Arc<dyn EventSink>>,
     db: Option<Db>,
+    /// Weak handle used to retry deferred worktree cleanups after the last
+    /// referencing turn finishes.
+    acp_manager: Option<std::sync::Weak<AcpSessionManager>>,
     /// Exact `active_turn_started_at` timestamp persisted for this turn, used to scope
     /// drop cleanup so it cannot wipe a newer turn's in-flight state.
     turn_started_at: StdMutex<Option<DateTime<Utc>>>,
@@ -266,6 +269,7 @@ impl ActiveTurnGuard {
         last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
         sink: Option<Arc<dyn EventSink>>,
         db: Option<Db>,
+        acp_manager: Option<std::sync::Weak<AcpSessionManager>>,
     ) -> Self {
         let inserted = if let Ok(mut active) = active_turns.lock() {
             active.insert(session_id.clone(), entry);
@@ -283,6 +287,7 @@ impl ActiveTurnGuard {
             last_activity,
             sink,
             db,
+            acp_manager,
             turn_started_at: StdMutex::new(None),
             disarmed: AtomicBool::new(false),
         }
@@ -325,6 +330,17 @@ impl Drop for ActiveTurnGuard {
             false
         };
         if removed {
+            if let Some(mgr) = self
+                .acp_manager
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        mgr.retry_deferred_worktree_cleanups().await;
+                    });
+                }
+            }
             if !self.disarmed.load(Ordering::Acquire) {
                 if let Some(db) = self.db.clone() {
                     let sid = self.session_id.clone();
@@ -454,8 +470,22 @@ impl Default for SessionOpenPostInsertGate {
     }
 }
 
+/// A terminal cleanup of a teamwork run worktree that could not complete yet because a
+/// referencing ACP session/turn was still active or a transient file lock remained.
+#[derive(Clone)]
+pub struct DeferredWorktreeCleanup {
+    pub run_id: String,
+    pub worktree_path: String,
+    pub reason: String,
+    pub db: Db,
+    pub sink: Option<Arc<dyn EventSink>>,
+}
+
 pub struct AcpSessionManager {
     pub sessions: Arc<TokioMutex<HashMap<String, CachedAcpSession>>>,
+    /// Pending terminal worktree cleanups keyed by teamwork run id. Retried when a
+    /// referencing ACP session closes or its active turn ends.
+    pub deferred_worktree_cleanups: Arc<TokioMutex<HashMap<String, DeferredWorktreeCleanup>>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub session_prompt_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub agent_probe_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
@@ -573,6 +603,7 @@ impl Default for AcpSessionManager {
     fn default() -> Self {
         Self {
             sessions: Arc::new(TokioMutex::new(HashMap::new())),
+            deferred_worktree_cleanups: Arc::new(TokioMutex::new(HashMap::new())),
             session_connect_locks: TokioMutex::new(HashMap::new()),
             session_prompt_locks: TokioMutex::new(HashMap::new()),
             agent_probe_locks: Arc::new(TokioMutex::new(HashMap::new())),
@@ -1020,6 +1051,26 @@ impl AcpSessionManager {
         }
     }
 
+    /// Retry all deferred terminal worktree cleanups. Safe to call from any session
+    /// lifecycle hook; each entry is re-registered if cleanup still has to wait.
+    pub async fn retry_deferred_worktree_cleanups(&self) {
+        let pending: Vec<(String, Db, Option<Arc<dyn EventSink>>)> = {
+            let map = self.deferred_worktree_cleanups.lock().await;
+            map.values()
+                .map(|entry| (entry.run_id.clone(), entry.db.clone(), entry.sink.clone()))
+                .collect()
+        };
+        for (run_id, db, sink) in pending {
+            crate::teamwork::engine::cleanup_teamwork_run_integration_worktree(
+                &db,
+                sink.as_ref(),
+                Some(self),
+                &run_id,
+            )
+            .await;
+        }
+    }
+
     /// Close and remove a single cached ACP session (if present), along with its
     /// browser pool entry and memory version tracking. Returns `true` if a cached
     /// ACP client was closed.
@@ -1041,11 +1092,16 @@ impl AcpSessionManager {
         }
         self.browser_pool.close_session(session_id).await;
         self.desktop_manager.destroy_session_if_active(session_id).await;
-        if let Some(cached) = self.sessions.lock().await.remove(session_id) {
+        let closed = if let Some(cached) = self.sessions.lock().await.remove(session_id) {
             let _ = cached.client.close().await;
-            return true;
+            true
+        } else {
+            false
+        };
+        if closed {
+            self.retry_deferred_worktree_cleanups().await;
         }
-        false
+        closed
     }
 
     /// Close and disconnect all cached ACP sessions (typically called on app or
@@ -1213,6 +1269,7 @@ impl AcpSessionManager {
         };
 
         let count = evicted.len();
+        let closed_any = !evicted.is_empty();
         for (session_id, cached) in evicted {
             self.clear_session_logs(&session_id);
             self.clear_session_memory_versions(&session_id);
@@ -1235,6 +1292,9 @@ impl AcpSessionManager {
         }
         let _ = self.terminal_manager.prune_exited();
         let _ = self.desktop_manager.gc_idle_spaces_if_due().await;
+        if closed_any {
+            self.retry_deferred_worktree_cleanups().await;
+        }
         count
     }
 
@@ -1293,6 +1353,7 @@ impl AcpSessionManager {
         self.clear_completion_state(db, session_id).await;
         self.captain_manager.remove_session(session_id);
         let _ = self.remote_delegations.remove_for_session(session_id).await;
+        self.retry_deferred_worktree_cleanups().await;
     }
 
     pub fn start_idle_reaper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
@@ -7154,7 +7215,7 @@ pub async fn auto_cleanup_session_worktree_if_safe(
     Ok(cleaned)
 }
 
-fn normalize_worktree_path_for_compare(path: &str) -> String {
+pub(crate) fn normalize_worktree_path_for_compare(path: &str) -> String {
     let trimmed = path.trim();
     let canonical = std::fs::canonicalize(trimmed)
         .map(|p| p.to_string_lossy().to_string())
@@ -7172,6 +7233,72 @@ fn normalize_worktree_path_for_compare(path: &str) -> String {
     }
 }
 
+/// Returns `true` if `candidate` resolves to `root` or a path inside it.
+pub(crate) fn normalized_path_is_same_or_inside(candidate: &str, root: &str) -> bool {
+    let candidate_norm = normalize_worktree_path_for_compare(candidate);
+    let root_norm = normalize_worktree_path_for_compare(root);
+    if candidate_norm.is_empty() || root_norm.is_empty() {
+        return false;
+    }
+    if candidate_norm == root_norm {
+        return true;
+    }
+    if root_norm == "/" {
+        return candidate_norm.starts_with('/');
+    }
+    candidate_norm.starts_with(&format!("{}/", root_norm))
+}
+
+/// Returns every session id whose configured worktree, cached ACP working directory,
+/// or in-memory working-directory override resolves to `worktree_path` or a path
+/// inside it.
+pub async fn session_ids_referencing_worktree(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    worktree_path: &str,
+) -> Vec<String> {
+    let wt = worktree_path.trim();
+    if wt.is_empty() {
+        return Vec::new();
+    }
+    let mut ids: HashSet<String> = HashSet::new();
+    if let Ok(rows) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT id, worktree_path FROM sessions WHERE worktree_path IS NOT NULL AND TRIM(worktree_path) != ''",
+    )
+    .fetch_all(db)
+    .await
+    {
+        for (sid, path) in rows {
+            if let Some(path) = path {
+                if normalized_path_is_same_or_inside(&path, wt) {
+                    ids.insert(sid);
+                }
+            }
+        }
+    }
+    if let Some(mgr) = acp_manager {
+        {
+            let cached = mgr.sessions.lock().await;
+            for (sid, entry) in cached.iter() {
+                if normalized_path_is_same_or_inside(&entry.working_dir, wt) {
+                    ids.insert(sid.clone());
+                }
+            }
+        }
+        {
+            let overrides = mgr.session_working_dir_overrides.lock().await;
+            for (sid, dir) in overrides.iter() {
+                if normalized_path_is_same_or_inside(dir, wt) {
+                    ids.insert(sid.clone());
+                }
+            }
+        }
+    }
+    let mut ids: Vec<String> = ids.into_iter().collect();
+    ids.sort();
+    ids
+}
+
 /// Returns `true` if any active running session (active turn or in-flight workstream)
 /// is currently using `worktree_path`.
 pub async fn has_active_session_in_worktree(
@@ -7187,32 +7314,33 @@ pub async fn has_active_session_in_worktree(
         return false;
     };
 
-    let mut active_ids: std::collections::HashSet<String> = mgr
-        .active_turns
-        .lock()
-        .ok()
-        .map(|g| g.keys().cloned().collect())
-        .unwrap_or_default();
-    active_ids.extend(mgr.workstream_governor.in_flight_session_ids());
-    if active_ids.is_empty() {
+    let referencing: HashSet<String> =
+        session_ids_referencing_worktree(db, Some(mgr), wt)
+            .await
+            .into_iter()
+            .collect();
+    if referencing.is_empty() {
         return false;
     }
-
-    let target_norm = normalize_worktree_path_for_compare(wt);
-    for sid in active_ids {
-        let row: Option<(Option<String>,)> =
-            sqlx::query_as("SELECT worktree_path FROM sessions WHERE id = ? LIMIT 1")
-                .bind(&sid)
-                .fetch_optional(db)
-                .await
-                .ok()
-                .flatten();
-        if let Some((Some(other_wt),)) = row {
-            if !other_wt.trim().is_empty()
-                && normalize_worktree_path_for_compare(&other_wt) == target_norm
-            {
-                return true;
-            }
+    if let Ok(active) = mgr.active_turns.lock() {
+        if active.keys().any(|sid| referencing.contains(sid)) {
+            return true;
+        }
+    }
+    if mgr
+        .workstream_governor
+        .in_flight_session_ids()
+        .iter()
+        .any(|sid| referencing.contains(sid))
+    {
+        return true;
+    }
+    if let Ok(dispatches) = mgr.in_flight_wakeup_dispatches.lock() {
+        if dispatches
+            .iter()
+            .any(|(sid, count)| *count > 0 && referencing.contains(sid))
+        {
+            return true;
         }
     }
     false
@@ -18092,6 +18220,7 @@ async fn send_prompt_inner(
         Some(cached.last_activity.clone()),
         sink.clone(),
         Some(db.clone()),
+        Some(Arc::downgrade(acp_manager)),
     );
     let turn_started_at = Utc::now();
     active_turn_guard.set_turn_started_at(turn_started_at);
@@ -34044,6 +34173,7 @@ pub async fn disconnect_session_acp(
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
     acp_manager.clear_completion_state(db, &session_id).await;
+    acp_manager.retry_deferred_worktree_cleanups().await;
     Ok(())
 }
 
