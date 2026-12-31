@@ -1,7 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
 import i18n, { applyDocumentLang } from "../i18n";
+
+// Dynamic-import heavy surfaces (KaTeX, Mermaid, large SessionView/App trees)
+// can exceed the 1s default when several jsdom workers share CPU.
+configure({ asyncUtilTimeout: 5_000 });
 
 afterEach(async () => {
   cleanup();
