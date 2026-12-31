@@ -183,6 +183,13 @@ async fn count_runs(state: &ServerState) -> i64 {
         .expect("count teamwork_runs")
 }
 
+async fn count_sessions(state: &ServerState) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM sessions")
+        .fetch_one(&state.db)
+        .await
+        .expect("count sessions")
+}
+
 fn build_triage_workflow_yaml(slug: &str) -> String {
     format!(
         r#"apiVersion: helix.workflow/v1
@@ -2218,6 +2225,7 @@ async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fa
         .to_string();
 
     let payload = b"{}";
+    let baseline_sessions = count_sessions(&state).await;
     let mut request = client.post(format!("{}/api/webhooks/workflows/strict-binding-http", base_url));
     for (k, v) in signed_webhook_headers(&strict_secret, payload, "http-strict-bind-1") {
         request = request.header(k, v);
@@ -2253,7 +2261,13 @@ async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fa
         rejected_body["details"]
     );
     assert!(rejected_body["runId"].is_null());
+    assert!(
+        rejected_body["sessionId"].is_null(),
+        "rejected bindings leaked session {}",
+        rejected_body["sessionId"]
+    );
     assert_eq!(count_runs(&state).await, 0);
+    assert_eq!(count_sessions(&state).await, baseline_sessions);
     let rejected_delivery_id = rejected_body["deliveryRecordId"]
         .as_str()
         .expect("deliveryRecordId")
@@ -2269,6 +2283,7 @@ async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fa
     .await;
     assert_eq!(rejected_delivery["status"], json!("rejected_bindings"));
     assert!(rejected_delivery["runId"].is_null());
+    assert!(rejected_delivery["sessionId"].is_null());
     assert!(
         rejected_delivery["errorMessage"]
             .as_str()
@@ -2305,7 +2320,30 @@ async fn http_inbound_webhook_strict_binding_422_rejected_bindings_replay_and_fa
     assert_eq!(replayed["httpStatus"], json!(202));
     assert_eq!(replayed["status"], json!("accepted"));
     let replayed_run_id = replayed["runId"].as_str().expect("replayed run id").to_string();
+    let replayed_session_id = replayed["sessionId"]
+        .as_str()
+        .expect("replayed session id")
+        .to_string();
     assert_eq!(count_runs(&state).await, 1);
+    assert_eq!(count_sessions(&state).await, baseline_sessions + 1);
+    let run_session_id: String =
+        sqlx::query_scalar("SELECT session_id FROM teamwork_runs WHERE id = ?")
+            .bind(&replayed_run_id)
+            .fetch_one(&state.db)
+            .await
+            .expect("fetch run session_id");
+    assert_eq!(run_session_id, replayed_session_id);
+    let replayed_session_title: String =
+        sqlx::query_scalar("SELECT title FROM sessions WHERE id = ?")
+            .bind(&replayed_session_id)
+            .fetch_one(&state.db)
+            .await
+            .expect("fetch replayed webhook session");
+    assert!(
+        replayed_session_title.starts_with("[Webhook] "),
+        "title={}",
+        replayed_session_title
+    );
     let run_config_json: String =
         sqlx::query_scalar("SELECT config_json FROM teamwork_runs WHERE id = ?")
             .bind(&replayed_run_id)

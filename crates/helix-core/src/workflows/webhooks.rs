@@ -2948,7 +2948,7 @@ async fn launch_workflow_for_delivery(
         binding_policy_override: None,
     };
 
-    match start_workflow_run_detailed(sink, db.clone(), acp_manager, launch_input).await {
+    match start_workflow_run_detailed(sink, db.clone(), Arc::clone(&acp_manager), launch_input).await {
         Ok(started) => {
             let super::compiler::StartedWorkflowRun {
                 run,
@@ -2994,6 +2994,10 @@ async fn launch_workflow_for_delivery(
             // Headless triggers are strict by default: unresolved bindings/targets are
             // a non-retryable 422 (`rejected_bindings`) with structured per-actor details,
             // and no workflow run row is persisted.
+            // The synthetic `[Webhook] …` session above was created before launch
+            // validation; roll it back so rejected deliveries never leave empty
+            // orphan sessions behind (mirrors `app_start_workflow` #438).
+            rollback_created_webhook_session(&db, &acp_manager, &session.id).await;
             let delivery_error = format!("{}: {}", err.code, err.message);
             let _ = update_inbound_delivery_row(
                 &db,
@@ -3001,7 +3005,7 @@ async fn launch_workflow_for_delivery(
                 WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS,
                 resolved_inputs_json.as_deref(),
                 None,
-                Some(&session.id),
+                None,
                 Some(&delivery_error),
             )
             .await;
@@ -3015,7 +3019,7 @@ async fn launch_workflow_for_delivery(
                 workflow_slug: endpoint.workflow_slug.clone(),
                 delivery_id,
                 run_id: None,
-                session_id: Some(session.id),
+                session_id: None,
                 mapped_inputs: Some(resolved_inputs),
                 replayed_from_id,
                 error: Some(err.message),
@@ -3027,6 +3031,7 @@ async fn launch_workflow_for_delivery(
             }
         }
         Err(err) => {
+            rollback_created_webhook_session(&db, &acp_manager, &session.id).await;
             let reason = format!("Failed to start workflow run: {}", err);
             let _ = update_inbound_delivery_row(
                 &db,
@@ -3034,7 +3039,7 @@ async fn launch_workflow_for_delivery(
                 WORKFLOW_DELIVERY_STATUS_FAILED,
                 resolved_inputs_json.as_deref(),
                 None,
-                Some(&session.id),
+                None,
                 Some(&reason),
             )
             .await;
@@ -3048,7 +3053,7 @@ async fn launch_workflow_for_delivery(
                 workflow_slug: endpoint.workflow_slug.clone(),
                 delivery_id,
                 run_id: None,
-                session_id: Some(session.id),
+                session_id: None,
                 mapped_inputs: Some(resolved_inputs),
                 replayed_from_id,
                 error: Some(reason),
@@ -3059,6 +3064,23 @@ async fn launch_workflow_for_delivery(
             binding_warnings: Vec::new(),
             }
         }
+    }
+}
+
+/// Best-effort rollback for the synthetic `[Webhook] …` session created by
+/// [`launch_workflow_for_delivery`] when the workflow launch is rejected or fails
+/// before returning. Only called with the fresh session id created for this
+/// delivery, so accepted/replayed deliveries keep their session.
+async fn rollback_created_webhook_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+) {
+    if let Err(err) = service::delete_session(db, acp_manager, session_id.to_string()).await {
+        eprintln!(
+            "[helix] Warning: failed to roll back workflow webhook session '{}' after rejected launch: {}",
+            session_id, err
+        );
     }
 }
 

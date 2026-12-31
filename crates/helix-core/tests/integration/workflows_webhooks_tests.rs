@@ -38,6 +38,7 @@ use helix_core::workflows::{
     SIGNATURE_STATUS_MISSING, SIGNATURE_STATUS_REPLAYED, SIGNATURE_STATUS_VALID_BEARER,
     SIGNATURE_STATUS_VALID_HMAC, WORKFLOW_DELIVERY_STATUS_ACCEPTED,
     WORKFLOW_DELIVERY_STATUS_DUPLICATE, WORKFLOW_DELIVERY_STATUS_FILTERED,
+    WORKFLOW_DELIVERY_STATUS_FAILED,
     WORKFLOW_DELIVERY_STATUS_REJECTED_AUTH, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS,
     WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS, WORKFLOW_DELIVERY_STATUS_REJECTED_REPLAY,
     WORKFLOW_EVENT_GATE_AWAITING,
@@ -130,6 +131,20 @@ async fn count_teamwork_runs(db: &helix_core::db::Db) -> i64 {
         .fetch_one(db)
         .await
         .expect("count teamwork_runs")
+}
+
+async fn count_sessions(db: &helix_core::db::Db) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM sessions")
+        .fetch_one(db)
+        .await
+        .expect("count sessions")
+}
+
+async fn count_webhook_sessions(db: &helix_core::db::Db) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM sessions WHERE title LIKE '[Webhook] %'")
+        .fetch_one(db)
+        .await
+        .expect("count webhook sessions")
 }
 
 async fn wait_for_run_status(
@@ -2177,6 +2192,396 @@ async fn inbound_webhook_strict_binding_failure_422_rejected_bindings_and_replay
         cfg["bindingReport"][0]["agent"]["source"],
         json!("workflowRole:reviewer")
     );
+}
+
+#[tokio::test]
+async fn inbound_webhook_rejections_roll_back_orphan_session_and_accepted_keep_sessions() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let ws = TempDir::new("helix-wf-whk-orphan-session");
+    let project = create_test_project(&db, "Webhook Orphan Session Project", ws.path()).await;
+    let baseline_sessions = count_sessions(&db).await;
+
+    let sign_headers = |secret: &str,
+                        body: &[u8],
+                        delivery_id: Option<&str>|
+     -> HashMap<String, String> {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "X-Helix-Signature-256".to_string(),
+            format!("sha256={}", compute_hmac_sha256_hex(secret, body)),
+        );
+        if let Some(did) = delivery_id {
+            headers.insert("X-Delivery-Id".to_string(), did.to_string());
+        }
+        headers
+    };
+
+    // 1. Strict binding rejection (BINDING_UNRESOLVED / UNKNOWN_AGENT_KIND) must
+    //    roll back the synthetic `[Webhook] …` session created before launch validation.
+    let temporary_reviewer = service::create_agent_connection_with_kind(
+        &db,
+        "Temporary Orphan Reviewer".to_string(),
+        "stdio".to_string(),
+        json!({"command": "mock-agent", "args": []}).to_string(),
+        None,
+        Some("missing-webhook-kind".to_string()),
+    )
+    .await
+    .expect("seed temporary reviewer");
+    let strict_wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("orphan-strict-webhook".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: binding_webhook_agent_workflow_yaml("orphan-strict-webhook", None),
+        },
+    )
+    .await
+    .expect("save strict binding workflow");
+    service::delete_agent_connection(&db, &acp, temporary_reviewer.id.clone())
+        .await
+        .expect("remove temporary reviewer before webhook launch");
+    let strict_endpoint = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(project.id.clone()),
+            workflow_id: strict_wf.summary.workflow_id.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create strict endpoint");
+    let strict_secret = strict_endpoint.signing_secret.expect("strict secret");
+    let strict_endpoint_id = strict_endpoint.endpoint.id.clone();
+    let empty_body = serde_json::to_vec(&json!({})).unwrap();
+
+    let rejected = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "orphan-strict-webhook",
+        Some(&project.id),
+        sign_headers(&strict_secret, &empty_body, Some("orphan-strict-delivery-1")),
+        &empty_body,
+    )
+    .await;
+    assert_eq!(rejected.http_status, 422);
+    assert_eq!(rejected.status, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS);
+    assert_eq!(rejected.code.as_deref(), Some("BINDING_UNRESOLVED"));
+    assert!(
+        rejected.session_id.is_none(),
+        "rejected bindings leaked session {:?}",
+        rejected.session_id
+    );
+    assert!(rejected.run_id.is_none());
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+    assert_eq!(count_sessions(&db).await, baseline_sessions);
+    assert_eq!(count_webhook_sessions(&db).await, 0);
+    let rejected_delivery_id = rejected.delivery_record_id.clone().expect("delivery id");
+    let rejected_row = list_workflow_webhook_deliveries(&db, Some(&strict_endpoint_id), None, Some(20))
+        .await
+        .expect("list strict deliveries")
+        .into_iter()
+        .find(|d| d.id == rejected_delivery_id)
+        .expect("rejected delivery row");
+    assert_eq!(rejected_row.status, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS);
+    assert!(rejected_row.session_id.is_none());
+    assert!(rejected_row.run_id.is_none());
+
+    // Replaying the rejected delivery still fails and must not leak a session.
+    let replay_rejected = replay_workflow_webhook_delivery(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        &rejected_delivery_id,
+    )
+    .await
+    .expect("replay rejected delivery");
+    assert_eq!(replay_rejected.http_status, 422);
+    assert_eq!(replay_rejected.status, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS);
+    assert!(replay_rejected.session_id.is_none());
+    assert!(replay_rejected.run_id.is_none());
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+    assert_eq!(count_sessions(&db).await, baseline_sessions);
+    assert_eq!(count_webhook_sessions(&db).await, 0);
+    let replay_rejected_delivery_id = replay_rejected
+        .delivery_record_id
+        .clone()
+        .expect("replay delivery id");
+    let replay_rejected_row = list_workflow_webhook_deliveries(&db, Some(&strict_endpoint_id), None, Some(20))
+        .await
+        .expect("list strict deliveries after replay")
+        .into_iter()
+        .find(|d| d.id == replay_rejected_delivery_id)
+        .expect("replayed rejected row");
+    assert_eq!(replay_rejected_row.status, WORKFLOW_DELIVERY_STATUS_REJECTED_BINDINGS);
+    assert!(replay_rejected_row.session_id.is_none());
+    assert!(replay_rejected_row.run_id.is_none());
+
+    // 2. Generic post-session launch failure (cloud transport rejected by preflight)
+    //    must also roll back the synthetic session and return 500 failed.
+    let _cloud_agent = service::create_agent_connection_with_kind(
+        &db,
+        "Cloud Only Agent".to_string(),
+        "hermes-gateway".to_string(),
+        json!({"url": "http://127.0.0.1:1"}).to_string(),
+        None,
+        Some("cloud-only-kind".to_string()),
+    )
+    .await
+    .expect("seed cloud agent");
+    let cloud_wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("orphan-cloud-webhook".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: r#"apiVersion: helix.workflow/v1
+id: orphan-cloud-webhook
+name: Orphan Cloud Webhook Flow
+version: 1
+mode: strict
+roles:
+  worker:
+    agentKind: cloud-only-kind
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: run
+        kind: agent
+        title: Run
+        role: worker
+        prompt: "Do the work"
+"#
+            .to_string(),
+        },
+    )
+    .await
+    .expect("save cloud workflow");
+    let cloud_endpoint = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(project.id.clone()),
+            workflow_id: cloud_wf.summary.workflow_id.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create cloud endpoint");
+    let cloud_secret = cloud_endpoint.signing_secret.expect("cloud secret");
+    let cloud_endpoint_id = cloud_endpoint.endpoint.id.clone();
+
+    let failed = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "orphan-cloud-webhook",
+        Some(&project.id),
+        sign_headers(&cloud_secret, &empty_body, Some("orphan-cloud-delivery-1")),
+        &empty_body,
+    )
+    .await;
+    assert_eq!(failed.http_status, 500);
+    assert_eq!(failed.status, WORKFLOW_DELIVERY_STATUS_FAILED);
+    assert!(failed.session_id.is_none());
+    assert!(failed.run_id.is_none());
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|err| err.contains("Cloud ACP")),
+        "error={:?}",
+        failed.error
+    );
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+    assert_eq!(count_sessions(&db).await, baseline_sessions);
+    assert_eq!(count_webhook_sessions(&db).await, 0);
+    let failed_delivery_id = failed.delivery_record_id.clone().expect("failed delivery id");
+    let failed_row = list_workflow_webhook_deliveries(&db, Some(&cloud_endpoint_id), None, Some(20))
+        .await
+        .expect("list cloud deliveries")
+        .into_iter()
+        .find(|d| d.id == failed_delivery_id)
+        .expect("failed delivery row");
+    assert_eq!(failed_row.status, WORKFLOW_DELIVERY_STATUS_FAILED);
+    assert!(failed_row.session_id.is_none());
+    assert!(failed_row.run_id.is_none());
+
+    // 3. Rejected inputs (missing required mapped input) must not create/leak a session.
+    let input_wf = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("orphan-inputs-webhook".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: build_webhook_check_workflow_yaml("orphan-inputs-webhook"),
+        },
+    )
+    .await
+    .expect("save inputs workflow");
+    let input_endpoint = create_workflow_webhook_endpoint(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowWebhookEndpointInput {
+            project_id: Some(project.id.clone()),
+            workflow_id: input_wf.summary.workflow_id.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create inputs endpoint");
+    let input_secret = input_endpoint.signing_secret.expect("inputs secret");
+    let input_endpoint_id = input_endpoint.endpoint.id.clone();
+    let missing_input_body = serde_json::to_vec(&json!({
+        "action": "opened",
+        "issue": { "number": 8, "state": "open" }
+    }))
+    .unwrap();
+    let rejected_inputs = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "orphan-inputs-webhook",
+        Some(&project.id),
+        sign_headers(&input_secret, &missing_input_body, Some("orphan-inputs-delivery-1")),
+        &missing_input_body,
+    )
+    .await;
+    assert_eq!(rejected_inputs.http_status, 422);
+    assert_eq!(rejected_inputs.status, WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS);
+    assert!(rejected_inputs.session_id.is_none());
+    assert!(rejected_inputs.run_id.is_none());
+    assert_eq!(count_teamwork_runs(&db).await, 0);
+    assert_eq!(count_sessions(&db).await, baseline_sessions);
+    assert_eq!(count_webhook_sessions(&db).await, 0);
+    let rejected_inputs_delivery_id = rejected_inputs
+        .delivery_record_id
+        .clone()
+        .expect("rejected inputs delivery id");
+    let rejected_inputs_row = list_workflow_webhook_deliveries(&db, Some(&input_endpoint_id), None, Some(20))
+        .await
+        .expect("list inputs deliveries")
+        .into_iter()
+        .find(|d| d.id == rejected_inputs_delivery_id)
+        .expect("rejected inputs row");
+    assert_eq!(rejected_inputs_row.status, WORKFLOW_DELIVERY_STATUS_REJECTED_INPUTS);
+    assert!(rejected_inputs_row.session_id.is_none());
+    assert!(rejected_inputs_row.run_id.is_none());
+
+    // 4. Accepted delivery creates exactly one synthetic session linked to its run;
+    //    duplicate delivery dedupes against that same session/run.
+    let ok_body = serde_json::to_vec(&json!({
+        "action": "opened",
+        "issue": { "number": 12, "title": "Session lifecycle", "state": "open", "draft": false },
+        "commits": [{ "id": "cafe01" }]
+    }))
+    .unwrap();
+    let accepted = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "orphan-inputs-webhook",
+        Some(&project.id),
+        sign_headers(&input_secret, &ok_body, Some("orphan-accepted-1")),
+        &ok_body,
+    )
+    .await;
+    assert_eq!(accepted.http_status, 202);
+    assert_eq!(accepted.status, WORKFLOW_DELIVERY_STATUS_ACCEPTED);
+    assert!(!accepted.duplicate);
+    let run_id = accepted.run_id.clone().expect("accepted run id");
+    let session_id = accepted.session_id.clone().expect("accepted session id");
+    assert_eq!(count_sessions(&db).await, baseline_sessions + 1);
+    assert_eq!(count_webhook_sessions(&db).await, 1);
+    assert_eq!(count_teamwork_runs(&db).await, 1);
+    let accepted_session = service::get_session(&db, session_id.clone())
+        .await
+        .expect("accepted webhook session row");
+    assert!(
+        accepted_session.title.starts_with("[Webhook] "),
+        "title={}",
+        accepted_session.title
+    );
+    let accepted_run = get_teamwork_run(&db, &run_id).await.expect("accepted run row");
+    assert_eq!(accepted_run.session_id, session_id);
+    let accepted_delivery_id = accepted.delivery_record_id.clone().expect("accepted delivery id");
+    let accepted_row = list_workflow_webhook_deliveries(&db, Some(&input_endpoint_id), None, Some(20))
+        .await
+        .expect("list inputs deliveries after accept")
+        .into_iter()
+        .find(|d| d.id == accepted_delivery_id)
+        .expect("accepted delivery row");
+    assert_eq!(accepted_row.status, WORKFLOW_DELIVERY_STATUS_ACCEPTED);
+    assert_eq!(accepted_row.session_id.as_deref(), Some(session_id.as_str()));
+    assert_eq!(accepted_row.run_id.as_deref(), Some(run_id.as_str()));
+    wait_for_run_status(&db, &run_id, &["completed"], 20).await;
+
+    let duplicate = process_inbound_workflow_webhook(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        "orphan-inputs-webhook",
+        Some(&project.id),
+        sign_headers(&input_secret, &ok_body, Some("orphan-accepted-1")),
+        &ok_body,
+    )
+    .await;
+    assert_eq!(duplicate.http_status, 200);
+    assert_eq!(duplicate.status, WORKFLOW_DELIVERY_STATUS_DUPLICATE);
+    assert!(duplicate.duplicate);
+    assert_eq!(duplicate.run_id.as_deref(), Some(run_id.as_str()));
+    assert_eq!(duplicate.session_id.as_deref(), Some(session_id.as_str()));
+    assert_eq!(count_sessions(&db).await, baseline_sessions + 1);
+    assert_eq!(count_webhook_sessions(&db).await, 1);
+    assert_eq!(count_teamwork_runs(&db).await, 1);
+
+    // 5. Replaying an accepted delivery launches a new run + new session while
+    //    retaining the original session/run pair.
+    let replayed = replay_workflow_webhook_delivery(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        &accepted_delivery_id,
+    )
+    .await
+    .expect("replay accepted delivery");
+    assert_eq!(replayed.http_status, 202);
+    assert_eq!(replayed.status, WORKFLOW_DELIVERY_STATUS_ACCEPTED);
+    assert_eq!(replayed.signature_status, SIGNATURE_STATUS_REPLAYED);
+    let replayed_run_id = replayed.run_id.clone().expect("replayed run id");
+    let replayed_session_id = replayed.session_id.clone().expect("replayed session id");
+    assert_ne!(replayed_run_id, run_id);
+    assert_ne!(replayed_session_id, session_id);
+    assert_eq!(count_sessions(&db).await, baseline_sessions + 2);
+    assert_eq!(count_webhook_sessions(&db).await, 2);
+    assert_eq!(count_teamwork_runs(&db).await, 2);
+    service::get_session(&db, session_id.clone())
+        .await
+        .expect("original session retained");
+    let replayed_session = service::get_session(&db, replayed_session_id.clone())
+        .await
+        .expect("replayed webhook session row");
+    assert!(
+        replayed_session.title.starts_with("[Webhook] "),
+        "title={}",
+        replayed_session.title
+    );
+    let replayed_run = get_teamwork_run(&db, &replayed_run_id)
+        .await
+        .expect("replayed run row");
+    assert_eq!(replayed_run.session_id, replayed_session_id);
+    wait_for_run_status(&db, &replayed_run_id, &["completed"], 20).await;
 }
 
 #[tokio::test]
