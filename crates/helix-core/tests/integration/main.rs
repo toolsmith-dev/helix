@@ -150,6 +150,7 @@ mod workflows_agent_model_bindings_tests;
 mod workflows_agent_model_dispatch_tests;
 mod workflows_binding_policy_tests;
 mod workflows_binding_resolver_tests;
+mod workflows_config_option_validation_tests;
 mod workflows_generator_tests;
 mod workflows_human_gate_tests;
 mod workflows_loop_stage_tests;

@@ -106,7 +106,11 @@ fn full_agent_catalog(
         category: Some("mode".to_string()),
         kind: "select".to_string(),
         current_value: "default".to_string(),
-        options: vec![choice("default", "Default"), choice("auto", "Auto")],
+        options: vec![
+            choice("default", "Default"),
+            choice("auto", "Auto"),
+            choice("run-mode", "Run Mode"),
+        ],
     });
     options.push(SessionConfigOption {
         id: "thought_level".to_string(),
@@ -120,7 +124,34 @@ fn full_agent_catalog(
             choice("high", "High"),
         ],
     });
+    options.push(SessionConfigOption {
+        id: "effort".to_string(),
+        name: "Effort".to_string(),
+        category: Some("effort".to_string()),
+        kind: "select".to_string(),
+        current_value: "medium".to_string(),
+        options: vec![
+            choice("low", "Low"),
+            choice("medium", "Medium"),
+            choice("high", "High"),
+        ],
+    });
+    options.push(SessionConfigOption {
+        id: "parent_only".to_string(),
+        name: "Parent Only".to_string(),
+        category: Some("parent_only".to_string()),
+        kind: "select".to_string(),
+        current_value: "kept".to_string(),
+        options: vec![choice("kept", "Kept"), choice("dropped", "Dropped")],
+    });
     options
+}
+
+fn dispatch_agent_catalog(
+    default_model: &str,
+    model_choices: &[(&str, &str)],
+) -> Vec<SessionConfigOption> {
+    full_agent_catalog("model", default_model, model_choices)
 }
 
 fn mode_only_catalog() -> Vec<SessionConfigOption> {
@@ -314,7 +345,7 @@ async fn setup_binding_fixture() -> BindingFixture {
     seed_catalog(
         &db,
         &claude.id,
-        &model_catalog("model", "claude-sonnet-4-5", CLAUDE_MODELS),
+        &dispatch_agent_catalog("claude-sonnet-4-5", CLAUDE_MODELS),
     )
     .await;
 
@@ -322,7 +353,7 @@ async fn setup_binding_fixture() -> BindingFixture {
     seed_catalog(
         &db,
         &gemini.id,
-        &model_catalog("model", "gemini-2.5-flash", GEMINI_MODELS),
+        &dispatch_agent_catalog("gemini-2.5-flash", GEMINI_MODELS),
     )
     .await;
 
@@ -2961,6 +2992,168 @@ stages:
         }),
         "notes={:?}",
         fb_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn local_worker_executor_labels_non_model_apply_failure_as_config_option_code() {
+    let (db, _tmp, _agent_a, agent_b, project, session, _state_a, state_b, acp) =
+        setup_dispatch_pair("helix-local-config-apply-failure").await;
+    state_b.reject_config("thought_level");
+
+    let strict_yaml = r#"apiVersion: helix.workflow/v1
+id: local-config-apply-failure-strict
+name: Local Config Apply Failure Strict
+version: 1
+mode: strict
+team:
+  maxRetries: 0
+roles:
+  implementer:
+    agentConnectionId: Mock Agent B
+    model: Model B Opus
+    configOptions:
+      thought_level: high
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: implement
+        kind: agent
+        title: Implement
+        role: implementer
+        prompt: "Implement the change"
+"#;
+    let (run, tasks, _plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        strict_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile strict config apply-failure workflow");
+    let task = tasks[0].clone();
+    assert_eq!(task.agent_connection_id.as_deref(), Some(agent_b.id.as_str()));
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .expect("mark strict task in_progress");
+    let task = get_teamwork_task(&db, &task.id).await.expect("reload task");
+    let run = get_teamwork_run(&db, &run.id).await.expect("reload run");
+    let cfg = run_team_cfg(&run);
+
+    let outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: run.clone(),
+            cfg,
+            task: task.clone(),
+        })
+        .await;
+    assert_eq!(outcome.status, "failed");
+    let strict_err = outcome.error.clone().expect("strict apply failure error");
+    assert!(
+        strict_err.contains("CONFIG_OPTION_APPLY_FAILED"),
+        "err={}",
+        strict_err
+    );
+    assert!(
+        !strict_err.contains("MODEL_APPLY_FAILED"),
+        "non-model failure must not be labeled a model failure: err={}",
+        strict_err
+    );
+    assert!(strict_err.contains("thought_level=high"), "err={}", strict_err);
+    let strict_notes = list_teamwork_notes(&db, &run.id).await.expect("list notes");
+    assert!(
+        strict_notes.iter().any(|n| n.content.contains("CONFIG_OPTION_APPLY_FAILED")),
+        "notes={:?}",
+        strict_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+    assert!(
+        strict_notes.iter().all(|n| !n.content.contains("MODEL_APPLY_FAILED")),
+        "notes must never mislabel the failure: {:?}",
+        strict_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        state_b.prompt_count.load(Ordering::SeqCst),
+        0,
+        "strict apply failure must stop before prompting"
+    );
+
+    // Fallback: non-model apply rejection becomes a distinct warning with the
+    // task-continued-with-agent-default note and execution continues.
+    let fallback_yaml = strict_yaml
+        .replace(
+            "id: local-config-apply-failure-strict",
+            "id: local-config-apply-failure-fallback",
+        )
+        .replace("mode: strict\n", "mode: strict\nbindingPolicy: fallback\n");
+    let (fb_run, fb_tasks, _fb_plan) = compile_and_persist(
+        &db,
+        &session.id,
+        &project.id,
+        &fallback_yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile fallback config apply-failure workflow");
+    let fb_task = fb_tasks[0].clone();
+    query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&fb_task.id)
+        .execute(&db)
+        .await
+        .expect("mark fallback task in_progress");
+    let fb_task = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let fb_run = get_teamwork_run(&db, &fb_run.id).await.expect("reload run");
+    let fb_cfg = run_team_cfg(&fb_run);
+
+    let fb_outcome = LocalWorkerExecutor
+        .execute(WorkerExecContext {
+            sink: None,
+            db: db.clone(),
+            acp_manager: Arc::clone(&acp),
+            run: fb_run.clone(),
+            cfg: fb_cfg,
+            task: fb_task.clone(),
+        })
+        .await;
+    let fb_error = fb_outcome.error.clone().unwrap_or_default();
+    assert!(!fb_error.contains("MODEL_APPLY_FAILED"), "err={}", fb_error);
+    assert!(
+        state_b.prompt_count.load(Ordering::SeqCst) >= 1,
+        "fallback task must continue after a non-model apply warning"
+    );
+    let fb_notes = list_teamwork_notes(&db, &fb_run.id).await.expect("list notes");
+    let config_note = fb_notes
+        .iter()
+        .find(|n| n.content.contains("CONFIG_OPTION_APPLY_FAILED"))
+        .expect("CONFIG_OPTION_APPLY_FAILED note");
+    assert!(
+        config_note.content.contains("thought_level=high")
+            && config_note.content.contains("task continued with the agent default"),
+        "note={}",
+        config_note.content
+    );
+    assert!(
+        fb_notes.iter().all(|n| !n.content.contains("MODEL_APPLY_FAILED")),
+        "notes={:?}",
+        fb_notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>()
+    );
+    let fb_task_after = get_teamwork_task(&db, &fb_task.id).await.expect("reload task");
+    let node_cfg: Value =
+        serde_json::from_str(fb_task_after.node_config_json.as_deref().unwrap_or("{}"))
+            .expect("parse node config json");
+    assert_eq!(
+        node_cfg["bindingApplyWarnings"][0]["code"],
+        json!("CONFIG_OPTION_APPLY_FAILED")
     );
 }
 

@@ -89,15 +89,12 @@ fn model_catalog(
     }]
 }
 
-fn worker_agent_catalog() -> Vec<SessionConfigOption> {
-    let mut options = model_catalog(
-        "model",
-        "homelab/auto",
-        &[
-            ("homelab/auto", "Auto (Homelab)"),
-            ("homelab/fast", "Fast (Homelab)"),
-        ],
-    );
+fn model_catalog_with_thought_level(
+    option_id: &str,
+    default: &str,
+    choices: &[(&str, &str)],
+) -> Vec<SessionConfigOption> {
+    let mut options = model_catalog(option_id, default, choices);
     options.push(SessionConfigOption {
         id: "thought_level".to_string(),
         name: "Thought level".to_string(),
@@ -111,6 +108,17 @@ fn worker_agent_catalog() -> Vec<SessionConfigOption> {
         ],
     });
     options
+}
+
+fn worker_agent_catalog() -> Vec<SessionConfigOption> {
+    model_catalog_with_thought_level(
+        "model",
+        "homelab/auto",
+        &[
+            ("homelab/auto", "Auto (Homelab)"),
+            ("homelab/fast", "Fast (Homelab)"),
+        ],
+    )
 }
 
 async fn seed_agent(db: &Db, name: &str, kind: Option<&str>) -> AgentConnection {
@@ -515,7 +523,7 @@ async fn worker_resolves_kind_name_and_model_against_own_connections_and_catalog
     seed_catalog(
         &db,
         &omp.id,
-        &model_catalog(
+        &model_catalog_with_thought_level(
             "model",
             "homelab/auto",
             &[
@@ -712,7 +720,7 @@ async fn worker_fallback_records_warnings_and_walks_lower_layers() {
     seed_catalog(
         &db,
         &omp.id,
-        &model_catalog(
+        &model_catalog_with_thought_level(
             "model",
             "homelab/auto",
             &[
@@ -1335,7 +1343,7 @@ stages:
     seed_catalog(
         &worker_db,
         &worker_claude.id,
-        &model_catalog(
+        &model_catalog_with_thought_level(
             "model",
             "claude-sonnet-4-5",
             &[
@@ -1690,7 +1698,7 @@ stages:
     seed_catalog(
         &worker_db,
         &worker_claude.id,
-        &model_catalog(
+        &model_catalog_with_thought_level(
             "model",
             "claude-sonnet-4-5",
             &[
@@ -2431,6 +2439,212 @@ async fn worker_apply_failure_fails_strict_task_and_warns_under_fallback() {
         .iter()
         .any(|w| w.code == "MODEL_APPLY_FAILED" && w.reference.contains("model=homelab/auto")));
     assert!(fb_state.prompt_count.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn worker_skips_unsupported_config_option_and_labels_non_model_apply_failure() {
+    // Worker-side resolution: unsupported non-model option is skipped with a distinct
+    // warning under fallback (never emitted verbatim, never MODEL_APPLY_FAILED).
+    let db = init_memory_db().await.expect("init memory db");
+    let tmp = TempDirGuard::new("helix-worker-config-option");
+    let omp = seed_agent(&db, "Oh My Pi No Thought", Some("omp")).await;
+    seed_catalog(
+        &db,
+        &omp.id,
+        &model_catalog(
+            "model",
+            "homelab/auto",
+            &[
+                ("homelab/auto", "Auto (Homelab)"),
+                ("homelab/fast", "Fast (Homelab)"),
+            ],
+        ),
+    )
+    .await;
+    let spec = base_spec(
+        &tmp.path().to_string_lossy(),
+        None,
+        Some("omp"),
+        Some("oh my pi no thought"),
+        Some("homelab/auto"),
+        HashMap::from([("thought_level".to_string(), "high".to_string())]),
+        "fallback",
+    );
+    let resolved = resolve_remote_task_binding_on_worker(&db, &spec)
+        .await
+        .expect("fallback resolution skips unsupported option");
+    assert_eq!(resolved.agent.id, omp.id);
+    assert!(
+        !resolved.binding.config_options.contains_key("thought_level"),
+        "unsupported option must not survive worker resolution: {:?}",
+        resolved.binding.config_options
+    );
+    let skipped = resolved
+        .warnings
+        .iter()
+        .find(|w| w.code == "CONFIG_OPTION_SKIPPED")
+        .expect("CONFIG_OPTION_SKIPPED worker warning");
+    assert_eq!(skipped.layer, "remoteTaskSpec");
+    assert_eq!(skipped.reference, "thought_level=high");
+    assert!(
+        skipped.reason.contains("Oh My Pi No Thought")
+            && skipped.reason.contains("thought_level")
+            && skipped.reason.contains("Advertised config options: <none>"),
+        "reason={}",
+        skipped.reason
+    );
+    assert!(
+        resolved
+            .warnings
+            .iter()
+            .all(|w| w.code != "MODEL_APPLY_FAILED"),
+        "warnings={:?}",
+        resolved.warnings
+    );
+    let payload = resolved.to_event_payload(&spec, &resolved.warnings);
+    assert!(payload
+        .warnings
+        .iter()
+        .any(|w| w.code == "CONFIG_OPTION_SKIPPED"));
+
+    // Strict worker resolution rejects the same unsupported option with actionable
+    // diagnostics instead of silently applying it.
+    let strict_spec = base_spec(
+        &tmp.path().to_string_lossy(),
+        None,
+        Some("omp"),
+        Some("oh my pi no thought"),
+        Some("homelab/auto"),
+        HashMap::from([("thought_level".to_string(), "high".to_string())]),
+        "strict",
+    );
+    let err = resolve_remote_task_binding_on_worker(&db, &strict_spec)
+        .await
+        .expect_err("strict worker resolution must reject unsupported option");
+    assert!(err.starts_with("BINDING_UNRESOLVED"), "err={}", err);
+    assert!(err.contains("CONFIG_OPTION_UNSUPPORTED"), "err={}", err);
+    assert!(err.contains("thought_level"), "err={}", err);
+    assert!(err.contains("Oh My Pi No Thought"), "err={}", err);
+    assert!(!err.contains("MODEL_APPLY_FAILED"), "err={}", err);
+
+    // Runtime apply: a non-model option rejected by the worker agent gets
+    // CONFIG_OPTION_APPLY_FAILED (not MODEL_APPLY_FAILED) and continues under fallback.
+    let fb_state = MockWorkerAgentState::new(worker_agent_catalog());
+    fb_state.reject_config("thought_level");
+    let fb_agent_url = start_mock_worker_acp_agent(Arc::clone(&fb_state)).await;
+    let omp_fb = seed_agent_with_transport(
+        &db,
+        "Oh My Pi Config Fallback",
+        Some("omp"),
+        "websocket",
+        json!({ "url": fb_agent_url }),
+    )
+    .await;
+    seed_catalog(&db, &omp_fb.id, &worker_agent_catalog()).await;
+    let acp = ephemeral_acp_manager();
+    let fb_recorder = Arc::new(RecordingSink::default());
+    let fb_sink: Arc<dyn EventSink> = fb_recorder.clone();
+    let mgr = PeerWorkerManager::new();
+    let fb_spec = base_spec(
+        &tmp.path().to_string_lossy(),
+        None,
+        Some("omp"),
+        Some("oh my pi config fallback"),
+        Some("homelab/auto"),
+        HashMap::from([("thought_level".to_string(), "high".to_string())]),
+        "fallback",
+    );
+    let fb_task_id = fb_spec.remote_task_id.clone();
+    mgr.start_task(db.clone(), acp.clone(), fb_sink, fb_spec)
+        .await
+        .expect("start fallback config task");
+    let fb_finished =
+        wait_for_worker_finished(&fb_recorder, &fb_task_id, Duration::from_secs(20)).await;
+    assert_eq!(
+        fb_finished["status"],
+        json!("completed"),
+        "fallback config apply warning must continue: {}",
+        fb_finished
+    );
+    let fb_events: Vec<WorkerBindingResolvedPayload> = fb_recorder
+        .payloads("worker:binding_resolved")
+        .into_iter()
+        .map(|v| serde_json::from_value(v).expect("parse binding event"))
+        .collect();
+    assert_eq!(fb_events.len(), 2);
+    let fb_warning = fb_events[1]
+        .warnings
+        .iter()
+        .find(|w| w.code == "CONFIG_OPTION_APPLY_FAILED")
+        .expect("CONFIG_OPTION_APPLY_FAILED worker warning");
+    assert!(fb_warning.reference.contains("thought_level=high"));
+    assert!(
+        fb_warning.reason.contains("task continued with the agent default"),
+        "reason={}",
+        fb_warning.reason
+    );
+    assert!(
+        fb_events[1]
+            .warnings
+            .iter()
+            .all(|w| w.code != "MODEL_APPLY_FAILED"),
+        "warnings={:?}",
+        fb_events[1].warnings
+    );
+    assert!(fb_state.prompt_count.load(Ordering::SeqCst) >= 1);
+
+    // Strict runtime apply fails the task with CONFIG_OPTION_APPLY_FAILED.
+    let strict_state = MockWorkerAgentState::new(worker_agent_catalog());
+    strict_state.reject_config("thought_level");
+    let strict_agent_url = start_mock_worker_acp_agent(Arc::clone(&strict_state)).await;
+    let omp_strict = seed_agent_with_transport(
+        &db,
+        "Oh My Pi Config Strict",
+        Some("omp"),
+        "websocket",
+        json!({ "url": strict_agent_url }),
+    )
+    .await;
+    seed_catalog(&db, &omp_strict.id, &worker_agent_catalog()).await;
+    let strict_recorder = Arc::new(RecordingSink::default());
+    let strict_sink: Arc<dyn EventSink> = strict_recorder.clone();
+    let strict_spec = base_spec(
+        &tmp.path().to_string_lossy(),
+        None,
+        Some("omp"),
+        Some("oh my pi config strict"),
+        Some("homelab/auto"),
+        HashMap::from([("thought_level".to_string(), "high".to_string())]),
+        "strict",
+    );
+    let strict_task_id = strict_spec.remote_task_id.clone();
+    mgr.start_task(db.clone(), acp.clone(), strict_sink, strict_spec)
+        .await
+        .expect("start strict config task");
+    let strict_finished =
+        wait_for_worker_finished(&strict_recorder, &strict_task_id, Duration::from_secs(20)).await;
+    assert_eq!(strict_finished["status"], json!("failed"));
+    let err = strict_finished["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("CONFIG_OPTION_APPLY_FAILED") && err.contains("thought_level=high"),
+        "err={}",
+        err
+    );
+    assert!(!err.contains("MODEL_APPLY_FAILED"), "err={}", err);
+    let strict_events: Vec<WorkerBindingResolvedPayload> = strict_recorder
+        .payloads("worker:binding_resolved")
+        .into_iter()
+        .map(|v| serde_json::from_value(v).expect("parse binding event"))
+        .collect();
+    assert_eq!(strict_events.len(), 2);
+    assert!(strict_events[1]
+        .warnings
+        .iter()
+        .any(|w| w.code == "CONFIG_OPTION_APPLY_FAILED" && w.reference.contains("thought_level=high")));
+    assert!(strict_events[1]
+        .warnings
+        .iter()
+        .all(|w| w.code != "MODEL_APPLY_FAILED"));
 }
 
 // ---------------------------------------------------------------------------

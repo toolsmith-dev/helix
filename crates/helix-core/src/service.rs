@@ -21574,27 +21574,73 @@ pub fn can_auto_update_session_title(current: &str, provisional: Option<&str>) -
     provisional.is_some_and(|p| p == current)
 }
 
+/// Strips a leading bracketed system-context block (e.g. `[Helix 0-Token Wakeups]`,
+/// `[Host Environment]`, `[Instructions]`, `[Skills]`) from a composite prompt so title
+/// derivation sees the user's actual message instead of internal guidance. Each block
+/// ends at its separating blank line.
+fn strip_leading_system_prompt_block(raw: &str) -> Option<String> {
+    if !raw.starts_with('[') {
+        return None;
+    }
+    let close = raw.find(']')?;
+    let header_lower = raw[..=close].to_ascii_lowercase();
+    let is_system_header = header_lower.starts_with("[helix ")
+        || matches!(
+            header_lower.as_str(),
+            "[host environment]" | "[instructions]" | "[skills]" | "[recent transcript excerpt]"
+        );
+    if !is_system_header {
+        return None;
+    }
+    let after_header = raw[close + 1..].trim_start_matches(['\r', '\n']);
+    let mut block_end: Option<(usize, usize)> = None;
+    for sep in ["\r\n\r\n", "\n\n"] {
+        if let Some(idx) = after_header.find(sep) {
+            block_end = Some((idx, sep.len()));
+            break;
+        }
+    }
+    let rest = match block_end {
+        Some((idx, len)) => &after_header[idx + len..],
+        None => "",
+    };
+    Some(rest.trim_start().to_string())
+}
+
 pub fn strip_prompt_metadata_for_title(raw: &str) -> String {
-    let mut s = raw.trim();
+    let mut s: String = raw.trim().to_string();
     loop {
         if let Some(rest) = s
             .strip_prefix("<!--HELIX_BROWSER_COMMENTS:")
             .or_else(|| s.strip_prefix("<!--HELIX_CHAT_BADGES:"))
         {
             if let Some(end_idx) = rest.find("-->") {
-                s = rest[end_idx + 3..].trim_start();
+                let next = rest[end_idx + 3..].trim_start().to_string();
+                s = next;
                 continue;
             }
         }
         if let Some(rest) = s.strip_prefix("<planning_mode>") {
             if let Some(end_idx) = rest.find("</planning_mode>") {
-                s = rest[end_idx + "</planning_mode>".len()..].trim_start();
+                let next = rest[end_idx + "</planning_mode>".len()..]
+                    .trim_start()
+                    .to_string();
+                s = next;
                 continue;
             }
         }
         if let Some(rest) = s.strip_prefix("<captain_mode>") {
             if let Some(end_idx) = rest.find("</captain_mode>") {
-                s = rest[end_idx + "</captain_mode>".len()..].trim_start();
+                let next = rest[end_idx + "</captain_mode>".len()..]
+                    .trim_start()
+                    .to_string();
+                s = next;
+                continue;
+            }
+        }
+        if let Some(rest) = strip_leading_system_prompt_block(&s) {
+            if rest.len() < s.len() {
+                s = rest;
                 continue;
             }
         }
@@ -21615,7 +21661,8 @@ pub fn strip_prompt_metadata_for_title(raw: &str) -> String {
         if lower.starts_with(prefix) {
             let rest = s[prefix.len()..].trim();
             if !rest.is_empty() {
-                s = rest;
+                let next = rest.to_string();
+                s = next;
             }
             break;
         }
@@ -21633,7 +21680,34 @@ pub fn strip_prompt_metadata_for_title(raw: &str) -> String {
             return rest.to_string();
         }
     }
-    s.to_string()
+    s
+}
+
+/// True for internal/automation labels or bracketed system titles (e.g.
+/// `[Helix 0-Token Wakeups]`) that must never become a chat title.
+pub fn is_internal_or_bracketed_title(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("[helix ") {
+        return true;
+    }
+    const INTERNAL_TITLE_MARKERS: &[&str] = &[
+        "0-token wakeups",
+        "0-token wakeup",
+        "helix wakeups",
+        "helix-wakeups",
+        "helix-native wakeup",
+        "helix agent teamwork",
+    ];
+    INTERNAL_TITLE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 pub fn sanitize_generated_title(raw: &str) -> String {
@@ -21659,6 +21733,9 @@ pub fn sanitize_generated_title(raw: &str) -> String {
     let cleaned = cleaned.trim_matches(|c: char| {
         c == '"' || c == '\'' || c == '`' || c.is_whitespace()
     });
+    if is_internal_or_bracketed_title(cleaned) {
+        return String::new();
+    }
     let mut out = String::new();
     for ch in cleaned.chars() {
         if out.chars().count() >= 56 {
@@ -21666,9 +21743,14 @@ pub fn sanitize_generated_title(raw: &str) -> String {
         }
         out.push(ch);
     }
-    out.trim_end_matches(|c: char| c == ',' || c == '.' || c == ':' || c == ';' || c == '"' || c == '\'')
+    let out = out
+        .trim_end_matches(|c: char| c == ',' || c == '.' || c == ':' || c == ';' || c == '"' || c == '\'')
         .trim()
-        .to_string()
+        .to_string();
+    if is_internal_or_bracketed_title(&out) {
+        return String::new();
+    }
+    out
 }
 
 pub fn build_title_generation_prompt(user_prompt: &str, assistant_reply: &str) -> String {

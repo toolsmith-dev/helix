@@ -1,9 +1,10 @@
 //! Shared strict/fallback binding policy engine used by DB-aware validation and
 //! workflow compilation. Both paths call [`BindingPolicyResolver::resolve_actor`] so
-//! agent/model resolution semantics (layered precedence, ambiguity handling, fallback
-//! reporting, catalog availability) stay identical.
+//! agent/model/config-option resolution semantics (layered precedence, ambiguity
+//! handling, catalog alias normalization/validation, fallback reporting, catalog
+//! availability) stay identical.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,12 +15,13 @@ use crate::models::AgentConnection;
 use crate::service::{self, ConfigOptionValueMatchError};
 
 use super::bindings::{
-    build_binding_layers, config_options_from_json, format_valid_models_diagnostic,
-    is_uuid_shaped, normalize_agent_kind, resolve_agent_ref_for_layer,
-    resolve_global_default_agent, AgentBindingLayer, AgentBindingReport, AgentRefKind,
-    AgentResolutionContext, BindingLayerRequest, BindingReportEntry, BindingSource,
-    BindingWarning, ModelBindingReport, ModelStatus, ResolvedAgentBinding,
-    ResolvedAgentReference, DEFAULT_MODEL_OPTION_ID,
+    build_binding_layers, config_options_from_json, find_catalog_config_option,
+    format_catalog_config_options_diagnostic, format_valid_models_diagnostic, is_uuid_shaped,
+    normalize_agent_kind, resolve_agent_ref_for_layer, resolve_global_default_agent,
+    AgentBindingLayer, AgentBindingReport, AgentRefKind, AgentResolutionContext,
+    BindingLayerRequest, BindingReportEntry, BindingSource, BindingWarning,
+    ModelBindingReport, ModelStatus, ResolvedAgentBinding, ResolvedAgentReference,
+    DEFAULT_MODEL_OPTION_ID,
 };
 use super::schema::{
     LoopAgentSpec, WorkflowBindingPolicy, WorkflowDefinition, WorkflowRoleBinding, WorkflowStep,
@@ -38,6 +40,15 @@ pub const CODE_BINDING_WOULD_FALLBACK: &str = "BINDING_WOULD_FALLBACK";
 pub const CODE_MODEL_UNVERIFIED: &str = "MODEL_UNVERIFIED";
 pub const CODE_MODEL_FALLBACK: &str = "MODEL_FALLBACK";
 pub const CODE_MODEL_APPLY_FAILED: &str = "MODEL_APPLY_FAILED";
+/// Fallback warning: a non-model config option was unsupported/invalid for the bound
+/// agent and was skipped instead of being emitted verbatim.
+pub const CODE_CONFIG_OPTION_SKIPPED: &str = "CONFIG_OPTION_SKIPPED";
+/// Strict binding failure: a non-model config option is unsupported/invalid for the
+/// bound agent.
+pub const CODE_CONFIG_OPTION_UNSUPPORTED: &str = "CONFIG_OPTION_UNSUPPORTED";
+/// Runtime warning: a non-model config option could not be applied by the agent. Never
+/// confused with `MODEL_APPLY_FAILED`.
+pub const CODE_CONFIG_OPTION_APPLY_FAILED: &str = "CONFIG_OPTION_APPLY_FAILED";
 
 /// One structured error detail carried by [`WorkflowLaunchError`] and returned by
 /// `preview_workflow_run` (`{code, path?, actor?, message, details?}`).
@@ -357,6 +368,44 @@ pub struct BindingFailure {
     pub layer: String,
     pub reference: String,
     pub message: String,
+}
+
+/// Builds the runtime apply warning for a config option rejected by the agent.
+/// `MODEL_APPLY_FAILED` is reserved for the model option; auxiliary options get a
+/// distinct code and, under fallback, an explicit note that the task continued with
+/// the agent default.
+pub fn runtime_config_apply_warning(
+    config_id: &str,
+    value: &str,
+    agent_error: String,
+    is_model_option: bool,
+    policy: WorkflowBindingPolicy,
+) -> BindingWarning {
+    let trimmed_id = config_id.trim();
+    let reference = format!("{}={}", trimmed_id, value.trim());
+    if is_model_option {
+        BindingWarning {
+            code: CODE_MODEL_APPLY_FAILED.to_string(),
+            layer: "runtimeApply".to_string(),
+            reference,
+            reason: agent_error,
+        }
+    } else {
+        let reason = if policy == WorkflowBindingPolicy::Fallback {
+            format!(
+                "{} (config option '{}' skipped; task continued with the agent default)",
+                agent_error, trimmed_id
+            )
+        } else {
+            agent_error
+        };
+        BindingWarning {
+            code: CODE_CONFIG_OPTION_APPLY_FAILED.to_string(),
+            layer: "runtimeApply".to_string(),
+            reference,
+            reason,
+        }
+    }
 }
 
 impl BindingFailure {
@@ -1100,31 +1149,147 @@ impl BindingPolicyResolver {
             .map(|opt| opt.id.clone())
             .unwrap_or_else(|| DEFAULT_MODEL_OPTION_ID.to_string());
 
-        // 5. Config options merge (low -> high) while omitting model keys; the winning
-        //    model is emitted separately under the catalog's model option id.
+        let agent_label = agent_label(&resolved.agent);
+
+        // 5. Config option resolution against the winning agent's catalog. Every
+        //    non-model option from every layer is alias-normalized to the advertised
+        //    option id and value-canonicalized. Unsupported/invalid options are skipped
+        //    with a `CONFIG_OPTION_SKIPPED` warning under fallback, or fail binding with
+        //    `CONFIG_OPTION_UNSUPPORTED` under strict with actionable diagnostics.
         let mut config_options: BTreeMap<String, String> = BTreeMap::new();
-        for layer in layers.iter().rev() {
-            for (k, v) in &layer.config_options {
-                let key = k.trim();
-                let value = v.trim();
-                if key.is_empty()
-                    || value.is_empty()
-                    || is_model_option_key(key, &model_option_id)
-                {
-                    continue;
+        let mut declared_config_option_ids: BTreeSet<String> = BTreeSet::new();
+        let mut config_option_issues: Vec<ActorBindingIssue> = Vec::new();
+        if let Some(catalog_options) = catalog.as_deref() {
+            let advertised =
+                format_catalog_config_options_diagnostic(catalog_options);
+            for layer in &layers {
+                let layer_label = layer.source.label();
+                for (k, v) in &layer.config_options {
+                    let key = k.trim();
+                    let value = v.trim();
+                    if key.is_empty()
+                        || value.is_empty()
+                        || is_model_option_key(key, &model_option_id)
+                    {
+                        continue;
+                    }
+                    let path = config_option_issue_path(&layer.source, key, req);
+                    let reference = format!("{}={}", key, value);
+                    let Some(option) = find_catalog_config_option(catalog_options, key) else {
+                        let reason = format!(
+                            "config option '{}' is not supported by agent {}. Advertised config options: {}",
+                            key, agent_label, advertised
+                        );
+                        if policy == WorkflowBindingPolicy::Fallback {
+                            config_option_issues.push(ActorBindingIssue {
+                                code: CODE_CONFIG_OPTION_SKIPPED.to_string(),
+                                path,
+                                layer: layer_label.clone(),
+                                reference,
+                                message: format!(
+                                    "{} (skipping this option under bindingPolicy: fallback; tasks will use the agent default)",
+                                    reason
+                                ),
+                                fallback_skip: true,
+                            });
+                            continue;
+                        }
+                        let failure = BindingFailure {
+                            code: CODE_CONFIG_OPTION_UNSUPPORTED.to_string(),
+                            path,
+                            actor: req.actor.clone(),
+                            layer: layer_label,
+                            reference,
+                            message: with_context(
+                                req,
+                                &format!(
+                                    "{}; remove this option or set an advertised option id",
+                                    reason
+                                ),
+                            ),
+                        };
+                        return failed_resolution(req, failure, skipped_agent_issues);
+                    };
+                    if service::is_model_config_option(option) {
+                        continue;
+                    }
+                    if config_options.contains_key(&option.id) {
+                        // A higher-precedence layer already resolved this option id
+                        // (including via a different alias).
+                        continue;
+                    }
+                    match service::match_config_option_value(option, value) {
+                        Ok(canonical) => {
+                            config_options.insert(option.id.clone(), canonical);
+                            if !layer.implicit_model {
+                                declared_config_option_ids.insert(option.id.clone());
+                            }
+                        }
+                        Err(err) => {
+                            let reason = format!(
+                                "config option '{}' for agent {} is invalid: {}",
+                                key,
+                                agent_label,
+                                err.message()
+                            );
+                            if policy == WorkflowBindingPolicy::Fallback {
+                                config_option_issues.push(ActorBindingIssue {
+                                    code: CODE_CONFIG_OPTION_SKIPPED.to_string(),
+                                    path,
+                                    layer: layer_label.clone(),
+                                    reference,
+                                    message: format!(
+                                        "{} (skipping this option under bindingPolicy: fallback; tasks will use the agent default)",
+                                        reason
+                                    ),
+                                    fallback_skip: true,
+                                });
+                                continue;
+                            }
+                            let failure = BindingFailure {
+                                code: CODE_CONFIG_OPTION_UNSUPPORTED.to_string(),
+                                path,
+                                actor: req.actor.clone(),
+                                layer: layer_label,
+                                reference,
+                                message: with_context(req, &reason),
+                            };
+                            return failed_resolution(req, failure, skipped_agent_issues);
+                        }
+                    }
                 }
-                config_options.insert(key.to_string(), value.to_string());
+            }
+        } else {
+            // Catalog unavailable: preserve legacy pass-through (model strict/fail or
+            // fallback/model-unverified behavior is unchanged).
+            for layer in layers.iter().rev() {
+                for (k, v) in &layer.config_options {
+                    let key = k.trim();
+                    let value = v.trim();
+                    if key.is_empty()
+                        || value.is_empty()
+                        || is_model_option_key(key, &model_option_id)
+                    {
+                        continue;
+                    }
+                    config_options.insert(key.to_string(), value.to_string());
+                    if layer.implicit_model {
+                        declared_config_option_ids.remove(key);
+                    } else {
+                        declared_config_option_ids.insert(key.to_string());
+                    }
+                }
             }
         }
 
         // 6. Model resolution: per-field walk of explicit model-declaring layers against
         //    the winning agent's catalog. Fallback drops a bad layer and walks lower ones.
         let mut issues = skipped_agent_issues;
+        issues.extend(config_option_issues);
         let mut model_status = ModelStatus::Default;
         let mut model_source: Option<BindingSource> = None;
         let mut model_source_config_key: Option<String> = None;
         let mut explicit_model: Option<String> = None;
-        let agent_label = agent_label(&resolved.agent);
 
         for layer in &layers {
             if layer.implicit_model {
@@ -1420,6 +1585,7 @@ impl BindingPolicyResolver {
                 model_option_id,
                 model_status,
                 config_options,
+                declared_config_option_ids,
             },
             agent: resolved.agent,
             declared,
@@ -1669,6 +1835,30 @@ fn model_issue_path(
         BindingSource::PresetRole(_) => "team.preset".to_string(),
         BindingSource::RunDefaults => format!("runDefaults.{}", suffix),
         BindingSource::TeamDefaults => "team.defaultModel".to_string(),
+        _ => join_path(&req.actor_path, &suffix),
+    }
+}
+
+fn config_option_issue_path(
+    source: &BindingSource,
+    key: &str,
+    req: &ActorBindingInput<'_>,
+) -> String {
+    let suffix = format!("configOptions.{}", key);
+    match source {
+        BindingSource::LoopSpec => join_path(&req.actor_path, &suffix),
+        BindingSource::Step => {
+            let base = req.step_path.as_deref().unwrap_or(req.actor_path.as_str());
+            join_path(base, &suffix)
+        }
+        BindingSource::WorkflowRole(role_key) => format!("roles.{}.{}", role_key, suffix),
+        BindingSource::PresetRole(role_key) => {
+            format!("team.preset.roles.{}.{}", role_key, suffix)
+        }
+        BindingSource::RunDefaults => format!("runDefaults.{}", suffix),
+        BindingSource::AgentDefault => format!("agentDefaults.{}", suffix),
+        BindingSource::ProjectDefaults => format!("projectDefaults.{}", suffix),
+        BindingSource::RuntimeDefaults => format!("runtimeDefaults.{}", suffix),
         _ => join_path(&req.actor_path, &suffix),
     }
 }

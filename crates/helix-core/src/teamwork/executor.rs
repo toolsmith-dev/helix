@@ -15,8 +15,8 @@ use crate::events::EventSink;
 use crate::models::AgentConnection;
 use crate::service::{self, AcpSessionManager};
 use crate::workflows::{
-    parse_workflow_node_config, sanitize_remote_agent_fields, BindingWarning,
-    DeclaredBindingLayer, WorkflowBindingPolicy, CODE_MODEL_APPLY_FAILED,
+    parse_workflow_node_config, runtime_config_apply_warning, sanitize_remote_agent_fields,
+    BindingWarning, DeclaredBindingLayer, WorkflowBindingPolicy, CODE_MODEL_APPLY_FAILED,
 };
 use crate::worker::{
     self, sanitize_container_name, ActiveWorkerContainer, CliContainerRuntime,
@@ -790,6 +790,20 @@ impl WorkerExecutor for LocalWorkerExecutor {
             .await
             {
                 Ok(_) => {
+                    // Model failures keep MODEL_APPLY_FAILED; auxiliary option failures
+                    // get CONFIG_OPTION_APPLY_FAILED so they are never mislabeled.
+                    let runtime_model_option_id = acp_manager
+                        .sessions
+                        .lock()
+                        .await
+                        .get(&child_session.id)
+                        .and_then(|cached| {
+                            cached
+                                .config_options
+                                .iter()
+                                .find(|opt| service::is_model_config_option(opt))
+                                .map(|opt| opt.id.clone())
+                        });
                     for (k, v) in &effective_config_options {
                         if let Err(err) = service::set_session_config_option(
                             sink.clone(),
@@ -801,12 +815,15 @@ impl WorkerExecutor for LocalWorkerExecutor {
                         )
                         .await
                         {
-                            apply_warnings.push(BindingWarning {
-                                code: CODE_MODEL_APPLY_FAILED.to_string(),
-                                layer: "runtimeApply".to_string(),
-                                reference: format!("{}={}", k, v),
-                                reason: err,
-                            });
+                            let is_model_key = is_model_config_key_name(k)
+                                || runtime_model_option_id.as_deref() == Some(k.trim());
+                            apply_warnings.push(runtime_config_apply_warning(
+                                k,
+                                v,
+                                err,
+                                is_model_key,
+                                binding_policy,
+                            ));
                         }
                     }
                 }

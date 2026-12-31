@@ -1586,27 +1586,23 @@ fn resolver_catalog_statuses_detect_model_option_id_and_canonicalize_choices() {
     );
     assert!(!resolved.config_options.contains_key("model"));
 
-    // No explicit model -> Default even with catalog model option present.
+    // No explicit model -> Default; non-model options not advertised by the catalog are
+    // dropped instead of emitted verbatim.
     let layers = vec![make_step_layer(None, &[("effort", "high")])];
     let resolved = resolve_binding_layers(&layers, Some(&catalog));
     assert_eq!(resolved.model_status, ModelStatus::Default);
     assert!(!resolved.config_options.contains_key("model"));
-    assert_eq!(
-        resolved.config_options.get("effort").map(String::as_str),
-        Some("high")
-    );
+    assert!(!resolved.config_options.contains_key("effort"));
 
-    // Agent connection defaults only contribute non-model config options and never model.
+    // Agent connection defaults only contribute advertised non-model config options and
+    // never model.
     let layers = vec![AgentBindingLayer::from_agent_defaults(
         &agent_default_options(),
     )];
     let resolved = resolve_binding_layers(&layers, Some(&catalog));
     assert_eq!(resolved.explicit_model, None);
     assert_eq!(resolved.model_status, ModelStatus::Default);
-    assert_eq!(
-        resolved.config_options.get("effort").map(String::as_str),
-        Some("agent-default-effort")
-    );
+    assert!(!resolved.config_options.contains_key("effort"));
     assert!(!resolved.config_options.contains_key("model"));
 }
 

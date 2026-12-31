@@ -39,6 +39,120 @@ pub fn format_valid_models_diagnostic(valid_values: &[String]) -> String {
     )
 }
 
+/// Maximum number of non-model catalog options / choices sampled in
+/// config-option diagnostics.
+pub const CONFIG_OPTION_DIAGNOSTIC_OPTION_LIMIT: usize = 8;
+pub const CONFIG_OPTION_DIAGNOSTIC_CHOICE_LIMIT: usize = 8;
+
+/// Formats the non-model config options advertised by an agent catalog
+/// (`id [value1|value2]`) for unsupported/invalid config-option diagnostics.
+/// Model choices are omitted to keep the message compact and actionable.
+pub fn format_catalog_config_options_diagnostic(options: &[SessionConfigOption]) -> String {
+    let advertised: Vec<&SessionConfigOption> = options
+        .iter()
+        .filter(|opt| !service::is_model_config_option(opt))
+        .collect();
+    if advertised.is_empty() {
+        return "<none>".to_string();
+    }
+    let mut parts = Vec::new();
+    for opt in advertised
+        .iter()
+        .take(CONFIG_OPTION_DIAGNOSTIC_OPTION_LIMIT)
+    {
+        let choices = if opt.options.is_empty() {
+            String::new()
+        } else {
+            let values: Vec<String> = opt
+                .options
+                .iter()
+                .take(CONFIG_OPTION_DIAGNOSTIC_CHOICE_LIMIT)
+                .map(|choice| choice.value.clone())
+                .collect();
+            let omitted = opt
+                .options
+                .len()
+                .saturating_sub(CONFIG_OPTION_DIAGNOSTIC_CHOICE_LIMIT);
+            if omitted > 0 {
+                format!(" [{}… +{}]", values.join("|"), omitted)
+            } else {
+                format!(" [{}]", values.join("|"))
+            }
+        };
+        parts.push(format!("{}{}", opt.id, choices));
+    }
+    let omitted = advertised
+        .len()
+        .saturating_sub(CONFIG_OPTION_DIAGNOSTIC_OPTION_LIMIT);
+    if omitted > 0 {
+        parts.push(format!("… and {} more", omitted));
+    }
+    parts.join(", ")
+}
+
+/// Resolves an app-level config option key to the agent catalog option it refers to:
+/// exact id (case-insensitive), normalized id, then reasoning/thought/effort/mode/context
+/// aliases (`thought_level` / `thinking` / `thinking_level` / `effort_level` /
+/// `reasoning_effort` -> the agent's advertised `thought`/`thinking`/`effort` option id).
+pub fn find_catalog_config_option<'a>(
+    options: &'a [SessionConfigOption],
+    raw_key: &str,
+) -> Option<&'a SessionConfigOption> {
+    let clean = raw_key.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(opt) = options.iter().find(|o| o.id.eq_ignore_ascii_case(clean)) {
+        return Some(opt);
+    }
+    let norm = service::normalized_config_key(clean);
+    if norm.is_empty() {
+        return None;
+    }
+    if let Some(opt) = options
+        .iter()
+        .find(|o| service::normalized_config_key(&o.id) == norm)
+    {
+        return Some(opt);
+    }
+    let thought_alias = matches!(
+        norm.as_str(),
+        "thought" | "thoughtlevel" | "thinking" | "thinkinglevel" | "reasoninglevel"
+    );
+    let effort_alias = matches!(
+        norm.as_str(),
+        "effort" | "effortlevel" | "reasoning" | "reasoningeffort"
+    );
+    if thought_alias {
+        if let Some(opt) = options.iter().find(|o| {
+            !service::is_model_config_option(o) && service::is_thought_config_option(o)
+        }) {
+            return Some(opt);
+        }
+        if let Some(opt) = options.iter().find(|o| {
+            !service::is_model_config_option(o) && service::is_effort_config_option(o)
+        }) {
+            return Some(opt);
+        }
+    }
+    if effort_alias {
+        if let Some(opt) = options.iter().find(|o| {
+            !service::is_model_config_option(o) && service::is_effort_config_option(o)
+        }) {
+            return Some(opt);
+        }
+        if let Some(opt) = options.iter().find(|o| {
+            !service::is_model_config_option(o) && service::is_thought_config_option(o)
+        }) {
+            return Some(opt);
+        }
+    }
+    match service::find_session_config_option(options, clean) {
+        Some(opt) if !service::is_model_config_option(opt) => Some(opt),
+        _ => None,
+    }
+}
+
 /// Normalizes an agent kind to canonical lowercase discovery preset id form.
 pub fn normalize_agent_kind(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
@@ -1141,6 +1255,10 @@ pub struct ResolvedAgentBinding {
     /// Merged config options (low → high) with the winning model emitted under
     /// `model_option_id` when an explicit model exists. Omitted when `Default`.
     pub config_options: BTreeMap<String, String>,
+    /// Config option ids that came from explicit/declared layers (never implicit
+    /// runtime/project/agent-connection defaults). Ids are canonical catalog option
+    /// ids when a catalog was available, raw keys otherwise.
+    pub declared_config_option_ids: BTreeSet<String>,
 }
 
 impl ResolvedAgentBinding {
@@ -1190,9 +1308,14 @@ fn find_layer_legacy_model<'a>(
 ///
 /// - Per-field precedence: agent and model are resolved independently across layers.
 /// - Within one layer, first-class `model` wins over legacy `configOptions.model`.
-/// - Config options merge low → high; legacy model keys are extracted and re-emitted
-///   under the catalog's model option id (detected via `service::is_model_config_option`,
-///   defaulting to `model` when no catalog is available).
+/// - When a catalog is supplied, non-model config options are resolved high → low
+///   against the catalog: aliases (`thought_level` / `thinking` / `effort_level` /
+///   `reasoning_effort` ...) map to the advertised option id and values are
+///   canonicalized. Unsupported/invalid options are dropped here; the policy resolver
+///   records warnings/failures for them.
+/// - Legacy model keys are extracted and re-emitted under the catalog's model option id
+///   (detected via `service::is_model_config_option`, defaulting to `model` when no
+///   catalog is available).
 /// - Explicit model values are validated/canonicalized when a catalog is supplied.
 pub fn resolve_binding_layers(
     layers_high_to_low: &[AgentBindingLayer],
@@ -1223,19 +1346,55 @@ pub fn resolve_binding_layers(
     }
 
     let mut config_options: BTreeMap<String, String> = BTreeMap::new();
+    let mut declared_config_option_ids: BTreeSet<String> = BTreeSet::new();
     let mut explicit_model: Option<String> = None;
     let mut model_source: Option<BindingSource> = None;
     let mut model_source_config_key: Option<String> = None;
 
-    for layer in layers_high_to_low.iter().rev() {
-        for (k, v) in &layer.config_options {
-            let key = k.trim();
-            let value = v.trim();
-            if key.is_empty() || value.is_empty() || is_model_option_key(key, &model_option_id) {
-                continue;
+    if let Some(catalog_options) = catalog {
+        // High -> low precedence; the winning layer for each canonical option id wins,
+        // aliases are normalized to the advertised id, and values are canonicalized.
+        for layer in layers_high_to_low {
+            for (k, v) in &layer.config_options {
+                let key = k.trim();
+                let value = v.trim();
+                if key.is_empty() || value.is_empty() || is_model_option_key(key, &model_option_id) {
+                    continue;
+                }
+                let Some(option) = find_catalog_config_option(catalog_options, key) else {
+                    continue;
+                };
+                if service::is_model_config_option(option)
+                    || config_options.contains_key(&option.id)
+                {
+                    continue;
+                }
+                if let Ok(canonical) = service::match_config_option_value(option, value) {
+                    config_options.insert(option.id.clone(), canonical);
+                    if !layer.implicit_model {
+                        declared_config_option_ids.insert(option.id.clone());
+                    }
+                }
             }
-            config_options.insert(key.to_string(), value.to_string());
         }
+    } else {
+        for layer in layers_high_to_low.iter().rev() {
+            for (k, v) in &layer.config_options {
+                let key = k.trim();
+                let value = v.trim();
+                if key.is_empty() || value.is_empty() || is_model_option_key(key, &model_option_id) {
+                    continue;
+                }
+                config_options.insert(key.to_string(), value.to_string());
+                if layer.implicit_model {
+                    declared_config_option_ids.remove(key);
+                } else {
+                    declared_config_option_ids.insert(key.to_string());
+                }
+            }
+        }
+    }
+    for layer in layers_high_to_low.iter().rev() {
         if layer.implicit_model {
             continue;
         }
@@ -1319,5 +1478,6 @@ pub fn resolve_binding_layers(
         model_option_id,
         model_status,
         config_options,
+        declared_config_option_ids,
     }
 }

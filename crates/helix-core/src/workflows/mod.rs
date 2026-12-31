@@ -12,9 +12,9 @@ pub mod validator;
 pub mod webhooks;
 
 pub use bindings::{
-    build_binding_layers, config_options_from_json, find_preset_role,
-    find_workflow_role_binding, is_uuid_shaped, load_agent_binding_overrides,
-    normalize_agent_kind, normalize_agent_name, normalize_role_key,
+    build_binding_layers, config_options_from_json, find_catalog_config_option, find_preset_role,
+    find_workflow_role_binding, format_catalog_config_options_diagnostic, is_uuid_shaped,
+    load_agent_binding_overrides, normalize_agent_kind, normalize_agent_name, normalize_role_key,
     parse_agent_binding_overrides,
     resolve_agent_ref_fields, resolve_agent_ref_for_layer, resolve_binding_layers,
     resolve_global_default_agent, resolve_loop_actor_role, resolve_step_role,
@@ -26,11 +26,13 @@ pub use bindings::{
 };
 pub use binding_policy::{
     collect_portability_issues, extract_remote_declared_binding, format_binding_failures,
-    sanitize_remote_agent_fields, ActorBindingIssue, ActorBindingInput, ActorBindingOutcome,
-    ActorResolution, BindingFailure, BindingPolicyResolver, DeclaredAgentBinding,
-    DeclaredBindingLayer, LocalResolvedActorBinding, PortabilityIssue, RemoteTaskBindingInput,
-    ResolutionMode, WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
-    CODE_BINDING_UNRESOLVED, CODE_BINDING_WOULD_FALLBACK, CODE_MODEL_APPLY_FAILED,
+    runtime_config_apply_warning, sanitize_remote_agent_fields, ActorBindingIssue,
+    ActorBindingInput, ActorBindingOutcome, ActorResolution, BindingFailure,
+    BindingPolicyResolver, DeclaredAgentBinding, DeclaredBindingLayer,
+    LocalResolvedActorBinding, PortabilityIssue, RemoteTaskBindingInput, ResolutionMode,
+    WorkflowBindingPreview, WorkflowLaunchError, WorkflowLaunchErrorDetail,
+    CODE_BINDING_UNRESOLVED, CODE_BINDING_WOULD_FALLBACK, CODE_CONFIG_OPTION_APPLY_FAILED,
+    CODE_CONFIG_OPTION_SKIPPED, CODE_CONFIG_OPTION_UNSUPPORTED, CODE_MODEL_APPLY_FAILED,
     CODE_MODEL_FALLBACK, CODE_MODEL_UNVERIFIED, CODE_NO_LOCAL_AGENT,
     CODE_NON_PORTABLE_AGENT_ID, CODE_NON_PORTABLE_TARGET_NODE, CODE_NON_PORTABLE_TEAM_PRESET,
     CODE_TARGET_NODE_FALLBACK_LOCAL, CODE_TARGET_NODE_NOT_FOUND, CODE_UNRESOLVED_TEAM_PRESET,

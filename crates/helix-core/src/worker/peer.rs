@@ -18,9 +18,10 @@ use crate::worker_nodes::{
     PERMISSION_MODE_ASK,
 };
 use crate::workflows::{
-    format_binding_failures, normalize_agent_name, normalize_agent_kind, BindingPolicyResolver,
-    BindingReportEntry, BindingWarning, DeclaredBindingLayer, RemoteTaskBindingInput,
-    ResolvedAgentBinding, WorkflowBindingPolicy, CODE_BINDING_UNRESOLVED, CODE_MODEL_APPLY_FAILED,
+    format_binding_failures, normalize_agent_name, normalize_agent_kind,
+    runtime_config_apply_warning, BindingPolicyResolver, BindingReportEntry, BindingWarning,
+    DeclaredBindingLayer, RemoteTaskBindingInput, ResolvedAgentBinding, WorkflowBindingPolicy,
+    CODE_BINDING_UNRESOLVED, CODE_MODEL_APPLY_FAILED,
 };
 
 use super::git_sync::{
@@ -1407,12 +1408,6 @@ async fn run_remote_task(
             .await
             {
                 Ok(_) => {
-                    let declared_keys: std::collections::HashSet<String> = spec
-                        .config_options
-                        .keys()
-                        .map(|k| service::normalized_config_key(k.trim()))
-                        .filter(|k| !k.is_empty())
-                        .collect();
                     for (k, v) in &resolved_binding.binding.config_options {
                         if v.trim().is_empty() {
                             continue;
@@ -1420,9 +1415,15 @@ async fn run_remote_task(
                         let normalized_key = service::normalized_config_key(k.trim());
                         let is_model_key = k.trim() == resolved_binding.binding.model_option_id
                             || matches!(normalized_key.as_str(), "model" | "devinversion");
-                        if !is_model_key && !declared_keys.contains(&normalized_key) {
+                        if !is_model_key
+                            && !resolved_binding
+                                .binding
+                                .declared_config_option_ids
+                                .contains(k.trim())
+                        {
                             // Agent-connection defaults are applied by connect; only explicitly
-                            // declared options and the resolved model are re-applied here.
+                            // declared options (canonicalized ids included) and the resolved
+                            // model are re-applied here.
                             continue;
                         }
                         if let Err(err) = service::set_session_config_option(
@@ -1435,12 +1436,13 @@ async fn run_remote_task(
                         )
                         .await
                         {
-                            apply_warnings.push(BindingWarning {
-                                code: CODE_MODEL_APPLY_FAILED.to_string(),
-                                layer: "runtimeApply".to_string(),
-                                reference: format!("{}={}", k, v),
-                                reason: err,
-                            });
+                            apply_warnings.push(runtime_config_apply_warning(
+                                k,
+                                v,
+                                err,
+                                is_model_key,
+                                resolved_binding.policy,
+                            ));
                         }
                     }
                 }

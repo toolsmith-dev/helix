@@ -198,25 +198,54 @@ async fn create_dummy_agent(db: &helix_core::db::Db, name: &str) -> String {
 }
 
 async fn seed_model_catalog(db: &helix_core::db::Db, agent_id: &str, choices: &[(&str, &str)]) {
-    let options = vec![helix_core::acp::protocol::SessionConfigOption {
-        id: "model".to_string(),
-        name: "Model".to_string(),
-        category: Some("model".to_string()),
-        kind: "select".to_string(),
-        current_value: choices
-            .first()
-            .map(|(value, _)| value.to_string())
-            .unwrap_or_default(),
-        options: choices
-            .iter()
-            .map(|(value, name)| helix_core::acp::protocol::ConfigOptionChoice {
-                value: value.to_string(),
-                name: name.to_string(),
-                description: None,
-                group: None,
-            })
-            .collect(),
-    }];
+    let options = vec![
+        helix_core::acp::protocol::SessionConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            kind: "select".to_string(),
+            current_value: choices
+                .first()
+                .map(|(value, _)| value.to_string())
+                .unwrap_or_default(),
+            options: choices
+                .iter()
+                .map(|(value, name)| helix_core::acp::protocol::ConfigOptionChoice {
+                    value: value.to_string(),
+                    name: name.to_string(),
+                    description: None,
+                    group: None,
+                })
+                .collect(),
+        },
+        helix_core::acp::protocol::SessionConfigOption {
+            id: "mode".to_string(),
+            name: "Mode".to_string(),
+            category: Some("mode".to_string()),
+            kind: "select".to_string(),
+            current_value: "default".to_string(),
+            options: vec![
+                helix_core::acp::protocol::ConfigOptionChoice {
+                    value: "default".to_string(),
+                    name: "Default".to_string(),
+                    description: None,
+                    group: None,
+                },
+                helix_core::acp::protocol::ConfigOptionChoice {
+                    value: "auto".to_string(),
+                    name: "Auto".to_string(),
+                    description: None,
+                    group: None,
+                },
+                helix_core::acp::protocol::ConfigOptionChoice {
+                    value: "architect".to_string(),
+                    name: "Architect".to_string(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        },
+    ];
     let options_json = serde_json::to_string(&options).expect("serialize catalog");
     sqlx::query(
         "INSERT INTO agent_config_catalogs \
