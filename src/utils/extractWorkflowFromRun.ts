@@ -7,6 +7,7 @@ import type {
   WorkflowDefinition,
   WorkflowInputSpec,
   WorkflowOutputField,
+  WorkflowRoleBinding,
   WorkflowStage,
   WorkflowStep,
   WorkflowTeamDefaults,
@@ -15,6 +16,7 @@ import type {
 import {
   parseTaskConfigOptions,
   parseTeamworkRunConfig,
+  type ParsedTeamRoleConfig,
 } from "./teamworkConfig";
 import { isModelConfigOptionKey } from "./workflowConfigOptions";
 import {
@@ -197,7 +199,9 @@ function taskModelAndConfig(
   task: TeamworkTask,
   cfg: WorkflowNodeConfig | null,
 ): { model: string | null; configOptions: Record<string, string> | undefined } {
-  const split = splitTaskModelConfigOptions(task);
+  const split = splitModelConfigOptions(
+    parseTaskConfigOptions(task.config_options_json),
+  );
   if (split.model) return split;
   const resolved = resolvedBindingFields(cfg);
   const model = resolved.model ?? (cfg?.model?.trim() || null);
@@ -222,6 +226,132 @@ function portableTargetNodeFields(
     return { targetNodeId: ref };
   }
   return { targetNodeName: ref };
+}
+
+const WORKFLOW_ROLE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+/** Mirrors `bindings::normalize_role_key` (trim, lowercase, `-` → `_`). */
+function normalizeWorkflowRoleKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/-/g, "_");
+}
+
+function collectReferencedRoleKeys(stages: WorkflowStage[]): Set<string> {
+  const keys = new Set<string>();
+  const add = (role: string | null | undefined) => {
+    const trimmed = role?.trim();
+    if (trimmed) keys.add(normalizeWorkflowRoleKey(trimmed));
+  };
+  for (const stage of stages) {
+    for (const step of stage.steps) {
+      if (step.kind === "agent") {
+        add(step.role || "implementer");
+      } else if (step.kind === "loop") {
+        if (step.role) add(step.role);
+        add(step.evaluator?.role || step.role || "reviewer");
+        add(step.optimizer?.role || step.role || "implementer");
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Rewrites step roles whose raw team role key is not a valid workflow identifier so
+ * they match the sanitized key emitted under `roles:`.
+ */
+function remapInvalidRoleKeys(
+  stages: WorkflowStage[],
+  replacements: Map<string, string>,
+): void {
+  if (replacements.size === 0) return;
+  const remap = (role: string | undefined): string | undefined => {
+    if (!role) return role;
+    return replacements.get(normalizeWorkflowRoleKey(role)) ?? role;
+  };
+  for (const stage of stages) {
+    for (const step of stage.steps) {
+      if (step.role) step.role = remap(step.role)!;
+      if (step.evaluator?.role) {
+        step.evaluator.role = remap(step.evaluator.role);
+      }
+      if (step.optimizer?.role) {
+        step.optimizer.role = remap(step.optimizer.role);
+      }
+    }
+  }
+}
+
+function buildRoleBinding(
+  roleConfig: ParsedTeamRoleConfig,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): WorkflowRoleBinding | null {
+  const binding: WorkflowRoleBinding = {};
+  const declaredKind =
+    typeof roleConfig.agentKind === "string"
+      ? roleConfig.agentKind.trim().toLowerCase()
+      : "";
+  const declaredName =
+    typeof roleConfig.agentName === "string" ? roleConfig.agentName.trim() : "";
+  if (declaredKind || declaredName) {
+    if (declaredKind) binding.agentKind = declaredKind;
+    if (declaredName) binding.agentName = declaredName;
+  } else {
+    const resolved = portableAgentBindingFields(
+      typeof roleConfig.agentConnectionId === "string"
+        ? roleConfig.agentConnectionId
+        : null,
+      context,
+      notes,
+    );
+    if (resolved.agentConnectionId) {
+      binding.agentConnectionId = resolved.agentConnectionId;
+    }
+    if (resolved.agentKind) binding.agentKind = resolved.agentKind;
+    if (resolved.agentName) binding.agentName = resolved.agentName;
+  }
+  const { model, configOptions } = splitModelConfigOptions(
+    roleConfig.configOptions,
+  );
+  if (model) binding.model = model;
+  if (configOptions) binding.configOptions = configOptions;
+  if (
+    !binding.agentConnectionId &&
+    !binding.agentKind &&
+    !binding.agentName &&
+    !binding.model &&
+    !binding.configOptions
+  ) {
+    return null;
+  }
+  return binding;
+}
+
+function extractRunRoleBindings(
+  roleConfigs: ParsedTeamRoleConfig[],
+  referencedRoleKeys: Set<string>,
+  context: ExtractWorkflowContext,
+  notes: Set<string>,
+): Record<string, WorkflowRoleBinding> | undefined {
+  const roles: Record<string, WorkflowRoleBinding> = {};
+  const usedKeys = new Set<string>();
+  for (const roleConfig of roleConfigs) {
+    const rawKey =
+      typeof roleConfig.role === "string" ? roleConfig.role.trim() : "";
+    if (!rawKey) continue;
+    const key = WORKFLOW_ROLE_KEY_RE.test(rawKey)
+      ? rawKey
+      : sanitizeWorkflowIdentifier(rawKey, "role");
+    const normalizedKey = normalizeWorkflowRoleKey(key);
+    if (!referencedRoleKeys.has(normalizedKey) || usedKeys.has(normalizedKey)) {
+      continue;
+    }
+    const binding = buildRoleBinding(roleConfig, context, notes);
+    if (!binding) continue;
+    roles[key] = binding;
+    usedKeys.add(normalizedKey);
+  }
+  return Object.keys(roles).length > 0 ? roles : undefined;
 }
 
 const MAX_SLUG_LEN = 64;
@@ -554,17 +684,20 @@ function buildStepOutputs(
 }
 
 /**
- * Splits a persisted `config_options_json` map into a first-class `model` value and
- * the remaining config options (matching the backend's model option detection,
+ * Splits a persisted config options map into a first-class `model` value and the
+ * remaining config options (matching the backend's model option detection,
  * including legacy catalog ids such as `devinVersion`).
  */
-function splitTaskModelConfigOptions(
-  task: TeamworkTask,
+function splitModelConfigOptions(
+  rawOptions: Record<string, unknown> | null | undefined,
 ): { model: string | null; configOptions: Record<string, string> | undefined } {
-  const parsed = parseTaskConfigOptions(task.config_options_json);
   let model: string | null = null;
   const rest: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
+  if (!rawOptions || typeof rawOptions !== "object" || Array.isArray(rawOptions)) {
+    return { model, configOptions: undefined };
+  }
+  for (const [key, value] of Object.entries(rawOptions)) {
+    if (typeof value !== "string") continue;
     const trimmedValue = value.trim();
     if (!trimmedValue) continue;
     if (isModelConfigOptionKey(key) && !model) {
@@ -1052,6 +1185,26 @@ export function extractWorkflowFromRun(
     });
   }
 
+  const invalidRoleKeyReplacements = new Map<string, string>();
+  for (const roleConfig of runConfig.roles) {
+    const rawKey =
+      typeof roleConfig.role === "string" ? roleConfig.role.trim() : "";
+    if (!rawKey || WORKFLOW_ROLE_KEY_RE.test(rawKey)) continue;
+    const replacement = sanitizeWorkflowIdentifier(rawKey, "role");
+    const normalizedRaw = normalizeWorkflowRoleKey(rawKey);
+    if (normalizeWorkflowRoleKey(replacement) !== normalizedRaw) {
+      invalidRoleKeyReplacements.set(normalizedRaw, replacement);
+    }
+  }
+  remapInvalidRoleKeys(stages, invalidRoleKeyReplacements);
+  const referencedRoleKeys = collectReferencedRoleKeys(stages);
+  const roles = extractRunRoleBindings(
+    runConfig.roles,
+    referencedRoleKeys,
+    portableContext,
+    nonPortableNotes,
+  );
+
   const stageSummary = stages.map((s) => s.name).join(" -> ");
   const definition: WorkflowDefinition = {
     apiVersion: "helix.workflow/v1",
@@ -1063,6 +1216,7 @@ export function extractWorkflowFromRun(
     mode: "strict",
     ...(hasFallbackPolicy ? { bindingPolicy: "fallback" as const } : {}),
     team,
+    ...(roles ? { roles } : {}),
     inputs,
     stages,
   };
