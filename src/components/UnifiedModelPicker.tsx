@@ -788,7 +788,7 @@ export default function UnifiedModelPicker({
                 {emptyAgentDescription ??
                   (isRemoteWorkerMode
                     ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
-                    : "Local-only mode — select an ACP agent to choose a model.")}
+                    : "Local-only mode: select an ACP agent to choose a model.")}
               </div>
             ) : (
               <div className="px-2.5 py-4 text-xs text-muted-foreground">
