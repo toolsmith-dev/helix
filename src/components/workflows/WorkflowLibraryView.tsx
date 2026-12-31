@@ -1582,16 +1582,16 @@ export function WorkflowLibraryView({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-w-0">
+                      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-x-3 gap-y-2 min-w-0">
                         <span
                           data-testid={`workflow-path-${workflow.slug}`}
                           title={formatProvenancePath(workflow, tWf)}
-                          className="font-mono text-[10.5px] text-muted-foreground/85 truncate min-w-[140px] flex-1"
+                          className="font-mono text-[10.5px] text-muted-foreground/85 truncate w-full sm:flex-1 min-w-0"
                         >
                           {formatProvenancePath(workflow, tWf)}
                         </span>
 
-                        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                        <div className="flex items-center flex-wrap gap-1.5 w-full min-w-0 sm:w-auto">
                           <button
                             type="button"
                             data-testid={`workflow-edit-btn-${workflow.slug}`}

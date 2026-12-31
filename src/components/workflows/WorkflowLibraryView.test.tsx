@@ -222,6 +222,111 @@ const sampleProjects: Project[] = [
   },
 ];
 
+// jsdom has no CSS layout engine, so the 390px mobile overflow regression test
+// resolves the card footer's flexbox layout from the rendered Tailwind classes
+// and estimates button max-content widths from their padding, icon and label.
+// This mirrors what a 390px browser does: `sm:` variants (>= 640px) do not apply.
+const SM_BREAKPOINT = 640;
+const MOBILE_VIEWPORT_WIDTH = 390;
+const LIBRARY_PADDING_X = 16; // p-4
+const CARD_BORDER = 1; // border
+const CARD_PADDING_X = 14; // p-3.5
+const FOOTER_COLUMN_GAP = 12; // gap-x-3
+const FOOTER_ACTION_GAP = 6; // gap-1.5
+
+function classTokenSet(el: HTMLElement): Set<string> {
+  return new Set(el.className.split(/\s+/).filter(Boolean));
+}
+
+function estimateFooterButtonWidth(button: HTMLElement): number {
+  const tokens = classTokenSet(button);
+  if (tokens.has("w-[26px]")) return 26;
+  const paddingX = tokens.has("px-2.5") ? 20 : tokens.has("px-2") ? 16 : 0;
+  const icon = button.querySelector("svg");
+  const iconClass = icon?.getAttribute("class") ?? "";
+  const iconWidth = icon ? (/\\bh-2\\.5\\b/.test(iconClass) ? 10 : 12) : 0;
+  const label = (button.textContent ?? "").trim();
+  const gap = icon && label ? 4 : 0; // gap-1
+  const fontSize = tokens.has("text-[11.5px]") ? 11.5 : 11;
+  return paddingX + iconWidth + gap + label.length * fontSize * 0.6;
+}
+
+function simulateFooterButtonRectsAtMobile(
+  card: HTMLElement,
+): { cardRight: number; rects: Map<HTMLElement, { left: number; right: number }> } {
+  if (window.innerWidth >= SM_BREAKPOINT) {
+    throw new Error("Expected a mobile viewport below the sm breakpoint");
+  }
+  const rects = new Map<HTMLElement, { left: number; right: number }>();
+  const cardLeft = LIBRARY_PADDING_X;
+  const cardWidth = MOBILE_VIEWPORT_WIDTH - LIBRARY_PADDING_X * 2;
+  const cardRight = cardLeft + cardWidth;
+  const contentLeft = cardLeft + CARD_BORDER + CARD_PADDING_X;
+  const contentWidth =
+    cardWidth - CARD_BORDER * 2 - CARD_PADDING_X * 2;
+
+  // The card-level overlay opener is `absolute inset-0` inside the card.
+  const opener = card.querySelector<HTMLElement>(
+    '[data-testid^="workflow-card-open-"]',
+  );
+  if (opener) rects.set(opener, { left: cardLeft, right: cardRight });
+
+  for (const path of Array.from(
+    card.querySelectorAll<HTMLElement>('[data-testid^="workflow-path-"]'),
+  )) {
+    const actions = path.nextElementSibling as HTMLElement | null;
+    if (!actions) continue;
+    const rowTokens = classTokenSet(path.parentElement as HTMLElement);
+    const pathTokens = classTokenSet(path);
+    const actionTokens = classTokenSet(actions);
+    const buttons = Array.from(actions.querySelectorAll<HTMLElement>("button"));
+    const widths = buttons.map(estimateFooterButtonWidth);
+    const actionsMaxContent =
+      widths.reduce((sum, width) => sum + width, 0) +
+      FOOTER_ACTION_GAP * Math.max(0, buttons.length - 1);
+
+    let wrapperLeft: number;
+    let wrapperWidth: number;
+    if (rowTokens.has("flex-col")) {
+      wrapperLeft = contentLeft;
+      wrapperWidth = contentWidth;
+    } else {
+      let pathMinWidth = 0;
+      for (const token of pathTokens) {
+        const match = /^min-w-\\[(\\d+(?:\\.\\d+)?)px\\]$/.exec(token);
+        if (match) {
+          pathMinWidth = Number(match[1]);
+          break;
+        }
+      }
+      const pathWidth = Math.max(
+        pathMinWidth,
+        contentWidth - FOOTER_COLUMN_GAP - actionsMaxContent,
+      );
+      const actionsLocked =
+        actionTokens.has("shrink-0") || actionTokens.has("flex-none");
+      wrapperLeft = contentLeft + pathWidth + FOOTER_COLUMN_GAP;
+      wrapperWidth = actionsLocked
+        ? actionsMaxContent
+        : Math.max(0, contentWidth - FOOTER_COLUMN_GAP - pathWidth);
+    }
+
+    const wraps = actionTokens.has("flex-wrap");
+    const lineEnd = wrapperLeft + wrapperWidth;
+    let cursorX = wrapperLeft;
+    for (let i = 0; i < buttons.length; i += 1) {
+      const width = widths[i];
+      if (wraps && cursorX > wrapperLeft && cursorX + width > lineEnd) {
+        cursorX = wrapperLeft;
+      }
+      rects.set(buttons[i], { left: cursorX, right: cursorX + width });
+      cursorX += width + FOOTER_ACTION_GAP;
+    }
+  }
+
+  return { cardRight, rects };
+}
+
 describe("WorkflowLibraryView", () => {
   const writeTextMock = vi.fn().mockResolvedValue(undefined);
 
@@ -1073,6 +1178,114 @@ describe("WorkflowLibraryView", () => {
     expect(emptyAiBtn).toHaveTextContent("Generate with AI");
     fireEvent.click(emptyAiBtn);
     expect(onGenerateWithAi).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps every workflow card button inside the card right edge at 390px mobile width", () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: MOBILE_VIEWPORT_WIDTH,
+    });
+
+    try {
+      const { container } = render(
+        <WorkflowLibraryView
+          projectId="proj-1"
+          projectName="helix-acp"
+          hasGitProject={true}
+          workflows={sampleWorkflows}
+          onNewWorkflow={vi.fn()}
+          onGenerateWithAi={vi.fn()}
+          onEditWorkflow={vi.fn()}
+          onRunWorkflow={vi.fn()}
+          onImportYaml={vi.fn()}
+        />,
+      );
+
+      const cards = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'article[data-testid^="workflow-card-"]',
+        ),
+      );
+      expect(cards.length).toBeGreaterThan(0);
+
+      for (const card of cards) {
+        const cardId = card.dataset.testid ?? "";
+
+        // Structural contract for < 640px: stack the provenance path above the
+        // actions row, let the actions wrapper take (and shrink within) the card
+        // width, and wrap its buttons instead of locking it with `shrink-0`.
+        for (const path of Array.from(
+          card.querySelectorAll<HTMLElement>('[data-testid^="workflow-path-"]'),
+        )) {
+          const row = path.parentElement as HTMLElement;
+          const actions = path.nextElementSibling as HTMLElement;
+          expect(actions?.tagName, `${cardId} footer actions wrapper`).toBe("DIV");
+
+          expect(row.className, `${cardId} footer row stacks on mobile`).toContain(
+            "flex-col",
+          );
+          expect(row.className, `${cardId} footer row returns to horizontal on sm`).toContain(
+            "sm:flex-row",
+          );
+          expect(row.className, `${cardId} footer row can shrink`).toContain(
+            "min-w-0",
+          );
+
+          expect(path.className, `${cardId} path spans mobile width`).toContain(
+            "w-full",
+          );
+          expect(path.className, `${cardId} path grows on sm`).toContain(
+            "sm:flex-1",
+          );
+          expect(path.className, `${cardId} path can truncate`).toContain(
+            "min-w-0",
+          );
+          expect(path.className, `${cardId} path no longer pins 140px on mobile`).not.toContain(
+            "min-w-[140px]",
+          );
+
+          expect(actions.className, `${cardId} actions wrapper wraps`).toContain(
+            "flex-wrap",
+          );
+          expect(actions.className, `${cardId} actions wrapper spans mobile width`).toContain(
+            "w-full",
+          );
+          expect(actions.className, `${cardId} actions wrapper auto width on sm`).toContain(
+            "sm:w-auto",
+          );
+          expect(actions.className, `${cardId} actions wrapper can shrink`).toContain(
+            "min-w-0",
+          );
+          expect(actions.className, `${cardId} actions wrapper must not be locked`).not.toMatch(
+            /(?:^|\s)(?:sm:)?(?:shrink-0|flex-none)(?:\s|$)/,
+          );
+        }
+
+        const { cardRight, rects } = simulateFooterButtonRectsAtMobile(card);
+        const buttons = Array.from(card.querySelectorAll<HTMLElement>("button"));
+        expect(buttons.length, `${cardId} buttons`).toBeGreaterThan(0);
+        for (const button of buttons) {
+          const rect = rects.get(button);
+          expect(
+            rect,
+            `${cardId} measured ${button.dataset.testid ?? button.textContent?.trim()}`,
+          ).toBeDefined();
+          expect(
+            rect!.right,
+            `${cardId} ${button.dataset.testid ?? "button"} right edge ${rect!.right} overflows card right edge ${cardRight}`,
+          ).toBeLessThanOrEqual(cardRight);
+          expect(rect!.right).toBeLessThanOrEqual(MOBILE_VIEWPORT_WIDTH);
+        }
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
   });
 
   it("renders workflow surfaces and stage tones with semantic theme tokens", () => {

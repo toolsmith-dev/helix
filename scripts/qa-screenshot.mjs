@@ -23,7 +23,7 @@ Options:
 `);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     url: null,
     outDir: path.resolve("qa-screenshots"),
@@ -40,6 +40,9 @@ function parseArgs(argv) {
       printUsage();
       process.exit(0);
     }
+    // pnpm 10 forwards the standalone `--` separator verbatim into script argv
+    // (`pnpm run qa:screenshot -- --theme dark`), so treat it as a no-op.
+    if (arg === "--") continue;
     const eqIdx = arg.indexOf("=");
     const flag = eqIdx !== -1 ? arg.slice(0, eqIdx) : arg;
     const nextVal = () => {
@@ -513,7 +516,19 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`qa:screenshot error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolvedEntry = path.resolve(entry);
+  const scriptPath = fileURLToPath(import.meta.url);
+  return process.platform === "win32"
+    ? resolvedEntry.toLowerCase() === scriptPath.toLowerCase()
+    : resolvedEntry === scriptPath;
+}
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error(`qa:screenshot error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}
