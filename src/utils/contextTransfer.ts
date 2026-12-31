@@ -1290,6 +1290,11 @@ function mapFailureCategory(
       return "auth";
     case "provider_unavailable":
     case "provider_error":
+    // Backend classify_failure_text() also persists model_error and tool_error;
+    // the preflight has no dedicated category for them, so surface them under
+    // provider_unavailable rather than falling back to unknown.
+    case "model_error":
+    case "tool_error":
       return "provider_unavailable";
     default:
       return null;

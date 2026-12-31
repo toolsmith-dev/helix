@@ -250,7 +250,7 @@ export default function ContextTransferModal({
       <div
         role="note"
         data-testid="context-transfer-replay-preflight"
-        className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5"
+        className="rounded-lg border border-warning/40 bg-warning/10 p-3 space-y-1.5"
       >
         <label className="flex items-start gap-2 cursor-pointer select-none">
           <input
@@ -435,7 +435,7 @@ export default function ContextTransferModal({
                           {opt.value === "full" && showLargeContextWarning && (
                             <div
                               role="note"
-                              className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-600 dark:text-amber-400"
+                              className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-warning"
                             >
                               <AlertTriangle
                                 className="h-3.5 w-3.5 shrink-0"

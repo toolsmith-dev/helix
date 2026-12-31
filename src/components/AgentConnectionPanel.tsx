@@ -1603,9 +1603,9 @@ export default function AgentConnectionPanel({
             {!selectedPreset?.requiresLocalBinary &&
               !showCustomBinaryPath &&
               detectWarning && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 text-xs rounded-md bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 text-xs rounded-md bg-warning/10 text-warning border border-warning/30">
                   <div className="flex items-start gap-2 min-w-0">
-                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-warning" />
                     <span className="leading-snug">{detectWarning}</span>
                   </div>
                   <Button
@@ -1624,7 +1624,7 @@ export default function AgentConnectionPanel({
             {(selectedPreset?.requiresLocalBinary || showCustomBinaryPath) && (
               <div className="space-y-2.5 pt-1 border-t border-border/60">
                 {detectWarning && (
-                  <div className="flex items-start gap-2 p-2.5 text-xs rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  <div className="flex items-start gap-2 p-2.5 text-xs rounded-md bg-warning/10 text-warning border border-warning/30">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                     <span>{detectWarning}</span>
                   </div>
@@ -2182,7 +2182,7 @@ export default function AgentConnectionPanel({
                 )}
                 {t("agents.checkForUpdates")}
                 {totalOutdatedCount > 0 && (
-                  <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
+                  <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-warning/20 text-warning px-1.5 py-0.2 text-[10px] font-semibold">
                     {totalOutdatedCount}
                   </span>
                 )}
@@ -2214,25 +2214,25 @@ export default function AgentConnectionPanel({
         <div
           role="alert"
           data-testid="system-account-warning"
-          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
+          className="rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-warning space-y-1.5"
         >
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-warning" />
             <div className="min-w-0 flex-1 space-y-1">
               <p className="font-semibold leading-snug">
                 {t("agents.systemAccountWarningTitle")}
               </p>
-              <p className="text-[11px] leading-relaxed text-amber-900/90 dark:text-amber-200/90">
+              <p className="text-[11px] leading-relaxed text-warning">
                 {t("agents.systemAccountWarningBody")}
               </p>
               {(runtimePrereqs.osUser || runtimePrereqs.userProfile) && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-amber-900/80 dark:text-amber-200/80">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-warning">
                   {runtimePrereqs.osUser && (
                     <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
                       <span className="font-medium shrink-0">
                         {t("agents.systemAccountUserLabel")}
                       </span>
-                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 break-all">
+                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-warning/15 break-all">
                         {runtimePrereqs.osUser}
                       </code>
                     </span>
@@ -2242,14 +2242,14 @@ export default function AgentConnectionPanel({
                       <span className="font-medium shrink-0">
                         {t("agents.systemAccountProfileLabel")}
                       </span>
-                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 break-all">
+                      <code className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-warning/15 break-all">
                         {runtimePrereqs.userProfile}
                       </code>
                     </span>
                   )}
                 </div>
               )}
-              <p className="text-[11px] leading-relaxed font-medium text-amber-950 dark:text-amber-100">
+              <p className="text-[11px] leading-relaxed font-medium text-warning">
                 {t("agents.systemAccountWarningRecommendation")}
               </p>
             </div>
@@ -2276,13 +2276,13 @@ export default function AgentConnectionPanel({
                   </span>
                 ) : providerChecks.length > 0 ? (
                   totalOutdatedCount > 0 ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/12 px-2 py-0.5 text-[10px] font-medium text-warning">
                       {t("agents.updatesAvailable", {
                         count: totalOutdatedCount,
                       })}
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-success/25 bg-success/12 px-2 py-0.5 text-[10px] font-medium text-success">
                       <CheckCircle2 className="h-2.5 w-2.5" />
                       {t("agents.allProvidersUpToDate")}
                     </span>
@@ -2381,7 +2381,7 @@ export default function AgentConnectionPanel({
                     key={check.presetId}
                     className={`rounded-lg border px-3 py-2.5 space-y-2 transition-colors ${
                       check.updateAvailable
-                        ? "border-amber-500/35 bg-amber-500/[0.04]"
+                        ? "border-warning/35 bg-warning/[0.04]"
                         : "border-border/70 bg-background/60"
                     }`}
                   >
@@ -2412,7 +2412,7 @@ export default function AgentConnectionPanel({
                           {check.updateAvailable && latestTag && (
                             <>
                               <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                              <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                              <span className="rounded border border-warning/30 bg-warning/15 px-1.5 py-0.5 font-semibold text-warning">
                                 {latestTag}
                               </span>
                             </>
@@ -2420,12 +2420,12 @@ export default function AgentConnectionPanel({
                         </div>
 
                         {check.status === "update_available" && (
-                          <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          <span className="inline-flex items-center rounded-full border border-warning/30 bg-warning/12 px-2 py-0.5 text-[10px] font-medium text-warning">
                             Outdated
                           </span>
                         )}
                         {check.status === "up_to_date" && (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-success/25 bg-success/12 px-2 py-0.5 text-[10px] font-medium text-success">
                             <Check className="h-2.5 w-2.5" />
                             Up to date
                           </span>
@@ -2526,7 +2526,7 @@ export default function AgentConnectionPanel({
                       <div
                         className={`rounded-md border px-2.5 py-1.5 text-[11px] space-y-1.5 ${
                           result.ok
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            ? "border-success/30 bg-success/10 text-success"
                             : "border-destructive/30 bg-destructive/10 text-destructive"
                         }`}
                       >
@@ -2709,7 +2709,7 @@ export default function AgentConnectionPanel({
                                 </span>
                               )}
                               {item.alreadyConfigured && (
-                                <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-success font-medium">
                                   <Check className="h-3 w-3" />
                                   Added
                                 </span>
@@ -2915,7 +2915,7 @@ export default function AgentConnectionPanel({
                           {conn.agent_kind?.trim() && (
                             <span
                               data-testid={`agent-kind-badge-${conn.id}`}
-                              className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-800 dark:text-sky-200 text-[10px] font-mono shrink-0"
+                              className="px-1.5 py-0.5 rounded bg-info/10 border border-info/30 text-info text-[10px] font-mono shrink-0"
                             >
                               {conn.agent_kind.trim()}
                             </span>
@@ -2948,7 +2948,7 @@ export default function AgentConnectionPanel({
                                     : (matchedProvider.manualInstructions ??
                                       "Manual update available")
                                 }
-                                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors disabled:opacity-60 shrink-0"
+                                className="inline-flex items-center gap-1 rounded-full border border-warning/35 bg-warning/12 px-2 py-0.5 text-[10px] font-medium text-warning hover:bg-warning/20 transition-colors disabled:opacity-60 shrink-0"
                               >
                                 {matchedUpdating ? (
                                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -3058,9 +3058,9 @@ export default function AgentConnectionPanel({
                               className={`h-1.5 w-1.5 rounded-full ${
                                 lastTest
                                   ? lastTest.ok
-                                    ? "bg-emerald-500"
+                                    ? "bg-success"
                                     : lastTest.needsAuth || missingRuntime
-                                      ? "bg-amber-500"
+                                      ? "bg-warning"
                                       : "bg-destructive"
                                   : "bg-muted-foreground/50"
                               }`}
@@ -3111,9 +3111,9 @@ export default function AgentConnectionPanel({
                           <div
                             className={`text-xs px-2.5 py-1.5 rounded-md border ${
                               lastTest.ok
-                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                ? "bg-success/10 text-success border-success/30"
                                 : lastTest.needsAuth
-                                  ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                  ? "bg-warning/10 text-warning border-warning/30"
                                   : "bg-destructive/10 text-destructive border-destructive/30"
                             }`}
                           >
@@ -3207,7 +3207,7 @@ export default function AgentConnectionPanel({
                   )}
                   {t("agents.checkForUpdates")}
                   {totalOutdatedCount > 0 && (
-                    <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
+                    <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-warning/20 text-warning px-1.5 py-0.2 text-[10px] font-semibold">
                       {totalOutdatedCount}
                     </span>
                   )}
