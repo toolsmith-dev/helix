@@ -412,6 +412,20 @@ pub(crate) async fn clear_session_in_flight_state_for_turn(
     .await;
 }
 
+/// RAII guard releasing the per-session pending-request replay single-flight slot.
+pub struct PendingReplayInFlightGuard {
+    in_flight: Arc<StdMutex<HashSet<String>>>,
+    session_id: String,
+}
+
+impl Drop for PendingReplayInFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            in_flight.remove(&self.session_id);
+        }
+    }
+}
+
 /// RAII guard tracking an in-flight wakeup dispatch/turn for a session.
 ///
 /// Acquired right before a due wakeup row transitions from `pending` to `fired`
@@ -516,6 +530,11 @@ pub struct AcpSessionManager {
     #[cfg(any(test, debug_assertions))]
     #[doc(hidden)]
     pub session_test_transports: Arc<TokioMutex<HashMap<String, Arc<dyn Transport>>>>,
+    /// Test seam pausing the spawned pending-request replay task before it starts
+    /// its prompt turn, so tests can deterministically observe an in-flight replay.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub pending_replay_start_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
     pub session_config_override_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
@@ -534,6 +553,10 @@ pub struct AcpSessionManager {
     /// Serializes interrupted-session resume scans so concurrent `resume_interrupted_sessions`
     /// calls cannot both claim the same session and enqueue duplicate continuation nudges.
     pub interrupted_resume_lock: TokioMutex<()>,
+    /// Sessions whose pending-request handoff replay has been dispatched and not yet
+    /// finished. Keeps double-replay single-flight while the durable marker is not
+    /// written yet (the marker is only recorded when the replay turn actually starts).
+    pub pending_request_replays_in_flight: Arc<StdMutex<HashSet<String>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub in_flight_wakeup_dispatches: Arc<StdMutex<HashMap<String, usize>>>,
     pub session_wakeup_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
@@ -622,6 +645,8 @@ impl Default for AcpSessionManager {
             target_summary_transports: Arc::new(TokioMutex::new(HashMap::new())),
             #[cfg(any(test, debug_assertions))]
             session_test_transports: Arc::new(TokioMutex::new(HashMap::new())),
+            #[cfg(any(test, debug_assertions))]
+            pending_replay_start_gate: Arc::new(TokioMutex::new(None)),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
             session_config_override_locks: Arc::new(TokioMutex::new(HashMap::new())),
@@ -638,6 +663,7 @@ impl Default for AcpSessionManager {
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
             interrupted_resume_lock: TokioMutex::new(()),
+            pending_request_replays_in_flight: Arc::new(StdMutex::new(HashSet::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
             in_flight_wakeup_dispatches: Arc::new(StdMutex::new(HashMap::new())),
             session_wakeup_notifiers: Arc::new(StdMutex::new(HashMap::new())),
@@ -758,6 +784,28 @@ impl AcpSessionManager {
             .ok()
             .and_then(|map| map.get(session_id).copied())
             .is_some_and(|count| count > 0)
+    }
+
+    /// Claim the single-flight slot for a pending-request handoff replay on
+    /// `session_id`. Returns `None` when a replay is already in flight.
+    fn try_begin_pending_request_replay(&self, session_id: &str) -> Option<PendingReplayInFlightGuard> {
+        let mut in_flight = self.pending_request_replays_in_flight.lock().ok()?;
+        if !in_flight.insert(session_id.to_string()) {
+            return None;
+        }
+        Some(PendingReplayInFlightGuard {
+            in_flight: Arc::clone(&self.pending_request_replays_in_flight),
+            session_id: session_id.to_string(),
+        })
+    }
+
+    /// Returns `true` while a pending-request handoff replay task is running for
+    /// `session_id`.
+    pub fn is_pending_request_replay_in_flight(&self, session_id: &str) -> bool {
+        self.pending_request_replays_in_flight
+            .lock()
+            .ok()
+            .is_some_and(|in_flight| in_flight.contains(session_id))
     }
 
     /// Returns `true` if `session_id` currently has an active ACP turn running.
@@ -12076,6 +12124,38 @@ async fn resolve_fallback_failure_cached(
     (fallback, fallback_generation, fallback_model_config_id)
 }
 
+/// Rebind the caller's cached ACP handle to the agent the session row now names.
+/// Prefers a live cached session for that agent; otherwise opens it. Never returns
+/// a handle for a different agent, so fallback retries cannot hand off from a stale
+/// source handle after a failed cross-agent handoff.
+async fn rebind_fallback_cached_for_session(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    expected_agent_id: &str,
+) -> Result<(CachedAcpSession, AgentGeneration, String), String> {
+    if let Some(live) = acp_manager.sessions.lock().await.get(session_id).cloned() {
+        if live.agent_id == expected_agent_id {
+            let model_config_id = model_config_id_for_options(&live.config_options);
+            let generation = {
+                let generations = acp_manager.agent_generations.lock().await;
+                current_agent_generation(&generations, &live.agent_id)
+            };
+            return Ok((live, generation, model_config_id));
+        }
+    }
+    let (cached, generation) = ensure_acp_session(sink, db, acp_manager, session_id).await?;
+    if cached.agent_id != expected_agent_id {
+        return Err(format!(
+            "opened ACP session for agent '{}' does not match the session's current agent '{}'",
+            cached.agent_id, expected_agent_id
+        ));
+    }
+    let model_config_id = model_config_id_for_options(&cached.config_options);
+    Ok((cached, generation, model_config_id))
+}
+
 /// Switch the session to a different fallback agent connection using the existing
 /// cross-agent handoff machinery, then open the target agent's ACP session and
 /// apply the target model. The caller must already hold the session prompt lock.
@@ -14568,6 +14648,51 @@ async fn mark_message_handoff_replayed(
     Ok(())
 }
 
+/// Remove the durable `handoffReplay` marker so a failed replay leaves the pending
+/// request retryable. Other message metadata keys are preserved.
+async fn clear_message_handoff_replayed(db: &Db, message_id: &str) -> Result<(), String> {
+    let existing: Option<Option<String>> =
+        sqlx::query_scalar("SELECT metadata_json FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(Some(raw)) = existing else {
+        return Ok(());
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Ok(());
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return Ok(());
+    };
+    if obj.remove("handoffReplay").is_none() {
+        return Ok(());
+    }
+    let encoded = if obj.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    };
+    query("UPDATE messages SET metadata_json = ? WHERE id = ?")
+        .bind(encoded)
+        .bind(message_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Parameters needed to record the durable replay-once marker once the replay
+/// turn actually starts, and to clear it again if that turn fails.
+#[derive(Clone)]
+struct HandoffReplayStart {
+    message_id: String,
+    handoff_message_id: String,
+    target_agent_connection_id: Option<String>,
+    written: Arc<AtomicBool>,
+}
+
 fn current_completion_state(session: &Session, acp_manager: &AcpSessionManager) -> Option<String> {
     acp_manager
         .get_completion_state(&session.id)
@@ -14749,7 +14874,16 @@ async fn run_pending_request_replay(
     session_id: String,
     prompt_text: String,
     attachments: Option<Vec<PromptAttachment>>,
+    marker: HandoffReplayStart,
 ) {
+    #[cfg(any(test, debug_assertions))]
+    {
+        let gate = acp_manager.pending_replay_start_gate.lock().await.take();
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+    }
     let outcome = send_prompt_with_captain_policy(
         sink.clone(),
         &db,
@@ -14760,6 +14894,10 @@ async fn run_pending_request_replay(
         true,
         crate::captain::CaptainTurnKind::UserInitiated,
         None,
+        PromptTurnHooks {
+            turn_started: None,
+            handoff_replay: Some(marker.clone()),
+        },
     )
     .await;
     // Run the same post-turn queue/workstream hooks as a normal send so an unpaused
@@ -14775,15 +14913,76 @@ async fn run_pending_request_replay(
     acp_manager
         .workstream_governor
         .trigger_drain(sink.clone(), db.clone(), Arc::clone(&acp_manager));
-    if let Err(err) = outcome {
-        emit_console(
-            sink.as_ref(),
-            Some(&acp_manager.session_console_logs),
-            &session_id,
-            "stderr",
-            None,
-            format!("Handoff pending request replay failed: {}", err),
-        );
+
+    let replay_failed = match &outcome {
+        Ok(completion) => completion.cancelled,
+        Err(_) => true,
+    };
+    if replay_failed {
+        // Only a turn that actually started wrote the durable marker; clear it so
+        // the unanswered request remains retryable after a failed replay.
+        if marker.written.load(Ordering::SeqCst) {
+            match clear_message_handoff_replayed(&db, &marker.message_id).await {
+                Ok(()) => marker.written.store(false, Ordering::SeqCst),
+                Err(err) => emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "stderr",
+                    Some("handoff-replay".to_string()),
+                    format!("Failed to clear pending request replay state: {}", err),
+                ),
+            }
+        }
+        if let Err(err) = &outcome {
+            emit_console(
+                sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
+                &session_id,
+                "stderr",
+                None,
+                format!("Handoff pending request replay failed: {}", err),
+            );
+            let _ = crate::notifications::create_notification(
+                &db,
+                sink.as_ref(),
+                crate::notifications::CreateNotificationInput {
+                    session_id: Some(session_id.clone()),
+                    kind: Some(crate::notifications::NOTIFICATION_KIND_ERROR.to_string()),
+                    urgency: Some(
+                        crate::notifications::NOTIFICATION_URGENCY_ACTION_NEEDED.to_string(),
+                    ),
+                    title: "Pending request replay failed".to_string(),
+                    body: Some(format!(
+                        "The pending request could not be replayed to the new agent: {}",
+                        err
+                    )),
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+    } else if !marker.written.load(Ordering::SeqCst) {
+        // Early-success paths that bypass the local ACP turn-start hook (e.g. remote
+        // worker routing) still need the replay-once marker recorded on success.
+        match mark_message_handoff_replayed(
+            &db,
+            &marker.message_id,
+            &marker.handoff_message_id,
+            marker.target_agent_connection_id.as_deref(),
+        )
+        .await
+        {
+            Ok(()) => marker.written.store(true, Ordering::SeqCst),
+            Err(err) => emit_console(
+                sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
+                &session_id,
+                "stderr",
+                Some("handoff-replay".to_string()),
+                format!("Failed to record pending request replay state: {}", err),
+            ),
+        }
     }
 }
 
@@ -14828,24 +15027,15 @@ async fn maybe_dispatch_pending_request_replay(
         };
     }
 
-    // Durable replay-once state must be recorded before dispatching so a second
-    // switch/replay for the same message is a no-op.
-    if let Err(err) = mark_message_handoff_replayed(
-        db,
-        &pending.message_id,
-        handoff_message_id,
-        target_agent_connection_id,
-    )
-    .await
-    {
+    // Single-flight guard while the replay task runs. The durable replay-once
+    // marker is only written once the replay turn actually starts, so a concurrent
+    // switch in the meantime must not dispatch a second replay.
+    let Some(in_flight_guard) = acp_manager.try_begin_pending_request_replay(session_id) else {
         return PendingReplayDispatch {
             replayed: false,
-            reason: Some(format!(
-                "could not record pending request replay state: {}",
-                err
-            )),
+            reason: Some("pending request replay is already in flight".to_string()),
         };
-    }
+    };
 
     // Consume queued copies of the same request; leave unrelated queued items and
     // their paused state untouched so nothing is auto-drained by the replay.
@@ -14853,6 +15043,12 @@ async fn maybe_dispatch_pending_request_replay(
 
     let prompt_text = build_handoff_replay_prompt(&pending.content);
     let attachments = parse_message_attachments(&pending.attachments);
+    let marker = HandoffReplayStart {
+        message_id: pending.message_id.clone(),
+        handoff_message_id: handoff_message_id.to_string(),
+        target_agent_connection_id: target_agent_connection_id.map(str::to_string),
+        written: Arc::new(AtomicBool::new(false)),
+    };
     let sink_owned = sink.cloned();
     let db_owned = db.clone();
     let manager_owned = Arc::clone(acp_manager);
@@ -14860,6 +15056,7 @@ async fn maybe_dispatch_pending_request_replay(
     // The replay runs after this switch returns (the spawned prompt waits on the
     // session prompt lock), using the same prompt/turn path as a normal user send.
     tokio::spawn(async move {
+        let _in_flight_guard = in_flight_guard;
         run_pending_request_replay(
             sink_owned,
             db_owned,
@@ -14867,6 +15064,7 @@ async fn maybe_dispatch_pending_request_replay(
             session_id_owned,
             prompt_text,
             attachments,
+            marker,
         )
         .await;
     });
@@ -16549,6 +16747,7 @@ fn spawn_pending_message_drain_loop(
                 true,
                 crate::captain::CaptainTurnKind::UserInitiated,
                 None,
+                PromptTurnHooks::default(),
             )
             .await;
 
@@ -16992,6 +17191,7 @@ pub async fn send_prompt_with_execution_preference(
         true,
         crate::captain::CaptainTurnKind::UserInitiated,
         execution_preference,
+        PromptTurnHooks::default(),
     )
     .await;
 
@@ -17031,6 +17231,7 @@ pub async fn send_captain_turn(
         true,
         turn_kind,
         None,
+        PromptTurnHooks::default(),
     )
     .await;
 
@@ -17133,6 +17334,106 @@ impl Drop for WaitingUserTurnGuard<'_> {
     }
 }
 
+/// Optional per-turn hooks threaded through the private prompt path.
+#[derive(Default)]
+struct PromptTurnHooks {
+    /// Signals `Ok(())` once the turn is durably marked running, or `Err(message)`
+    /// when dispatch fails before the turn starts.
+    turn_started: Option<oneshot::Sender<Result<(), String>>>,
+    /// Records the durable handoff replay-once marker when the turn starts.
+    handoff_replay: Option<HandoffReplayStart>,
+}
+
+struct TurnStartReporter {
+    turn_started: Option<oneshot::Sender<Result<(), String>>>,
+    handoff_replay: Option<HandoffReplayStart>,
+    started: bool,
+}
+
+impl TurnStartReporter {
+    fn new(hooks: PromptTurnHooks) -> Self {
+        Self {
+            turn_started: hooks.turn_started,
+            handoff_replay: hooks.handoff_replay,
+            started: false,
+        }
+    }
+
+    async fn mark_started(
+        &mut self,
+        sink: Option<&Arc<dyn EventSink>>,
+        db: &Db,
+        acp_manager: &AcpSessionManager,
+        session_id: &str,
+    ) {
+        self.started = true;
+        if let Some(tx) = self.turn_started.take() {
+            let _ = tx.send(Ok(()));
+        }
+        if let Some(replay) = self.handoff_replay.take() {
+            match mark_message_handoff_replayed(
+                db,
+                &replay.message_id,
+                &replay.handoff_message_id,
+                replay.target_agent_connection_id.as_deref(),
+            )
+            .await
+            {
+                Ok(()) => replay.written.store(true, Ordering::SeqCst),
+                Err(err) => emit_console(
+                    sink,
+                    Some(&acp_manager.session_console_logs),
+                    session_id,
+                    "stderr",
+                    Some("handoff-replay".to_string()),
+                    format!("Failed to record pending request replay state: {}", err),
+                ),
+            }
+        }
+    }
+}
+
+/// Variant of [`send_prompt`] used by interrupted-session resume. `turn_started`
+/// receives `Ok(())` once the turn is durably marked running, or `Err(message)` if
+/// dispatch fails before the turn starts.
+pub async fn send_prompt_with_turn_start_signal(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    turn_started: oneshot::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    let outcome = send_prompt_with_captain_policy(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.clone(),
+        content,
+        attachments,
+        true,
+        crate::captain::CaptainTurnKind::UserInitiated,
+        None,
+        PromptTurnHooks {
+            turn_started: Some(turn_started),
+            handoff_replay: None,
+        },
+    )
+    .await;
+    handle_post_turn_pending_queue(
+        sink.clone(),
+        db.clone(),
+        Arc::clone(acp_manager),
+        session_id,
+        &outcome,
+    );
+    acp_manager
+        .workstream_governor
+        .trigger_drain(sink, db.clone(), Arc::clone(acp_manager));
+    outcome.map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_prompt_with_captain_policy(
     sink: Option<Arc<dyn EventSink>>,
@@ -17144,6 +17445,7 @@ async fn send_prompt_with_captain_policy(
     allow_remote_routing: bool,
     turn_kind: crate::captain::CaptainTurnKind,
     execution_preference: Option<crate::captain::PromptExecutionPreference>,
+    hooks: PromptTurnHooks,
 ) -> Result<TurnCompletion, String> {
     let is_captain = crate::captain::is_captain_session(db, &session_id).await;
     let captain_kind_opt = if is_captain { Some(turn_kind) } else { None };
@@ -17168,6 +17470,7 @@ async fn send_prompt_with_captain_policy(
         allow_remote_routing,
         captain_kind_opt,
         execution_preference,
+        hooks,
     )
     .await;
 
@@ -17203,6 +17506,7 @@ async fn send_prompt_with_captain_policy(
             allow_remote_routing,
             Some(crate::captain::CaptainTurnKind::AutoNudge),
             None,
+            PromptTurnHooks::default(),
         )
         .await;
 
@@ -17357,6 +17661,7 @@ pub async fn send_managed_headless_prompt(
         false,
         crate::captain::CaptainTurnKind::UserInitiated,
         None,
+        PromptTurnHooks::default(),
     );
 
     let result = match tokio::time::timeout(timeout, prompt_fut).await {
@@ -17410,6 +17715,7 @@ pub async fn send_local_prompt(
         false,
         crate::captain::CaptainTurnKind::UserInitiated,
         None,
+        PromptTurnHooks::default(),
     )
     .await;
 
@@ -17435,6 +17741,46 @@ async fn send_prompt_inner(
     allow_remote_routing: bool,
     captain_turn_kind: Option<crate::captain::CaptainTurnKind>,
     execution_preference: Option<crate::captain::PromptExecutionPreference>,
+    hooks: PromptTurnHooks,
+) -> Result<TurnCompletion, String> {
+    let mut reporter = TurnStartReporter::new(hooks);
+    let result = Box::pin(send_prompt_inner_impl(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        content,
+        attachments,
+        allow_remote_routing,
+        captain_turn_kind,
+        execution_preference,
+        &mut reporter,
+    ))
+    .await;
+    if !reporter.started {
+        if let Some(tx) = reporter.turn_started.take() {
+            let signal = match &result {
+                Err(err) => Err(err.clone()),
+                Ok(_) => Ok(()),
+            };
+            let _ = tx.send(signal);
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_prompt_inner_impl(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    allow_remote_routing: bool,
+    captain_turn_kind: Option<crate::captain::CaptainTurnKind>,
+    execution_preference: Option<crate::captain::PromptExecutionPreference>,
+    turn_start_reporter: &mut TurnStartReporter,
 ) -> Result<TurnCompletion, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
@@ -18225,6 +18571,9 @@ async fn send_prompt_inner(
     let turn_started_at = Utc::now();
     active_turn_guard.set_turn_started_at(turn_started_at);
     mark_session_turn_started_at(acp_manager, db, &session_id, turn_started_at).await;
+    turn_start_reporter
+        .mark_started(sink.as_ref(), db, acp_manager.as_ref(), &session_id)
+        .await;
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();
@@ -20023,10 +20372,53 @@ async fn send_prompt_inner(
                     continue;
                 }
                 attempted_targets.insert(target_key);
-                let candidate_from_agent = cached.agent_id.clone();
+                // The session row is the source of truth for the current agent:
+                // a failed cross-agent handoff can leave `cached` pointing at the
+                // outgoing agent, so rebind it before evaluating any candidate.
+                if cached.agent_id != current_agent_id {
+                    match rebind_fallback_cached_for_session(
+                        sink.as_ref(),
+                        db,
+                        acp_manager,
+                        &session_id,
+                        &current_agent_id,
+                    )
+                    .await
+                    {
+                        Ok((c, g, id)) => {
+                            cached = c;
+                            cached_generation = g;
+                            model_config_id = id;
+                        }
+                        Err(err) => {
+                            if candidate.agent_connection_id == current_agent_id {
+                                fallback_failures.push((
+                                    candidate.model_id.clone(),
+                                    format!(
+                                        "Failed to open ACP session on agent '{}': {}",
+                                        current_agent_id, err
+                                    ),
+                                ));
+                                continue;
+                            }
+                            emit_console(
+                                sink.as_ref(),
+                                Some(&acp_manager.session_console_logs),
+                                &session_id,
+                                "stderr",
+                                Some("model-fallback".to_string()),
+                                format!(
+                                    "Failed to reopen fallback agent '{}' before trying '{}': {}",
+                                    current_agent_id, candidate.agent_connection_id, err
+                                ),
+                            );
+                        }
+                    }
+                }
+                let candidate_from_agent = current_agent_id.clone();
 
                 let same_agent = candidate.agent_connection_id == candidate_from_agent
-                    && candidate.agent_connection_id == current_agent_id;
+                    && candidate.agent_connection_id == cached.agent_id;
                 if same_agent {
                     match try_switch_session_model_for_fallback(
                         sink.as_ref(),
@@ -20120,11 +20512,54 @@ async fn send_prompt_inner(
                                 .clone()
                                 .unwrap_or_default();
                             session = updated_session;
+                        } else if handoff_established {
+                            if let Ok(updated_session) =
+                                get_session(db, session_id.clone()).await
+                            {
+                                current_agent_id = updated_session
+                                    .agent_connection_id
+                                    .clone()
+                                    .unwrap_or_default();
+                                session = updated_session;
+                            }
                         }
                         if let Some((c, g, id)) = failure.cached {
                             cached = c;
                             cached_generation = g;
                             model_config_id = id;
+                        } else if handoff_established {
+                            // The handoff moved the session row to the target agent,
+                            // but opening its ACP session failed so no live handle was
+                            // returned. `cached` still points at the outgoing agent;
+                            // rebind it to the session's current agent before the next
+                            // candidate so same-agent detection and handoff sources
+                            // never treat the stale handle as truth.
+                            match rebind_fallback_cached_for_session(
+                                sink.as_ref(),
+                                db,
+                                acp_manager,
+                                &session_id,
+                                &current_agent_id,
+                            )
+                            .await
+                            {
+                                Ok((c, g, id)) => {
+                                    cached = c;
+                                    cached_generation = g;
+                                    model_config_id = id;
+                                }
+                                Err(err) => emit_console(
+                                    sink.as_ref(),
+                                    Some(&acp_manager.session_console_logs),
+                                    &session_id,
+                                    "stderr",
+                                    Some("model-fallback".to_string()),
+                                    format!(
+                                        "Failed to reopen fallback agent '{}' after handoff: {}",
+                                        current_agent_id, err
+                                    ),
+                                ),
+                            }
                         }
                         if handoff_established {
                             // The session row has moved to the target agent and its ACP
