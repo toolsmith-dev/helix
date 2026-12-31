@@ -10,6 +10,7 @@ import * as updater from "./updater";
 import * as soundAlerts from "./utils/soundAlerts";
 import * as desktopNotifications from "./utils/desktopNotifications";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "./settings";
+import type { Notification as HelixNotification } from "./types";
 import { appTestState, resetAppMocks } from "./appTestHelpers";
 
 vi.mock("./utils/soundAlerts", () => ({
@@ -1398,6 +1399,211 @@ describe("App (workspace, activity & inbox)", () => {
     await waitFor(() => {
       expect(appTestState.latestTabBarProps?.focusedSessionId).toBe("alert-1");
     });
+  });
+
+  it("shows exactly one desktop toast per automation terminal notification regardless of focus while preserving generic notification rules", async () => {
+    let notifHandler: ((notif: HelixNotification) => void) | null = null;
+    vi.mocked(api.onNotificationCreated).mockImplementationOnce(async (cb) => {
+      notifHandler = cb;
+      return () => {};
+    });
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        onboardingCompleted: true,
+        desktopNotificationsEnabled: true,
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => expect(notifHandler).not.toBeNull());
+
+    const makeNotification = (
+      overrides: Partial<HelixNotification>,
+    ): HelixNotification => ({
+      id: "notif-default",
+      projectId: "p1",
+      sessionId: null,
+      kind: "completion",
+      urgency: "info",
+      title: "Automation completed: Nightly",
+      body: "done",
+      actionPayloadJson: JSON.stringify({
+        automationId: "auto-1",
+        runId: "run-1",
+        trigger: "manual",
+        webhookDeliveryId: null,
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: "2026-01-01T00:00:00Z",
+      ...overrides,
+    });
+    const emitNotification = (notif: HelixNotification) => {
+      act(() => {
+        notifHandler?.(notif);
+      });
+    };
+
+    // Window focused + info urgency: automation completion still toasts once.
+    emitNotification(
+      makeNotification({
+        id: "auto-complete",
+        title: "Automation completed: Nightly",
+        body: "Checks passed",
+      }),
+    );
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "Automation completed: Nightly",
+        body: "Checks passed",
+        tag: "helix-notif-auto-complete",
+      }),
+    );
+
+    // Window focused + info urgency: automation failure toasts once, not twice.
+    emitNotification(
+      makeNotification({
+        id: "auto-failed",
+        kind: "error",
+        title: "Automation failed: Nightly",
+        body: "Agent missing",
+        actionPayloadJson: JSON.stringify({
+          automationId: "auto-1",
+          runId: "run-2",
+          trigger: "manual",
+          webhookDeliveryId: null,
+        }),
+      }),
+    );
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(2);
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "Automation failed: Nightly",
+        body: "Agent missing",
+        tag: "helix-notif-auto-failed",
+      }),
+    );
+
+    // Focused generic info notification still does not toast.
+    emitNotification(
+      makeNotification({
+        id: "generic-info",
+        kind: "notify_user",
+        title: "FYI",
+        actionPayloadJson: null,
+      }),
+    );
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(2);
+
+    // Focused action_needed notification still toasts.
+    emitNotification(
+      makeNotification({
+        id: "action-1",
+        kind: "notify_user",
+        urgency: "action_needed",
+        title: "Approval needed",
+        actionPayloadJson: null,
+      }),
+    );
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(3);
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "Approval needed",
+        tag: "helix-notif-action-1",
+      }),
+    );
+
+    // Unfocused generic info notification still toasts.
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    emitNotification(
+      makeNotification({
+        id: "generic-blurred",
+        kind: "notify_user",
+        title: "FYI unfocused",
+        actionPayloadJson: null,
+      }),
+    );
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(4);
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "FYI unfocused",
+        tag: "helix-notif-generic-blurred",
+      }),
+    );
+  });
+
+  it("does not show automation desktop toasts when desktop notifications are disabled", async () => {
+    let notifHandler: ((notif: HelixNotification) => void) | null = null;
+    vi.mocked(api.onNotificationCreated).mockImplementationOnce(async (cb) => {
+      notifHandler = cb;
+      return () => {};
+    });
+
+    render(<App />);
+    await waitFor(() => expect(notifHandler).not.toBeNull());
+
+    const emitNotification = (overrides: Partial<HelixNotification>) => {
+      act(() => {
+        notifHandler?.({
+          id: "notif-1",
+          projectId: "p1",
+          sessionId: null,
+          kind: "completion",
+          urgency: "info",
+          title: "Automation completed: Nightly",
+          body: "done",
+          actionPayloadJson: JSON.stringify({
+            automationId: "auto-1",
+            runId: "run-1",
+            trigger: "manual",
+            webhookDeliveryId: null,
+          }),
+          readAt: null,
+          dismissedAt: null,
+          createdAt: "2026-01-01T00:00:00Z",
+          ...overrides,
+        });
+      });
+    };
+
+    emitNotification({ id: "auto-complete" });
+    emitNotification({
+      id: "auto-failed",
+      kind: "error",
+      title: "Automation failed: Nightly",
+      actionPayloadJson: JSON.stringify({
+        automationId: "auto-1",
+        runId: "run-2",
+        trigger: "manual",
+        webhookDeliveryId: null,
+      }),
+    });
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).not.toHaveBeenCalled();
   });
 
   it("respects soundAlertOnlyWhenUnfocused=false and soundAlertsEnabled=false", async () => {
