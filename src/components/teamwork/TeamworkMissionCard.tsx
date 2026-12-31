@@ -474,7 +474,9 @@ export default function TeamworkMissionCard({
       {run.error && run.status !== "paused" && (
         <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">
           <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-          <span>{run.error}</span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed max-h-48 overflow-y-auto">
+            {run.error}
+          </span>
         </div>
       )}
 
@@ -792,13 +794,13 @@ export default function TeamworkMissionCard({
                                 {task.worktree_branch}
                               </span>
                             </div>
-                            <p className="text-[11px] text-red-300/90 leading-snug">
+                            <p className="text-[11px] text-red-300/90 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto">
                               {task.worktree_merge_error}
                             </p>
                             {mergeError && mergeError !== task.worktree_merge_error && (
                               <p
                                 data-testid="worktree-merge-error"
-                                className="text-[11px] text-red-200 font-medium leading-snug"
+                                className="text-[11px] text-red-200 font-medium leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto"
                               >
                                 {mergeError}
                               </p>
@@ -896,7 +898,7 @@ export default function TeamworkMissionCard({
                         return (
                           <div key={t.id} className="flex items-start gap-1.5">
                             <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
-                            <span className="min-w-0 flex-1 leading-snug">
+                            <span className="min-w-0 flex-1 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto">
                               <strong className="text-red-200">
                                 {t.task_key}:
                               </strong>{" "}

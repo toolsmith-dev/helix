@@ -499,6 +499,35 @@ describe("TeamworkMissionCard", () => {
     expect(onResume).toHaveBeenCalledWith("run-1");
   });
 
+  it("wraps and caps long unbreakable failure output in the failed-run error banner", () => {
+    const longToken =
+      "workflows_webhooks_http_tests::http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project_isolation";
+    const longError = `Shell Check failed on check_rust_core_server (onFail.action=fail).\n\nFAIL [14.823s] ${longToken}\n\nFailing workflow run per onFail.action=fail.`;
+
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "failed", error: longError }}
+        tasks={[{ ...baseTasks[0], status: "failed" }]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const errorEl = screen.getByText(
+      /Shell Check failed on check_rust_core_server/,
+    );
+    expect(errorEl.textContent).toBe(longError);
+    expect(errorEl.className).toContain("min-w-0");
+    expect(errorEl.className).toContain("flex-1");
+    expect(errorEl.className).toContain("whitespace-pre-wrap");
+    expect(errorEl.className).toContain("break-words");
+    expect(errorEl.className).toContain("[overflow-wrap:anywhere]");
+    expect(errorEl.className).toContain("max-h-48");
+    expect(errorEl.className).toContain("overflow-y-auto");
+  });
+
   it("hides all merge buttons and shows a subtle Merged badge when all worktree branches are merged", () => {
     render(
       <TeamworkMissionCard

@@ -188,6 +188,49 @@ describe("TeamworkTaskModal", () => {
     );
   });
 
+  it("wraps and caps long unbreakable rework feedback and merge errors", () => {
+    const longToken =
+      "workflows_webhooks_http_tests::http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project_isolation";
+    const failedTask: TeamworkTask = {
+      ...task,
+      status: "failed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: `Conflict in src/api.ts: ${longToken}`,
+      rework_feedback: `Shell Check failed.\n\n${longToken}`,
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={failedTask}
+        allTasks={[failedTask]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const feedback = screen.getByText(/Shell Check failed\./);
+    expect(feedback.textContent).toContain(longToken);
+    expect(feedback.className).toContain("whitespace-pre-wrap");
+    expect(feedback.className).toContain("break-words");
+    expect(feedback.className).toContain("[overflow-wrap:anywhere]");
+    expect(feedback.className).toContain("max-h-56");
+    expect(feedback.className).toContain("overflow-y-auto");
+
+    const conflict = screen.getByText(/Conflict in src\/api\.ts/);
+    expect(conflict.textContent).toContain(longToken);
+    expect(conflict.className).toContain("whitespace-pre-wrap");
+    expect(conflict.className).toContain("break-words");
+    expect(conflict.className).toContain("[overflow-wrap:anywhere]");
+    expect(conflict.className).toContain("max-h-56");
+    expect(conflict.className).toContain("overflow-y-auto");
+  });
+
   it("shows Resolving... loading state, inline error on failure, and re-enables for retry", async () => {
     let rejectFirst!: (err: Error) => void;
     let resolveSecond!: () => void;

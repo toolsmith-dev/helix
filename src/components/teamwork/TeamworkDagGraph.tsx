@@ -1249,9 +1249,9 @@ export default function TeamworkDagGraph({
               : "border-danger/35 bg-danger/10 text-danger",
           )}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span className="font-medium">
+          <div className="flex flex-1 items-start gap-2 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span className="min-w-0 flex-1 font-medium whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed max-h-48 overflow-y-auto">
               {run.error ||
                 (run.status === "paused"
                   ? "Teamwork run paused. Click Resume to continue."
@@ -1887,7 +1887,7 @@ export default function TeamworkDagGraph({
                             className="flex items-start gap-1.5 rounded-lg bg-danger/10 border border-danger/30 px-2.5 py-1.5 text-[11px] text-danger"
                           >
                             <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
-                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
+                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                               {task.worktree_merge_error}
                             </span>
                           </div>
@@ -1900,7 +1900,7 @@ export default function TeamworkDagGraph({
                             className="flex items-start gap-1.5 rounded-lg bg-danger/10 border border-danger/30 px-2.5 py-1.5 text-[11px] text-danger"
                           >
                             <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
-                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug">
+                            <span className="min-w-0 flex-1 line-clamp-3 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                               {mergeError}
                             </span>
                           </div>
@@ -1910,7 +1910,7 @@ export default function TeamworkDagGraph({
                           task.status !== "completed" &&
                           task.status !== "skipped" && (
                             <div className="flex items-center justify-between gap-2 rounded-lg bg-warning/10 border border-warning/20 px-2.5 py-1.5 text-[11px] text-warning">
-                              <span className="min-w-0 flex-1 line-clamp-2 leading-snug">
+                              <span className="min-w-0 flex-1 line-clamp-2 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                 {task.rework_feedback}
                               </span>
                               {task.worker_session_id && (
