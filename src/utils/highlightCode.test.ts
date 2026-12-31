@@ -1,14 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyThemeToDocument,
+  DARK_THEME_PRESETS,
   DEFAULT_APPEARANCE,
   getActiveShikiTheme,
+  LIGHT_THEME_PRESETS,
 } from "../themes";
 
-const { codeToHtmlMock } = vi.hoisted(() => ({ codeToHtmlMock: vi.fn() }));
+const { codeToHtmlMock, bundledOptions } = vi.hoisted(() => ({
+  codeToHtmlMock: vi.fn(),
+  bundledOptions: {
+    current: null as null | {
+      langs: Record<string, unknown>;
+      themes: Record<string, unknown>;
+    },
+  },
+}));
 
-vi.mock("shiki/bundle/web", () => ({
-  codeToHtml: codeToHtmlMock,
+vi.mock("shiki/core", () => ({
+  createBundledHighlighter: (options: {
+    langs: Record<string, unknown>;
+    themes: Record<string, unknown>;
+  }) => {
+    bundledOptions.current = options;
+    return () => Promise.resolve({});
+  },
+  createSingletonShorthands: () => ({ codeToHtml: codeToHtmlMock }),
+}));
+
+vi.mock("shiki/engine/oniguruma", () => ({
+  createOnigurumaEngine: () => Promise.resolve({}),
 }));
 
 import {
@@ -30,6 +51,44 @@ beforeEach(() => {
   codeToHtmlMock.mockImplementation((code: string, options: { theme: string }) =>
     fakeShikiHtml(String(code), options.theme),
   );
+});
+
+describe("Shiki fine-grained bundle", () => {
+  it("registers every mapped language and preset Shiki theme", async () => {
+    await highlightCodeToHtml("const x = 1", "typescript");
+    const options = bundledOptions.current;
+    expect(options).not.toBeNull();
+
+    const mappedLanguages = new Set(
+      [
+        "typescript",
+        "tsx",
+        "javascript",
+        "jsx",
+        "rust",
+        "python",
+        "markdown",
+        "json",
+        "css",
+        "html",
+        "toml",
+        "yaml",
+        "sql",
+        "shell",
+        "powershell",
+        "gdscript",
+      ].map((language) => mapHelixLanguageToShiki(language)),
+    );
+    expect(new Set(Object.keys(options!.langs))).toEqual(mappedLanguages);
+
+    const presetThemes = new Set(
+      [
+        ...Object.values(DARK_THEME_PRESETS),
+        ...Object.values(LIGHT_THEME_PRESETS),
+      ].map((preset) => preset.shikiTheme),
+    );
+    expect(new Set(Object.keys(options!.themes))).toEqual(presetThemes);
+  });
 });
 
 describe("mapHelixLanguageToShiki", () => {

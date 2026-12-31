@@ -22,9 +22,93 @@ const strictPort =
       ? !["0", "false", "no", "off"].includes(strictPortEnv.toLowerCase())
       : true;
 
+const INITIAL_TAG = "$initial" as const;
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+
+  build: {
+    rolldownOptions: {
+      // Tailwind's content globs are narrowed in tailwind.config.js; the
+      // generic plugin-timing summary is not actionable in normal builds.
+      checks: {
+        bundlerTimings: false,
+      },
+      output: {
+        codeSplitting: {
+          groups: [
+            // Vendor libraries shared by the initial bundle. Anything not
+            // matched here (and statically imported) falls into `vendor`.
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 50,
+            },
+            {
+              name: "vendor-i18n",
+              test: /[\\/]node_modules[\\/](?:i18next|react-i18next)[\\/]/,
+              priority: 50,
+            },
+            {
+              name: "vendor-markdown",
+              test: /[\\/]node_modules[\\/](?:react-markdown|remark-.*|micromark.*|mdast-.*|hast-.*|unified|bail|trough|vfile.*|unist-.*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities.*|devlop|inline-style-parser|style-to-object|markdown-table|ccount|escape-string-regexp|extend|@ungap|trim-lines|html-url-attributes|is-plain-obj|zod)[\\/]/,
+              priority: 50,
+            },
+            {
+              name: "vendor-icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 50,
+            },
+            {
+              name: "vendor",
+              test: /[\\/]node_modules[\\/]/,
+              tags: [INITIAL_TAG],
+              priority: 10,
+              maxSize: 300_000,
+            },
+            // One chunk per bundled locale so no translation file pushes a
+            // chunk over Vite's 500 kB default warning limit.
+            {
+              name: "locale-en",
+              test: /[\\/]src[\\/]locales[\\/]en[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "locale-zh-CN",
+              test: /[\\/]src[\\/]locales[\\/]zh-CN[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "locale-es",
+              test: /[\\/]src[\\/]locales[\\/]es[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "locale-de",
+              test: /[\\/]src[\\/]locales[\\/]de[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "locale-fr",
+              test: /[\\/]src[\\/]locales[\\/]fr[\\/]/,
+              priority: 30,
+            },
+            // Static app modules are partitioned into bounded chunks. They
+            // stay static imports, so first-paint behavior is unchanged.
+            // maxSize is measured before minification; 750 kB partitions into
+            // chunks well under Vite's 500 kB minified warning limit.
+            {
+              name: "app",
+              test: /[\\/]src[\\/]/,
+              tags: [INITIAL_TAG],
+              maxSize: 750_000,
+            },
+          ],
+        },
+      },
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
