@@ -5521,6 +5521,7 @@ async fn dispatch_command_extended(
             let res = helix_core::workflows::generate_workflow_with_ai(
                 db,
                 &acp.secret_store,
+                sink,
                 input,
             )
             .await?;

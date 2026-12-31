@@ -3,12 +3,14 @@ use std::fs;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::db::Db;
+use crate::events::EventSink;
 use crate::secrets::SecretStore;
 use crate::service;
 
@@ -21,12 +23,73 @@ use super::schema::{
 use super::validator::validate_workflow;
 
 pub const MAX_WORKFLOW_AI_PROMPT_LEN: usize = 4000;
-pub const MAX_WORKFLOW_AI_REPAIR_ATTEMPTS: u32 = 1;
+pub const MAX_WORKFLOW_AI_REPAIR_ATTEMPTS: u32 = 3;
+pub const MAX_WORKFLOW_AI_HISTORY_TURNS: usize = 8;
 pub const MAX_STACK_INSPECT_FILE_BYTES: usize = 64 * 1024;
 pub const WORKFLOW_AI_GENERATION_TIMEOUT_SECS: u64 = 120;
+pub const WORKFLOW_AI_PROGRESS_EVENT: &str = "workflow-ai-progress";
 const MAX_STACK_SIGNALS: usize = 10;
 const MAX_SUGGESTED_COMMANDS: usize = 12;
 const MAX_SUMMARY_CHARS: usize = 240;
+const MAX_HISTORY_TURN_CHARS: usize = 2000;
+const MAX_UNSUPPORTED_MESSAGE_CHARS: usize = 1200;
+const MAX_UNSUPPORTED_SUGGESTIONS: usize = 6;
+
+const DEFAULT_UNSUPPORTED_MESSAGE: &str = "I can't express that as a Helix workflow. Helix workflows support staged agent prompts, deterministic shell checks, human approval gates, and bounded evaluate-and-fix loops. Try describing the delivery pipeline you want to automate instead.";
+const DEFAULT_UNSUPPORTED_SUGGESTIONS: [&str; 3] = [
+    "Describe the stages you want: implementation, verification check, optional approval gate.",
+    "Ask for a CI check + human approval workflow.",
+    "Use a bounded review-fix loop instead of an unbounded repeat.",
+];
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkflowAiOutcome {
+    #[default]
+    Generated,
+    Invalid,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkflowAiConversationRole {
+    User,
+    Assistant,
+}
+
+impl WorkflowAiConversationRole {
+    fn prompt_label(self) -> &'static str {
+        match self {
+            WorkflowAiConversationRole::User => "User",
+            WorkflowAiConversationRole::Assistant => "Assistant",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAiConversationTurn {
+    pub role: WorkflowAiConversationRole,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkflowAiProgressPhase {
+    Generating,
+    Repairing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAiProgressEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    pub phase: WorkflowAiProgressPhase,
+    pub attempt: u32,
+    pub max_repair_attempts: u32,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +105,24 @@ pub struct GenerateWorkflowWithAiInput {
     pub agent_connection_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_options: Option<BTreeMap<String, String>>,
+    /// Client-generated identifier echoed on `workflow-ai-progress` events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Optional prior chat turns for follow-up refinement requests.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_as_default"
+    )]
+    pub history: Vec<WorkflowAiConversationTurn>,
+}
+
+fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -55,6 +136,11 @@ pub struct GeneratedWorkflowResult {
     pub summary: String,
     pub repair_attempts: u32,
     pub stack_signals: Vec<String>,
+    pub outcome: WorkflowAiOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message: Option<String>,
+    #[serde(default)]
+    pub suggestions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,6 +155,18 @@ pub struct RepoStackContext {
 pub struct ExtractedWorkflowReply {
     pub raw_content: String,
     pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedWorkflowRequest {
+    pub message: String,
+    pub suggestions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractedModelReply {
+    Workflow(ExtractedWorkflowReply),
+    Unsupported(UnsupportedWorkflowRequest),
 }
 
 fn push_unique_capped(target: &mut Vec<String>, value: impl Into<String>, cap: usize) {
@@ -526,6 +624,44 @@ fn repo_context_prompt_section(stack: &RepoStackContext) -> String {
     }
 }
 
+fn conversation_history_prompt_section(history: &[WorkflowAiConversationTurn]) -> String {
+    let start = history.len().saturating_sub(MAX_WORKFLOW_AI_HISTORY_TURNS);
+    let mut lines = Vec::new();
+    for turn in &history[start..] {
+        let collapsed = turn
+            .content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let clamped: String = collapsed.chars().take(MAX_HISTORY_TURN_CHARS).collect();
+        let trimmed = clamped.trim();
+        if !trimmed.is_empty() {
+            lines.push(format!("{}: {}", turn.role.prompt_label(), trimmed));
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n## Conversation History\n{}", lines.join("\n"))
+    }
+}
+
+fn response_protocol_prompt_section(format: WorkflowFormat) -> String {
+    let fence_lang = match format {
+        WorkflowFormat::Yaml => "yaml",
+        WorkflowFormat::Markdown => "markdown",
+    };
+    format!(
+        r##"## Response Protocol
+- Normal response: output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete workflow (or a JSON object with `summary` and `rawContent`).
+- If the request CANNOT be represented by the Helix workflow schema (for example: arbitrary UI, real-time chat, reading secrets, hosting/deploying services, unbounded loops, or cron-only scheduling with no workflow stages), do NOT invent invalid YAML and do NOT refuse in prose only. Respond with ONE fenced ```json block exactly like:
+```json
+{{"status":"unsupported","message":"Friendly explanation of what Helix workflows cannot do for this request.","suggestions":["Concrete alternative workflow request 1","Concrete alternative workflow request 2"]}}
+```
+- Keep `message` concise, friendly, and specific to the user's request. Never return an unsupported request as invalid YAML."##
+    )
+}
+
 pub fn build_workflow_generation_prompt(
     input: &GenerateWorkflowWithAiInput,
     format: WorkflowFormat,
@@ -533,6 +669,8 @@ pub fn build_workflow_generation_prompt(
 ) -> String {
     let schema_section = schema_rules_prompt_section(format);
     let repo_section = repo_context_prompt_section(stack);
+    let protocol_section = response_protocol_prompt_section(format);
+    let history_section = conversation_history_prompt_section(&input.history);
     let user_prompt = input.prompt.trim();
 
     let current_section = match input
@@ -556,9 +694,9 @@ pub fn build_workflow_generation_prompt(
 
     format!(
         "You are Helix's AI Workflow Builder. Design valid, deterministic declarative workflows for Helix.\n\n\
-         {schema_section}{repo_section}{current_section}\n\n\
+         {schema_section}{repo_section}{protocol_section}{history_section}{current_section}\n\n\
          ## User Request\n{user_prompt}\n\n\
-         Remember: output `Summary: <one sentence>` followed by a single fenced code block with the complete valid workflow. Do not use tools or modify files."
+         Remember: use the Response Protocol above. Do not use tools or modify files."
     )
 }
 
@@ -568,6 +706,8 @@ pub fn build_workflow_repair_prompt(
     stack: &RepoStackContext,
     failed_content: &str,
     diagnostics: &[WorkflowValidationDiagnostic],
+    repair_attempt: u32,
+    max_repair_attempts: u32,
 ) -> String {
     let diag_lines: Vec<String> = diagnostics
         .iter()
@@ -594,20 +734,26 @@ pub fn build_workflow_repair_prompt(
 
     let repo_section = repo_context_prompt_section(stack);
     let schema_section = schema_rules_prompt_section(format);
+    let protocol_section = response_protocol_prompt_section(format);
+    let history_section = conversation_history_prompt_section(&input.history);
 
     format!(
-        "Your previous Helix workflow draft failed static validation. Fix EVERY error listed below while preserving the user's intent.\n\n\
+        "Repair attempt {repair_attempt} of {max_repair_attempts}. Your previous Helix workflow draft failed static validation. Fix EVERY error listed below while preserving the user's intent.\n\n\
          ## Validator Diagnostics\n{diagnostics}\n\n\
          ## Previous Invalid Draft\n```{fence_lang}\n{failed_content}\n```\n\n\
          ## Original User Request\n{user_prompt}\n\n\
-         {schema_section}{repo_section}\n\n\
-         Output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete repaired workflow with ZERO validation errors.",
+         {schema_section}{repo_section}{protocol_section}{history_section}\n\n\
+         Output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete repaired workflow with ZERO validation errors. If the request itself cannot be represented by Helix workflows, follow the Response Protocol and return the `unsupported` JSON object instead of another draft.",
+        repair_attempt = repair_attempt,
+        max_repair_attempts = max_repair_attempts,
         diagnostics = diag_lines.join("\n"),
         fence_lang = fence_lang,
         failed_content = failed_content.trim(),
         user_prompt = input.prompt.trim(),
         schema_section = schema_section,
         repo_section = repo_section,
+        protocol_section = protocol_section,
+        history_section = history_section,
     )
 }
 
@@ -642,6 +788,45 @@ fn sanitize_summary(raw: &str) -> Option<String> {
     }
 }
 
+fn clamp_chars(value: &str, max_chars: usize) -> String {
+    let clamped: String = value.chars().take(max_chars).collect();
+    clamped.trim().to_string()
+}
+
+fn sanitize_assistant_message(raw: &str) -> Option<String> {
+    let single_line = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned = single_line.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(clamp_chars(cleaned, MAX_UNSUPPORTED_MESSAGE_CHARS))
+}
+
+fn sanitize_suggestion(raw: &str) -> Option<String> {
+    let single_line = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned = single_line
+        .trim()
+        .trim_start_matches(['-', '*', '•', '>', '#'])
+        .trim()
+        .replace("**", "")
+        .replace('`', "");
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(clamp_chars(cleaned, 300))
+}
+
 fn extract_summary_from_prose(prose: &str) -> Option<String> {
     for line in prose.lines() {
         let trimmed = line.trim();
@@ -656,6 +841,7 @@ fn extract_summary_from_prose(prose: &str) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty()
             || trimmed.starts_with("```")
+            || trimmed.starts_with("~~~")
             || trimmed.starts_with("apiVersion:")
             || trimmed.starts_with("---")
         {
@@ -666,6 +852,36 @@ fn extract_summary_from_prose(prose: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn build_unsupported_reply(
+    message: Option<String>,
+    suggestions: Vec<String>,
+) -> UnsupportedWorkflowRequest {
+    let message = message
+        .and_then(|m| sanitize_assistant_message(&m))
+        .unwrap_or_else(|| DEFAULT_UNSUPPORTED_MESSAGE.to_string());
+    let mut cleaned_suggestions: Vec<String> = Vec::new();
+    for suggestion in suggestions {
+        if cleaned_suggestions.len() >= MAX_UNSUPPORTED_SUGGESTIONS {
+            break;
+        }
+        if let Some(cleaned) = sanitize_suggestion(&suggestion) {
+            if !cleaned_suggestions.iter().any(|existing| existing == &cleaned) {
+                cleaned_suggestions.push(cleaned);
+            }
+        }
+    }
+    if cleaned_suggestions.is_empty() {
+        cleaned_suggestions = DEFAULT_UNSUPPORTED_SUGGESTIONS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+    UnsupportedWorkflowRequest {
+        message,
+        suggestions: cleaned_suggestions,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -688,13 +904,19 @@ fn extract_fenced_blocks(text: &str) -> Vec<FencedBlock> {
         let line_len = line.len() + if i + 1 < lines.len() { 1 } else { 0 };
         let trimmed = line.trim_start();
 
-        let backtick_count = trimmed.bytes().take_while(|&b| b == b'`').count();
-        if backtick_count >= 3 {
-            let fence_char_len = backtick_count;
-            let lang = trimmed[fence_char_len..]
+        let Some(fence_char) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            offset += line_len;
+            i += 1;
+            continue;
+        };
+        let fence_char_len = trimmed.chars().take_while(|c| *c == fence_char).count();
+        if fence_char_len >= 3 {
+            let rest = &trimmed[fence_char.len_utf8() * fence_char_len..];
+            let lang = rest
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
+                .trim_matches(['`', '~'])
                 .to_ascii_lowercase();
             let mut body_lines = Vec::new();
             let mut j = i + 1;
@@ -706,9 +928,11 @@ fn extract_fenced_blocks(text: &str) -> Vec<FencedBlock> {
                 let inner = lines[j];
                 let inner_len = inner.len() + if j + 1 < lines.len() { 1 } else { 0 };
                 let inner_trimmed = inner.trim();
-                let closing_ticks = inner_trimmed.bytes().take_while(|&b| b == b'`').count();
-                if closing_ticks >= fence_char_len
-                    && inner_trimmed[closing_ticks..].trim().is_empty()
+                let closing_len = inner_trimmed.chars().take_while(|c| *c == fence_char).count();
+                if closing_len >= fence_char_len
+                    && inner_trimmed[fence_char.len_utf8() * closing_len..]
+                        .trim()
+                        .is_empty()
                 {
                     closed_end = cur_offset + inner_len;
                     found_close = true;
@@ -740,111 +964,511 @@ fn extract_fenced_blocks(text: &str) -> Vec<FencedBlock> {
     blocks
 }
 
-fn try_extract_json_wrapper(text: &str) -> Option<ExtractedWorkflowReply> {
+fn strip_outer_code_fence(text: &str) -> String {
     let trimmed = text.trim();
-    let candidate = if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        trimmed
-    } else {
-        return None;
+    let Some(first_line_end) = trimmed.find('\n') else {
+        return trimmed.to_string();
     };
-    let parsed: Value = serde_json::from_str(candidate).ok()?;
-    let obj = parsed.as_object()?;
-    let raw = obj
-        .get("rawContent")
-        .or_else(|| obj.get("raw_content"))
-        .or_else(|| obj.get("yaml"))
-        .or_else(|| obj.get("content"))
-        .or_else(|| obj.get("workflow"))
-        .and_then(Value::as_str)?;
-    let raw_trimmed = normalize_line_endings(raw).trim().to_string();
-    if raw_trimmed.is_empty() {
-        return None;
+    let first_line = trimmed[..first_line_end].trim_start();
+    let Some(fence_char) = first_line.chars().next().filter(|c| *c == '`' || *c == '~') else {
+        return trimmed.to_string();
+    };
+    let fence_len = first_line.chars().take_while(|c| *c == fence_char).count();
+    if fence_len < 3 {
+        return trimmed.to_string();
     }
+    let rest = &trimmed[first_line_end + 1..];
+    let mut body = Vec::new();
+    for line in rest.lines() {
+        let t = line.trim();
+        let closing_len = t.chars().take_while(|c| *c == fence_char).count();
+        if closing_len >= fence_len
+            && t[fence_char.len_utf8() * closing_len..].trim().is_empty()
+        {
+            break;
+        }
+        body.push(line);
+    }
+    body.join("\n").trim().to_string()
+}
+
+fn first_json_string<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_str))
+        .find(|value| !value.trim().is_empty())
+}
+
+fn extract_json_suggestions(obj: &serde_json::Map<String, Value>) -> Vec<String> {
+    let value = obj
+        .get("suggestions")
+        .or_else(|| obj.get("alternatives"));
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(raw)) => raw
+            .lines()
+            .flat_map(|line| {
+                let trimmed = line.trim();
+                let without_bullet = trimmed
+                    .strip_prefix("- ")
+                    .or_else(|| trimmed.strip_prefix("* "))
+                    .unwrap_or(trimmed);
+                without_bullet
+                    .split("; ")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_json_reply_object(obj: &serde_json::Map<String, Value>) -> Option<ExtractedModelReply> {
+    let status = obj
+        .get("status")
+        .or_else(|| obj.get("outcome"))
+        .or_else(|| obj.get("kind"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let unsupported_flag = obj.get("unsupported").and_then(Value::as_bool) == Some(true)
+        || obj.get("feasible").and_then(Value::as_bool) == Some(false)
+        || matches!(
+            status.as_deref(),
+            Some("unsupported" | "infeasible" | "impossible" | "not_supported" | "cannot")
+        );
+
+    let raw = first_json_string(
+        obj,
+        &[
+            "rawContent",
+            "raw_content",
+            "workflowYaml",
+            "workflow_yaml",
+            "yaml",
+            "content",
+            "workflow",
+        ],
+    )
+    .map(|value| strip_outer_code_fence(&normalize_line_endings(value)))
+    .filter(|value| !value.trim().is_empty());
+    let message = first_json_string(
+        obj,
+        &[
+            "message",
+            "assistantMessage",
+            "assistant_message",
+            "explanation",
+            "reason",
+            "summary",
+            "text",
+        ],
+    );
+    let suggestions = extract_json_suggestions(obj);
     let summary = obj
         .get("summary")
         .and_then(Value::as_str)
         .and_then(sanitize_summary);
-    Some(ExtractedWorkflowReply {
-        raw_content: raw_trimmed,
-        summary,
-    })
-}
 
-/// Extracts workflow YAML (or Markdown) and an optional concise summary from an LLM reply.
-/// Supports:
-/// 1. Direct JSON wrapper (`{ "rawContent" | "yaml" | "content", "summary"? }`) or ` ```json ` block.
-/// 2. Fenced ` ```yaml ` / ` ```yml ` / ` ```markdown ` / ` ```md ` / generic code blocks.
-/// 3. Raw YAML / Markdown frontmatter fallback (stripping conversational preamble before `apiVersion:` or `---`).
-pub fn extract_workflow_from_model_reply(
-    reply: &str,
-    format: WorkflowFormat,
-) -> ExtractedWorkflowReply {
-    let normalized = normalize_line_endings(reply);
-    let trimmed = normalized.trim();
-    if trimmed.is_empty() {
-        return ExtractedWorkflowReply {
-            raw_content: String::new(),
-            summary: None,
-        };
+    if unsupported_flag {
+        return Some(ExtractedModelReply::Unsupported(build_unsupported_reply(
+            message.map(str::to_string),
+            suggestions,
+        )));
     }
 
-    // 1. Direct JSON object response
-    if let Some(wrapped) = try_extract_json_wrapper(trimmed) {
-        return wrapped;
+    if let Some(raw_content) = raw {
+        return Some(ExtractedModelReply::Workflow(ExtractedWorkflowReply {
+            raw_content,
+            summary,
+        }));
     }
 
-    let blocks = extract_fenced_blocks(&normalized);
-
-    // 2. JSON wrapper inside a ```json fenced block
-    if let Some(json_block) = blocks.iter().find(|b| b.lang == "json") {
-        if let Some(mut wrapped) = try_extract_json_wrapper(&json_block.content) {
-            if wrapped.summary.is_none() {
-                let prose = format!(
-                    "{}\n{}",
-                    &normalized[..json_block.start_byte],
-                    &normalized[json_block.end_byte..]
-                );
-                wrapped.summary = extract_summary_from_prose(&prose);
-            }
-            return wrapped;
+    // Tolerate a model that replies with a plain { "message", "suggestions" } refusal
+    // instead of the exact `status: unsupported` envelope.
+    if let Some(message) = message {
+        if !suggestions.is_empty() {
+            return Some(ExtractedModelReply::Unsupported(build_unsupported_reply(
+                Some(message.to_string()),
+                suggestions,
+            )));
         }
     }
 
-    // 3. Markdown workflow extraction: prefer ```markdown / ```md fence, else raw frontmatter
+    None
+}
+
+fn try_parse_json_reply(text: &str) -> Option<ExtractedModelReply> {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(trimmed).ok()?;
+    parse_json_reply_object(parsed.as_object()?)
+}
+
+fn find_matching_brace(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut idx = start;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn try_parse_embedded_json_reply(text: &str) -> Option<ExtractedModelReply> {
+    let bytes = text.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'{' {
+            if let Some(end) = find_matching_brace(text, idx) {
+                if let Some(parsed) = try_parse_json_reply(&text[idx..=end]) {
+                    return Some(parsed);
+                }
+                idx = end + 1;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn strip_list_bullet(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    for prefix in ["- ", "* ", "• ", "+ "] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+    }
+    let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &t[digits..];
+        if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some(after.trim());
+        }
+    }
+    None
+}
+
+fn clean_inline_markdown(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(['#', '>', '*', ' '])
+        .trim()
+        .replace("**", "")
+        .replace('`', "")
+        .trim()
+        .to_string()
+}
+
+fn try_parse_plain_unsupported(text: &str) -> Option<UnsupportedWorkflowRequest> {
+    const MARKERS: [&str; 6] = [
+        "unsupported",
+        "infeasible",
+        "not supported",
+        "impossible",
+        "cannot build this workflow",
+        "can't build this workflow",
+    ];
+
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found: Option<(usize, String)> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let cleaned = line
+            .trim()
+            .trim_start_matches(['#', '>', '*', '_', '-', ' '])
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        for marker in MARKERS {
+            let is_exact = lower == marker;
+            let has_colon = lower
+                .strip_prefix(marker)
+                .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(" -"));
+            if !is_exact && !has_colon {
+                continue;
+            }
+            let rest = if is_exact {
+                String::new()
+            } else {
+                let after_marker = &cleaned[marker.len()..];
+                let trimmed = after_marker.trim_start();
+                let trimmed = trimmed
+                    .strip_prefix(": -")
+                    .or_else(|| trimmed.strip_prefix(':'))
+                    .or_else(|| trimmed.strip_prefix('-'))
+                    .unwrap_or(trimmed);
+                trimmed.trim().to_string()
+            };
+            found = Some((idx, rest));
+            break;
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+
+    let (marker_idx, rest) = found?;
+    let mut message_parts = Vec::new();
+    let leading = clean_inline_markdown(&rest);
+    if !leading.is_empty() {
+        message_parts.push(leading);
+    }
+    let mut suggestions = Vec::new();
+    for line in lines.iter().skip(marker_idx + 1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            continue;
+        }
+        if let Some(bullet) = strip_list_bullet(trimmed) {
+            suggestions.push(bullet.to_string());
+            continue;
+        }
+        if trimmed.starts_with('#') || trimmed.ends_with(':') {
+            continue;
+        }
+        let cleaned = clean_inline_markdown(trimmed);
+        if !cleaned.is_empty() {
+            message_parts.push(cleaned);
+        }
+    }
+    Some(build_unsupported_reply(
+        Some(message_parts.join(" ")),
+        suggestions,
+    ))
+}
+
+fn looks_like_plain_prose_refusal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let refusal_phrases = [
+        "i can't",
+        "i cannot",
+        "i can’t",
+        "can't build",
+        "cannot build",
+        "can't express",
+        "cannot express",
+        "i'm unable",
+        "i am unable",
+        "unable to build",
+        "not able to build",
+        "not supported",
+        "isn't supported",
+        "is not supported",
+        "cannot be represented",
+        "can't be represented",
+        "not possible",
+        "isn't possible",
+        "is not possible",
+        "doesn't support",
+        "does not support",
+        "unsupported",
+        "impossible",
+    ];
+    if !refusal_phrases.iter().any(|phrase| lower.contains(phrase)) {
+        return false;
+    }
+    // Avoid misclassifying truncated/invalid YAML that happens to mention a refusal phrase.
+    let yaml_keys = [
+        "apiVersion:",
+        "id:",
+        "name:",
+        "version:",
+        "category:",
+        "mode:",
+        "stages:",
+        "inputs:",
+        "team:",
+    ];
+    !text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        yaml_keys.iter().any(|key| trimmed.starts_with(key))
+    })
+}
+
+fn block_score(block: &FencedBlock) -> i64 {
+    let mut score = block.content.len().min(400) as i64;
+    if block.content.contains("apiVersion:") {
+        score += 1000;
+    }
+    if block.content.contains("stages:") {
+        score += 500;
+    }
+    score
+}
+
+fn pick_best_block<'a>(
+    blocks: impl Iterator<Item = &'a FencedBlock>,
+) -> Option<&'a FencedBlock> {
+    blocks.max_by_key(|block| (block_score(block), block.start_byte))
+}
+
+fn prose_outside_fenced_blocks(text: &str, blocks: &[FencedBlock]) -> String {
+    let mut prose = String::new();
+    let mut cursor = 0usize;
+    for block in blocks {
+        if block.start_byte >= cursor && block.start_byte <= text.len() {
+            prose.push_str(&text[cursor..block.start_byte]);
+            prose.push('\n');
+            cursor = block.end_byte.min(text.len());
+        }
+    }
+    if cursor <= text.len() {
+        prose.push_str(&text[cursor..]);
+    }
+    prose
+}
+
+/// Parses a model reply into either a workflow draft or a structured unsupported-request
+/// signal. Supports direct/fenced JSON envelopes, backtick and tilde fenced YAML/Markdown
+/// blocks, raw YAML/Markdown frontmatter fallback, and plain-text `UNSUPPORTED:` refusals.
+pub fn extract_model_reply(reply: &str, format: WorkflowFormat) -> ExtractedModelReply {
+    let normalized = normalize_line_endings(reply);
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return ExtractedModelReply::Workflow(ExtractedWorkflowReply {
+            raw_content: String::new(),
+            summary: None,
+        });
+    }
+
+    // 1. Direct JSON object response (workflow wrapper or unsupported envelope)
+    if let Some(parsed) = try_parse_json_reply(trimmed) {
+        return parsed;
+    }
+
+    let blocks = extract_fenced_blocks(&normalized);
+    let prose_outside = prose_outside_fenced_blocks(&normalized, &blocks);
+
+    // 2. Fenced JSON envelopes (e.g. ```json {"status":"unsupported", ...} ```)
+    for block in &blocks {
+        if block.lang != "json" && block.lang != "jsonc" {
+            continue;
+        }
+        if let Some(parsed) = try_parse_json_reply(&block.content) {
+            if let ExtractedModelReply::Workflow(mut wrapped) = parsed {
+                if wrapped.summary.is_none() {
+                    let prose = format!(
+                        "{}\n{}",
+                        &normalized[..block.start_byte],
+                        &normalized[block.end_byte..]
+                    );
+                    wrapped.summary = extract_summary_from_prose(&prose);
+                }
+                return ExtractedModelReply::Workflow(wrapped);
+            }
+            return parsed;
+        }
+    }
+
+    // Refusal markers / embedded JSON in raw prose must only be considered before any
+    // unfenced workflow body starts, otherwise prompt text inside YAML could look like a refusal.
+    let prose_before_workflow = find_line_prefix_byte(&prose_outside, "apiVersion:")
+        .map(|idx| &prose_outside[..idx])
+        .unwrap_or(prose_outside.as_str());
+
+    // 3. JSON envelope embedded in prose without a code fence
+    if let Some(parsed) = try_parse_embedded_json_reply(prose_before_workflow) {
+        return parsed;
+    }
+
+    // 4. Plain-text explicit refusal marker (`UNSUPPORTED: ...`), including text fences
+    if let Some(unsupported) = try_parse_plain_unsupported(prose_before_workflow) {
+        return ExtractedModelReply::Unsupported(unsupported);
+    }
+    for block in &blocks {
+        if !matches!(
+            block.lang.as_str(),
+            "yaml" | "yml" | "markdown" | "md" | "json" | "jsonc"
+        ) {
+            if let Some(unsupported) = try_parse_plain_unsupported(&block.content) {
+                return ExtractedModelReply::Unsupported(unsupported);
+            }
+        }
+    }
+
+    // 5. Markdown workflow extraction: prefer ```markdown / ```md fence, else raw frontmatter
     if format == WorkflowFormat::Markdown {
-        if let Some(md_block) = blocks
-            .iter()
-            .find(|b| matches!(b.lang.as_str(), "markdown" | "md"))
-        {
+        let md_block = pick_best_block(
+            blocks
+                .iter()
+                .filter(|b| matches!(b.lang.as_str(), "markdown" | "md")),
+        );
+        if let Some(md_block) = md_block {
             let prose = format!(
                 "{}\n{}",
                 &normalized[..md_block.start_byte],
                 &normalized[md_block.end_byte..]
             );
-            return ExtractedWorkflowReply {
+            return ExtractedModelReply::Workflow(ExtractedWorkflowReply {
                 raw_content: md_block.content.clone(),
                 summary: extract_summary_from_prose(&prose),
-            };
+            });
         }
         if let Some(fm_start) = find_frontmatter_start(&normalized) {
             let prose = &normalized[..fm_start];
-            return ExtractedWorkflowReply {
+            return ExtractedModelReply::Workflow(ExtractedWorkflowReply {
                 raw_content: normalized[fm_start..].trim().to_string(),
                 summary: extract_summary_from_prose(prose),
-            };
+            });
         }
     }
 
-    // 4. YAML fenced code blocks
-    let chosen_block = blocks
-        .iter()
-        .find(|b| matches!(b.lang.as_str(), "yaml" | "yml"))
-        .or_else(|| {
-            blocks.iter().find(|b| {
-                b.content.contains("apiVersion:") || b.content.contains("stages:")
-            })
-        })
-        .or_else(|| if blocks.len() == 1 { blocks.first() } else { None });
+    // 6. YAML fenced code blocks (prefer explicit yaml/yml fences, then content-bearing blocks)
+    let chosen_block = pick_best_block(
+        blocks
+            .iter()
+            .filter(|b| matches!(b.lang.as_str(), "yaml" | "yml")),
+    )
+    .or_else(|| {
+        pick_best_block(blocks.iter().filter(|b| {
+            !matches!(b.lang.as_str(), "json" | "jsonc" | "markdown" | "md")
+                && (b.content.contains("apiVersion:") || b.content.contains("stages:"))
+        }))
+    })
+    .or_else(|| {
+        if blocks.len() == 1
+            && !matches!(
+                blocks[0].lang.as_str(),
+                "json" | "jsonc" | "markdown" | "md"
+            )
+        {
+            blocks.first()
+        } else {
+            None
+        }
+    });
 
     if let Some(block) = chosen_block {
         let prose = format!(
@@ -852,25 +1476,34 @@ pub fn extract_workflow_from_model_reply(
             &normalized[..block.start_byte],
             &normalized[block.end_byte..]
         );
-        return ExtractedWorkflowReply {
+        return ExtractedModelReply::Workflow(ExtractedWorkflowReply {
             raw_content: block.content.clone(),
             summary: extract_summary_from_prose(&prose),
-        };
+        });
     }
 
-    // 5. Raw YAML fallback: strip conversational preamble before `apiVersion:`
+    // 7. Raw YAML fallback: strip conversational preamble before `apiVersion:`
     if let Some(api_idx) = find_line_prefix_byte(&normalized, "apiVersion:") {
         let prose = &normalized[..api_idx];
-        return ExtractedWorkflowReply {
+        return ExtractedModelReply::Workflow(ExtractedWorkflowReply {
             raw_content: normalized[api_idx..].trim().to_string(),
             summary: extract_summary_from_prose(prose),
-        };
+        });
     }
 
-    ExtractedWorkflowReply {
+    // 8. Plain-prose refusal fallback (model ignored the JSON/UNSUPPORTED protocol but clearly
+    // explained that the request is impossible and returned no workflow draft).
+    if looks_like_plain_prose_refusal(trimmed) {
+        return ExtractedModelReply::Unsupported(build_unsupported_reply(
+            Some(trimmed.to_string()),
+            Vec::new(),
+        ));
+    }
+
+    ExtractedModelReply::Workflow(ExtractedWorkflowReply {
         raw_content: trimmed.to_string(),
         summary: None,
-    }
+    })
 }
 
 fn find_line_prefix_byte(text: &str, prefix: &str) -> Option<usize> {
@@ -987,12 +1620,79 @@ fn validate_input(input: &GenerateWorkflowWithAiInput) -> Result<(), String> {
     Ok(())
 }
 
+fn emit_workflow_ai_progress(
+    sink: Option<&Arc<dyn EventSink>>,
+    request_id: Option<&str>,
+    phase: WorkflowAiProgressPhase,
+    attempt: u32,
+    max_repair_attempts: u32,
+) {
+    let Some(sink) = sink else {
+        return;
+    };
+    let event = WorkflowAiProgressEvent {
+        request_id: request_id.map(str::to_string),
+        phase,
+        attempt,
+        max_repair_attempts,
+    };
+    if let Ok(payload) = serde_json::to_value(event) {
+        sink.emit(WORKFLOW_AI_PROGRESS_EVENT, payload);
+    }
+}
+
+fn unique_stack_signals(stack_signals: &[String]) -> Vec<String> {
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for sig in stack_signals {
+        if seen.insert(sig.clone()) {
+            unique.push(sig.clone());
+        }
+    }
+    unique
+}
+
+fn build_unsupported_result(
+    target_format: WorkflowFormat,
+    repair_attempts: u32,
+    stack_signals: Vec<String>,
+    unsupported: UnsupportedWorkflowRequest,
+) -> GeneratedWorkflowResult {
+    GeneratedWorkflowResult {
+        raw_content: String::new(),
+        format: target_format,
+        definition: None,
+        diagnostics: Vec::new(),
+        valid: false,
+        summary: unsupported.message.clone(),
+        repair_attempts,
+        stack_signals,
+        outcome: WorkflowAiOutcome::Unsupported,
+        assistant_message: Some(unsupported.message),
+        suggestions: unsupported.suggestions,
+    }
+}
+
+fn build_invalid_assistant_message(repair_attempts: u32) -> String {
+    let attempts = if repair_attempts == 1 {
+        "1 repair attempt".to_string()
+    } else {
+        format!("{} repair attempts", repair_attempts)
+    };
+    format!(
+        "I couldn't get this workflow into a valid state after {}. This usually means the request is unusually broad or has conflicting requirements. Retry generation to try again with a fresh repair budget, or edit and simplify your prompt below.",
+        attempts
+    )
+}
+
 /// Core testable generation + validation + bounded auto-repair pipeline.
-/// Runs up to `MAX_WORKFLOW_AI_REPAIR_ATTEMPTS` (1) automatic repair pass when the initial
-/// generated workflow has any error-severity diagnostics.
+/// Calls the model once to generate, then runs up to `MAX_WORKFLOW_AI_REPAIR_ATTEMPTS` (3)
+/// validation-driven repair passes, feeding exact parser/validator diagnostics back to the
+/// model each time. Emits `workflow-ai-progress` events through `sink` when provided.
 pub async fn generate_workflow_with_runner<F, Fut>(
     input: &GenerateWorkflowWithAiInput,
     stack_context: RepoStackContext,
+    sink: Option<Arc<dyn EventSink>>,
     mut run_prompt: F,
 ) -> Result<GeneratedWorkflowResult, String>
 where
@@ -1017,71 +1717,169 @@ where
             .unwrap_or(WorkflowFormat::Yaml)
     });
 
+    let request_id = input
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let max_repairs = MAX_WORKFLOW_AI_REPAIR_ATTEMPTS;
+    let stack_signals = unique_stack_signals(&stack_context.stack_signals);
+
+    emit_workflow_ai_progress(
+        sink.as_ref(),
+        request_id,
+        WorkflowAiProgressPhase::Generating,
+        0,
+        max_repairs,
+    );
+
     let initial_prompt = build_workflow_generation_prompt(input, target_format, &stack_context);
     let first_reply = run_prompt(initial_prompt).await?;
 
-    let mut extracted = extract_workflow_from_model_reply(&first_reply, target_format);
-    let mut validation = validate_generated_content(&extracted.raw_content, target_format);
+    let mut pending = extract_model_reply(&first_reply, target_format);
     let mut repair_attempts: u32 = 0;
+    let mut latest_summary_hint: Option<String> = None;
+    let mut last_repair_error: Option<String> = None;
+    let mut any_usable_repair_reply = false;
 
-    if has_error_diagnostics(&validation) && MAX_WORKFLOW_AI_REPAIR_ATTEMPTS > 0 {
-        repair_attempts = 1;
+    loop {
+        let (extracted, validation) = match &pending {
+            ExtractedModelReply::Unsupported(unsupported) => {
+                return Ok(build_unsupported_result(
+                    target_format,
+                    repair_attempts,
+                    stack_signals,
+                    unsupported.clone(),
+                ));
+            }
+            ExtractedModelReply::Workflow(extracted) => {
+                if let Some(summary) = extracted
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    latest_summary_hint = Some(summary.to_string());
+                }
+                let validation = validate_generated_content(&extracted.raw_content, target_format);
+                if !has_error_diagnostics(&validation) {
+                    let summary = extracted
+                        .summary
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            synthesize_summary(
+                                validation.definition.as_ref(),
+                                is_refine,
+                                validation.valid,
+                            )
+                        });
+                    return Ok(GeneratedWorkflowResult {
+                        raw_content: extracted.raw_content.clone(),
+                        format: target_format,
+                        definition: validation.definition.clone(),
+                        diagnostics: validation.diagnostics.clone(),
+                        valid: validation.valid,
+                        summary,
+                        repair_attempts,
+                        stack_signals,
+                        outcome: WorkflowAiOutcome::Generated,
+                        assistant_message: None,
+                        suggestions: Vec::new(),
+                    });
+                }
+                (extracted.clone(), validation)
+            }
+        };
+
+        if repair_attempts >= max_repairs {
+            if repair_attempts > 0 && !any_usable_repair_reply {
+                if let Some(err) = last_repair_error.take() {
+                    return Err(format!(
+                        "AI agent failed while repairing the workflow: {}",
+                        err
+                    ));
+                }
+            }
+            let summary = extracted
+                .summary
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    synthesize_summary(
+                        validation.definition.as_ref(),
+                        is_refine,
+                        validation.valid,
+                    )
+                });
+            let assistant_message = build_invalid_assistant_message(repair_attempts);
+            return Ok(GeneratedWorkflowResult {
+                raw_content: extracted.raw_content,
+                format: target_format,
+                definition: validation.definition,
+                diagnostics: validation.diagnostics,
+                valid: validation.valid,
+                summary,
+                repair_attempts,
+                stack_signals,
+                outcome: WorkflowAiOutcome::Invalid,
+                assistant_message: Some(assistant_message),
+                suggestions: Vec::new(),
+            });
+        }
+
+        repair_attempts += 1;
+        emit_workflow_ai_progress(
+            sink.as_ref(),
+            request_id,
+            WorkflowAiProgressPhase::Repairing,
+            repair_attempts,
+            max_repairs,
+        );
         let repair_prompt = build_workflow_repair_prompt(
             input,
             target_format,
             &stack_context,
             &extracted.raw_content,
             &validation.diagnostics,
+            repair_attempts,
+            max_repairs,
         );
 
-        if let Ok(repaired_reply) = run_prompt(repair_prompt).await {
-            let mut repaired_extracted =
-                extract_workflow_from_model_reply(&repaired_reply, target_format);
-            if repaired_extracted.summary.is_none() {
-                repaired_extracted.summary = extracted.summary.clone();
-            }
-            if !repaired_extracted.raw_content.trim().is_empty() {
-                let repaired_validation =
-                    validate_generated_content(&repaired_extracted.raw_content, target_format);
-                extracted = repaired_extracted;
-                validation = repaired_validation;
+        match run_prompt(repair_prompt).await {
+            Ok(reply) => match extract_model_reply(&reply, target_format) {
+                ExtractedModelReply::Unsupported(unsupported) => {
+                    pending = ExtractedModelReply::Unsupported(unsupported);
+                }
+                ExtractedModelReply::Workflow(mut repaired) => {
+                    if repaired.raw_content.trim().is_empty() {
+                        // Empty/truncated repair reply: keep the previous draft + diagnostics
+                        // and spend the remaining repair attempts on a fresh prompt.
+                        continue;
+                    }
+                    any_usable_repair_reply = true;
+                    if repaired.summary.is_none() {
+                        repaired.summary = latest_summary_hint.clone();
+                    }
+                    pending = ExtractedModelReply::Workflow(repaired);
+                }
+            },
+            Err(err) => {
+                // Transient transport/agent error during a repair pass: consume this attempt
+                // and retry with the same draft/diagnostics while attempts remain.
+                last_repair_error = Some(err);
             }
         }
     }
-
-    let summary = extracted
-        .summary
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            synthesize_summary(validation.definition.as_ref(), is_refine, validation.valid)
-        });
-
-    let mut unique_signals = Vec::new();
-    let mut seen = HashSet::new();
-    for sig in stack_context.stack_signals {
-        if seen.insert(sig.clone()) {
-            unique_signals.push(sig);
-        }
-    }
-
-    Ok(GeneratedWorkflowResult {
-        raw_content: extracted.raw_content,
-        format: target_format,
-        definition: validation.definition,
-        diagnostics: validation.diagnostics,
-        valid: validation.valid,
-        summary,
-        repair_attempts,
-        stack_signals: unique_signals,
-    })
 }
 
 /// Generates or refines a Helix declarative workflow using the user's configured ACP agent.
-/// Inspects read-only project root signals for real repo commands and runs up to 1 automatic
-/// validation-driven repair pass when static diagnostics detect errors.
+/// Inspects read-only project root signals for real repo commands and runs up to 3 automatic
+/// validation-driven repair passes, feeding exact parser/validator errors back to the model.
 pub async fn generate_workflow_with_ai(
     db: &Db,
     secret_store: &SecretStore,
+    sink: Option<Arc<dyn EventSink>>,
     input: GenerateWorkflowWithAiInput,
 ) -> Result<GeneratedWorkflowResult, String> {
     validate_input(&input)?;
@@ -1131,7 +1929,7 @@ pub async fn generate_workflow_with_ai(
     let config_options = input.config_options.clone();
     let timeout = Duration::from_secs(WORKFLOW_AI_GENERATION_TIMEOUT_SECS);
 
-    generate_workflow_with_runner(&input, stack_context, move |prompt_text| {
+    generate_workflow_with_runner(&input, stack_context, sink, move |prompt_text| {
         let agent_id = agent_id.clone();
         let working_dir = working_dir.clone();
         let config_options = config_options.clone();

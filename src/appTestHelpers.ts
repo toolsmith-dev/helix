@@ -73,6 +73,8 @@ export function createAppApiMock() {
       summary: "Generated a workflow draft.",
       repairAttempts: 0,
       stackSignals: [],
+      outcome: "generated",
+      suggestions: [],
     }),
     startWorkflowRun: vi.fn(),
     resolveWorkflowGate: vi.fn().mockResolvedValue({
@@ -87,6 +89,7 @@ export function createAppApiMock() {
     }),
     onWorkflowGateAwaiting: vi.fn().mockResolvedValue(() => {}),
     onWorkflowGateResolved: vi.fn().mockResolvedValue(() => {}),
+    onWorkflowAiProgress: vi.fn().mockResolvedValue(() => {}),
     createWorkflowWebhookEndpoint: vi.fn(),
     listWorkflowWebhookEndpoints: vi.fn().mockResolvedValue([]),
     updateWorkflowWebhookEndpoint: vi.fn(),

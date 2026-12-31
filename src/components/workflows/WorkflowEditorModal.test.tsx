@@ -12,6 +12,7 @@ import type {
   GeneratedWorkflowResult,
   SessionConfigOption,
   TeamPreset,
+  WorkflowAiProgressEvent,
   WorkflowDefinition,
   WorkflowRecord,
   WorkflowValidationResult,
@@ -33,6 +34,19 @@ const generateWorkflowWithAiMock = vi.fn();
 const probeAgentConfigOptionsMock = vi.fn();
 const probeWorkerAgentConfigOptionsMock = vi.fn();
 const listWorkerAgentConnectionsMock = vi.fn();
+let workflowAiProgressHandler:
+  | ((event: WorkflowAiProgressEvent) => void)
+  | null = null;
+const onWorkflowAiProgressMock = vi.fn(
+  async (handler: (event: WorkflowAiProgressEvent) => void) => {
+    workflowAiProgressHandler = handler;
+    return () => {
+      if (workflowAiProgressHandler === handler) {
+        workflowAiProgressHandler = null;
+      }
+    };
+  },
+);
 
 vi.mock("../../api", () => ({
   validateWorkflow: (...args: unknown[]) => validateWorkflowMock(...args),
@@ -40,6 +54,8 @@ vi.mock("../../api", () => ({
   deleteWorkflow: (...args: unknown[]) => deleteWorkflowMock(...args),
   generateWorkflowWithAi: (...args: unknown[]) =>
     generateWorkflowWithAiMock(...args),
+  onWorkflowAiProgress: (handler: (event: WorkflowAiProgressEvent) => void) =>
+    onWorkflowAiProgressMock(handler),
   probeAgentConfigOptions: (...args: unknown[]) =>
     probeAgentConfigOptionsMock(...args),
   probeWorkerAgentConfigOptions: (...args: unknown[]) =>
@@ -450,6 +466,7 @@ describe("WorkflowEditorModal", () => {
     probeWorkerAgentConfigOptionsMock.mockResolvedValue(remoteModelCatalog);
     listWorkerAgentConnectionsMock.mockReset();
     listWorkerAgentConnectionsMock.mockResolvedValue(sampleWorkerAgents);
+    workflowAiProgressHandler = null;
   });
 
   afterEach(() => {
@@ -1235,6 +1252,8 @@ describe("WorkflowEditorModal", () => {
       summary: "Built a 2-stage CI checks + approval gate workflow.",
       repairAttempts: 1,
       stackSignals: ["Rust (Cargo)", "Node (pnpm)"],
+      outcome: "generated",
+      suggestions: [],
     } satisfies GeneratedWorkflowResult);
 
     const onClose = vi.fn();
@@ -1250,11 +1269,14 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
-    // Inline AI Builder bar is auto-expanded in Generate ("New Draft") mode
-    expect(screen.getByTestId("workflow-ai-builder-bar")).toBeInTheDocument();
+    // AI Builder chat panel is auto-expanded in Generate ("New Draft") mode
+    const aiPanel = screen.getByTestId("workflow-ai-builder-panel");
+    expect(aiPanel).toBeInTheDocument();
+    expect(aiPanel).not.toHaveAttribute("hidden");
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
       "New Draft",
     );
+    expect(screen.getByTestId("workflow-ai-empty-state")).toBeInTheDocument();
     expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveTextContent(
       "Generate",
     );
@@ -1293,20 +1315,18 @@ describe("WorkflowEditorModal", () => {
         currentYaml: null,
         format: "yaml",
         agentConnectionId: "agent-codex",
+        requestId: expect.any(String),
       });
     });
 
-    // Populates Visual DAG + YAML + summary banner + stack pills + repair badge
+    // Result card renders in chat without touching the editor until Apply
+    const resultCard = await screen.findByTestId("workflow-ai-result-card");
     expect(
-      await screen.findByTestId("dag-step-card-run_ci"),
-    ).toBeInTheDocument();
-
-    // Never auto-saves!
-    expect(saveWorkflowMock).not.toHaveBeenCalled();
-
-    expect(
-      screen.getByTestId("dag-step-card-approve_release"),
-    ).toBeInTheDocument();
+      screen.queryByTestId("dag-step-card-run_ci"),
+    ).not.toBeInTheDocument();
+    expect(resultCard).toHaveTextContent("CI Approval Release");
+    expect(resultCard).toHaveTextContent("2 stages");
+    expect(resultCard).toHaveTextContent("2 steps");
     expect(screen.getByTestId("workflow-ai-result-summary")).toHaveTextContent(
       "Built a 2-stage CI checks + approval gate workflow.",
     );
@@ -1319,11 +1339,27 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("workflow-ai-repair-badge")).toHaveTextContent(
       "Auto-repaired (1 pass)",
     );
+    expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
+      "New Draft",
+    );
 
-    // Switches to Refine mode after first generation & marks editor dirty
+    // Applying inserts the draft into the editor and switches to Refine mode
+    fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
+    expect(
+      screen.getByTestId("dag-step-card-run_ci"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("dag-step-card-approve_release"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+      "Applied to editor",
+    );
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
       "Refining Current",
     );
+
+    // Never auto-saves!
+    expect(saveWorkflowMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("workflow-editor-close-btn"));
     expect(
       screen.getByTestId("workflow-editor-unsaved-banner"),
@@ -1332,6 +1368,10 @@ describe("WorkflowEditorModal", () => {
 
     // 1-click Undo / Revert restores exact pre-generation YAML & clean state
     fireEvent.click(screen.getByTestId("workflow-ai-undo-btn"));
+    expect(screen.getByTestId("workflow-ai-result-card")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-applied-badge"),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("workflow-ai-reverted-banner")).toHaveTextContent(
       "Reverted to previous workflow draft.",
     );
@@ -1382,13 +1422,15 @@ describe("WorkflowEditorModal", () => {
     );
 
     // Collapsed by default when editing an existing workflow
-    expect(
-      screen.queryByTestId("workflow-ai-builder-bar"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-builder-panel")).toHaveAttribute(
+      "hidden",
+    );
 
     // Open via header toggle button -> Refine mode
     fireEvent.click(screen.getByTestId("workflow-ai-builder-toggle"));
-    expect(screen.getByTestId("workflow-ai-builder-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-builder-panel")).not.toHaveAttribute(
+      "hidden",
+    );
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
       "Refining Current",
     );
@@ -1396,12 +1438,12 @@ describe("WorkflowEditorModal", () => {
       "Refine",
     );
 
-    // Escape inside prompt textarea collapses AI bar WITHOUT closing modal
+    // Escape inside prompt textarea collapses AI panel WITHOUT closing modal
     const promptTextarea = screen.getByTestId("workflow-ai-prompt-textarea");
     fireEvent.keyDown(promptTextarea, { key: "Escape" });
-    expect(
-      screen.queryByTestId("workflow-ai-builder-bar"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-builder-panel")).toHaveAttribute(
+      "hidden",
+    );
     expect(onClose).not.toHaveBeenCalled();
 
     // Re-open AI builder and test error handling
@@ -1425,6 +1467,7 @@ describe("WorkflowEditorModal", () => {
         projectId: "proj-1",
         prompt: "Add a smoke test stage at the end",
         currentYaml: sampleYaml,
+        requestId: expect.any(String),
       }),
     );
 
@@ -1455,6 +1498,8 @@ describe("WorkflowEditorModal", () => {
         summary: "Should be ignored after cancel",
         repairAttempts: 0,
         stackSignals: [],
+        outcome: "generated",
+        suggestions: [],
       });
       await Promise.resolve();
     });
@@ -1472,15 +1517,20 @@ describe("WorkflowEditorModal", () => {
       summary: "Added post-ship smoke test check stage.",
       repairAttempts: 0,
       stackSignals: ["Node (pnpm)"],
+      outcome: "generated",
+      suggestions: [],
     } satisfies GeneratedWorkflowResult);
 
     fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
 
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("dag-step-card-smoke_test"),
-      ).toBeInTheDocument();
-    });
+    await screen.findByTestId("workflow-ai-result-card");
+    expect(
+      screen.queryByTestId("dag-step-card-smoke_test"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
+    expect(
+      screen.getByTestId("dag-step-card-smoke_test"),
+    ).toBeInTheDocument();
 
     // Undo restores original workflow YAML cleanly
     fireEvent.click(screen.getByTestId("workflow-ai-undo-btn"));

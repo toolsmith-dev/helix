@@ -4318,6 +4318,11 @@ export interface ForkWorkflowInput {
   projectId?: string | null;
 }
 
+export interface WorkflowAiConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface GenerateWorkflowWithAiInput {
   projectId?: string | null;
   prompt: string;
@@ -4325,7 +4330,13 @@ export interface GenerateWorkflowWithAiInput {
   format?: WorkflowFormat | null;
   agentConnectionId?: string | null;
   configOptions?: Record<string, string> | null;
+  /** Client-generated id echoed on `workflow-ai-progress` events. */
+  requestId?: string | null;
+  /** Prior chat turns for follow-up refinement requests. */
+  history?: WorkflowAiConversationTurn[] | null;
 }
+
+export type WorkflowAiOutcome = "generated" | "invalid" | "unsupported";
 
 export interface GeneratedWorkflowResult {
   rawContent: string;
@@ -4336,6 +4347,18 @@ export interface GeneratedWorkflowResult {
   summary: string;
   repairAttempts: number;
   stackSignals: string[];
+  outcome: WorkflowAiOutcome;
+  /** Friendly assistant explanation for unsupported or invalid outcomes. */
+  assistantMessage?: string | null;
+  /** Concrete alternative workflow requests for unsupported outcomes. */
+  suggestions: string[];
+}
+
+export interface WorkflowAiProgressEvent {
+  requestId?: string | null;
+  phase: "generating" | "repairing";
+  attempt: number;
+  maxRepairAttempts: number;
 }
 
 /** Shared launch contract for Wave 2 (#367 runtime compiler and #370 composer UX). */

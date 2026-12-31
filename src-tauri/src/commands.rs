@@ -3578,11 +3578,18 @@ pub async fn fork_workflow(
 
 #[tauri::command]
 pub async fn generate_workflow_with_ai(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     input: helix_core::workflows::GenerateWorkflowWithAiInput,
 ) -> Result<helix_core::workflows::GeneratedWorkflowResult, String> {
-    helix_core::workflows::generate_workflow_with_ai(&db, &acp_manager.secret_store, input).await
+    helix_core::workflows::generate_workflow_with_ai(
+        &db,
+        &acp_manager.secret_store,
+        Some(sink_for(&app)),
+        input,
+    )
+    .await
 }
 
 #[tauri::command]

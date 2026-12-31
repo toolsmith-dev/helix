@@ -473,8 +473,8 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     const modal = await screen.findByTestId("workflow-editor-modal");
     expect(modal).toBeInTheDocument();
     expect(
-      within(modal).getByTestId("workflow-ai-builder-bar"),
-    ).toBeInTheDocument();
+      within(modal).getByTestId("workflow-ai-builder-panel"),
+    ).not.toHaveAttribute("hidden");
     expect(
       within(modal).getByTestId("workflow-ai-prompt-textarea"),
     ).toBeInTheDocument();

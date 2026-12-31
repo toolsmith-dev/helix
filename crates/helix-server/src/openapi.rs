@@ -581,7 +581,7 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             "Workflows",
             "generateWorkflowWithAi",
             "Generate or refine a workflow with AI",
-            "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands and automatic validation-driven repair.",
+            "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands, and up to 3 automatic validation-driven repair passes. Impossible requests return an `unsupported` outcome with a friendly explanation and alternatives instead of an error. Progress is broadcast on the `workflow-ai-progress` event.",
             json!({
                 "type": "object",
                 "required": ["input"],
@@ -1143,7 +1143,36 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "configOptions": {
                     "type": ["object", "null"],
                     "additionalProperties": { "type": "string" }
+                },
+                "requestId": { "type": ["string", "null"] },
+                "history": {
+                    "type": ["array", "null"],
+                    "items": { "$ref": "#/components/schemas/WorkflowAiConversationTurn" }
                 }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowAiConversationTurn".to_string(),
+        json!({
+            "type": "object",
+            "required": ["role", "content"],
+            "properties": {
+                "role": { "type": "string", "enum": ["user", "assistant"] },
+                "content": { "type": "string" }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowAiProgressEvent".to_string(),
+        json!({
+            "type": "object",
+            "required": ["phase", "attempt", "maxRepairAttempts"],
+            "properties": {
+                "requestId": { "type": ["string", "null"] },
+                "phase": { "type": "string", "enum": ["generating", "repairing"] },
+                "attempt": { "type": "integer", "minimum": 0 },
+                "maxRepairAttempts": { "type": "integer", "minimum": 0 }
             }
         }),
     );
@@ -1158,7 +1187,9 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "valid",
                 "summary",
                 "repairAttempts",
-                "stackSignals"
+                "stackSignals",
+                "outcome",
+                "suggestions"
             ],
             "properties": {
                 "rawContent": { "type": "string" },
@@ -1174,6 +1205,20 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "stackSignals": {
                     "type": "array",
                     "items": { "type": "string" }
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": ["generated", "invalid", "unsupported"],
+                    "description": "`generated` = valid draft, `invalid` = still has validation errors after all repair attempts, `unsupported` = request cannot be expressed as a Helix workflow."
+                },
+                "assistantMessage": {
+                    "type": ["string", "null"],
+                    "description": "Friendly assistant explanation for unsupported or invalid outcomes."
+                },
+                "suggestions": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Concrete alternative workflow requests for unsupported outcomes."
                 }
             }
         }),
