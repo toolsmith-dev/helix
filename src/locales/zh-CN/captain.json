@@ -309,9 +309,21 @@
     "everyInterval": "每 {{interval}}",
     "firedCount": "已触发 {{count}} 次",
     "preCheck": "预检 {{progress}}",
-    "wakeOn": "唤醒条件：{{label}}",
+    "wakeOnLabel": "唤醒条件",
+    "lastExitLabel": "上次退出码",
     "heartbeat": "子会话存活",
-    "cancelling": "正在取消…"
+    "cancelling": "正在取消…",
+    "cancelAria": "取消唤醒：{{title}}",
+    "cancelFailed": "取消唤醒失败，请重试。",
+    "expandAria": "展开 {{title}} 的详情",
+    "collapseAria": "收起 {{title}} 的详情",
+    "copyCommandAria": "复制检查命令",
+    "nextUp": "下一个",
+    "checkCommandLabel": "检查命令",
+    "fireAtLabel": "触发时间",
+    "dedupeLabel": "去重键",
+    "intervalLabel": "计划",
+    "errorOutput": "错误输出"
   },
   "contextHealth": {
     "close": "关闭上下文健康详情",

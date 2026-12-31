@@ -309,9 +309,21 @@
     "everyInterval": "Cada {{interval}}",
     "firedCount": "{{count}} ejecutadas",
     "preCheck": "Preverificación {{progress}}",
-    "wakeOn": "Activar al {{label}}",
+    "wakeOnLabel": "Activar al",
+    "lastExitLabel": "Última salida",
     "heartbeat": "Liveness de sesiones hijas",
-    "cancelling": "Cancelando…"
+    "cancelling": "Cancelando…",
+    "cancelAria": "Cancelar activación: {{title}}",
+    "cancelFailed": "No se pudo cancelar la activación. Inténtalo de nuevo.",
+    "expandAria": "Mostrar detalles de {{title}}",
+    "collapseAria": "Ocultar detalles de {{title}}",
+    "copyCommandAria": "Copiar comando de comprobación",
+    "nextUp": "Siguiente",
+    "checkCommandLabel": "Comando de comprobación",
+    "fireAtLabel": "Se activa a las",
+    "dedupeLabel": "Clave de deduplicación",
+    "intervalLabel": "Programación",
+    "errorOutput": "Salida de error"
   },
   "contextHealth": {
     "close": "Cerrar detalles de salud del contexto",

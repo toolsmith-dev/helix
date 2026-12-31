@@ -1648,6 +1648,10 @@ export default function SessionView({
     onMessagesChange?.(messages);
   }, [messages, onMessagesChange]);
   const [captainWakeups, setCaptainWakeups] = useState<CaptainWakeup[]>([]);
+  const captainWakeupsRef = useRef<CaptainWakeup[]>([]);
+  useEffect(() => {
+    captainWakeupsRef.current = captainWakeups;
+  }, [captainWakeups]);
   const [captainWorkstreamsLoading, setCaptainWorkstreamsLoading] =
     useState(false);
   const [captainWorkstreamsLoaded, setCaptainWorkstreamsLoaded] =
@@ -1846,14 +1850,29 @@ export default function SessionView({
   const handleCancelCaptainWakeup = useCallback(
     async (wakeupId: string) => {
       captainWakeupsRequestSeqRef.current += 1;
-      setCaptainWakeups((prev) => prev.filter((w) => w.id !== wakeupId));
       try {
         await cancelCaptainWakeup(session.id, wakeupId);
-      } catch {
-        // refresh will reconcile
-      } finally {
+      } catch (error) {
         void refreshCaptainWakeups();
+        throw error;
       }
+      const remaining = captainWakeupsRef.current.filter(
+        (w) => w.id !== wakeupId,
+      );
+      captainWakeupsRef.current = remaining;
+      setCaptainWakeups((prev) => prev.filter((w) => w.id !== wakeupId));
+      if (remaining.length === 0) {
+        // The pill unmounts with the last wakeup; hand focus back to the
+        // Captain header so keyboard users are not dropped onto document.body.
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="captain-workstreams-toggle"]',
+            )
+            ?.focus();
+        });
+      }
+      void refreshCaptainWakeups();
     },
     [session.id, refreshCaptainWakeups],
   );

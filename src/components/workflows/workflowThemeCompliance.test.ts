@@ -90,6 +90,7 @@ const composerControlModules = import.meta.glob(
     "../SessionWakeupBar.tsx",
     "../NewChatContextBar.tsx",
     "../captain/CaptainDispatchTargetControl.tsx",
+    "../captain/CaptainWakeupsPill.tsx",
   ],
   {
     query: "?raw",
@@ -312,6 +313,7 @@ describe("workflow UI theme compliance", () => {
       "src/components/SessionWakeupBar.tsx",
       "src/components/NewChatContextBar.tsx",
       "src/components/captain/CaptainDispatchTargetControl.tsx",
+      "src/components/captain/CaptainWakeupsPill.tsx",
     ]) {
       expect(paths).toContain(required);
     }

@@ -280,6 +280,8 @@ export default function SessionWakeupBar({
     });
     try {
       await onCancel(wakeupId);
+    } catch {
+      // Keep the wakeup visible if cancellation fails; the caller reconciles.
     } finally {
       setCancellingIds((prev) => {
         if (!prev.has(wakeupId)) return prev;

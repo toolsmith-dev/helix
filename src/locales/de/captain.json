@@ -309,9 +309,21 @@
     "everyInterval": "Alle {{interval}}",
     "firedCount": "{{count}} ausgelöst",
     "preCheck": "Vorprüfung {{progress}}",
-    "wakeOn": "Wecken bei {{label}}",
+    "wakeOnLabel": "Wecken bei",
+    "lastExitLabel": "Letzter Exit-Code",
     "heartbeat": "Liveness untergeordneter Sitzungen",
-    "cancelling": "Wird abgebrochen…"
+    "cancelling": "Wird abgebrochen…",
+    "cancelAria": "Weckruf abbrechen: {{title}}",
+    "cancelFailed": "Weckruf konnte nicht abgebrochen werden. Erneut versuchen.",
+    "expandAria": "Details für {{title}} anzeigen",
+    "collapseAria": "Details für {{title}} ausblenden",
+    "copyCommandAria": "Prüfbefehl kopieren",
+    "nextUp": "Als Nächstes",
+    "checkCommandLabel": "Prüfbefehl",
+    "fireAtLabel": "Auslösung um",
+    "dedupeLabel": "Deduplizierungs-Schlüssel",
+    "intervalLabel": "Zeitplan",
+    "errorOutput": "Fehlerausgabe"
   },
   "contextHealth": {
     "close": "Kontextzustand-Details schließen",

@@ -309,9 +309,21 @@
     "everyInterval": "Toutes les {{interval}}",
     "firedCount": "{{count}} déclenchés",
     "preCheck": "Pré-vérification {{progress}}",
-    "wakeOn": "Réveil sur {{label}}",
+    "wakeOnLabel": "Réveil sur",
+    "lastExitLabel": "Dernier code de sortie",
     "heartbeat": "Liveness des sessions enfants",
-    "cancelling": "Annulation…"
+    "cancelling": "Annulation…",
+    "cancelAria": "Annuler le réveil : {{title}}",
+    "cancelFailed": "Impossible d'annuler le réveil. Réessayez.",
+    "expandAria": "Afficher les détails de {{title}}",
+    "collapseAria": "Masquer les détails de {{title}}",
+    "copyCommandAria": "Copier la commande de vérification",
+    "nextUp": "Suivant",
+    "checkCommandLabel": "Commande de vérification",
+    "fireAtLabel": "Déclenchement à",
+    "dedupeLabel": "Clé de déduplication",
+    "intervalLabel": "Planification",
+    "errorOutput": "Sortie d'erreur"
   },
   "contextHealth": {
     "close": "Fermer les détails de santé du contexte",
