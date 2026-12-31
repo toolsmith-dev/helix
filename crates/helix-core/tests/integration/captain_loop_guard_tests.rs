@@ -266,8 +266,14 @@ async fn enqueue_wave(
     );
 }
 
+const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(15);
+/// Short grace after a settled negative condition (e.g. a dropped paused event)
+/// to catch an erroneous follow-up wakeup without relying on a long fixed sleep.
+const NEGATIVE_GRACE: Duration = Duration::from_millis(100);
+
 async fn wait_for_prompts(transport: &MockWakeupTransport, expected: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
     loop {
         if transport.prompt_count() >= expected {
             return;
@@ -275,12 +281,56 @@ async fn wait_for_prompts(transport: &MockWakeupTransport, expected: usize) {
         if tokio::time::Instant::now() >= deadline {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
     panic!(
         "timed out waiting for {expected} wakeup prompt(s); got {}",
         transport.prompt_count()
     );
+}
+
+async fn wait_until(label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        if condition() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {label}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_live_state(
+    db: &Db,
+    acp: &Arc<AcpSessionManager>,
+    captain_id: &str,
+    label: &str,
+    mut predicate: impl FnMut(&helix_core::captain::CaptainLiveState) -> bool,
+) -> helix_core::captain::CaptainLiveState {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let live = service::get_captain_live_state(db, acp, captain_id.to_string())
+            .await
+            .expect("captain live state");
+        if predicate(&live) {
+            return live;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {label}; last live state: {live:?}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_loop_guard_paused_event(fixture: &Fixture) {
+    wait_until("captain-status loopGuardPaused=true event", || {
+        fixture.events.lock().unwrap().iter().any(|(name, payload)| {
+            name == "captain-status" && payload["loopGuardPaused"] == json!(true)
+        })
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -388,16 +438,39 @@ async fn loop_guard_cap_trips_when_idle() {
 
     let fixture = setup_captain_fixture(&db, &acp, "Captain Loop Guard Idle").await;
 
-    for wave in 1..=4 {
+    // First two wakeups run normally and reach the cap.
+    for wave in 1..=2 {
         enqueue_wave(&db, &acp, &fixture, wave).await;
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_prompts(&fixture.transport, wave).await;
     }
 
+    // Third wave trips the idle loop guard; the guard alert/status are emitted
+    // asynchronously by the wakeup flush task.
+    enqueue_wave(&db, &acp, &fixture, 3).await;
+    wait_for_live_state(&db, &acp, &fixture.captain_id, "loop guard trip", |live| {
+        live.loop_guard_paused && live.state == CaptainState::AwaitingUser
+    })
+    .await;
+    wait_for_loop_guard_paused_event(&fixture).await;
     assert_eq!(
         fixture.transport.prompt_count(),
         2,
         "idle runaway must stop at the configured cap"
     );
+
+    // A fourth wave arrives while paused and is dropped without a wakeup turn.
+    enqueue_wave(&db, &acp, &fixture, 4).await;
+    wait_until("paused wakeup batch dropped", || {
+        !acp.captain_manager.has_pending_wakeups(&fixture.captain_id)
+    })
+    .await;
+    tokio::time::sleep(NEGATIVE_GRACE).await;
+    assert_eq!(
+        fixture.transport.prompt_count(),
+        2,
+        "dropped paused event must not run another wakeup turn"
+    );
+
     let live = service::get_captain_live_state(&db, &acp, fixture.captain_id.clone())
         .await
         .expect("live state");
@@ -419,13 +492,6 @@ async fn loop_guard_cap_trips_when_idle() {
     let metadata: Value =
         serde_json::from_str(visible[0].metadata_json.as_deref().unwrap()).unwrap();
     assert_eq!(metadata["captainMessageKind"], json!("loop_guard"));
-    assert!(fixture
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(name, payload)| name == "captain-status"
-            && payload["loopGuardPaused"] == json!(true)));
 }
 
 #[tokio::test]
@@ -459,17 +525,26 @@ async fn loop_guard_does_not_trip_with_active_child_workstream() {
 
     for wave in 1..=4 {
         enqueue_wave(&db, &acp, &fixture, wave).await;
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_prompts(&fixture.transport, wave).await;
     }
 
+    let live = wait_for_live_state(
+        &db,
+        &acp,
+        &fixture.captain_id,
+        "final active-child wakeup turn to settle",
+        |live| {
+            live.state == CaptainState::WaitingOnChildren
+                && live.active_turn_kind.is_none()
+                && live.active_child_count == 1
+        },
+    )
+    .await;
     assert_eq!(
         fixture.transport.prompt_count(),
         4,
         "wakeups must continue while child work is active"
     );
-    let live = service::get_captain_live_state(&db, &acp, fixture.captain_id.clone())
-        .await
-        .expect("live state");
     assert!(!live.loop_guard_paused);
     assert_eq!(live.state, CaptainState::WaitingOnChildren);
     assert_eq!(live.active_child_count, 1);
@@ -559,20 +634,31 @@ async fn resume_captain_monitoring_resets_guard_and_rearms_child_wakeups() {
 
     let fixture = setup_captain_fixture(&db, &acp, "Captain Loop Guard Resume").await;
 
-    for wave in 1..=3 {
+    for wave in 1..=2 {
         enqueue_wave(&db, &acp, &fixture, wave).await;
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_prompts(&fixture.transport, wave).await;
     }
+    enqueue_wave(&db, &acp, &fixture, 3).await;
+    let paused = wait_for_live_state(&db, &acp, &fixture.captain_id, "loop guard trip", |live| {
+        live.loop_guard_paused
+    })
+    .await;
+    wait_for_loop_guard_paused_event(&fixture).await;
     assert_eq!(fixture.transport.prompt_count(), 2);
-    let paused = service::get_captain_live_state(&db, &acp, fixture.captain_id.clone())
-        .await
-        .expect("paused live state");
     assert!(paused.loop_guard_paused);
 
     // Events arriving while paused are dropped and must not run a wakeup turn.
     enqueue_wave(&db, &acp, &fixture, 4).await;
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(fixture.transport.prompt_count(), 2);
+    wait_until("paused wakeup batch dropped", || {
+        !acp.captain_manager.has_pending_wakeups(&fixture.captain_id)
+    })
+    .await;
+    tokio::time::sleep(NEGATIVE_GRACE).await;
+    assert_eq!(
+        fixture.transport.prompt_count(),
+        2,
+        "dropped paused event must not run another wakeup turn"
+    );
 
     let event_count_before_resume = fixture.events.lock().unwrap().len();
     let sink_dyn: Arc<dyn EventSink> = Arc::clone(&fixture.sink) as Arc<dyn EventSink>;
@@ -603,10 +689,19 @@ async fn resume_captain_monitoring_resets_guard_and_rearms_child_wakeups() {
     // Subsequent child events can immediately wake Captain again after resume.
     enqueue_wave(&db, &acp, &fixture, 5).await;
     wait_for_prompts(&fixture.transport, 3).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let live_after = service::get_captain_live_state(&db, &acp, fixture.captain_id.clone())
-        .await
-        .expect("live state after resume");
+    let live_after = wait_for_live_state(
+        &db,
+        &acp,
+        &fixture.captain_id,
+        "post-resume wakeup turn to settle",
+        |live| {
+            live.state == CaptainState::Idle
+                && !live.loop_guard_paused
+                && live.consecutive_wakeups == 1
+                && live.active_turn_kind.is_none()
+        },
+    )
+    .await;
     assert!(!live_after.loop_guard_paused);
     assert_eq!(live_after.consecutive_wakeups, 1);
 

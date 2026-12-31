@@ -86,6 +86,60 @@ async fn post_mcp(port: u16, token: &str, session_id: Option<&str>, body: Value)
     serde_json::from_str(body_part).expect("jsonrpc response")
 }
 
+const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Short grace after a settled positive condition to catch unexpected extra output.
+const SETTLE_GRACE: Duration = Duration::from_millis(100);
+
+async fn wait_for_prompts(transport: &ScriptedCaptainTransport, expected: usize) {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        if transport.prompts_received.lock().unwrap().len() >= expected {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let got = transport.prompts_received.lock().unwrap().len();
+            panic!("timed out waiting for {expected} prompt(s); got {got}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_captain_state(
+    db: &helix_core::db::Db,
+    acp: &Arc<AcpSessionManager>,
+    captain_id: &str,
+    expected: CaptainState,
+    label: &str,
+) -> helix_core::captain::CaptainLiveState {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let live = service::get_captain_live_state(db, acp, captain_id.to_string())
+            .await
+            .expect("captain live state");
+        if live.state == expected {
+            return live;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {label}; expected {expected:?}, last live state: {live:?}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_until(label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        if condition() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {label}");
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 fn create_temp_git_repo(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("helix-cap-e2e-{}-{}", prefix, uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create temp git repo dir");
@@ -654,7 +708,18 @@ async fn e2e_workspace_captain_cross_project_worktrees_coalesced_wakeup_and_ques
         json!({ "session_id": child_ids[1], "type": "stop", "stop_reason": "end_turn" }),
     );
 
-    tokio::time::sleep(Duration::from_millis(280)).await;
+    // Wait for the coalesced wakeup prompt, then for its turn to finalize after
+    // `captain_ask_user` has persisted the pending question.
+    wait_for_prompts(&transport, 2).await;
+    let live = wait_for_captain_state(
+        &db,
+        &acp,
+        &captain.id,
+        CaptainState::AwaitingUser,
+        "coalesced wakeup turn to finalize after captain_ask_user",
+    )
+    .await;
+    tokio::time::sleep(SETTLE_GRACE).await;
 
     let prompts_after = transport.prompts_received.lock().unwrap().clone();
     assert_eq!(prompts_after.len(), 2, "Both child stops must coalesce into 1 wakeup turn");
@@ -663,9 +728,6 @@ async fn e2e_workspace_captain_cross_project_worktrees_coalesced_wakeup_and_ques
     assert!(prompts_after[1].contains("Beta dashboard components built"));
 
     // Captain asked a question -> AwaitingUser + pending_session_questions populated
-    let live = service::get_captain_live_state(&db, &acp, captain.id.clone())
-        .await
-        .unwrap();
     assert_eq!(live.state, CaptainState::AwaitingUser);
 
     let visible_after = service::list_messages_for_session(&db, captain.id.clone())
@@ -782,15 +844,25 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
         "get_captain_live_state must reflect AwaitingUser when a child permission is pending"
     );
 
-    // Scripted transport: Turn 0 sleeps 120ms while mid-turn so an enqueued child event gets deferred,
-    // then finishes with captain_post_message. Turn 1 receives the deferred wakeup!
+    // Scripted transport: Turn 0 signals it is in-flight, waits for the background
+    // child event to be enqueued mid-turn, then sleeps 120ms so the 30ms debounce
+    // timer fires and defers while the turn is active, and finally posts a message.
+    // Turn 1 receives the deferred wakeup!
+    let turn0_started = Arc::new(tokio::sync::Notify::new());
+    let turn0_event_enqueued = Arc::new(tokio::sync::Notify::new());
+    let turn0_started_script = Arc::clone(&turn0_started);
+    let turn0_event_enqueued_script = Arc::clone(&turn0_event_enqueued);
     let transport = ScriptedCaptainTransport::new(
         mcp.port,
         mcp.bearer_token().to_string(),
         captain.id.clone(),
-        Box::new(|turn_num, _prompt, port, token, sid| {
+        Box::new(move |turn_num, _prompt, port, token, sid| {
+            let turn0_started = Arc::clone(&turn0_started_script);
+            let turn0_event_enqueued = Arc::clone(&turn0_event_enqueued_script);
             Box::pin(async move {
                 if turn_num == 0 {
+                    turn0_started.notify_one();
+                    turn0_event_enqueued.notified().await;
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     let _ = post_mcp(
                         port,
@@ -818,14 +890,16 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
         make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
     );
 
-    // Start user turn in background, enqueue child event mid-turn (at 30ms, before 120ms turn ends)
+    // Background task enqueues the child event as soon as Turn 0 is in-flight.
     let db_bg = db.clone();
     let acp_bg = Arc::clone(&acp);
     let sink_bg = Arc::clone(&sink_dyn);
     let cap_id_bg = captain.id.clone();
     let child_id_bg = child.id.clone();
+    let turn0_started_bg = Arc::clone(&turn0_started);
+    let turn0_event_enqueued_bg = Arc::clone(&turn0_event_enqueued);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        turn0_started_bg.notified().await;
         acp_bg.captain_manager.enqueue_child_event(
             db_bg,
             Arc::downgrade(&acp_bg),
@@ -843,6 +917,7 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
                 requeue_on_loop_guard: false,
             },
         );
+        turn0_event_enqueued_bg.notify_one();
     });
 
     service::send_prompt(
@@ -856,8 +931,18 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
     .await
     .expect("user prompt");
 
-    // Wait for deferred wakeup to flush after Turn 0 finished
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait for the deferred wakeup turn, then for it to finalize while the child
+    // permission is still pending.
+    wait_for_prompts(&transport, 2).await;
+    let live_still_perm = wait_for_captain_state(
+        &db,
+        &acp,
+        &captain.id,
+        CaptainState::AwaitingUser,
+        "deferred wakeup turn to finalize with pending child permission",
+    )
+    .await;
+    tokio::time::sleep(SETTLE_GRACE).await;
 
     let prompts = transport.prompts_received.lock().unwrap().clone();
     assert_eq!(
@@ -868,9 +953,6 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
     assert!(prompts[1].contains("Mid-turn completion"));
 
     // After both turns, child permission is STILL pending -> finalize_captain_status preserved AwaitingUser!
-    let live_still_perm = service::get_captain_live_state(&db, &acp, captain.id.clone())
-        .await
-        .unwrap();
     assert_eq!(live_still_perm.state, CaptainState::AwaitingUser);
 
     // Deny the forwarded child permission from Captain thread
@@ -1109,7 +1191,16 @@ async fn e2e_connector_mirroring_for_captain_messages_and_child_permissions() {
         .expect("enrich perm");
     hub.emit("acp-permission-request", perm_payload);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_until("connector mirroring to deliver message and forwarded permission", || {
+        let sent = sent_msgs.lock().unwrap();
+        sent.iter().any(|m| {
+            m.text.contains("Build Green") && m.text.contains("All CI checks passed.")
+        }) && sent
+            .iter()
+            .any(|m| m.text.contains("Run migration") || !m.buttons.is_empty())
+    })
+    .await;
+    tokio::time::sleep(SETTLE_GRACE).await;
 
     let sent = sent_msgs.lock().unwrap().clone();
     assert!(
