@@ -1200,3 +1200,575 @@ async fn failed_run_applies_same_safe_cleanup_rule() {
         .unwrap();
     assert_eq!(dirty_session.worktree_path.as_deref(), Some(dirty.wt_path.as_str()));
 }
+
+#[cfg(windows)]
+fn echo_cmd(text: &str) -> String {
+    format!("Write-Output '{}'", text.replace('\'', "''"))
+}
+
+#[cfg(not(windows))]
+fn echo_cmd(text: &str) -> String {
+    format!("printf '%s\\n' '{}'", text.replace('\'', "'\\''"))
+}
+
+fn build_check_human_gate_workflow_yaml(slug: &str) -> String {
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: Gate Cleanup Pipeline
+version: 1
+mode: strict
+stages:
+  - id: verify
+    name: Verify
+    steps:
+      - id: ok_check
+        kind: check
+        title: Passing Check
+        command: "{cmd}"
+        expect: exit_0
+        timeoutSeconds: 20
+  - id: approval
+    name: Approval
+    steps:
+      - id: approve_gate
+        kind: human_gate
+        title: Approve
+        prompt: Approve this run.
+        actions:
+          approve:
+            label: Approve
+            next: continue
+          reject:
+            label: Abort
+            next: cancel
+  - id: ship
+    name: Ship
+    steps:
+      - id: after_gate
+        kind: check
+        title: After Gate
+        command: "{cmd_after}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        slug = slug,
+        cmd = echo_cmd("CHECK_OK").replace('"', "\\\""),
+        cmd_after = echo_cmd("AFTER_OK").replace('"', "\\\""),
+    )
+}
+
+/// Records every `teamwork:run_updated` payload emitted with a terminal status so tests can
+/// assert cleanup had already settled at the exact instant the terminal status was exposed.
+#[derive(Default)]
+struct TerminalRunEventSink {
+    terminal_events: Mutex<Vec<Value>>,
+}
+
+impl TerminalRunEventSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn terminal_events_for(&self, run_id: &str) -> Vec<Value> {
+        self.terminal_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p["id"].as_str() == Some(run_id))
+            .cloned()
+            .collect()
+    }
+}
+
+impl EventSink for TerminalRunEventSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == "teamwork:run_updated"
+            && matches!(
+                payload["status"].as_str(),
+                Some("completed" | "failed" | "cancelled")
+            )
+        {
+            self.terminal_events.lock().unwrap().push(payload);
+        }
+    }
+}
+
+struct GateWorkflowFixture {
+    repo_dir: PathBuf,
+    db: Db,
+    acp: Arc<AcpSessionManager>,
+    host_session_id: String,
+    run_id: String,
+    gate_task_id: String,
+    wt_path: String,
+    wt_branch: String,
+}
+
+impl Drop for GateWorkflowFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.repo_dir);
+    }
+}
+
+async fn setup_check_gate_check_workflow(label: &str) -> GateWorkflowFixture {
+    use helix_core::teamwork::get_teamwork_run_snapshot;
+    use helix_core::workflows::{
+        compile_and_persist_workflow_run, save_workflow, SaveWorkflowInput, StartWorkflowRunInput,
+        WorkflowFormat, WorkflowTargetScope,
+    };
+    use std::collections::BTreeMap;
+
+    let repo_dir = init_temp_git_repo();
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let proj = create_project(
+        &db,
+        format!("{} Proj", label),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let host_session = create_session(&db, Some(proj.id.clone()), format!("{} Host", label), None)
+        .await
+        .unwrap();
+    let slug = format!("gate-cleanup-{}", label.to_lowercase());
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj.id.clone()),
+            slug: Some(slug.clone()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: build_check_human_gate_workflow_yaml(&slug),
+        },
+    )
+    .await
+    .unwrap();
+    let (run, _tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: host_session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(proj.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    execute_teamwork_dag(None, db.clone(), acp.clone(), run.id.clone()).await;
+
+    let paused = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(paused.run.status, "awaiting_gate");
+    let wt_path = paused
+        .run
+        .integration_worktree_path
+        .clone()
+        .expect("integration worktree path");
+    let wt_branch = paused
+        .run
+        .integration_branch
+        .clone()
+        .expect("integration branch");
+    assert!(Path::new(&wt_path).exists());
+    assert!(local_branch_exists(&repo_dir.to_string_lossy(), &wt_branch));
+    let gate_task = paused
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "approve_gate")
+        .expect("approve_gate task");
+    GateWorkflowFixture {
+        repo_dir,
+        db,
+        acp,
+        host_session_id: host_session.id,
+        run_id: run.id,
+        gate_task_id: gate_task.id.clone(),
+        wt_path,
+        wt_branch,
+    }
+}
+
+async fn wait_for_terminal_run(db: &Db, run_id: &str) -> helix_core::teamwork::TeamworkRun {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let run = get_teamwork_run(db, run_id).await.unwrap();
+        if helix_core::teamwork::engine::is_terminal_run_status(&run.status) {
+            return run;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for terminal run status; current={}",
+            run.status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+fn assert_terminal_event_saw_clean_run(sink: &TerminalRunEventSink, run_id: &str) {
+    let events = sink.terminal_events_for(run_id);
+    assert!(
+        !events.is_empty(),
+        "expected at least one terminal teamwork:run_updated event"
+    );
+    for ev in events {
+        assert!(
+            ev.get("integration_worktree_path").is_some()
+                && ev["integration_worktree_path"].is_null(),
+            "terminal run event must only be emitted after cleanup cleared integration_worktree_path: {}",
+            ev
+        );
+        assert!(
+            ev["integration_branch"].is_null(),
+            "terminal run event must only be emitted after cleanup cleared integration_branch: {}",
+            ev
+        );
+    }
+}
+
+#[tokio::test]
+async fn human_gate_approved_check_workflow_cleans_integration_worktree_and_branch() {
+    use helix_core::teamwork::engine::resolve_workflow_gate;
+    use helix_core::teamwork::ResolveWorkflowGateInput;
+
+    let fx = setup_check_gate_check_workflow("Approve").await;
+    let repo_str = fx.repo_dir.to_string_lossy().to_string();
+    let sink = TerminalRunEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+    let res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        fx.db.clone(),
+        fx.acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: fx.run_id.clone(),
+            task_id: fx.gate_task_id.clone(),
+            decision: "approve".to_string(),
+            note: Some("looks good".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!res.already_resolved);
+    assert_eq!(res.decision, "approve");
+
+    let completed = wait_for_terminal_run(&fx.db, &fx.run_id).await;
+    assert_eq!(completed.status, "completed");
+
+    // Deterministic ordering check: the terminal `completed` event itself must carry the
+    // cleared integration metadata (cleanup runs before the terminal transition is exposed).
+    assert_terminal_event_saw_clean_run(&sink, &fx.run_id);
+
+    assert!(
+        !Path::new(&fx.wt_path).exists(),
+        "clean integration worktree must be removed after gate-approved completion"
+    );
+    assert!(completed.integration_worktree_path.is_none());
+    assert!(completed.integration_branch.is_none());
+    assert!(
+        !local_branch_exists(&repo_str, &fx.wt_branch),
+        "merged integration branch must be deleted after gate-approved completion"
+    );
+    let session = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    assert!(session.worktree_path.is_none());
+    assert!(session.worktree_branch.is_none());
+
+    // Idempotent: a second cleanup pass on the already-cleaned run is a safe no-op.
+    cleanup_teamwork_run_integration_worktree(&fx.db, None, Some(&fx.acp), &fx.run_id).await;
+    let after = get_teamwork_run(&fx.db, &fx.run_id).await.unwrap();
+    assert_eq!(after.status, "completed");
+    assert!(after.integration_worktree_path.is_none());
+}
+
+#[tokio::test]
+async fn human_gate_aborted_check_workflow_cleans_integration_worktree_and_branch() {
+    use helix_core::teamwork::engine::resolve_workflow_gate;
+    use helix_core::teamwork::ResolveWorkflowGateInput;
+
+    let fx = setup_check_gate_check_workflow("Abort").await;
+    let repo_str = fx.repo_dir.to_string_lossy().to_string();
+    let sink = TerminalRunEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+    let res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        fx.db.clone(),
+        fx.acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: fx.run_id.clone(),
+            task_id: fx.gate_task_id.clone(),
+            decision: "abort".to_string(),
+            note: Some("not shipping".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!res.already_resolved);
+    assert_eq!(res.decision, "abort");
+    assert_eq!(res.run_status, "cancelled");
+
+    let cancelled = wait_for_terminal_run(&fx.db, &fx.run_id).await;
+    assert_eq!(cancelled.status, "cancelled");
+    assert_terminal_event_saw_clean_run(&sink, &fx.run_id);
+
+    assert!(
+        !Path::new(&fx.wt_path).exists(),
+        "clean integration worktree must be removed after gate abort"
+    );
+    assert!(cancelled.integration_worktree_path.is_none());
+    assert!(cancelled.integration_branch.is_none());
+    assert!(
+        !local_branch_exists(&repo_str, &fx.wt_branch),
+        "merged integration branch must be deleted after gate abort"
+    );
+    let session = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    assert!(session.worktree_path.is_none());
+    assert!(session.worktree_branch.is_none());
+}
+
+#[tokio::test]
+async fn human_gate_approved_dirty_integration_worktree_is_preserved() {
+    use helix_core::teamwork::engine::resolve_workflow_gate;
+    use helix_core::teamwork::ResolveWorkflowGateInput;
+
+    let fx = setup_check_gate_check_workflow("DirtyGate").await;
+    let repo_str = fx.repo_dir.to_string_lossy().to_string();
+    std::fs::write(Path::new(&fx.wt_path).join("inspect.txt"), "uncommitted\n").unwrap();
+
+    resolve_workflow_gate(
+        None,
+        fx.db.clone(),
+        fx.acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: fx.run_id.clone(),
+            task_id: fx.gate_task_id.clone(),
+            decision: "approve".to_string(),
+            note: None,
+            route_to: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let completed = wait_for_terminal_run(&fx.db, &fx.run_id).await;
+    assert_eq!(completed.status, "completed");
+    assert!(
+        Path::new(&fx.wt_path).exists(),
+        "dirty integration worktree must be preserved even after gate-approved completion"
+    );
+    assert!(Path::new(&fx.wt_path).join("inspect.txt").exists());
+    assert_eq!(
+        completed.integration_worktree_path.as_deref(),
+        Some(fx.wt_path.as_str())
+    );
+    assert_eq!(
+        completed.integration_branch.as_deref(),
+        Some(fx.wt_branch.as_str())
+    );
+    assert!(local_branch_exists(&repo_str, &fx.wt_branch));
+    let session = get_session(&fx.db, fx.host_session_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(session.worktree_path.as_deref(), Some(fx.wt_path.as_str()));
+    assert_eq!(
+        session.worktree_branch.as_deref(),
+        Some(fx.wt_branch.as_str())
+    );
+}
+
+struct ResolveOnGateAwaitingSink {
+    db: Db,
+    acp: Arc<AcpSessionManager>,
+    delay_ms: u64,
+    triggered: std::sync::atomic::AtomicBool,
+    terminal_events: Mutex<Vec<Value>>,
+    observed_worktree: Mutex<Option<(String, String)>>,
+}
+
+impl EventSink for ResolveOnGateAwaitingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == "teamwork:run_updated" {
+            if let (Some(wt), Some(br)) = (
+                payload["integration_worktree_path"].as_str(),
+                payload["integration_branch"].as_str(),
+            ) {
+                *self.observed_worktree.lock().unwrap() = Some((wt.to_string(), br.to_string()));
+            }
+            if matches!(
+                payload["status"].as_str(),
+                Some("completed" | "failed" | "cancelled")
+            ) {
+                self.terminal_events.lock().unwrap().push(payload.clone());
+            }
+        }
+        if event == "workflow-gate-awaiting"
+            && !self.triggered.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let run_id = payload["runId"].as_str().unwrap_or_default().to_string();
+            let task_id = payload["taskId"].as_str().unwrap_or_default().to_string();
+            let db = self.db.clone();
+            let acp = self.acp.clone();
+            let delay_ms = self.delay_ms;
+            tokio::spawn(async move {
+                if delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+                let _ = helix_core::teamwork::engine::resolve_workflow_gate(
+                    None,
+                    db,
+                    acp,
+                    helix_core::teamwork::ResolveWorkflowGateInput {
+                        run_id,
+                        task_id,
+                        decision: "approve".to_string(),
+                        note: Some("fast-race".to_string()),
+                        route_to: None,
+                    },
+                )
+                .await;
+            });
+        }
+    }
+}
+
+#[tokio::test]
+async fn fast_gate_approve_on_check_workflow_cleans_integration_worktree() {
+    use helix_core::teamwork::get_teamwork_run_snapshot;
+    use helix_core::workflows::{
+        compile_and_persist_workflow_run, save_workflow, SaveWorkflowInput, StartWorkflowRunInput,
+        WorkflowFormat, WorkflowTargetScope,
+    };
+    use std::collections::BTreeMap;
+
+    for (idx, delay_ms) in [0u64, 0, 1, 2, 5].into_iter().enumerate() {
+        let repo_dir = init_temp_git_repo();
+        let repo_str = repo_dir.to_string_lossy().to_string();
+        let db = init_memory_db().await.unwrap();
+        let acp = Arc::new(AcpSessionManager::default());
+        let proj = create_project(
+            &db,
+            format!("Fast Gate Proj {}", idx),
+            "".into(),
+            "".into(),
+            repo_str.clone(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let host_session = create_session(&db, Some(proj.id.clone()), "Host".into(), None)
+            .await
+            .unwrap();
+        let slug = format!("fast-gate-cleanup-{}", idx);
+        let saved = save_workflow(
+            &db,
+            SaveWorkflowInput {
+                target_scope: WorkflowTargetScope::Workspace,
+                project_id: Some(proj.id.clone()),
+                slug: Some(slug.clone()),
+                workflow_id: None,
+                format: Some(WorkflowFormat::Yaml),
+                raw_content: build_check_human_gate_workflow_yaml(&slug),
+            },
+        )
+        .await
+        .unwrap();
+        let (run, _tasks) = compile_and_persist_workflow_run(
+            None,
+            &db,
+            &StartWorkflowRunInput {
+                session_id: host_session.id.clone(),
+                workflow_id: saved.summary.workflow_id.clone(),
+                inputs: BTreeMap::new(),
+                project_id: Some(proj.id.clone()),
+                preset_id: None,
+                worker_node_id: None,
+                goal_override: None,
+                agent_connection_id: None,
+                config_options: None,
+                binding_policy_override: None,
+            },
+        )
+        .await
+        .unwrap();
+        let sink = Arc::new(ResolveOnGateAwaitingSink {
+            db: db.clone(),
+            acp: acp.clone(),
+            delay_ms,
+            triggered: std::sync::atomic::AtomicBool::new(false),
+            terminal_events: Mutex::new(Vec::new()),
+            observed_worktree: Mutex::new(None),
+        });
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        execute_teamwork_dag(Some(sink_dyn), db.clone(), acp.clone(), run.id.clone()).await;
+
+        let completed = wait_for_terminal_run(&db, &run.id).await;
+        assert_eq!(
+            completed.status, "completed",
+            "idx={} delay={}ms",
+            idx, delay_ms
+        );
+        let events = sink.terminal_events.lock().unwrap().clone();
+        let ev = events
+            .iter()
+            .rev()
+            .find(|p| p["id"].as_str() == Some(run.id.as_str()))
+            .expect("completed event");
+        assert!(
+            ev.get("integration_worktree_path").is_some()
+                && ev["integration_worktree_path"].is_null()
+                && ev.get("integration_branch").is_some()
+                && ev["integration_branch"].is_null(),
+            "idx={} delay={}ms: terminal event emitted before cleanup: {}",
+            idx,
+            delay_ms,
+            ev
+        );
+        let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+            .await
+            .unwrap();
+        assert!(snap.run.integration_worktree_path.is_none());
+        let (wt_path, wt_branch) = sink
+            .observed_worktree
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("observed integration worktree before completion");
+        assert!(
+            !Path::new(&wt_path).exists(),
+            "idx={} delay={}ms: clean integration worktree must be removed after completion",
+            idx,
+            delay_ms
+        );
+        assert!(
+            !local_branch_exists(&repo_str, &wt_branch),
+            "idx={} delay={}ms: merged integration branch must be deleted after completion",
+            idx,
+            delay_ms
+        );
+        let _ = std::fs::remove_dir_all(&repo_dir);
+    }
+}
