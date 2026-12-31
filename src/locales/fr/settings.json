@@ -98,6 +98,28 @@
       "exportedSingleToPath": "« {{name}} » exporté vers {{path}}",
       "exportedSingle": "« {{name}} » exporté."
     },
+    "customThemeEditor": {
+      "contrast": {
+        "ariaLabel": "Audit de contraste du thème",
+        "passTitle": "Contraste conforme",
+        "passSummary": "Les {{count}} paires de texte respectent WCAG AA (4,5:1) pour le texte normal.",
+        "warningTitle": "Avertissement de contraste",
+        "warningSummary": "{{count}} sur {{total}} paires de texte sont sous 4,5:1 (WCAG AA pour le texte normal).",
+        "guidance": "Augmentez le contraste de luminosité entre ces couleurs de texte et de fond pour que le texte normal reste lisible.",
+        "nonBlockingNote": "Vous pouvez tout de même enregistrer et appliquer ce thème, mais le texte dans ces zones peut être difficile à lire.",
+        "pairs": {
+          "canvas": "Texte du canevas",
+          "card": "Texte des cartes et de la barre latérale",
+          "popover": "Texte des popovers",
+          "primary": "Texte du bouton principal",
+          "secondary": "Texte secondaire",
+          "muted": "Texte atténué",
+          "accent": "Texte d'accent",
+          "destructive": "Texte du bouton destructif",
+          "code": "Texte de bloc de code"
+        }
+      }
+    },
     "accentColor": {
       "title": "Couleur d'accentuation",
       "description": "Met en valeur les onglets actifs, les boutons et les contours de focus.",
