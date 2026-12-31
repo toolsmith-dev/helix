@@ -298,7 +298,7 @@ export default function NewChatContextBar({
     <div
       ref={containerRef}
       data-testid="new-chat-context-bar"
-      className="flex flex-col border-b border-border/50 bg-muted/20 px-3 py-1.5 rounded-t-[inherit]"
+      className="flex flex-col border-b border-border/50 bg-muted/20 px-3 py-1.5 rounded-t-xl"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         {/* Project selector */}
@@ -602,7 +602,7 @@ export default function NewChatContextBar({
               openDropdown === "worker"
                 ? "bg-accent text-foreground"
                 : selectedWorkerNode
-                  ? "bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/20"
+                  ? "bg-info/15 text-info border border-info/30 hover:bg-info/20"
                   : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
             )}
           >
@@ -709,12 +709,12 @@ export default function NewChatContextBar({
                         className={cn(
                           "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer",
                           isSelected
-                            ? "bg-sky-500/15 text-foreground font-medium"
+                            ? "bg-info/15 text-foreground font-medium"
                             : "text-foreground/90 hover:bg-accent/50",
                         )}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          <Server className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                          <Server className="h-3.5 w-3.5 text-info shrink-0" />
                           <span className="min-w-0">
                             <span className="block truncate">{node.name}</span>
                             {meta && (
@@ -725,7 +725,7 @@ export default function NewChatContextBar({
                           </span>
                         </span>
                         {isSelected && (
-                          <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                          <Check className="h-3.5 w-3.5 text-info shrink-0" />
                         )}
                       </button>
                     );
@@ -743,17 +743,17 @@ export default function NewChatContextBar({
           {isMappedProject && remoteSyncMode !== "git_bundle" ? (
             <div
               data-testid="remote-mapped-path-bar"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1.5"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-success/10 border border-success/25 px-2.5 py-1.5"
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <FolderCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                <FolderCheck className="h-3.5 w-3.5 text-success shrink-0" />
                 <span className="text-muted-foreground shrink-0">
                   Remote folder:
                 </span>
                 <code className="font-mono text-foreground truncate">
                   {effectiveMappedPath}
                 </code>
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500 shrink-0">
+                <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success shrink-0">
                   No sync
                 </span>
               </div>
@@ -771,7 +771,7 @@ export default function NewChatContextBar({
           ) : (
             <div
               data-testid="remote-unmapped-choice-bar"
-              className="flex flex-col gap-1.5 rounded-lg bg-sky-500/[0.06] border border-sky-500/25 px-2.5 py-2"
+              className="flex flex-col gap-1.5 rounded-lg bg-info/[0.06] border border-info/25 px-2.5 py-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="text-muted-foreground">
@@ -794,7 +794,7 @@ export default function NewChatContextBar({
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50",
                     remoteSyncMode === "existing_path"
-                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-400"
+                      ? "border-success/50 bg-success/15 text-success"
                       : "border-border bg-background/70 text-foreground hover:bg-accent/70",
                   )}
                 >
@@ -809,7 +809,7 @@ export default function NewChatContextBar({
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50",
                     remoteSyncMode === "git_bundle"
-                      ? "border-sky-500/50 bg-sky-500/15 text-sky-400"
+                      ? "border-info/50 bg-info/15 text-info"
                       : "border-border bg-background/70 text-foreground hover:bg-accent/70",
                   )}
                 >
@@ -827,7 +827,7 @@ export default function NewChatContextBar({
                 </div>
               )}
               {remoteSyncMode === "existing_path" && effectiveMappedPath && (
-                <div className="flex items-center gap-1.5 text-[10px] text-emerald-400">
+                <div className="flex items-center gap-1.5 text-[10px] text-success">
                   <FolderCheck className="h-3 w-3 shrink-0" />
                   <span className="font-mono truncate">{effectiveMappedPath}</span>
                 </div>

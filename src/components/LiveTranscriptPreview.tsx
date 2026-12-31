@@ -64,7 +64,7 @@ export default function LiveTranscriptPreview({
           />
         ) : (
           <span
-            className="h-2 w-2 rounded-full bg-red-500 animate-pulse shrink-0"
+            className="h-2 w-2 rounded-full bg-danger animate-pulse shrink-0"
             aria-hidden="true"
           />
         )}

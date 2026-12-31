@@ -354,7 +354,7 @@ export default function SessionComposer({
                     <span className="font-mono font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0">
                       /{cmd.name}
                       {cmd.source === "config" && (
-                        <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-sans font-semibold">
+                        <span className="px-1 py-0.5 rounded bg-success/15 text-success text-[9px] font-sans font-semibold">
                           Config
                         </span>
                       )}
@@ -369,7 +369,7 @@ export default function SessionComposer({
                         </span>
                       )}
                       {cmd.source === "skill" && (
-                        <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold">
+                        <span className="px-1 py-0.5 rounded bg-loop/15 text-loop text-[9px] font-sans font-semibold">
                           Skill
                         </span>
                       )}
@@ -450,7 +450,7 @@ export default function SessionComposer({
         <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
           <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-              <Sparkles className="h-3 w-3 text-violet-500" />
+              <Sparkles className="h-3 w-3 text-loop" />
               Agent Skills
             </span>
             <span className="text-[10px] font-mono text-muted-foreground">
@@ -487,10 +487,10 @@ export default function SessionComposer({
                   )}
                 >
                   <div className="min-w-0 flex items-center gap-1.5 shrink-0">
-                    <span className="font-mono font-semibold text-violet-600 dark:text-violet-400 whitespace-nowrap">
+                    <span className="font-mono font-semibold text-loop whitespace-nowrap">
                       ${skill.name}
                     </span>
-                    <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold shrink-0">
+                    <span className="px-1 py-0.5 rounded bg-loop/15 text-loop text-[9px] font-sans font-semibold shrink-0">
                       {skill.scope === "project" ? "Project" : "Global"}
                     </span>
                   </div>
@@ -636,7 +636,7 @@ export default function SessionComposer({
                     attachedSlashCommand.description ||
                     `/${attachedSlashCommand.name}`
                   }
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-xs max-w-[260px]"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-info/30 bg-info/10 text-info text-xs max-w-[260px]"
                 >
                   <Terminal className="h-3 w-3 shrink-0 opacity-85" />
                   <span className="font-mono font-medium truncate">
@@ -656,7 +656,7 @@ export default function SessionComposer({
                 <div
                   key={attachedSkill.skillKey}
                   title={attachedSkill.description || attachedSkill.name}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400 text-xs max-w-[260px]"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-loop/30 bg-loop/10 text-loop text-xs max-w-[260px]"
                 >
                   <Sparkles className="h-3 w-3 shrink-0 opacity-85" />
                   <span className="font-mono font-medium truncate">

@@ -16084,14 +16084,14 @@ export default function SessionView({
                         st === "running" || st === "pending" || st === "in_progress"
                           ? "text-primary"
                           : st === "waiting"
-                            ? "text-sky-400"
+                            ? "text-info"
                             : st === "failed" || st === "error"
-                              ? "text-red-400"
+                              ? "text-danger"
                               : st === "cancelled" ||
                                   st === "killed" ||
                                   st === "stopped"
-                                ? "text-amber-400"
-                                : "text-emerald-400";
+                                ? "text-warning"
+                                : "text-success";
                       return (
                         <button
                           key={run.toolCallId}
@@ -16186,7 +16186,7 @@ export default function SessionView({
                             {choice.name}
                           </span>
                           {isCurrent && (
-                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-semibold shrink-0">
+                            <span className="px-1 py-0.5 rounded bg-success/15 text-success text-[9px] font-semibold shrink-0">
                               Current
                             </span>
                           )}
@@ -16252,7 +16252,7 @@ export default function SessionView({
                             </span>
                           )}
                           {target.kind === "external" && (
-                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-semibold shrink-0">
+                            <span className="px-1 py-0.5 rounded bg-success/15 text-success text-[9px] font-semibold shrink-0">
                               {activeAgent?.name ?? "Agent"}
                             </span>
                           )}
@@ -16317,7 +16317,7 @@ export default function SessionView({
                             {isPr ? (
                               <GitPullRequest className="h-3.5 w-3.5 text-primary shrink-0" />
                             ) : (
-                              <CircleDot className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                              <CircleDot className="h-3.5 w-3.5 text-success shrink-0" />
                             )}
                             <span className="font-mono font-semibold shrink-0">
                               {item.displayKey}
@@ -16337,7 +16337,7 @@ export default function SessionView({
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                    <GitFork className="h-3 w-3 text-indigo-500" />
+                    <GitFork className="h-3 w-3 text-agent" />
                     {t("captain:workstreamRefs.pickerTitle")}
                   </span>
                   <span className="text-[10px] text-muted-foreground truncate">
@@ -16386,7 +16386,7 @@ export default function SessionView({
                           )}
                         >
                           <div className="min-w-0 flex items-center gap-1.5">
-                            <WsIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                            <WsIcon className="h-3.5 w-3.5 text-agent shrink-0" />
                             <span className="font-medium truncate">
                               {ws.title}
                             </span>
@@ -16417,13 +16417,13 @@ export default function SessionView({
                               className={cn(
                                 "px-1.5 py-0.5 rounded text-[9px] font-semibold capitalize",
                                 wsState === "needs_you" || wsState === "queued"
-                                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                  ? "bg-warning/15 text-warning"
                                   : wsState === "failed"
-                                    ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                    ? "bg-danger/15 text-danger"
                                     : wsState === "running"
-                                      ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                      ? "bg-info/15 text-info"
                                       : wsState === "ready" || wsState === "merged"
-                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        ? "bg-success/15 text-success"
                                         : "bg-muted text-muted-foreground",
                               )}
                             >
@@ -16440,7 +16440,7 @@ export default function SessionView({
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                    <Zap className="h-3 w-3 text-emerald-500" />
+                    <Zap className="h-3 w-3 text-success" />
                     {t("workflows:slash.headerTitle")}
                   </span>
                   <span className="text-[10px] text-muted-foreground truncate">
@@ -16489,7 +16489,7 @@ export default function SessionView({
                         >
                           <div className="min-w-0 flex flex-col gap-0.5 flex-1">
                             <div className="min-w-0 flex items-center gap-1.5">
-                              <Zap className="h-3 w-3 text-emerald-500 shrink-0" />
+                              <Zap className="h-3 w-3 text-success shrink-0" />
                               <span className="font-semibold truncate">
                                 {wf.name}
                               </span>
@@ -16497,10 +16497,10 @@ export default function SessionView({
                                 className={cn(
                                   "px-1.5 py-0.5 rounded-full border text-[9px] font-semibold leading-none shrink-0",
                                   wf.sourceKind === "repo"
-                                    ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    ? "border-success/40 bg-success/12 text-success"
                                     : wf.sourceKind === "workspace"
-                                      ? "border-indigo-500/35 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
-                                      : "border-slate-500/35 bg-slate-500/15 text-slate-700 dark:text-slate-300",
+                                      ? "border-agent/40 bg-agent/12 text-agent"
+                                      : "border-loop/40 bg-loop/12 text-loop",
                                 )}
                               >
                                 {t(`workflows:picker.sources.${wf.sourceKind}`)}
@@ -16525,7 +16525,7 @@ export default function SessionView({
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1 shrink-0">
-                    <FolderGit2 className="h-3 w-3 text-amber-500" />
+                    <FolderGit2 className="h-3 w-3 text-warning" />
                     {t("captain:projectTarget.pickerTitle")}
                   </span>
                   <span className="text-[10px] text-muted-foreground truncate">
@@ -16577,7 +16577,7 @@ export default function SessionView({
                             <span
                               data-testid={`slash-project-accent-${project.id}`}
                               aria-hidden="true"
-                              className="h-2.5 w-2.5 rounded-full shrink-0 bg-amber-500"
+                              className="h-2.5 w-2.5 rounded-full shrink-0 bg-warning"
                               style={
                                 accentColor
                                   ? { backgroundColor: accentColor }
@@ -16601,7 +16601,7 @@ export default function SessionView({
                           {activeWsCount > 0 && (
                             <span
                               data-testid={`slash-project-active-count-${project.id}`}
-                              className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[10px] font-semibold whitespace-nowrap shrink-0"
+                              className="px-1.5 py-0.5 rounded bg-info/15 text-info text-[10px] font-semibold whitespace-nowrap shrink-0"
                             >
                               {t("captain:projectTarget.activeWorkstreams", {
                                 count: activeWsCount,
@@ -16654,7 +16654,7 @@ export default function SessionView({
                         <span className="font-mono font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0">
                           /{cmd.name}
                           {cmd.source === "config" && (
-                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-sans font-semibold">
+                            <span className="px-1 py-0.5 rounded bg-success/15 text-success text-[9px] font-sans font-semibold">
                               Config
                             </span>
                           )}
@@ -16669,7 +16669,7 @@ export default function SessionView({
                             </span>
                           )}
                           {cmd.source === "skill" && (
-                            <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold">
+                            <span className="px-1 py-0.5 rounded bg-loop/15 text-loop text-[9px] font-sans font-semibold">
                               Skill
                             </span>
                           )}
@@ -16692,7 +16692,7 @@ export default function SessionView({
           <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
             <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                <Hash className="h-3 w-3 text-indigo-500" />
+                <Hash className="h-3 w-3 text-agent" />
                 {t("captain:workstreamRefs.pickerTitle")}
               </span>
               <span className="text-[10px] text-muted-foreground truncate">
@@ -16740,7 +16740,7 @@ export default function SessionView({
                       )}
                     >
                       <div className="min-w-0 flex items-center gap-1.5">
-                        <WsIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                        <WsIcon className="h-3.5 w-3.5 text-agent shrink-0" />
                         <span className="font-medium truncate">{ws.title}</span>
                         {ws.projectName && (
                           <span className="text-[10px] text-muted-foreground truncate max-w-[110px]">
@@ -16769,13 +16769,13 @@ export default function SessionView({
                           className={cn(
                             "px-1.5 py-0.5 rounded text-[9px] font-semibold capitalize",
                             wsState === "needs_you" || wsState === "queued"
-                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              ? "bg-warning/15 text-warning"
                               : wsState === "failed"
-                                ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                ? "bg-danger/15 text-danger"
                                 : wsState === "running"
-                                  ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                  ? "bg-info/15 text-info"
                                   : wsState === "ready" || wsState === "merged"
-                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    ? "bg-success/15 text-success"
                                     : "bg-muted text-muted-foreground",
                           )}
                         >
@@ -16804,14 +16804,14 @@ export default function SessionView({
             className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground min-w-0"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-              <Users className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+              <Users className="h-3.5 w-3.5 shrink-0 text-loop" />
               <span className="truncate" title={readOnlyChildFooterTooltip}>
                 Read-only subtask output — control this run from the{" "}
                 {onOpenSession && session.parent_session_id ? (
                   <button
                     type="button"
                     onClick={() => onOpenSession(session.parent_session_id!)}
-                    className="underline decoration-dotted underline-offset-2 text-foreground/90 hover:text-violet-400 transition-colors cursor-pointer"
+                    className="underline decoration-dotted underline-offset-2 text-foreground/90 hover:text-loop transition-colors cursor-pointer"
                   >
                     parent session
                   </button>
@@ -16887,7 +16887,7 @@ export default function SessionView({
           <div
             role="status"
             data-testid="context-transfer-notice"
-            className="mb-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+            className="mb-1.5 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 space-y-1">
@@ -17295,10 +17295,10 @@ export default function SessionView({
                         className={cn(
                           "h-1.5 w-1.5 rounded-full shrink-0",
                           workerReachability === "online"
-                            ? "bg-emerald-500"
+                            ? "bg-success"
                             : workerReachability === "offline"
-                              ? "bg-rose-500"
-                              : "bg-amber-400 animate-pulse",
+                              ? "bg-danger"
+                              : "bg-warning animate-pulse",
                         )}
                       />
                       <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -17396,7 +17396,7 @@ export default function SessionView({
                             editable: true,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-info/15 text-info/90 hover:text-info text-xs font-medium transition-colors"
                       >
                         <MessageSquare className="h-3 w-3 shrink-0" />
                         <span>
@@ -17425,7 +17425,7 @@ export default function SessionView({
                             editable: true,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-info/15 text-info/90 hover:text-info text-xs font-medium transition-colors"
                       >
                         <FileDiff className="h-3 w-3 shrink-0" />
                         <span>
@@ -17457,7 +17457,7 @@ export default function SessionView({
                       <div
                         role="status"
                         data-testid="session-fallback-toast"
-                        className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
+                        className="flex items-center gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] text-warning max-w-full"
                       >
                         <span className="truncate">
                           {t("chat:fallback.switchedToast", {
@@ -17494,7 +17494,7 @@ export default function SessionView({
                                 ),
                               })
                         }
-                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-full"
+                        className="inline-flex items-center gap-1 rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning shrink-0 max-w-full"
                       >
                         <span className="truncate">
                           {t("chat:fallback.indicatorChip", {
@@ -17722,7 +17722,7 @@ export default function SessionView({
                         title={t("captain:workstreamRefs.chipTooltip", {
                           title: ws.title,
                         })}
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-xs max-w-[260px]"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-agent/35 bg-agent/12 text-agent text-xs max-w-[260px]"
                       >
                         <WsIcon className="h-3 w-3 shrink-0 opacity-85" />
                         <span className="font-medium truncate">{ws.title}</span>
@@ -17736,7 +17736,7 @@ export default function SessionView({
                               prev.filter((item) => item.sessionId !== ws.sessionId),
                             )
                           }
-                          className="text-indigo-700/70 dark:text-indigo-300/70 hover:text-indigo-900 dark:hover:text-indigo-100 shrink-0 cursor-pointer"
+                          className="text-agent/70 hover:text-agent shrink-0 cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -18176,7 +18176,7 @@ export default function SessionView({
                   type="submit"
                   size="xs"
                   data-testid="composer-workflow-launch-btn"
-                  className="h-8 w-8 px-0 sm:w-auto sm:px-3 rounded-full shrink-0 gap-1.5 font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:bg-cyan-400 dark:hover:bg-cyan-300 dark:text-slate-950 shadow-sm"
+                  className="h-8 w-8 px-0 sm:w-auto sm:px-3 rounded-full shrink-0 gap-1.5 font-semibold bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
                   aria-label={launchAria}
                   title={
                     isConnectingAgent

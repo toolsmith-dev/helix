@@ -352,13 +352,13 @@ export default function UnifiedModelPicker({
           role="status"
           data-testid="captain-agent-compatibility-warning"
           data-warning-code={activeCaptainWarning.code}
-          className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 shrink-0"
+          className="px-3 py-2 border-b border-warning/30 bg-warning/10 text-xs text-warning flex items-start gap-2 shrink-0"
         >
-          <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+          <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0 mt-0.5" />
           <div className="min-w-0 space-y-0.5">
             <div className="font-semibold text-[11px] flex items-center gap-1.5 flex-wrap">
               <span>{activeCaptainWarning.title}</span>
-              <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium">
+              <span className="inline-flex items-center rounded-full border border-warning/35 bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium">
                 {activeCaptainWarning.badge}
               </span>
             </div>
@@ -396,7 +396,7 @@ export default function UnifiedModelPicker({
             className={cn(
               "shrink-0 whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs transition-colors",
               favoritesOnly
-                ? "bg-amber-500/15 text-amber-400 font-medium ring-1 ring-amber-500/35 md:ring-0"
+                ? "bg-warning/15 text-warning font-medium ring-1 ring-warning/35 md:ring-0"
                 : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
             )}
           >
@@ -413,7 +413,7 @@ export default function UnifiedModelPicker({
 
           <div className="contents md:flex md:flex-col md:flex-1 md:min-h-0 md:overflow-y-auto md:gap-0.5">
             {isRemoteWorkerMode && (
-              <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
+              <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-info/90">
                 <Server className="h-3 w-3 shrink-0" />
                 <span className="truncate">{workerNodeName}</span>
               </div>
@@ -437,7 +437,7 @@ export default function UnifiedModelPicker({
                 {!selectedAgentId && (
                   <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
                 )}
-                <Server className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 text-sky-400" />
+                <Server className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 text-info" />
                 <span className="truncate">{emptyAgentFallbackLabel}</span>
               </button>
             )}
@@ -478,7 +478,7 @@ export default function UnifiedModelPicker({
                     <AlertTriangle
                       data-testid="captain-agent-option-warning"
                       aria-label={optionWarning.badge}
-                      className="h-3 w-3 text-amber-500 shrink-0"
+                      className="h-3 w-3 text-warning shrink-0"
                     />
                   )}
                 </button>
@@ -701,7 +701,7 @@ export default function UnifiedModelPicker({
                         className={cn(
                           "h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded transition-opacity shrink-0",
                           isFav
-                            ? "text-amber-400 opacity-100"
+                            ? "text-warning opacity-100"
                             : "text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 hover:text-foreground",
                         )}
                       >
@@ -1009,7 +1009,7 @@ export default function UnifiedModelPicker({
           {isBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           ) : isRemoteWorkerMode && !activeAgent ? (
-            <Server className="h-3.5 w-3.5 text-sky-400" />
+            <Server className="h-3.5 w-3.5 text-info" />
           ) : (
             <AgentIcon agent={activeAgent} className="h-3.5 w-3.5" />
           )}
@@ -1025,7 +1025,7 @@ export default function UnifiedModelPicker({
           <AlertTriangle
             data-testid="captain-agent-warning-indicator"
             aria-label={activeCaptainWarning.title}
-            className="h-3.5 w-3.5 text-amber-500 shrink-0"
+            className="h-3.5 w-3.5 text-warning shrink-0"
           />
         )}
         {!isBusy && reasoningLabel && (

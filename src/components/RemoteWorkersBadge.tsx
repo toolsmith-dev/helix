@@ -64,10 +64,10 @@ export default function RemoteWorkersBadge({
               st === "running"
                 ? "text-primary"
                 : st === "failed" || st === "error"
-                  ? "text-red-400"
+                  ? "text-danger"
                   : st === "cancelled"
-                    ? "text-amber-400"
-                    : "text-emerald-400";
+                    ? "text-warning"
+                    : "text-success";
             return (
               <button
                 key={run.remoteTaskId}
@@ -89,7 +89,7 @@ export default function RemoteWorkersBadge({
                       {run.title}
                     </span>
                     {run.error && (
-                      <span className="block truncate text-[10px] text-red-400 mt-0.5">
+                      <span className="block truncate text-[10px] text-danger mt-0.5">
                         {run.error}
                       </span>
                     )}

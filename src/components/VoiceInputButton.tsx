@@ -529,7 +529,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
             className,
           )}
         >
-          <span className="h-2.5 w-2.5 rounded-[2px] bg-red-500 block" />
+          <span className="h-2.5 w-2.5 rounded bg-danger block" />
         </button>
       );
     }
