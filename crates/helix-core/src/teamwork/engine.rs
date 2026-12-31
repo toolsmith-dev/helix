@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -1474,8 +1474,8 @@ const WORKTREE_CLEANUP_BACKOFF_MS: [u64; 3] = [50, 150, 400];
 
 #[cfg(any(test, debug_assertions))]
 fn injected_worktree_cleanup_failures() -> &'static StdMutex<HashMap<String, usize>> {
-    static INJECTED: LazyLock<StdMutex<HashMap<String, usize>>> =
-        LazyLock::new(|| StdMutex::new(HashMap::new()));
+    static INJECTED: std::sync::LazyLock<StdMutex<HashMap<String, usize>>> =
+        std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
     &INJECTED
 }
 

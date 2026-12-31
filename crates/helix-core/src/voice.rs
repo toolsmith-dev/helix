@@ -1141,6 +1141,7 @@ impl LoadedVoiceModel {
             .ok_or_else(|| "Voice model is not loaded".to_string())
     }
 
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     fn touch(&mut self) {
         self.last_used = Instant::now();
     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   ChevronDown,
   ChevronRight,
@@ -344,33 +345,30 @@ export default function McpServerPanel({
     if (!isTauriEnv()) return;
     let unlisten: (() => void) | null = null;
     let active = true;
-    import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen<{ listenerId: string; callbackUrl: string }>(
-          "local-oauth-loopback-callback",
-          async (ev) => {
-            if (!active) return;
-            const current = activeFlowRef.current;
-            if (
-              !current ||
-              !current.localLoopbackListenerId ||
-              current.localLoopbackListenerId !== ev.payload.listenerId
-            ) {
-              return;
-            }
-            try {
-              await completeMcpOAuth(current.flowId, ev.payload.callbackUrl);
-              await loadOAuthStatuses();
-              activeFlowRef.current = null;
-              setActiveOAuthFlow(null);
-              setManualCallbackInput("");
-              onChanged?.();
-            } catch (err) {
-              setError(String(err));
-            }
-          },
-        ),
-      )
+    listen<{ listenerId: string; callbackUrl: string }>(
+      "local-oauth-loopback-callback",
+      async (ev) => {
+        if (!active) return;
+        const current = activeFlowRef.current;
+        if (
+          !current ||
+          !current.localLoopbackListenerId ||
+          current.localLoopbackListenerId !== ev.payload.listenerId
+        ) {
+          return;
+        }
+        try {
+          await completeMcpOAuth(current.flowId, ev.payload.callbackUrl);
+          await loadOAuthStatuses();
+          activeFlowRef.current = null;
+          setActiveOAuthFlow(null);
+          setManualCallbackInput("");
+          onChanged?.();
+        } catch (err) {
+          setError(String(err));
+        }
+      },
+    )
       .then((fn) => {
         if (!active) fn();
         else unlisten = fn;
