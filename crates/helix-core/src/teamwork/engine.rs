@@ -727,9 +727,15 @@ async fn set_run_status(
     Ok(run)
 }
 
-/// Transition a run to a terminal status and then attempt best-effort, idempotent cleanup
+/// Transition a run to a terminal status after attempting best-effort, idempotent cleanup
 /// of its per-run integration worktree (see `cleanup_teamwork_run_integration_worktree`).
-/// Cleanup errors never fail the status transition or run completion.
+///
+/// Cleanup runs BEFORE the terminal status is persisted/emitted so any observer that sees
+/// `completed` / `failed` / `cancelled` (DB row, `teamwork:run_updated` event, webhook,
+/// notification) can rely on cleanup having already settled: no stale "completed with
+/// worktree still on disk" window. Cleanup errors never fail the status transition or run
+/// completion, and safety skips (dirty/ahead/unpushed/active session/preference off) leave
+/// the worktree and metadata untouched while still transitioning the run.
 async fn set_terminal_run_status(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -738,9 +744,8 @@ async fn set_terminal_run_status(
     status: &str,
     error: Option<String>,
 ) -> Result<TeamworkRun, String> {
-    let run = set_run_status(db, sink, run_id, status, error).await?;
-    cleanup_teamwork_run_integration_worktree(db, sink, acp_manager, &run.id).await;
-    Ok(run)
+    cleanup_teamwork_run_integration_worktree(db, sink, acp_manager, run_id).await;
+    set_run_status(db, sink, run_id, status, error).await
 }
 
 /// Conditionally transition a non-terminal run to `awaiting_gate` ONLY while at least one
