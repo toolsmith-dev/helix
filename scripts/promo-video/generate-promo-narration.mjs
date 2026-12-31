@@ -22,6 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { sanitizePromoText } from "./promo-text.mjs";
 
 export const DEFAULT_VOICE = "en-US-AndrewNeural";
 export const DEFAULT_RATE = "+0%";
@@ -345,7 +346,7 @@ export function collectNarrationSegments(
 ) {
   const readNarration = (raw) => {
     const value = raw?.narration ?? raw?.narrationText ?? raw?.narration_text;
-    return typeof value === "string" ? value.trim() : "";
+    return typeof value === "string" ? sanitizePromoText(value).trim() : "";
   };
   const readDuration = (raw, label, fallback) => {
     if (raw === undefined || raw === null) {
@@ -610,7 +611,7 @@ export function synthesizeNarration({
 
   const clips = [];
   for (const segment of segments) {
-    const text = segment.text.trim();
+    const text = sanitizePromoText(segment.text).trim();
     const paths = narrationCachePaths(cacheDir, {
       voice: normalizedVoice,
       text,

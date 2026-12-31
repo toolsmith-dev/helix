@@ -78,6 +78,7 @@ function makeFakeRun({
     conversionCalls: 0,
     ffprobeCalls: 0,
     pythonProbeCalls: 0,
+    synthTexts: [],
   };
   const run = (command, args = []) => {
     if (command === "python" || command === "python3") {
@@ -96,6 +97,8 @@ function makeFakeRun({
       }
       if (args.includes("-m") && args.includes("edge_tts")) {
         state.synthCalls += 1;
+        const textIdx = args.indexOf("--text");
+        if (textIdx >= 0) state.synthTexts.push(args[textIdx + 1]);
         if (state.synthCalls <= synthFailures) {
           return { status: 1, stdout: "", stderr: "transient network error" };
         }
@@ -273,6 +276,21 @@ describe("computeEffectiveDuration / collectNarrationSegments", () => {
       }),
     ).toThrow(/Missing narration for scenes\[0\]/);
   });
+
+  it("sanitizes em-dashes and en-dashes in collected narration text", () => {
+    const segments = collectNarrationSegments({
+      intro: { durationSeconds: 3, narration: "Meet Helix \u2014 workflows." },
+      scenes: [
+        { id: "a", durationSeconds: 5, narration: "Runs 4\u201320 seconds \u2014 fast." },
+      ],
+      outro: { durationSeconds: 3, narration: "Try it \u2014 today." },
+    });
+    expect(segments.map((segment) => segment.text)).toEqual([
+      "Meet Helix - workflows.",
+      "Runs 4-20 seconds - fast.",
+      "Try it - today.",
+    ]);
+  });
 });
 
 describe("synthesizeNarration cache and retry behavior", () => {
@@ -312,6 +330,31 @@ describe("synthesizeNarration cache and retry behavior", () => {
     expect(fake.state.synthCalls).toBe(3);
     expect(fake.state.conversionCalls).toBe(3);
     expect(second.clips.map((clip) => clip.cacheKey)).toEqual(first.clips.map((clip) => clip.cacheKey));
+  });
+
+  it("sanitizes em-dashes and en-dashes before TTS synthesis and cache keying", () => {
+    const dir = makeTempDir();
+    const cacheDir = path.join(dir, "cache");
+    const fake = makeFakeRun({ wavSeconds: 0.5 });
+    const result = synthesizeNarration({
+      segments: [
+        { id: "intro", kind: "intro", text: "Meet Helix \u2014 the app \u2013 today." },
+      ],
+      voice: "en-US-AndrewNeural",
+      rate: "+0%",
+      cacheDir,
+      run: fake.run,
+    });
+    expect(fake.state.synthTexts).toEqual(["Meet Helix - the app - today."]);
+    expect(result.clips[0].text).toBe("Meet Helix - the app - today.");
+    expect(result.clips[0].cacheKey).toBe(
+      narrationCacheKey({
+        voice: "en-US-AndrewNeural",
+        text: "Meet Helix - the app - today.",
+        rate: "+0%",
+      }),
+    );
+    expect(result.clips[0].textHash).toBe(narrationTextHash("Meet Helix - the app - today."));
   });
 
   it("retries transient synthesis failures once with a backoff sleep", () => {

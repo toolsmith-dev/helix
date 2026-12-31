@@ -43,6 +43,7 @@ import {
   synthesizeNarration,
   validateVoiceId,
 } from "./generate-promo-narration.mjs";
+import { sanitizePromoText } from "./promo-text.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -329,7 +330,9 @@ function readOptionalNarration(container, label) {
     throw new Error(`${label} narration must be a string`);
   }
   const trimmed = raw.trim();
-  return trimmed === "" ? null : trimmed;
+  if (trimmed === "") return null;
+  const sanitized = sanitizePromoText(trimmed).trim();
+  return sanitized === "" ? null : sanitized;
 }
 
 /**
@@ -343,11 +346,13 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
   }
   const storyboardDir = path.dirname(path.resolve(storyboardPath));
 
-  const title = requireNonEmptyString(raw.title, "Storyboard 'title'");
-  const closingPhrase = requireNonEmptyString(
-    raw.closingPhrase ?? raw.closing_phrase ?? raw.closing,
-    "Storyboard 'closingPhrase'",
-  );
+  const title = sanitizePromoText(requireNonEmptyString(raw.title, "Storyboard 'title'")).trim();
+  const closingPhrase = sanitizePromoText(
+    requireNonEmptyString(
+      raw.closingPhrase ?? raw.closing_phrase ?? raw.closing,
+      "Storyboard 'closingPhrase'",
+    ),
+  ).trim();
   const rawTheme = (raw.theme ?? "dark").toString().toLowerCase();
   if (rawTheme !== "dark" && rawTheme !== "light") {
     throw new Error(`Storyboard 'theme' must be "dark" or "light" (got "${raw.theme}")`);
@@ -399,14 +404,18 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
       );
     }
 
-    const view = requireNonEmptyString(
-      scene.view ?? scene.label ?? scene.title ?? scene.name ?? `Scene ${index + 1}`,
-      `${label} view`,
-    );
-    const caption = requireNonEmptyString(
-      scene.caption ?? scene.text ?? scene.subtitle ?? scene.description,
-      `${label} caption`,
-    );
+    const view = sanitizePromoText(
+      requireNonEmptyString(
+        scene.view ?? scene.label ?? scene.title ?? scene.name ?? `Scene ${index + 1}`,
+        `${label} view`,
+      ),
+    ).trim();
+    const caption = sanitizePromoText(
+      requireNonEmptyString(
+        scene.caption ?? scene.text ?? scene.subtitle ?? scene.description,
+        `${label} caption`,
+      ),
+    ).trim();
     const narration = readOptionalNarration(scene, label);
     const durationSeconds = readSegmentDuration(scene, `${label} duration`);
     if (durationSeconds < 1 || durationSeconds > 60) {
@@ -974,15 +983,17 @@ export function buildRenderHtml({
 }) {
   const scale = Math.min(width / 1920, height / 1080);
   const clientSource = clientScript ?? fs.readFileSync(CLIENT_SCRIPT_PATH, "utf-8");
+  const title = sanitizePromoText(storyboard.title);
+  const closingPhrase = sanitizePromoText(storyboard.closingPhrase);
   const data = {
-    title: storyboard.title,
-    closingPhrase: storyboard.closingPhrase,
+    title,
+    closingPhrase,
     palette,
     logoDataUri,
     totalDurationSeconds: timeline.totalDurationSeconds,
     scenes: storyboard.scenes.map((scene, index) => ({
-      view: scene.view,
-      caption: scene.caption,
+      view: sanitizePromoText(scene.view),
+      caption: sanitizePromoText(scene.caption),
       startSeconds: timeline.segments[index + 1].startSeconds,
       endSeconds: timeline.segments[index + 1].endSeconds,
       durationSeconds: scene.durationSeconds,
@@ -1002,7 +1013,7 @@ export function buildRenderHtml({
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>${escapeHtml(storyboard.title)}</title>
+<title>${escapeHtml(title)}</title>
 <style>${STAGE_CSS}
 #stage { transform: scale(${scale.toFixed(6)}); transform-origin: center center; }
 </style>

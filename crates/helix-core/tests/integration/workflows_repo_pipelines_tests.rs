@@ -1276,6 +1276,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     storyboard_prompt.contains("DAG") && storyboard_prompt.contains("OMP"),
                     "storyboard prompt must warn against ambiguous initialisms in narration"
                 );
+                assert!(
+                    storyboard_prompt.contains(
+                        "Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens."
+                    ),
+                    "storyboard prompt must forbid em-dashes"
+                );
                 let storyboard_out = storyboard_step
                     .outputs
                     .get("storyboard_path")
@@ -1300,6 +1306,58 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .expect("storyboard step must emit music_direction");
                 assert_eq!(music_direction_out.output_type, WorkflowOutputType::String);
                 assert!(music_direction_out.required);
+
+                let storyboard_check = find_step("check_storyboard_text");
+                assert_eq!(storyboard_check.kind, WorkflowStepKind::Check);
+                assert_eq!(storyboard_check.title, "Verify Storyboard Has No Em-Dashes");
+                assert_eq!(storyboard_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(storyboard_check.timeout_seconds, Some(60));
+                let check_command = storyboard_check.command.as_deref().unwrap_or("");
+                assert!(
+                    check_command.contains("node scripts/promo-video/check-storyboard-text.mjs"),
+                    "check_storyboard_text must run the deterministic storyboard text checker"
+                );
+                assert!(
+                    check_command.contains("steps.write_storyboard.outputs.storyboard_path"),
+                    "check_storyboard_text must inspect the storyboard path from write_storyboard"
+                );
+                assert_eq!(
+                    storyboard_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail"),
+                    "check_storyboard_text must fail closed"
+                );
+                assert!(
+                    storyboard_check
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "write_storyboard"),
+                    "check_storyboard_text must depend on write_storyboard"
+                );
+                let storyboard_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "storyboard")
+                    .expect("promo video workflow must have a 'storyboard' stage");
+                let storyboard_step_ids: Vec<&str> = storyboard_stage
+                    .steps
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect();
+                let write_storyboard_idx = storyboard_step_ids
+                    .iter()
+                    .position(|id| *id == "write_storyboard")
+                    .expect("storyboard stage must contain write_storyboard");
+                let check_storyboard_idx = storyboard_step_ids
+                    .iter()
+                    .position(|id| *id == "check_storyboard_text")
+                    .expect("storyboard stage must contain check_storyboard_text");
+                assert!(
+                    write_storyboard_idx < check_storyboard_idx,
+                    "check_storyboard_text must run after write_storyboard"
+                );
 
                 let render_step = find_step("render_promo_video");
                 assert_eq!(render_step.kind, WorkflowStepKind::Check);
@@ -1333,6 +1391,13 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .iter()
                         .any(|dep| dep == "write_storyboard"),
                     "render_promo_video must depend on write_storyboard"
+                );
+                assert!(
+                    render_step
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "check_storyboard_text"),
+                    "render_promo_video must depend on check_storyboard_text"
                 );
 
                 let loop_step = find_step("video_review_loop");
@@ -1386,6 +1451,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     evaluator_prompt.contains("150-180"),
                     "evaluator prompt must check the narrated duration window"
                 );
+                assert!(
+                    evaluator_prompt.contains("em-dashes")
+                        && evaluator_prompt.contains("U+2014"),
+                    "evaluator prompt must check for em-dashes"
+                );
                 assert!(evaluator.outputs.contains_key("feedback"));
                 assert!(evaluator.outputs.contains_key("improvements"));
                 let verdict = evaluator
@@ -1422,6 +1492,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
                     ),
                     "optimizer prompt must re-render to the canonical title-derived video path"
+                );
+                assert!(
+                    optimizer_prompt.contains("Never use em-dashes (U+2014)"),
+                    "optimizer prompt must forbid em-dashes in storyboard text"
                 );
                 assert!(
                     !optimizer_prompt.contains("promo-video/promo.mp4"),
@@ -1498,6 +1572,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(
                     report_prompt.contains("loop history"),
                     "report prompt must include loop history"
+                );
+                assert!(
+                    report_prompt.contains(
+                        "Never use em-dashes (U+2014) in the report; rewrite with commas, colons, periods, or plain hyphens."
+                    ),
+                    "report prompt must forbid em-dashes"
                 );
                 let report_out = report
                     .outputs
@@ -1592,6 +1672,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(
                     !raw_promo_workflow.contains("promo-video/promo.mp4"),
                     "promo workflow must not hard-code promo-video/promo.mp4"
+                );
+                assert!(
+                    !raw_promo_workflow.contains('\u{2014}'),
+                    "promo workflow YAML must not contain em-dash characters (U+2014)"
                 );
             }
             "pr-review-fix" => {
