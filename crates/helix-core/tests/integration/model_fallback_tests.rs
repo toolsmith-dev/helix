@@ -88,6 +88,9 @@ struct MockFallbackAgentState {
     /// If true, emit a completed tool_call_update whose stdout contains the
     /// `⚠ Your AI credits balance is too low to continue.` text before replying.
     emit_credit_tool_output: AtomicBool,
+    /// Number of upcoming `session/new` calls to reject with a JSON-RPC error,
+    /// simulating `ensure_acp_session` failing after a cross-agent handoff.
+    fail_session_new_remaining: AtomicUsize,
 }
 
 impl MockFallbackAgentState {
@@ -109,6 +112,7 @@ impl MockFallbackAgentState {
             connection_count: AtomicUsize::new(0),
             custom_replies: StdMutex::new(BTreeMap::new()),
             emit_credit_tool_output: AtomicBool::new(false),
+            fail_session_new_remaining: AtomicUsize::new(0),
         })
     }
 
@@ -170,16 +174,34 @@ async fn spawn_mock_fallback_ws_agent(state: Arc<MockFallbackAgentState>) -> Str
                             let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
                         }
                         "session/new" => {
-                            let cur = state.current_model.lock().unwrap().clone();
-                            let resp = json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "sessionId": "s1",
-                                    "configOptions": state.config_options_json(&cur)
-                                }
-                            });
-                            let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
+                            let fail_next = state
+                                .fail_session_new_remaining
+                                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                                    n.checked_sub(1)
+                                })
+                                .is_ok();
+                            if fail_next {
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "session/new rejected by mock agent"
+                                    }
+                                });
+                                let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
+                            } else {
+                                let cur = state.current_model.lock().unwrap().clone();
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "sessionId": "s1",
+                                        "configOptions": state.config_options_json(&cur)
+                                    }
+                                });
+                                let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
+                            }
                         }
                         "session/resume" => {
                             let sid = params
@@ -3683,5 +3705,180 @@ async fn same_agent_chain_skips_self_target_and_switches_in_place() {
     assert_prompt_history(
         &h.state.prompt_history.lock().unwrap().clone(),
         &[("A", "hello"), ("B", "hello")],
+    );
+}
+
+#[tokio::test]
+async fn cross_agent_handoff_open_failure_rebinds_cached_and_retries_same_agent_without_stale_handoff()
+{
+    let h = setup_fallback_harness("helix-fallback-open-fail-same-agent", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("B-m1", &["B-m1", "B-m2"], None);
+    // One `session/new` is consumed by the switch's best-effort config probe; the
+    // next one makes the handoff's `ensure_acp_session` fail, and the rebind open
+    // succeeds on the third.
+    state_b.fail_session_new_remaining.store(2, Ordering::SeqCst);
+    let agent_b = create_mock_agent(&h.db, "Mock B Open Fail", state_b.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new(agent_b.clone(), "B-m1"),
+            FallbackTarget::new(agent_b.clone(), "B-m2"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "recover on B after open failure".to_string(),
+        None,
+    )
+    .await
+    .expect("same-agent retry on B should recover after open failure");
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(agent_b.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("B-m2"));
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+
+    // The rebound B handle receives one in-place model switch and one prompt.
+    let history_b = state_b.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_b.len(), 1, "history B: {history_b:?}");
+    assert_eq!(history_b[0].0, "B-m2");
+    assert!(history_b[0].1.ends_with("recover on B after open failure"));
+    assert_eq!(
+        state_b.set_config_calls.lock().unwrap().clone(),
+        vec![("model".to_string(), "B-m2".to_string())]
+    );
+
+    // Only the initial A->B handoff exists: the second candidate targeted the
+    // already-handed-off agent and must not run another cross-agent handoff from
+    // the stale outgoing A handle.
+    let messages = list_messages_for_session(&h.db, h.session_id.clone())
+        .await
+        .expect("messages");
+    let handoff_count = messages.iter().filter(|m| m.role == "handoff").count();
+    assert_eq!(
+        handoff_count, 1,
+        "stale-source cross-agent handoff created an extra divider: {:?}",
+        messages
+            .iter()
+            .filter(|m| m.role == "handoff")
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+    );
+    let console = console_texts(&h.sink.events());
+    assert!(
+        console.iter().all(|t| !t.contains("cross-agent handoff")),
+        "must not log a cross-agent handoff from a stale source: {console:?}"
+    );
+    assert!(
+        console
+            .iter()
+            .any(|t| t.contains("fresh target session context") && t.contains("B-m2")),
+        "expected same-agent in-place retry on the fresh B session: {console:?}"
+    );
+}
+
+#[tokio::test]
+async fn cross_agent_handoff_open_failure_then_return_to_source_agent_uses_session_row_as_source()
+{
+    let h = setup_fallback_harness("helix-fallback-open-fail-return", "A", &["A"]).await;
+    h.state.fail_models.lock().unwrap().insert(
+        "A".to_string(),
+        (
+            -32000,
+            "AI credits balance is too low to continue".to_string(),
+            false,
+        ),
+    );
+    let state_b = MockFallbackAgentState::new("B-m1", &["B-m1", "B-m2"], None);
+    // Probe consumes one `session/new`; the handoff's `ensure_acp_session` fails on
+    // the next, and the rebind open succeeds on the third.
+    state_b.fail_session_new_remaining.store(2, Ordering::SeqCst);
+    let agent_b = create_mock_agent(&h.db, "Mock B Open Fail Return", state_b.clone()).await;
+    let mut ui = UiSettings::default();
+    ui.auto_fallback_enabled = true;
+    ui.agent_fallback_models.insert(
+        h.agent_id.clone(),
+        vec![
+            FallbackTarget::new(agent_b.clone(), "B-m1"),
+            FallbackTarget::new(h.agent_id.clone(), "A-m2"),
+        ],
+    );
+    save_ui_settings(&h.db, ui, None)
+        .await
+        .expect("save settings");
+
+    send_prompt(
+        Some(h.sink.clone()),
+        &h.db,
+        &h.acp_manager,
+        h.session_id.clone(),
+        "return to A after open failure".to_string(),
+        None,
+    )
+    .await
+    .expect("returning to A should recover with B as the true handoff source");
+
+    let s = get_session(&h.db, h.session_id.clone())
+        .await
+        .expect("session");
+    assert_eq!(s.agent_connection_id.as_deref(), Some(h.agent_id.as_str()));
+    assert_eq!(s.active_model.as_deref(), Some("A-m2"));
+    assert!(s.fallback_used);
+    assert_eq!(s.fallback_reason.as_deref(), Some("credits"));
+    assert_eq!(s.original_model.as_deref(), Some("A"));
+    assert_eq!(
+        s.original_agent_connection_id.as_deref(),
+        Some(h.agent_id.as_str())
+    );
+    assert!(s.fallback_skipped_reason.is_none());
+
+    assert!(
+        state_b.prompt_history.lock().unwrap().is_empty(),
+        "failed open on B must not deliver a prompt"
+    );
+
+    // A's failed primary attempt then the successful retry on A-m2.
+    let history_a = h.state.prompt_history.lock().unwrap().clone();
+    assert_eq!(history_a.len(), 2, "history A: {history_a:?}");
+    assert_eq!(history_a[0].0, "A");
+    assert_eq!(history_a[1].0, "A-m2");
+    assert!(history_a[1].1.ends_with("return to A after open failure"));
+
+    let console = console_texts(&h.sink.events());
+    let expected_source_log = format!("cross-agent handoff from agent '{}'", agent_b);
+    assert!(
+        console.iter().any(|t| t.contains(&expected_source_log)),
+        "handoff to A must report B (session row) as the source: {console:?}"
+    );
+    let stale_source_log = format!("cross-agent handoff from agent '{}'", h.agent_id);
+    assert!(
+        console.iter().all(|t| !t.contains(&stale_source_log)),
+        "handoff must not report the stale A handle as its source: {console:?}"
     );
 }
