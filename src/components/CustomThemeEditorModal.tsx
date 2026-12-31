@@ -63,9 +63,11 @@ import {
   syncDocumentBackgroundImage,
 } from "../themeBackground";
 import { cn } from "../lib/utils";
+import { auditThemeContrast } from "../themeContrast";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "./SearchableConfigSelect";
+import ThemeContrastAuditPanel from "./ThemeContrastAuditPanel";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -318,6 +320,10 @@ export default function CustomThemeEditorModal({
   const resolvedPreset = useMemo(
     () => resolveCustomThemeAsPreset(draft),
     [draft],
+  );
+  const contrastAudit = useMemo(
+    () => auditThemeContrast(resolvedPreset.tokens),
+    [resolvedPreset.tokens],
   );
   const overrideCount = Object.keys(draft.overrides).length;
   const trimmedName = draft.name.trim();
@@ -991,6 +997,8 @@ export default function CustomThemeEditorModal({
                 </div>
               </div>
             </div>
+
+            <ThemeContrastAuditPanel audit={contrastAudit} />
 
             {/* Background Image Controls */}
             <section

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CustomThemeEditorModal from "./CustomThemeEditorModal";
 import {
@@ -7,6 +13,7 @@ import {
   clonePresetToCustomTheme,
   DARK_THEME_PRESETS,
   DEFAULT_APPEARANCE,
+  hexToHsl,
   THEME_TOKEN_KEYS,
   type AppearanceSettings,
   type CustomTheme,
@@ -571,5 +578,85 @@ describe("CustomThemeEditorModal AI Theme Generator", () => {
 
     expect(document.documentElement.getAttribute("data-bg-image")).toBeNull();
     expect(rootStyleProperty("--bg-image-url")).toBe("none");
+  });
+});
+
+describe("CustomThemeEditorModal contrast audit", () => {
+  it("shows a compact contrast pass status when all semantic pairs meet WCAG AA", () => {
+    renderModal({
+      initialTheme: clonePresetToCustomTheme("tron-grid", "My Tron"),
+    });
+
+    const audit = screen.getByRole("status", {
+      name: /theme contrast audit/i,
+    });
+    expect(audit).toHaveAttribute("aria-live", "polite");
+    expect(audit).toHaveAttribute("data-contrast-state", "pass");
+    expect(within(audit).getByText("Contrast pass")).toBeInTheDocument();
+    expect(
+      within(audit).getByText(
+        /All 9 text pairs meet WCAG AA \(4\.5:1\) for normal text/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(audit).queryByText("Contrast warning")).not.toBeInTheDocument();
+  });
+
+  it("lists failing pairs with ratios and guidance live while keeping Save & Apply enabled", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderModal({
+      initialTheme: clonePresetToCustomTheme("helix-paper", "Teal Paper"),
+    });
+
+    const initialAudit = screen.getByRole("status", {
+      name: /theme contrast audit/i,
+    });
+    expect(initialAudit).toHaveAttribute("data-contrast-state", "pass");
+
+    // Teal primary (#1c989c) with white text yields 3.49:1 contrast.
+    fireEvent.change(screen.getByLabelText("Primary hex"), {
+      target: { value: "#1c989c" },
+    });
+    fireEvent.change(screen.getByLabelText("Primary text hex"), {
+      target: { value: "#ffffff" },
+    });
+
+    const audit = screen.getByRole("status", {
+      name: /theme contrast audit/i,
+    });
+    expect(audit).toHaveAttribute("aria-live", "polite");
+    expect(audit).toHaveAttribute("data-contrast-state", "fail");
+    expect(within(audit).getByText("Contrast warning")).toBeInTheDocument();
+    expect(
+      within(audit).getByText(
+        /1 of 9 text pairs are below 4\.5:1 \(WCAG AA for normal text\)/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(audit).getByText(/Increase the lightness contrast/i)).toBeInTheDocument();
+    expect(
+      within(audit).getByText(/You can still save and apply this theme/i),
+    ).toBeInTheDocument();
+
+    const pairRows = audit.querySelectorAll("[data-contrast-pair]");
+    expect(pairRows).toHaveLength(1);
+    const failingRow = pairRows[0] as HTMLElement;
+    expect(failingRow).toHaveAttribute("data-contrast-pair", "primary");
+    expect(
+      within(failingRow).getByText("Primary button text"),
+    ).toBeInTheDocument();
+    expect(
+      within(failingRow).getByText("--primary-foreground on --primary"),
+    ).toBeInTheDocument();
+    expect(within(failingRow).getByText("3.49:1")).toBeInTheDocument();
+    expect(within(audit).queryByText("Contrast pass")).not.toBeInTheDocument();
+
+    // Warning is non-blocking: Save & Apply stays enabled and persists the theme.
+    const saveButton = screen.getByRole("button", { name: /save & apply/i });
+    expect(saveButton).toBeEnabled();
+    await user.click(saveButton);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const saved = onSave.mock.calls[0][0] as CustomTheme;
+    expect(saved.name).toBe("Teal Paper");
+    expect(saved.overrides.primary).toBe(hexToHsl("#1c989c"));
+    expect(saved.overrides["primary-foreground"]).toBe("0 0% 100%");
   });
 });

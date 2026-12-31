@@ -98,6 +98,28 @@
       "exportedSingleToPath": "已导出“{{name}}”到 {{path}}",
       "exportedSingle": "已导出“{{name}}”。"
     },
+    "customThemeEditor": {
+      "contrast": {
+        "ariaLabel": "主题对比度检查",
+        "passTitle": "对比度通过",
+        "passSummary": "全部 {{count}} 组文本配色均满足 WCAG AA（4.5:1）正文对比度要求。",
+        "warningTitle": "对比度警告",
+        "warningSummary": "{{total}} 组文本配色中有 {{count}} 组低于 4.5:1（WCAG AA 正文要求）。",
+        "guidance": "提高这些文本与背景颜色之间的明度对比，以确保正文清晰可读。",
+        "nonBlockingNote": "你仍可保存并应用此主题，但这些区域的文本可能难以辨认。",
+        "pairs": {
+          "canvas": "画布文本",
+          "card": "卡片与侧边栏文本",
+          "popover": "弹出层文本",
+          "primary": "主按钮文本",
+          "secondary": "次要文本",
+          "muted": "弱化文本",
+          "accent": "强调文本",
+          "destructive": "危险操作按钮文本",
+          "code": "代码块文本"
+        }
+      }
+    },
     "accentColor": {
       "title": "强调色",
       "description": "用于高亮当前标签页、按钮和焦点边框。",

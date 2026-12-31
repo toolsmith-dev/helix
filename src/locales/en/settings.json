@@ -98,6 +98,28 @@
       "exportedSingleToPath": "Exported \"{{name}}\" to {{path}}",
       "exportedSingle": "Exported \"{{name}}\"."
     },
+    "customThemeEditor": {
+      "contrast": {
+        "ariaLabel": "Theme contrast audit",
+        "passTitle": "Contrast pass",
+        "passSummary": "All {{count}} text pairs meet WCAG AA (4.5:1) for normal text.",
+        "warningTitle": "Contrast warning",
+        "warningSummary": "{{count}} of {{total}} text pairs are below 4.5:1 (WCAG AA for normal text).",
+        "guidance": "Increase the lightness contrast between these text and background colors so normal text stays readable.",
+        "nonBlockingNote": "You can still save and apply this theme, but text in these areas may be hard to read.",
+        "pairs": {
+          "canvas": "Canvas text",
+          "card": "Card & sidebar text",
+          "popover": "Popover text",
+          "primary": "Primary button text",
+          "secondary": "Secondary text",
+          "muted": "Muted text",
+          "accent": "Accent text",
+          "destructive": "Destructive button text",
+          "code": "Code block text"
+        }
+      }
+    },
     "accentColor": {
       "title": "Accent color",
       "description": "Highlights active tabs, buttons, and focus rings.",

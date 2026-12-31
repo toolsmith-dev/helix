@@ -98,6 +98,28 @@
       "exportedSingleToPath": "„{{name}}“ nach {{path}} exportiert",
       "exportedSingle": "„{{name}}“ exportiert."
     },
+    "customThemeEditor": {
+      "contrast": {
+        "ariaLabel": "Kontrastprüfung des Themes",
+        "passTitle": "Kontrast bestanden",
+        "passSummary": "Alle {{count}} Textpaare erfüllen WCAG AA (4,5:1) für normalen Text.",
+        "warningTitle": "Kontrastwarnung",
+        "warningSummary": "{{count}} von {{total}} Textpaaren liegen unter 4,5:1 (WCAG AA für normalen Text).",
+        "guidance": "Erhöhe den Helligkeitskontrast zwischen diesen Text- und Hintergrundfarben, damit normaler Text lesbar bleibt.",
+        "nonBlockingNote": "Du kannst dieses Theme trotzdem speichern und anwenden, aber Text in diesen Bereichen könnte schwer lesbar sein.",
+        "pairs": {
+          "canvas": "Text auf der Arbeitsfläche",
+          "card": "Text auf Karten & Seitenleiste",
+          "popover": "Popover-Text",
+          "primary": "Text auf primären Schaltflächen",
+          "secondary": "Sekundärer Text",
+          "muted": "Gedämpfter Text",
+          "accent": "Akzent-Text",
+          "destructive": "Text auf destruktiven Schaltflächen",
+          "code": "Codeblock-Text"
+        }
+      }
+    },
     "accentColor": {
       "title": "Akzentfarbe",
       "description": "Hebt aktive Tabs, Schaltflächen und Fokusrahmen hervor.",
