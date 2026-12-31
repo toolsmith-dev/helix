@@ -712,10 +712,12 @@ describe("buildFfmpegArgs", () => {
     const filterIdx = args.indexOf("-filter_complex");
     expect(filterIdx).toBeGreaterThan(-1);
     const filter = args[filterIdx + 1];
-    expect(filter).toContain("[1:a]aresample=48000,volume=0.45[music]");
+    expect(filter).toContain("[1:a]aresample=48000,volume=0.035[music]");
     expect(filter).toContain("[2:a]aresample=48000,asplit=2[voice][sidechain]");
     expect(filter).toContain("sidechaincompress=");
-    expect(filter).toContain("release=300");
+    expect(filter).toContain(
+      "[music][sidechain]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[ducked]",
+    );
     expect(filter).toContain("amix=inputs=2");
     expect(filter).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(args).toEqual(
@@ -757,7 +759,7 @@ describe("buildFfmpegArgs", () => {
       narrationWavPath: "narration.wav",
     });
     const filter = args[args.indexOf("-filter_complex") + 1];
-    expect(filter).toContain("afade=t=in:st=0:d=0.8,afade=t=out:st=18.40:d=1.5,volume=0.45[music]");
+    expect(filter).toContain("afade=t=in:st=0:d=0.8,afade=t=out:st=18.40:d=1.5,volume=0.035[music]");
     expect(args).toEqual(expect.arrayContaining(["-stream_loop", "-1", "-i", "track.mp3"]));
     expect(() =>
       buildFfmpegArgs({

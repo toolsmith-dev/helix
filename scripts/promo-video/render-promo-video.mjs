@@ -797,9 +797,9 @@ export function buildFfmpegArgs({
         ? `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5,`
         : "";
     const filterComplex = [
-      `[1:a]aresample=48000,${customFade}volume=0.45[music]`,
+      `[1:a]aresample=48000,${customFade}volume=0.035[music]`,
       "[2:a]aresample=48000,asplit=2[voice][sidechain]",
-      "[music][sidechain]sidechaincompress=threshold=0.05:ratio=12:attack=8:release=300:makeup=1[ducked]",
+      "[music][sidechain]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[ducked]",
       "[ducked][voice]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
     ].join(";");
     args.push(
