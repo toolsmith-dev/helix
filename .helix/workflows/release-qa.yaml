@@ -56,9 +56,20 @@ stages:
     name: Git-Clean Preflight
     description: Block releases from dirty or whitespace-damaged worktrees before any costly checks run.
     steps:
+      - id: check_repo_root
+        kind: check
+        title: Verify Repository Checkout
+        command: git rev-parse --is-inside-work-tree
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
       - id: check_git_clean
         kind: check
         title: Working Tree Must Be Clean
+        dependsOn:
+          - check_repo_root
         command: git status --porcelain --untracked-files=all
         expect: output_matches
         # Empty output (empty worktree diff) is the only passing result.
@@ -70,6 +81,8 @@ stages:
       - id: check_diff_hygiene
         kind: check
         title: Diff Whitespace Hygiene
+        dependsOn:
+          - check_repo_root
         command: git diff --check
         expect: exit_0
         timeoutSeconds: 60

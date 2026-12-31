@@ -239,6 +239,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                 ),
             ]),
             vec![
+                "check_repo_root",
                 "check_git_clean",
                 "check_diff_hygiene",
                 "check_node_deps",
@@ -521,6 +522,18 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                 assert_eq!(
                     by_key["release_handoff"].depends_on,
                     vec!["approve_release".to_string()]
+                );
+                assert!(
+                    by_key["check_repo_root"].depends_on.is_empty(),
+                    "check_repo_root must start the preflight stage with no deps"
+                );
+                assert_eq!(
+                    by_key["check_git_clean"].depends_on,
+                    vec!["check_repo_root".to_string()]
+                );
+                assert_eq!(
+                    by_key["check_diff_hygiene"].depends_on,
+                    vec!["check_repo_root".to_string()]
                 );
                 let clean_cfg = parse_workflow_node_config(Some(
                     by_key["check_git_clean"].node_config_json.as_str(),

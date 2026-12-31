@@ -466,6 +466,34 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     assert!(binding.model.is_none());
                 }
 
+                // Repo checkout preflight blocks the release before any other check runs.
+                let repo_root_check = find_step("check_repo_root");
+                assert_eq!(repo_root_check.kind, WorkflowStepKind::Check);
+                assert_eq!(repo_root_check.title, "Verify Repository Checkout");
+                assert_eq!(
+                    repo_root_check.command.as_deref(),
+                    Some("git rev-parse --is-inside-work-tree")
+                );
+                assert_eq!(repo_root_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(repo_root_check.timeout_seconds, Some(60));
+                assert_eq!(
+                    repo_root_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                let preflight_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "preflight")
+                    .expect("release-qa must have a 'preflight' stage");
+                assert_eq!(
+                    preflight_stage.steps.first().map(|s| s.id.as_str()),
+                    Some("check_repo_root"),
+                    "check_repo_root must be the first preflight step"
+                );
+
                 // Git-clean preflight checks block the release before expensive gates run.
                 let git_clean = find_step("check_git_clean");
                 assert_eq!(git_clean.kind, WorkflowStepKind::Check);
@@ -481,6 +509,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 );
                 assert!(git_clean.timeout_seconds.unwrap_or(0) > 0);
 
+                assert_eq!(
+                    git_clean.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_git_clean must depend on check_repo_root"
+                );
+
                 let diff_hygiene = find_step("check_diff_hygiene");
                 assert_eq!(diff_hygiene.kind, WorkflowStepKind::Check);
                 assert_eq!(diff_hygiene.command.as_deref(), Some("git diff --check"));
@@ -488,6 +522,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(
                     diff_hygiene.on_fail.as_ref().and_then(|f| f.action.as_deref()),
                     Some("fail")
+                );
+                assert_eq!(
+                    diff_hygiene.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_diff_hygiene must depend on check_repo_root"
                 );
                 for (id, expected_command) in [
                     ("check_node_deps", "pnpm install --frozen-lockfile"),
@@ -721,6 +760,33 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .unwrap_or_else(|| panic!("step '{}' not found", step_id))
                 };
 
+                let repo_root_check = find_step("check_repo_root");
+                assert_eq!(repo_root_check.kind, WorkflowStepKind::Check);
+                assert_eq!(repo_root_check.title, "Verify Repository Checkout");
+                assert_eq!(
+                    repo_root_check.command.as_deref(),
+                    Some("git rev-parse --is-inside-work-tree")
+                );
+                assert_eq!(repo_root_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(repo_root_check.timeout_seconds, Some(60));
+                assert_eq!(
+                    repo_root_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                let build_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "build")
+                    .expect("ux workflow must have a 'build' stage");
+                assert_eq!(
+                    build_stage.steps.first().map(|s| s.id.as_str()),
+                    Some("check_repo_root"),
+                    "check_repo_root must be the first build-stage step"
+                );
+
                 let node_deps = find_step("check_node_deps");
                 assert_eq!(node_deps.kind, WorkflowStepKind::Check);
                 assert_eq!(
@@ -728,6 +794,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some("pnpm install --frozen-lockfile")
                 );
                 assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(
+                    node_deps.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_node_deps must depend on check_repo_root"
+                );
 
                 let build_check = find_step("check_build");
                 assert_eq!(build_check.kind, WorkflowStepKind::Check);
@@ -870,6 +941,14 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     assert_eq!(resolved.get("themes"), Some(&json!(value)));
                 }
 
+                let build_step_idx = |step_id: &str| {
+                    build_stage
+                        .steps
+                        .iter()
+                        .position(|s| s.id == step_id)
+                        .unwrap_or_else(|| panic!("step '{}' not found in build stage", step_id))
+                };
+                assert!(build_step_idx("check_repo_root") < build_step_idx("check_node_deps"));
                 assert!(stage_idx("check_build") < stage_idx("capture_baseline"));
                 assert!(stage_idx("capture_baseline") < stage_idx("describe_views"));
                 assert!(stage_idx("describe_views") < stage_idx("ux_review_loop"));
@@ -1016,10 +1095,42 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .unwrap_or_else(|| panic!("step '{}' not found", step_id))
                 };
 
+                let repo_root_check = find_step("check_repo_root");
+                assert_eq!(repo_root_check.kind, WorkflowStepKind::Check);
+                assert_eq!(repo_root_check.title, "Verify Repository Checkout");
+                assert_eq!(
+                    repo_root_check.command.as_deref(),
+                    Some("git rev-parse --is-inside-work-tree")
+                );
+                assert_eq!(repo_root_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(repo_root_check.timeout_seconds, Some(60));
+                assert_eq!(
+                    repo_root_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                let prepare_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "prepare")
+                    .expect("promo video workflow must have a 'prepare' stage");
+                assert_eq!(
+                    prepare_stage.steps.first().map(|s| s.id.as_str()),
+                    Some("check_repo_root"),
+                    "check_repo_root must be the first prepare-stage step"
+                );
+
                 let ffmpeg_check = find_step("check_ffmpeg");
                 assert_eq!(ffmpeg_check.kind, WorkflowStepKind::Check);
                 assert_eq!(ffmpeg_check.command.as_deref(), Some("ffmpeg -version"));
                 assert_eq!(ffmpeg_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(
+                    ffmpeg_check.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_ffmpeg must depend on check_repo_root"
+                );
 
                 let node_deps = find_step("check_node_deps");
                 assert_eq!(node_deps.kind, WorkflowStepKind::Check);
@@ -1028,6 +1139,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some("pnpm install --frozen-lockfile")
                 );
                 assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(
+                    node_deps.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_node_deps must depend on check_repo_root"
+                );
 
                 let build_check = find_step("check_build");
                 assert_eq!(build_check.kind, WorkflowStepKind::Check);
@@ -1289,6 +1405,15 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 );
                 assert_eq!(resolved_custom.get("music"), Some(&serde_json::json!("none")));
 
+                let prepare_step_idx = |step_id: &str| {
+                    prepare_stage
+                        .steps
+                        .iter()
+                        .position(|s| s.id == step_id)
+                        .unwrap_or_else(|| panic!("step '{}' not found in prepare stage", step_id))
+                };
+                assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_ffmpeg"));
+                assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_node_deps"));
                 assert!(stage_idx("check_build") < stage_idx("capture_screenshots"));
                 assert!(stage_idx("capture_screenshots") < stage_idx("write_storyboard"));
                 assert!(stage_idx("write_storyboard") < stage_idx("render_promo_video"));

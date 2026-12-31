@@ -3013,4 +3013,98 @@ describe("SessionView (teamwork & captain)", () => {
       }
     });
   });
+
+  it("ignores teamwork task events from other runs and keeps the active run tasks live", async () => {
+    const listeners = new Map<
+      string,
+      Array<(event: { payload: unknown }) => void>
+    >();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const list = listeners.get(eventName) ?? [];
+      list.push(cb as (event: { payload: unknown }) => void);
+      listeners.set(eventName, list);
+      return () => {};
+    });
+
+    const activeRun = {
+      id: "tw-run-active",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Run release QA",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+    };
+    const activeTask = {
+      id: "task-active",
+      run_id: "tw-run-active",
+      task_key: "check_node_deps",
+      title: "Active run task",
+      description: "",
+      acceptance_criteria: "",
+      assigned_role: "check",
+      agent_connection_id: null,
+      depends_on_json: "[]",
+      status: "in_progress",
+      use_worktree: false,
+      worker_session_id: null,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 0,
+      result_summary: null,
+      rework_feedback: null,
+      position: 0,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([activeRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+      run: activeRun,
+      tasks: [activeTask],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(api.getTeamworkRunSnapshot).toHaveBeenCalledWith("tw-run-active");
+    });
+    await waitFor(() => {
+      expect(listeners.get("teamwork:task_updated")?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(await screen.findByRole("tab", { name: /execution graph/i }));
+    expect(await screen.findByText("Active run task")).toBeInTheDocument();
+
+    const emitTaskUpdated = async (payload: Record<string, unknown>) => {
+      await act(async () => {
+        for (const cb of listeners.get("teamwork:task_updated") ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    // A task event from a concurrent run/workflow must not leak into this run's tasks.
+    await emitTaskUpdated({
+      ...activeTask,
+      id: "task-foreign",
+      run_id: "tw-run-other",
+      task_key: "capture_baseline",
+      title: "Foreign run task",
+    });
+    expect(screen.queryByText("Foreign run task")).not.toBeInTheDocument();
+
+    // A task event for the active run still updates the DAG live.
+    await emitTaskUpdated({
+      ...activeTask,
+      id: "task-active-2",
+      task_key: "check_build",
+      title: "Active run updated task",
+      position: 1,
+    });
+    expect(await screen.findByText("Active run updated task")).toBeInTheDocument();
+  });
 });

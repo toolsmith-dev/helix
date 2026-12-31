@@ -159,6 +159,7 @@ mod workflows_human_gate_tests;
 mod workflows_loop_stage_tests;
 mod workflows_quality_pipeline_e2e_tests;
 mod workflows_remote_worker_binding_tests;
+mod workflows_repo_cwd_guard_tests;
 mod workflows_repo_pipelines_tests;
 mod workflows_runtime_compiler_tests;
 mod workflow_step_failure_notify_tests;

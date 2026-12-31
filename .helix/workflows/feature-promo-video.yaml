@@ -85,9 +85,20 @@ stages:
     name: Prepare Build and Media Tools
     description: Build the frontend for seeded screenshots and verify the local media toolchain (ffmpeg/ffprobe) required by the renderer.
     steps:
+      - id: check_repo_root
+        kind: check
+        title: Verify Repository Checkout
+        command: git rev-parse --is-inside-work-tree
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
       - id: check_ffmpeg
         kind: check
         title: Verify ffmpeg Toolchain
+        dependsOn:
+          - check_repo_root
         command: ffmpeg -version
         expect: exit_0
         timeoutSeconds: 60
@@ -97,6 +108,8 @@ stages:
       - id: check_node_deps
         kind: check
         title: Install Node Dependencies
+        dependsOn:
+          - check_repo_root
         command: pnpm install --frozen-lockfile
         expect: exit_0
         timeoutSeconds: 600

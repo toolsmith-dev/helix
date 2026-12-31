@@ -738,7 +738,7 @@ export const DAG_NARROW_CONTAINER_WIDTH = 520;
 
 export default function TeamworkDagGraph({
   run,
-  tasks,
+  tasks: rawTasks,
   notes = [],
   stats,
   agents,
@@ -797,6 +797,11 @@ export default function TeamworkDagGraph({
     parsedRunCfg.autoMergeWorktrees,
   );
 
+  // Only ever render/inspect tasks that belong to this run.
+  const tasks = useMemo(
+    () => rawTasks.filter((t) => t.run_id === run.id),
+    [rawTasks, run.id],
+  );
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
   const workflowRun = useMemo(() => isWorkflowRun(run, tasks), [run, tasks]);

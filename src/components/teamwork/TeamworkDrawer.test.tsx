@@ -85,6 +85,62 @@ const notes: TeamworkNote[] = [
 ];
 
 describe("TeamworkDrawer", () => {
+  it("scopes board, task counts, and task modal Blocks to the drawer run", () => {
+    const ownRoot: TeamworkTask = {
+      ...tasks[0],
+      id: "t-root",
+      task_key: "T1",
+      title: "Own root task",
+      status: "completed",
+      depends_on_json: "[]",
+    };
+    const ownDownstream: TeamworkTask = {
+      ...tasks[0],
+      id: "t-down",
+      task_key: "T2",
+      title: "Own downstream task",
+      status: "pending",
+      depends_on_json: JSON.stringify(["T1"]),
+    };
+    const foreignTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t-foreign",
+      run_id: "run-2",
+      task_key: "FOREIGN_CAPTURE",
+      title: "Foreign run task",
+      status: "pending",
+      depends_on_json: JSON.stringify(["T1"]),
+    };
+
+    render(
+      <TeamworkDrawer
+        run={run}
+        tasks={[ownRoot, ownDownstream, foreignTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Own root task")).toBeInTheDocument();
+    expect(screen.getByText("Own downstream task")).toBeInTheDocument();
+    expect(screen.queryByText("Foreign run task")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /tasks \(2\)/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Own root task"));
+    const dialog = screen.getByRole("dialog", { name: "T1 task details" });
+    expect(dialog).toHaveTextContent("Blocks T2");
+    expect(dialog).not.toHaveTextContent("FOREIGN_CAPTURE");
+  });
+
   it("forwards autoScrollChat to TeamworkWorkerStream", () => {
     const workerStream = vi.mocked(TeamworkWorkerStream);
     workerStream.mockClear();

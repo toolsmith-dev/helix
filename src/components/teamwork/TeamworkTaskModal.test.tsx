@@ -812,4 +812,71 @@ describe("TeamworkTaskModal", () => {
     expect(screen.queryByTestId("task-brief-unresolved")).toBeNull();
     expect(screen.queryByTestId("task-criteria-unresolved")).toBeNull();
   });
+
+  it("scopes Stage and Blocks to tasks from the same run", () => {
+    const rootTask: TeamworkTask = {
+      ...task,
+      id: "t-root",
+      task_key: "check_repo_root",
+      status: "completed",
+      depends_on_json: "[]",
+    };
+    const currentTask: TeamworkTask = {
+      ...task,
+      id: "t-current",
+      task_key: "check_node_deps",
+      status: "failed",
+      depends_on_json: JSON.stringify(["check_repo_root"]),
+    };
+    const sameRunDownstream: TeamworkTask = {
+      ...task,
+      id: "t-same-run",
+      task_key: "check_build",
+      status: "pending",
+      depends_on_json: JSON.stringify(["check_node_deps"]),
+    };
+    const foreignRoot: TeamworkTask = {
+      ...task,
+      id: "o-root",
+      run_id: "run-2",
+      task_key: "check_repo_root",
+      status: "completed",
+      depends_on_json: "[]",
+    };
+    const foreignDownstream: TeamworkTask = {
+      ...task,
+      id: "o-downstream",
+      run_id: "run-2",
+      task_key: "capture_baseline",
+      status: "pending",
+      depends_on_json: JSON.stringify(["check_node_deps"]),
+    };
+
+    render(
+      <TeamworkTaskModal
+        task={currentTask}
+        allTasks={[
+          rootTask,
+          currentTask,
+          sameRunDownstream,
+          foreignRoot,
+          foreignDownstream,
+        ]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "check_node_deps task details",
+    });
+    expect(dialog).toHaveTextContent(
+      "Stage 2 · After check_repo_root · Blocks check_build",
+    );
+    expect(dialog).not.toHaveTextContent("capture_baseline");
+  });
 });

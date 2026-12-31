@@ -4502,20 +4502,18 @@ pub fn evaluate_shell_check_expectation(
     }
 }
 
-async fn resolve_check_working_dir(db: &Db, run: &TeamworkRun) -> Option<String> {
+async fn resolve_check_working_dir(db: &Db, run: &TeamworkRun) -> Result<Option<String>, String> {
     if let Some(wt) = run
         .integration_worktree_path
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && Path::new(s).exists())
     {
-        return Some(wt.to_string());
+        return Ok(Some(wt.to_string()));
     }
-    resolve_run_working_dir(db, run)
-        .await
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && Path::new(s).exists())
+    let resolved = resolve_run_working_dir(db, run).await?;
+    Ok(Some(resolved.trim().to_string())
+        .filter(|s| !s.is_empty() && Path::new(s).exists()))
 }
 
 fn build_check_failure_details(
@@ -4756,7 +4754,28 @@ async fn run_single_check_task(
     let task_id = initial_task.id.clone();
     let task = get_teamwork_task(&db, &task_id).await.unwrap_or(initial_task);
     let all_tasks = list_teamwork_tasks(&db, &run.id).await.unwrap_or_default();
-    let working_dir = resolve_check_working_dir(&db, &run).await;
+    let working_dir = match resolve_check_working_dir(&db, &run).await {
+        Ok(dir) => dir,
+        Err(err) => {
+            let msg = format!(
+                "Shell Check '{}' ({}) cannot run: {}",
+                task.task_key, task.title, err
+            );
+            let _ = mark_task_failed(&db, sink.as_ref(), &task_id, msg.clone()).await;
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "check".to_string(),
+                format!("Shell Check ({})", task.task_key),
+                "status".to_string(),
+                msg,
+            )
+            .await;
+            return task_id;
+        }
+    };
     let template_ctx = TemplateContext::from_run_and_tasks(&run, &all_tasks, working_dir.as_deref());
 
     let node_cfg = match parse_workflow_node_config(task.node_config_json.as_deref()) {
@@ -6784,7 +6803,7 @@ pub async fn execute_loop_task_with_runner(
         }
 
         let all_tasks = list_teamwork_tasks(&db, &run.id).await.unwrap_or_default();
-        let working_dir = resolve_check_working_dir(&db, &run).await;
+        let working_dir = resolve_check_working_dir(&db, &run).await.ok().flatten();
         let mut eval_template_ctx =
             TemplateContext::from_run_and_tasks(&run, &all_tasks, working_dir.as_deref());
         eval_template_ctx.loop_ctx = Some(loop_ctx.clone());
@@ -7884,7 +7903,43 @@ pub async fn execute_loop_task_with_runner(
                     .unwrap_or(DEFAULT_CHECK_TIMEOUT_SECONDS)
                     .max(1);
                 let check_expect = check_spec.expect.unwrap_or(CheckExpectation::Exit0);
-                let check_cwd = resolve_check_working_dir(&db, &run).await;
+                let check_cwd = match resolve_check_working_dir(&db, &run).await {
+                    Ok(cwd) => cwd,
+                    Err(err) => {
+                        iter_record.completed_at = Utc::now().to_rfc3339();
+                        iter_record.duration_ms =
+                            iter_started_instant.elapsed().as_millis() as u64;
+                        history.push(iter_record);
+                        let msg = format!(
+                            "Review ⇄ Fix Loop '{}' postFixCheck cannot run (iteration {}/{}): {}",
+                            task.task_key, iter, max_iterations, err
+                        );
+                        let out_json = serde_json::to_string(&build_loop_outputs_value(
+                            &verdict_label,
+                            false,
+                            false,
+                            iter,
+                            max_iterations,
+                            &findings,
+                            &eval_outputs_map,
+                            &history,
+                        ))
+                        .ok();
+                        return fail_loop_task(
+                            &db,
+                            sink.as_ref(),
+                            &run.id,
+                            &task_id,
+                            &task.task_key,
+                            iter,
+                            max_iterations,
+                            out_json,
+                            msg.clone(),
+                            msg,
+                        )
+                        .await;
+                    }
+                };
 
                 let Some(exec) = await_or_cancel(
                     run_shell_check_command(&check_cmd, check_cwd.as_deref(), check_timeout),
@@ -11744,6 +11799,49 @@ fn git_command(working_dir: &str) -> Command {
     cmd
 }
 
+pub fn is_repo_scoped_workflow_id(workflow_id: &str) -> bool {
+    workflow_id.trim().starts_with("repo:")
+}
+
+pub fn repo_workflow_label(workflow_id: &str, slug: Option<&str>) -> String {
+    if let Some(slug) = slug.map(str::trim).filter(|s| !s.is_empty()) {
+        return slug.to_string();
+    }
+    let trimmed = workflow_id.trim();
+    trimmed
+        .strip_prefix("repo:")
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+pub fn current_dir_display() -> String {
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+pub fn repo_workflow_binding_error(workflow_label: &str, working_dir: &str) -> String {
+    format!(
+        "Repository workflow '{}' requires a project or git worktree; bind a project before launching (refusing to run in {})",
+        workflow_label, working_dir
+    )
+}
+
+pub async fn path_is_inside_git_worktree(dir: &str) -> bool {
+    let dir = dir.to_string();
+    tokio::task::spawn_blocking(move || {
+        let Ok(out) = git_command(&dir)
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+        else {
+            return false;
+        };
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<String, String> {
     if let Some(wt) = run
         .integration_worktree_path
@@ -11773,14 +11871,29 @@ pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<Strin
             .ok()
             .and_then(|cfg| clean_opt_owned(cfg.project_id)),
     };
-    let working_dir = match effective_project_id.as_deref() {
+    let project_dir = match effective_project_id.as_deref() {
         Some(pid) => service::get_project(db, pid.to_string())
             .await
-            .map(|p| p.working_dir)
-            .unwrap_or_else(|_| ".".to_string()),
-        None => ".".to_string(),
+            .ok()
+            .map(|p| p.working_dir.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        None => None,
     };
-    Ok(working_dir)
+    if let Some(dir) = project_dir {
+        return Ok(dir);
+    }
+    if run
+        .workflow_id
+        .as_deref()
+        .is_some_and(is_repo_scoped_workflow_id)
+    {
+        let label = repo_workflow_label(
+            run.workflow_id.as_deref().unwrap_or_default(),
+            run.workflow_slug.as_deref(),
+        );
+        return Err(repo_workflow_binding_error(&label, &current_dir_display()));
+    }
+    Ok(".".to_string())
 }
 
 fn clean_opt_owned(value: Option<String>) -> Option<String> {

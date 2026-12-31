@@ -119,7 +119,11 @@ export function computeTaskStage(
   task: TeamworkTask,
   allTasks: TeamworkTask[],
 ): number {
-  const byKey = new Map(allTasks.map((t) => [t.task_key, t]));
+  const byKey = new Map(
+    allTasks
+      .filter((t) => t.run_id === task.run_id)
+      .map((t) => [t.task_key, t]),
+  );
   const memo = new Map<string, number>();
 
   const depth = (key: string, visiting: Set<string>): number => {
@@ -402,16 +406,22 @@ export default function TeamworkTaskModal({
 
   const roleMeta = getRoleVisualMeta(task.assigned_role);
   const deps = useMemo(() => parseDeps(task.depends_on_json), [task.depends_on_json]);
+  // Belt-and-braces: task events/payloads can carry tasks from other runs
+  // (e.g. concurrent workflows); never compute stage/Blocks across run boundaries.
+  const runTasks = useMemo(
+    () => allTasks.filter((t) => t.run_id === task.run_id),
+    [allTasks, task.run_id],
+  );
   const blockedKeys = useMemo(
     () =>
-      allTasks
+      runTasks
         .filter((t) => parseDeps(t.depends_on_json).includes(task.task_key))
         .map((t) => t.task_key),
-    [allTasks, task.task_key],
+    [runTasks, task.task_key],
   );
   const stage = useMemo(
-    () => computeTaskStage(task, allTasks),
-    [task, allTasks],
+    () => computeTaskStage(task, runTasks),
+    [task, runTasks],
   );
   const files = useMemo(() => extractTaskFiles(task, notes), [task, notes]);
   const reworkHistory = useMemo(

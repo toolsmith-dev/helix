@@ -36,9 +36,10 @@ const makeTask = (
   role: string,
   deps: string[],
   status = "completed",
+  runId = "run-1",
 ): TeamworkTask => ({
   id,
-  run_id: "run-1",
+  run_id: runId,
   task_key: key,
   title: `Task ${key}`,
   description: "Implement module cleanly",
@@ -66,6 +67,34 @@ describe("TeamworkDagGraph", () => {
     await setLanguagePreference("en");
   });
 
+
+  it("only renders and inspects tasks belonging to the run", () => {
+    const ownTasks = [
+      makeTask("1", "T1", "implementer", [], "completed"),
+      makeTask("2", "T2", "implementer", ["T1"], "in_progress"),
+    ];
+    const foreignTask: TeamworkTask = {
+      ...makeTask("f1", "FOREIGN", "implementer", [], "pending"),
+      run_id: "run-2",
+      title: "Foreign run task",
+    };
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[...ownTasks, foreignTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Task T1")).toBeInTheDocument();
+    expect(screen.getByText("Task T2")).toBeInTheDocument();
+    expect(screen.queryByText("Foreign run task")).not.toBeInTheDocument();
+  });
   it("groups parallel tasks into topological stages and allows inspecting workers", () => {
     const tasks = [
       makeTask("1", "T1", "implementer", []),
@@ -1559,7 +1588,7 @@ describe("TeamworkDagGraph", () => {
 
     const wfTasks: TeamworkTask[] = [
       {
-        ...makeTask("t-spec", "spec", "architect", [], "completed"),
+        ...makeTask("t-spec", "spec", "architect", [], "completed", "wf-run-368"),
         title: "Spec & Plan",
         node_kind: "agent",
         node_config_json: JSON.stringify({
@@ -1570,13 +1599,13 @@ describe("TeamworkDagGraph", () => {
         }),
       },
       {
-        ...makeTask("t-impl", "impl_backend", "backend_engineer", ["spec"], "completed"),
+        ...makeTask("t-impl", "impl_backend", "backend_engineer", ["spec"], "completed", "wf-run-368"),
         title: "Backend Gate Sync",
         node_kind: "agent",
         outputs_json: JSON.stringify({ pr_number: 368 }),
       },
       {
-        ...makeTask("t-check", "verify", "check", ["impl_backend"], "completed"),
+        ...makeTask("t-check", "verify", "check", ["impl_backend"], "completed", "wf-run-368"),
         title: "Shell Check",
         node_kind: "check",
         node_config_json: JSON.stringify({
@@ -1596,7 +1625,7 @@ describe("TeamworkDagGraph", () => {
         }),
       },
       {
-        ...makeTask("t-loop", "review_fix", "reviewer", ["verify"], "completed"),
+        ...makeTask("t-loop", "review_fix", "reviewer", ["verify"], "completed", "wf-run-368"),
         title: "Review ⇄ Fix",
         node_kind: "loop",
         loop_iteration: 2,
@@ -1620,7 +1649,7 @@ describe("TeamworkDagGraph", () => {
         }),
       },
       {
-        ...makeTask("t-gate", "merge_gate", "human_gate", ["review_fix"], "awaiting_gate"),
+        ...makeTask("t-gate", "merge_gate", "human_gate", ["review_fix"], "awaiting_gate", "wf-run-368"),
         title: "Merge PR #368",
         node_kind: "human_gate",
         gate_payload_json: JSON.stringify({
@@ -1845,7 +1874,7 @@ describe("TeamworkDagGraph", () => {
 
     const wfTasks: TeamworkTask[] = [
       {
-        ...makeTask("t-repro", "repro", "check", [], "completed"),
+        ...makeTask("t-repro", "repro", "check", [], "completed", "wf-run-2"),
         title: "Verify Failing Repro",
         node_kind: "check",
         node_config_json: JSON.stringify({
@@ -1860,7 +1889,7 @@ describe("TeamworkDagGraph", () => {
         }),
       },
       {
-        ...makeTask("t-gate-2", "plan_gate", "human_gate", ["repro"], "awaiting_gate"),
+        ...makeTask("t-gate-2", "plan_gate", "human_gate", ["repro"], "awaiting_gate", "wf-run-2"),
         title: "Approve Fix Plan",
         node_kind: "human_gate",
         gate_payload_json: JSON.stringify({
@@ -1943,7 +1972,7 @@ describe("TeamworkDagGraph", () => {
     };
 
     const gateA: TeamworkTask = {
-      ...makeTask("t-gate-a", "spec_gate", "human_gate", [], "awaiting_gate"),
+      ...makeTask("t-gate-a", "spec_gate", "human_gate", [], "awaiting_gate", "wf-run-seq"),
       title: "Approve Spec",
       node_kind: "human_gate",
       gate_payload_json: JSON.stringify({
@@ -1980,7 +2009,7 @@ describe("TeamworkDagGraph", () => {
       });
 
     const gateB: TeamworkTask = {
-      ...makeTask("t-gate-b", "merge_gate", "human_gate", ["spec_gate"], "awaiting_gate"),
+      ...makeTask("t-gate-b", "merge_gate", "human_gate", ["spec_gate"], "awaiting_gate", "wf-run-seq"),
       title: "Approve Merge",
       node_kind: "human_gate",
       gate_payload_json: JSON.stringify({

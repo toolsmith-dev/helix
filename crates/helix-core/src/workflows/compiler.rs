@@ -37,14 +37,101 @@ use super::schema::{
     CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
     LoopExhaustedPolicy, StartWorkflowRunInput, WorkflowBindingPolicy, WorkflowDefinition,
     WorkflowDiagnosticSeverity, WorkflowMode, WorkflowRecord, WorkflowRoleBinding, WorkflowStep,
-    WorkflowStepKind, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
+    WorkflowStepKind, WorkflowSourceKind, DEFAULT_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS,
+    MIN_LOOP_ITERATIONS,
 };
-use super::store::{get_workflow, validate_workflow};
+use super::store::{get_workflow, get_workflow_with_dirs, validate_workflow};
 use super::template::validate_and_resolve_inputs;
 use super::validator::validate_definition;
 
 pub const EXECUTION_MODE_STRICT_WORKFLOW: &str = "strict_workflow";
 pub const EXECUTION_MODE_GUIDED_WORKFLOW: &str = "guided_workflow";
+pub const CODE_REPO_WORKFLOW_UNBOUND: &str = "REPO_WORKFLOW_UNBOUND";
+
+fn session_worktree_dir(session: &crate::models::Session) -> Option<&str> {
+    session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn resolve_launch_workflow_record(
+    db: &Db,
+    workflow_id: &str,
+    effective_project_id: Option<&str>,
+    session: &crate::models::Session,
+) -> Result<WorkflowRecord, String> {
+    let wt = session_worktree_dir(session);
+    match effective_project_id {
+        Some(pid) => match get_workflow(db, workflow_id, Some(pid)).await {
+            Ok(record) => Ok(record),
+            Err(project_err) => match wt {
+                Some(wt) => get_workflow_with_dirs(
+                    db,
+                    workflow_id,
+                    None,
+                    Some(std::path::Path::new(wt)),
+                    None,
+                )
+                .await
+                .map_err(|_| project_err),
+                None => Err(project_err),
+            },
+        },
+        None => match wt {
+            Some(wt) => {
+                get_workflow_with_dirs(db, workflow_id, None, Some(std::path::Path::new(wt)), None)
+                    .await
+            }
+            None => get_workflow(db, workflow_id, None).await,
+        },
+    }
+}
+
+/// Refuses repo-scoped workflow launches that would fall back to the app process cwd or
+/// to a non-git directory with no project binding. Workspace-scoped workflows are exempt.
+async fn validate_repo_workflow_launch(
+    db: &Db,
+    session: &crate::models::Session,
+    effective_project_id: Option<&str>,
+    workflow_label: &str,
+) -> Result<(), String> {
+    let project_dir = match effective_project_id {
+        Some(pid) => service::get_project(db, pid.to_string())
+            .await
+            .ok()
+            .map(|p| p.working_dir.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        None => None,
+    };
+    let has_project_binding = project_dir.is_some();
+    let resolved_dir = match (session_worktree_dir(session), project_dir) {
+        (Some(wt), _) => wt.to_string(),
+        (None, Some(dir)) => dir,
+        (None, None) => {
+            return Err(crate::teamwork::engine::repo_workflow_binding_error(
+                workflow_label,
+                &crate::teamwork::engine::current_dir_display(),
+            ));
+        }
+    };
+    if resolved_dir.trim() == "." {
+        return Err(crate::teamwork::engine::repo_workflow_binding_error(
+            workflow_label,
+            &crate::teamwork::engine::current_dir_display(),
+        ));
+    }
+    if !has_project_binding
+        && !crate::teamwork::engine::path_is_inside_git_worktree(&resolved_dir).await
+    {
+        return Err(crate::teamwork::engine::repo_workflow_binding_error(
+            workflow_label,
+            &resolved_dir,
+        ));
+    }
+    Ok(())
+}
 
 /// Strictly clamps a loop iteration cap into `MIN_LOOP_ITERATIONS..=MAX_LOOP_ITERATIONS` (`1..=10`),
 /// defaulting to `DEFAULT_LOOP_ITERATIONS` (`3`) when unspecified.
@@ -2193,9 +2280,32 @@ pub async fn compile_and_persist_workflow_run_detailed(
     let effective_project_id = clean_opt_str(input.project_id.as_deref())
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
 
-    let record = get_workflow(db, &input.workflow_id, effective_project_id.as_deref())
-        .await
-        .map_err(|e| WorkflowLaunchError::new("WORKFLOW_NOT_FOUND", e))?;
+    if crate::teamwork::engine::is_repo_scoped_workflow_id(&input.workflow_id) {
+        let label = crate::teamwork::engine::repo_workflow_label(&input.workflow_id, None);
+        validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
+            .await
+            .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
+    }
+
+    let record = resolve_launch_workflow_record(
+        db,
+        &input.workflow_id,
+        effective_project_id.as_deref(),
+        &session,
+    )
+    .await
+    .map_err(|e| WorkflowLaunchError::new("WORKFLOW_NOT_FOUND", e))?;
+    if record.summary.source_kind == WorkflowSourceKind::Repo
+        || crate::teamwork::engine::is_repo_scoped_workflow_id(&record.summary.workflow_id)
+    {
+        let label = crate::teamwork::engine::repo_workflow_label(
+            &record.summary.workflow_id,
+            Some(&record.summary.slug),
+        );
+        validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
+            .await
+            .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
+    }
     let def = extract_validated_definition_detailed(&record)?;
     let resolved_inputs =
         validate_and_resolve_inputs(&def, &input.inputs, input.goal_override.as_deref())
@@ -2390,7 +2500,27 @@ pub async fn preview_workflow_run(
     };
     let effective_project_id = clean_opt_str(input.project_id.as_deref())
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
-    let record = match get_workflow(db, &input.workflow_id, effective_project_id.as_deref()).await {
+    if crate::teamwork::engine::is_repo_scoped_workflow_id(&input.workflow_id) {
+        let label = crate::teamwork::engine::repo_workflow_label(&input.workflow_id, None);
+        if let Err(err) =
+            validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
+                .await
+        {
+            preview.errors.push(WorkflowLaunchErrorDetail::new(
+                CODE_REPO_WORKFLOW_UNBOUND,
+                err,
+            ));
+            return preview;
+        }
+    }
+    let record = match resolve_launch_workflow_record(
+        db,
+        &input.workflow_id,
+        effective_project_id.as_deref(),
+        &session,
+    )
+    .await
+    {
         Ok(record) => record,
         Err(err) => {
             preview
@@ -2399,6 +2529,24 @@ pub async fn preview_workflow_run(
             return preview;
         }
     };
+    if record.summary.source_kind == WorkflowSourceKind::Repo
+        || crate::teamwork::engine::is_repo_scoped_workflow_id(&record.summary.workflow_id)
+    {
+        let label = crate::teamwork::engine::repo_workflow_label(
+            &record.summary.workflow_id,
+            Some(&record.summary.slug),
+        );
+        if let Err(err) =
+            validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
+                .await
+        {
+            preview.errors.push(WorkflowLaunchErrorDetail::new(
+                CODE_REPO_WORKFLOW_UNBOUND,
+                err,
+            ));
+            return preview;
+        }
+    }
     let parsed_def = match record.definition.clone() {
         Some(def) => def,
         None => {

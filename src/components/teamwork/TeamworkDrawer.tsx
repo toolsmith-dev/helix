@@ -138,7 +138,7 @@ type DrawerTab = "board" | "workers" | "feed" | "outputs";
 
 export default function TeamworkDrawer({
   run,
-  tasks,
+  tasks: rawTasks,
   notes,
   stats,
   agents,
@@ -173,6 +173,11 @@ export default function TeamworkDrawer({
 }: TeamworkDrawerProps) {
   const { t } = useTranslation(["teamwork", "workflows", "common", "chat"]);
   const [tab, setTab] = useState<DrawerTab>(initialTab);
+  // Only ever render/inspect tasks that belong to this run.
+  const tasks = useMemo(
+    () => rawTasks.filter((t) => t.run_id === run.id),
+    [rawTasks, run.id],
+  );
   const runOutputs = useMemo(
     () => collectRunStructuredOutputs(tasks),
     [tasks],

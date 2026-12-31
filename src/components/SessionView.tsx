@@ -4085,6 +4085,8 @@ export default function SessionView({
     autoRoles: true,
   }));
   const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
+  const activeTeamworkRunIdRef = useRef<string | null>(null);
+  activeTeamworkRunIdRef.current = activeTeamworkRun?.id ?? null;
   const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
   const [teamworkNotes, setTeamworkNotes] = useState<TeamworkNote[]>([]);
   const [teamworkStats, setTeamworkStats] = useState<TeamworkRunStats | null>(
@@ -6680,6 +6682,10 @@ export default function SessionView({
         setParentTeamworkContext((prev) =>
           prev ? { ...prev, task } : prev,
         );
+      }
+      // Task events are broadcast globally; ignore tasks from other runs/workflows.
+      if (!activeTeamworkRunIdRef.current || task.run_id !== activeTeamworkRunIdRef.current) {
+        return;
       }
       setTeamworkTasks((prev) => {
         const idx = prev.findIndex((t) => t.id === task.id);
