@@ -178,7 +178,7 @@ function getWorkstreamBadge(
       return {
         label: t("missionControl:kanban.badges.merged"),
         className:
-          "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+          "bg-success/12 text-success border-success/30",
         Icon: GitMerge,
       };
     }
@@ -186,7 +186,7 @@ function getWorkstreamBadge(
       return {
         label: t("missionControl:kanban.badges.done"),
         className:
-          "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+          "bg-success/12 text-success border-success/30",
         Icon: CheckCircle2,
       };
     }
@@ -208,7 +208,7 @@ function getWorkstreamBadge(
       return {
         label: t("missionControl:kanban.badges.running"),
         className:
-          "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
+          "bg-info/15 text-info border-info/30",
         Icon: Loader2,
         spin: true,
       };
@@ -219,7 +219,7 @@ function getWorkstreamBadge(
             ? t("missionControl:kanban.badges.question")
             : t("missionControl:kanban.badges.needsYou"),
         className:
-          "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+          "bg-warning/15 text-warning border-warning/30",
         Icon:
           ws.hasPendingQuestion && !ws.hasPendingPermission
             ? HelpCircle
@@ -229,14 +229,14 @@ function getWorkstreamBadge(
       return {
         label: t("missionControl:kanban.badges.ready"),
         className:
-          "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+          "bg-success/15 text-success border-success/30",
         Icon: CheckCircle2,
       };
     case "failed":
       return {
         label: t("missionControl:kanban.badges.failed"),
         className:
-          "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
+          "bg-danger/15 text-danger border-danger/30",
         Icon: AlertCircle,
       };
     case "merged":
@@ -244,13 +244,13 @@ function getWorkstreamBadge(
         ? {
             label: t("missionControl:kanban.badges.merged"),
             className:
-              "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+              "bg-success/12 text-success border-success/30",
             Icon: GitMerge,
           }
         : {
             label: t("missionControl:kanban.badges.done"),
             className:
-              "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+              "bg-success/12 text-success border-success/30",
             Icon: CheckCircle2,
           };
     case "idle":
@@ -259,7 +259,7 @@ function getWorkstreamBadge(
         return {
           label: t("missionControl:kanban.badges.inProgress"),
           className:
-            "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
+            "bg-info/15 text-info border-info/30",
           Icon: Loader2,
           spin: true,
         };
@@ -268,7 +268,7 @@ function getWorkstreamBadge(
         return {
           label: t("missionControl:kanban.badges.inReview"),
           className:
-            "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
+            "bg-loop/15 text-loop border-loop/30",
           Icon: GitPullRequest,
         };
       }
@@ -491,11 +491,11 @@ export default function MissionControlKanbanBoard({
         className={cn(
           "rounded-xl border bg-card/85 hover:bg-card p-3 space-y-2 transition-colors shadow-2xs",
           column === "ready" && resolveWorkstreamState(ws) === "needs_you"
-            ? "border-amber-500/45"
+            ? "border-warning/45"
             : column === "in_progress"
-              ? "border-cyan-500/35"
+              ? "border-info/35"
               : column === "ready" && resolveWorkstreamState(ws) === "failed"
-                ? "border-red-500/35"
+                ? "border-danger/35"
                 : "border-border/80 hover:border-border",
           isDismissed && "opacity-85 hover:opacity-100",
         )}
@@ -569,7 +569,7 @@ export default function MissionControlKanbanBoard({
             {hasTeamworkProgress && (
               <span
                 data-testid={`mc-kanban-teamwork-progress-${ws.sessionId}`}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300 text-[10px] font-medium tabular-nums"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-loop/12 border border-loop/25 text-loop text-[10px] font-medium tabular-nums"
               >
                 <Users className="h-2.5 w-2.5 shrink-0" />
                 <span>
@@ -584,7 +584,7 @@ export default function MissionControlKanbanBoard({
         {hasTeamworkProgress && column === "in_progress" && (
           <div className="h-1 w-full rounded-full bg-muted overflow-hidden">
             <div
-              className="h-full rounded-full bg-violet-500 transition-all"
+              className="h-full rounded-full bg-loop transition-all"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -692,7 +692,7 @@ export default function MissionControlKanbanBoard({
                     })}
                     disabled={isBusy}
                     onClick={() => void onMarkWorkstreamMerged(ws.sessionId)}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-success/35 bg-success/10 hover:bg-success/20 text-[10px] font-medium text-success transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isBusy ? (
                       <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
@@ -765,7 +765,7 @@ export default function MissionControlKanbanBoard({
             className={cn(
               "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium shrink-0",
               task.status === "done"
-                ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                ? "bg-success/12 text-success border-success/30"
                 : "border-border/70 bg-muted/70 text-muted-foreground",
             )}
           >
@@ -888,16 +888,16 @@ export default function MissionControlKanbanBoard({
       id: "in_progress",
       title: t("missionControl:kanban.columns.inProgress"),
       emptyText: t("missionControl:kanban.empty.inProgress"),
-      accentDotClass: "bg-cyan-500",
-      headerTextClass: "text-cyan-700 dark:text-cyan-400",
+      accentDotClass: "bg-info",
+      headerTextClass: "text-info",
       Icon: Loader2,
     },
     {
       id: "ready",
       title: t("missionControl:kanban.columns.ready"),
       emptyText: t("missionControl:kanban.empty.ready"),
-      accentDotClass: "bg-amber-500",
-      headerTextClass: "text-amber-700 dark:text-amber-400",
+      accentDotClass: "bg-warning",
+      headerTextClass: "text-warning",
       Icon: CircleDot,
     },
     {
@@ -907,8 +907,8 @@ export default function MissionControlKanbanBoard({
         totalLandedUnfiltered > 0
           ? t("missionControl:kanban.empty.doneFiltered")
           : t("missionControl:kanban.empty.doneDefault"),
-      accentDotClass: "bg-emerald-500",
-      headerTextClass: "text-emerald-700 dark:text-emerald-400",
+      accentDotClass: "bg-success",
+      headerTextClass: "text-success",
       Icon: CheckCircle2,
     },
   ];

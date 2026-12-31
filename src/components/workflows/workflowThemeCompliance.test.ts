@@ -57,6 +57,24 @@ const actionNeededModules = import.meta.glob("../ActionNeededCard.tsx", {
   eager: true,
 }) as Record<string, string>;
 
+// Recently added surfaces outside the workflow folder share the same
+// theme-token contract; keep them under the static compliance scan so stock
+// Tailwind palette utilities or `dark:` overrides cannot regress.
+const recentlyAddedComponentModules = import.meta.glob(
+  [
+    "../AgentConnectionPanel.tsx",
+    "../InterruptedSessionsBanner.tsx",
+    "../ContextTransferModal.tsx",
+    "../ModelFallbackSettingsSection.tsx",
+    "../MissionControlKanbanBoard.tsx",
+  ],
+  {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  },
+) as Record<string, string>;
+
 function normalizeComponentPath(filePath: string): string {
   if (filePath.startsWith("./")) {
     return `src/components/workflows/${filePath.slice(2)}`;
@@ -75,6 +93,7 @@ function collectSources(): SourceFile[] {
     ...workflowModules,
     ...teamworkModules,
     ...actionNeededModules,
+    ...recentlyAddedComponentModules,
   };
   return Object.entries(modules)
     .filter(([filePath]) => !/\.test\.tsx?$/.test(filePath))
@@ -101,6 +120,10 @@ const RAW_COLOR_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   {
     label: "arbitrary shadow utility",
     regex: /\bshadow-\[[^\]]+\]/g,
+  },
+  {
+    label: "dark: color override",
+    regex: /\bdark:[\w\[\]/-]+/g,
   },
 ];
 
@@ -226,7 +249,7 @@ function contrastRatio(
 describe("workflow UI theme compliance", () => {
   const sources = collectSources();
 
-  it("scans the Workflow Library, editor, run views, task inspector, and approval gate", () => {
+  it("scans the Workflow Library, editor, run views, task inspector, approval gate, and recently added surfaces", () => {
     const paths = sources.map((file) => file.relativePath);
     for (const required of [
       "src/components/workflows/WorkflowLibraryView.tsx",
@@ -244,6 +267,11 @@ describe("workflow UI theme compliance", () => {
       "src/components/teamwork/TeamworkRunDurationBadge.tsx",
       "src/components/teamwork/roleVisualMeta.ts",
       "src/components/ActionNeededCard.tsx",
+      "src/components/AgentConnectionPanel.tsx",
+      "src/components/InterruptedSessionsBanner.tsx",
+      "src/components/ContextTransferModal.tsx",
+      "src/components/ModelFallbackSettingsSection.tsx",
+      "src/components/MissionControlKanbanBoard.tsx",
     ]) {
       expect(paths).toContain(required);
     }
@@ -252,7 +280,7 @@ describe("workflow UI theme compliance", () => {
   it("ignores comments when scanning for hardcoded styles", () => {
     expect(
       findViolations(
-        '// legacy bg-red-500 text-white\n/* rounded-[9px] #abcdef */\nconst value = "bg-card text-foreground";',
+        '// legacy bg-red-500 dark:text-amber-300 text-white\n/* rounded-[9px] #abcdef */\nconst value = "bg-card text-foreground";',
       ),
     ).toEqual([]);
   });

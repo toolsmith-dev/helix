@@ -491,7 +491,7 @@ export default function ModelFallbackSettingsSection({
                         className={cn(
                           "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
                           status.active
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                            ? "border-success/40 bg-success/10 text-success"
                             : "border-border bg-muted/40 text-muted-foreground",
                         )}
                       >
@@ -517,7 +517,7 @@ export default function ModelFallbackSettingsSection({
                   {missingAgentIds.length > 0 && (
                     <p
                       data-testid={`fallback-chain-missing-target-${sourceId}`}
-                      className="flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400"
+                      className="flex items-start gap-1 text-[11px] text-warning"
                     >
                       <ShieldAlert className="h-3 w-3 mt-0.5 shrink-0" />
                       <span>
@@ -551,7 +551,7 @@ export default function ModelFallbackSettingsSection({
                               className={cn(
                                 "min-w-0 truncate text-[11px]",
                                 targetAgentMissing
-                                  ? "text-amber-600 dark:text-amber-400"
+                                  ? "text-warning"
                                   : "text-foreground",
                               )}
                             >
@@ -747,7 +747,7 @@ export default function ModelFallbackSettingsSection({
                   )}
 
                   {probeError && (
-                    <p className="text-[11px] text-amber-500">
+                    <p className="text-[11px] text-warning">
                       {t("settings:chat.modelFallback.probeWarning", {
                         error: probeError,
                       })}

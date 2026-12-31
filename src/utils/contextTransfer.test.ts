@@ -619,6 +619,50 @@ describe("contextTransfer preflight detection", () => {
     });
   });
 
+  it("maps recorded model_error, provider_error, and tool_error categories to provider_unavailable", () => {
+    const messages = [
+      message("u1", "user", "Add workflow scheduling"),
+      message("a1", "assistant", "I added the workflow scheduler."),
+    ];
+    for (const rawCategory of [
+      "model_error",
+      "provider_error",
+      "tool_error",
+    ]) {
+      expect(
+        detectPendingTurnPreflight(
+          {
+            completion_state: "failed",
+            failure_category: rawCategory,
+            completion_error: null,
+          },
+          messages,
+        ),
+      ).toEqual({
+        messageId: "u1",
+        failureCategory: "provider_unavailable",
+        alreadyReplayed: false,
+      });
+    }
+  });
+
+  it("falls back to unknown only when neither the recorded category nor the error text is recognized", () => {
+    expect(
+      detectPendingTurnPreflight(
+        {
+          completion_state: "failed",
+          failure_category: "unclassified_backend_category",
+          completion_error: null,
+        },
+        [message("u1", "user", "Add workflow scheduling")],
+      ),
+    ).toEqual({
+      messageId: "u1",
+      failureCategory: "unknown",
+      alreadyReplayed: false,
+    });
+  });
+
   it("treats an unanswered user message as pending unless it was already durably replayed", () => {
     expect(
       detectPendingTurnPreflight(
