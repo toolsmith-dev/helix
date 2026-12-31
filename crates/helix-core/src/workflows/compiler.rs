@@ -1845,6 +1845,7 @@ async fn compile_with_definition(
         binding_policy: Some(policy.as_str().to_string()),
         binding_report: binding_report.clone(),
         binding_warnings: binding_warnings.clone(),
+        project_id: effective_project_id.clone(),
     };
     let run_config_json = serde_json::to_string(&run_config).map_err(|e| {
         WorkflowLaunchError::new(

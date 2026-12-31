@@ -23,6 +23,7 @@ use helix_core::teamwork::engine::{
     cancel_teamwork_run, cleanup_teamwork_run_integration_worktree,
     ensure_teamwork_run_integration_worktree, execute_teamwork_dag,
     inject_worktree_cleanup_failure_for_path, prepare_local_worker_workspace,
+    resolve_run_working_dir,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_task, upsert_teamwork_tasks, TeamworkRunConfig,
@@ -236,9 +237,17 @@ fn init_temp_git_repo() -> PathBuf {
 }
 
 async fn insert_run(db: &Db, session_id: &str) -> String {
+    insert_run_with_config(db, session_id, &TeamworkRunConfig::default()).await
+}
+
+async fn insert_run_with_config(
+    db: &Db,
+    session_id: &str,
+    config: &TeamworkRunConfig,
+) -> String {
     let run_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
-    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    let cfg_json = serde_json::to_string(config).unwrap();
     sqlx::query(
         "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Build feature', 'running', ?, ?, ?)",
     )
@@ -794,6 +803,127 @@ async fn session_without_explicit_working_dir_cleanly_noops_integration_worktree
     let run = get_teamwork_run(&db, &run_id).await.unwrap();
     assert!(run.integration_worktree_path.is_none());
     assert!(run.integration_branch.is_none());
+}
+
+#[tokio::test]
+async fn projectless_host_session_uses_run_config_project_for_integration_worktree_and_working_dir() {
+    let repo_dir = init_temp_git_repo();
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let proj = create_project(
+        &db,
+        "Run Config Project".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let host_session = create_session(&db, None, "Workspace Captain".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run_with_config(
+        &db,
+        &host_session.id,
+        &TeamworkRunConfig {
+            project_id: Some(proj.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let (wt_path, wt_branch) = ensure_teamwork_run_integration_worktree(None, &db, &acp, &run_id)
+        .await
+        .unwrap()
+        .expect("expected integration worktree from run-config project");
+
+    assert_eq!(wt_branch, format!("helix/tw-{}", &run_id[..8]));
+    assert!(Path::new(&wt_path).exists());
+    assert!(wt_path.contains(".helix-worktrees"));
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&wt_path).join("README.md")).unwrap(),
+        "base\n"
+    );
+    assert_eq!(
+        run_git(Path::new(&wt_path), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        wt_branch
+    );
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(
+        run.integration_worktree_path.as_deref(),
+        Some(wt_path.as_str())
+    );
+    assert_eq!(run.integration_branch.as_deref(), Some(wt_branch.as_str()));
+
+    let refreshed_host = get_session(&db, host_session.id.clone()).await.unwrap();
+    assert!(
+        refreshed_host
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty(),
+        "project-less host session must not be attached to the integration worktree"
+    );
+    assert!(
+        refreshed_host
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    );
+
+    let working_dir = resolve_run_working_dir(&db, &run).await.unwrap();
+    assert_eq!(working_dir, wt_path);
+
+    // Non-git project: integration worktree cleanly no-ops, but run working dir still
+    // resolves from the run-config project instead of falling back to ".".
+    let non_git_dir =
+        std::env::temp_dir().join(format!("helix-tw-nongit-runconfig-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&non_git_dir).unwrap();
+    let second_proj = create_project(
+        &db,
+        "NonGit Run Config Project".into(),
+        "".into(),
+        "".into(),
+        non_git_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let second_host = create_session(&db, None, "Workspace Captain 2".into(), None)
+        .await
+        .unwrap();
+    let second_run_id = insert_run_with_config(
+        &db,
+        &second_host.id,
+        &TeamworkRunConfig {
+            project_id: Some(second_proj.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let res = ensure_teamwork_run_integration_worktree(None, &db, &acp, &second_run_id)
+        .await
+        .unwrap();
+    assert!(res.is_none());
+
+    let second_run = get_teamwork_run(&db, &second_run_id).await.unwrap();
+    assert!(second_run.integration_worktree_path.is_none());
+    let second_working_dir = resolve_run_working_dir(&db, &second_run).await.unwrap();
+    assert_eq!(second_working_dir, second_proj.working_dir);
+    assert_ne!(second_working_dir, ".");
+
+    let _ = std::fs::remove_dir_all(&non_git_dir);
+    let _ = std::fs::remove_dir_all(&repo_dir);
 }
 
 #[tokio::test]

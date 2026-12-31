@@ -99,6 +99,11 @@ pub struct TeamworkRunConfig {
     pub binding_report: Vec<crate::workflows::BindingReportEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub binding_warnings: Vec<crate::workflows::BindingWarning>,
+    /// Effective project scope captured at launch (explicit launch project override or the
+    /// launching session's project). Lets a run launched from a workspace-scoped session
+    /// resolve its project working dir for the integration worktree, checks, and agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 impl Default for TeamworkRunConfig {
@@ -115,6 +120,7 @@ impl Default for TeamworkRunConfig {
             binding_policy: None,
             binding_report: Vec::new(),
             binding_warnings: Vec::new(),
+            project_id: None,
         }
     }
 }

@@ -892,6 +892,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
         binding_policy: None,
         binding_report: Vec::new(),
         binding_warnings: Vec::new(),
+        project_id: None,
     })
 }
 
@@ -1319,8 +1320,17 @@ pub async fn ensure_teamwork_run_integration_worktree(
         }
     }
 
+    let run_config: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
     let parent_session = service::get_session(db, run.session_id.clone()).await?;
-    let project = match parent_session.project_id.as_deref() {
+    let parent_project_id = parent_session
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_project_id = parent_project_id
+        .map(String::from)
+        .or_else(|| clean_opt_owned(run_config.project_id.clone()));
+    let project = match effective_project_id.as_deref() {
         Some(pid) => service::get_project(db, pid.to_string()).await.ok(),
         None => None,
     };
@@ -1370,7 +1380,8 @@ pub async fn ensure_teamwork_run_integration_worktree(
         .worktree_path
         .as_deref()
         .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
+        .is_some_and(|s| !s.is_empty())
+        || parent_project_id.is_none();
     let start_point = parent_session
         .worktree_branch
         .as_deref()
@@ -11431,7 +11442,7 @@ fn git_command(working_dir: &str) -> Command {
     cmd
 }
 
-pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<String, String> {
+pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<String, String> {
     if let Some(wt) = run
         .integration_worktree_path
         .as_deref()
@@ -11449,7 +11460,18 @@ pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Resul
     {
         return Ok(wt.to_string());
     }
-    let working_dir = match parent_session.project_id.as_deref() {
+    let parent_project_id = parent_session
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_project_id = match parent_project_id {
+        Some(pid) => Some(pid.to_string()),
+        None => serde_json::from_str::<TeamworkRunConfig>(&run.config_json)
+            .ok()
+            .and_then(|cfg| clean_opt_owned(cfg.project_id)),
+    };
+    let working_dir = match effective_project_id.as_deref() {
         Some(pid) => service::get_project(db, pid.to_string())
             .await
             .map(|p| p.working_dir)
@@ -11457,6 +11479,12 @@ pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Resul
         None => ".".to_string(),
     };
     Ok(working_dir)
+}
+
+fn clean_opt_owned(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn map_worktree_paths_by_branch(repo_dir: &str) -> HashMap<String, String> {
