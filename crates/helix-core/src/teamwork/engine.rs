@@ -896,6 +896,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
         binding_report: Vec::new(),
         binding_warnings: Vec::new(),
         project_id: None,
+        working_dir: None,
     })
 }
 
@@ -11808,10 +11809,13 @@ pub fn repo_workflow_label(workflow_id: &str, slug: Option<&str>) -> String {
         return slug.to_string();
     }
     let trimmed = workflow_id.trim();
-    trimmed
-        .strip_prefix("repo:")
-        .unwrap_or(trimmed)
-        .to_string()
+    match crate::workflows::parse_repo_workflow_id(trimmed) {
+        Some((_, key)) => key.to_string(),
+        None => trimmed
+            .strip_prefix("repo:")
+            .unwrap_or(trimmed)
+            .to_string(),
+    }
 }
 
 pub fn current_dir_display() -> String {
@@ -11865,11 +11869,12 @@ pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<Strin
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let run_config = serde_json::from_str::<TeamworkRunConfig>(&run.config_json).ok();
     let effective_project_id = match parent_project_id {
         Some(pid) => Some(pid.to_string()),
-        None => serde_json::from_str::<TeamworkRunConfig>(&run.config_json)
-            .ok()
-            .and_then(|cfg| clean_opt_owned(cfg.project_id)),
+        None => run_config
+            .as_ref()
+            .and_then(|cfg| clean_opt_owned(cfg.project_id.clone())),
     };
     let project_dir = match effective_project_id.as_deref() {
         Some(pid) => service::get_project(db, pid.to_string())
@@ -11880,6 +11885,12 @@ pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<Strin
         None => None,
     };
     if let Some(dir) = project_dir {
+        return Ok(dir);
+    }
+    if let Some(dir) = run_config
+        .as_ref()
+        .and_then(|cfg| clean_opt_owned(cfg.working_dir.clone()))
+    {
         return Ok(dir);
     }
     if run

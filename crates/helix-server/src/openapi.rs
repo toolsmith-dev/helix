@@ -466,11 +466,12 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             "Workflows",
             "listWorkflows",
             "List available workflows",
-            "Lists declarative workflows across Repo, Workspace, and Built-in Blueprint scopes.",
+            "Lists declarative workflows across Repo, Workspace, and Built-in Blueprint scopes. Set allProjects to true for All-projects scope: repo workflows from every non-archived project with a working directory (with project-qualified workflow ids) plus workspace and built-in workflows. allProjects cannot be combined with projectId.",
             json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": ["string", "null"] }
+                    "projectId": { "type": ["string", "null"] },
+                    "allProjects": { "type": ["boolean", "null"], "default": false }
                 }
             }),
             "Array of workflow summaries",
@@ -1153,7 +1154,25 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                     "type": "boolean",
                     "default": false,
                     "description": "When true, the model may ask one round of clarifying questions before drafting. Follow-up requests after answers must set this to false to force a draft."
+                },
+                "attachments": {
+                    "type": ["array", "null"],
+                    "description": "Optional files attached in the AI Builder composer. Text-like files carry decoded text (32 KiB per file, 96 KiB total); binary and image files are referenced by name only.",
+                    "items": { "$ref": "#/components/schemas/WorkflowAiAttachment" }
                 }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowAiAttachment".to_string(),
+        json!({
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": { "type": "string" },
+                "mimeType": { "type": ["string", "null"] },
+                "path": { "type": ["string", "null"] },
+                "text": { "type": ["string", "null"] }
             }
         }),
     );
@@ -1281,7 +1300,8 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                     "type": ["object", "null"],
                     "additionalProperties": { "type": "string" }
                 },
-                "bindingPolicyOverride": { "type": ["string", "null"], "enum": ["strict", "fallback", null] }
+                "bindingPolicyOverride": { "type": ["string", "null"], "enum": ["strict", "fallback", null] },
+                "workingDir": { "type": ["string", "null"] }
             }
         }),
     );

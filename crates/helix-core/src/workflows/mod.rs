@@ -49,18 +49,21 @@ pub use compiler::{
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
 pub use discovery::{
-    detect_dirty_repo_workflow_paths, discover_workflows, make_builtin_workflow_id,
-    make_repo_workflow_id, make_workspace_db_workflow_id, make_workspace_file_workflow_id,
+    detect_dirty_repo_workflow_paths, discover_all_workflows, discover_workflows,
+    make_builtin_workflow_id, make_repo_workflow_id, make_scoped_repo_workflow_id,
+    make_workspace_db_workflow_id, make_workspace_file_workflow_id, parse_repo_workflow_id,
 };
 pub use generator::{
     build_workflow_generation_prompt, build_workflow_repair_prompt, extract_model_reply,
     extract_model_reply_without_questions, generate_workflow_with_ai, generate_workflow_with_runner,
     inspect_repo_stack, ExtractedModelReply, ExtractedWorkflowReply, GenerateWorkflowWithAiInput,
-    GeneratedWorkflowResult, RepoStackContext, UnsupportedWorkflowRequest,
+    GeneratedWorkflowResult, RepoStackContext, UnsupportedWorkflowRequest, WorkflowAiAttachment,
     WorkflowAiConversationRole, WorkflowAiConversationTurn, WorkflowAiOutcome,
     WorkflowAiProgressEvent, WorkflowAiProgressPhase, WorkflowAiQuestion, WorkflowAiQuestionOption,
-    MAX_STACK_INSPECT_FILE_BYTES, MAX_WORKFLOW_AI_HISTORY_TURNS, MAX_WORKFLOW_AI_PROMPT_LEN,
-    MAX_WORKFLOW_AI_REPAIR_ATTEMPTS, WORKFLOW_AI_PROGRESS_EVENT,
+    MAX_STACK_INSPECT_FILE_BYTES, MAX_WORKFLOW_AI_ATTACHMENTS,
+    MAX_WORKFLOW_AI_ATTACHMENT_NAME_CHARS, MAX_WORKFLOW_AI_ATTACHMENT_TEXT_BYTES,
+    MAX_WORKFLOW_AI_ATTACHMENT_TOTAL_TEXT_BYTES, MAX_WORKFLOW_AI_HISTORY_TURNS,
+    MAX_WORKFLOW_AI_PROMPT_LEN, MAX_WORKFLOW_AI_REPAIR_ATTEMPTS, WORKFLOW_AI_PROGRESS_EVENT,
 };
 pub use project_brief::{
     build_project_brief, ProjectBrief, ProjectWorkflowExample, MAX_PROJECT_BRIEF_COMMANDS,
@@ -92,9 +95,9 @@ pub use schema::{
 };
 pub use store::{
     delete_workflow, delete_workflow_with_dirs, fork_workflow, fork_workflow_with_dirs,
-    get_workflow, get_workflow_with_dirs, list_workflows, list_workflows_with_dirs,
-    save_workflow, save_workflow_with_dirs, validate_workflow,
-    validate_workflow_with_context,
+    get_workflow, get_workflow_with_dirs, list_all_workflows, list_all_workflows_with_dirs,
+    list_workflows, list_workflows_with_dirs, list_workflows_with_scope, save_workflow,
+    save_workflow_with_dirs, validate_workflow, validate_workflow_with_context,
 };
 pub use template::{
     evaluate_template_value, evaluate_when_expr, interpolate_template, is_workflow_template_task,

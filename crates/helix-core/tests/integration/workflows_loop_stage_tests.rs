@@ -361,6 +361,7 @@ async fn save_and_compile_yaml(
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2140,6 +2141,7 @@ async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2191,6 +2193,7 @@ async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await

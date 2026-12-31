@@ -58,6 +58,7 @@ fn build_schema_contract() -> String {
 - `defaultAgentKind`: string
 - `defaultAgentName`: string
 - `defaultModel`: string
+- `defaultConfigOptions`: map<string, string> (e.g. `thinking: high`; option ids follow the selected agent's config catalog)
 
 #### RoleBinding (`roles.<role_key>`, optional)
 - role_key: identifier (`^[A-Za-z_][A-Za-z0-9_-]*$`); keys that collide after normalization are rejected

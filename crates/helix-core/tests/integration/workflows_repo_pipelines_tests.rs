@@ -1743,6 +1743,7 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
             agent_connection_id: Some(compile_agent.id.clone()),
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         };
         let compiled = compile_workflow_plan(&db, repo_rec, &launch_input, &resolved_inputs)
             .await
@@ -1836,6 +1837,7 @@ async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_omp_is_absent
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         };
         let compiled = compile_workflow_plan(&db, repo_rec, &launch_input, &resolved_inputs)
             .await

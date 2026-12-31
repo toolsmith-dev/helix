@@ -104,6 +104,10 @@ pub struct TeamworkRunConfig {
     /// resolve its project working dir for the integration worktree, checks, and agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Working-directory hint carried by cross-project workflow launches. Used as a fallback
+    /// when project lookup yields no directory for the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 impl Default for TeamworkRunConfig {
@@ -121,6 +125,7 @@ impl Default for TeamworkRunConfig {
             binding_report: Vec::new(),
             binding_warnings: Vec::new(),
             project_id: None,
+            working_dir: None,
         }
     }
 }

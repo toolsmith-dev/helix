@@ -198,6 +198,7 @@ async fn repo_workflow_launch_from_projectless_session_without_worktree_is_rejec
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
 
     // Preview surfaces the same actionable failure before any launch attempt.
@@ -362,6 +363,7 @@ async fn repo_workflow_with_project_binding_resolves_and_runs_normally() {
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let preview = preview_workflow_run(&db, &input).await;
     assert!(
@@ -425,6 +427,7 @@ async fn repo_workflow_with_git_session_worktree_and_no_project_runs_normally() 
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let started = start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), input)
         .await
@@ -442,6 +445,211 @@ async fn repo_workflow_with_git_session_worktree_and_no_project_runs_normally() 
     assert_eq!(resolved, wt_dir.to_string_lossy().to_string());
 
     let _ = fs::remove_dir_all(&wt_dir);
+}
+
+fn composite_deploy_yaml(step_id: &str, output: &str) -> String {
+    let command = cmd_echo_stdout(output).replace('"', "\\\"");
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: deploy
+name: Deploy {step_id}
+version: 1
+category: release
+mode: strict
+stages:
+  - id: preflight
+    name: Preflight
+    steps:
+      - id: {step_id}
+        kind: check
+        title: Check Deploy Target
+        command: "{command}"
+        expect: exit_0
+        timeoutSeconds: 20
+        onFail:
+          action: fail
+"#
+    )
+}
+
+#[tokio::test]
+async fn workspace_captain_composite_repo_workflow_launch_resolves_owning_project() {
+    let dir_a = TempDir::new("helix-composite-launch-a");
+    let dir_b = TempDir::new("helix-composite-launch-b");
+    for (dir, step_id, output) in [
+        (&dir_a, "deploy_a_check", "A_OK"),
+        (&dir_b, "deploy_b_check", "B_OK"),
+    ] {
+        let workflows_dir = dir.path.join(".helix").join("workflows");
+        fs::create_dir_all(&workflows_dir).expect("create workflows dir");
+        fs::write(
+            workflows_dir.join("deploy.yaml"),
+            composite_deploy_yaml(step_id, output),
+        )
+        .expect("write deploy workflow");
+    }
+
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let project_a = service::create_project(
+        &db,
+        "Composite A".to_string(),
+        String::new(),
+        String::new(),
+        dir_a.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project A");
+    let project_b = service::create_project(
+        &db,
+        "Composite B".to_string(),
+        String::new(),
+        String::new(),
+        dir_b.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project B");
+    let session = service::create_session(&db, None, "Workspace Captain".to_string(), None)
+        .await
+        .expect("create workspace captain session");
+    query("UPDATE sessions SET session_kind = 'captain' WHERE id = ?")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .expect("mark session as captain");
+
+    let composite_a = format!("repo:{}:deploy", project_a.id);
+    let a_dir = dir_a.path.to_string_lossy().to_string();
+    let input = StartWorkflowRunInput {
+        session_id: session.id.clone(),
+        workflow_id: composite_a.clone(),
+        inputs: BTreeMap::new(),
+        project_id: Some(project_a.id.clone()),
+        preset_id: None,
+        worker_node_id: None,
+        goal_override: None,
+        agent_connection_id: None,
+        config_options: None,
+        binding_policy_override: None,
+        working_dir: Some(a_dir.clone()),
+    };
+
+    // Preview resolves the composite id and owning project without not-found/guard errors.
+    let preview = preview_workflow_run(&db, &input).await;
+    assert!(
+        preview
+            .errors
+            .iter()
+            .all(|e| e.code != "WORKFLOW_NOT_FOUND" && e.code != "REPO_WORKFLOW_UNBOUND"),
+        "preview errors: {:?}",
+        preview.errors
+    );
+
+    let started = start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), input.clone())
+        .await
+        .expect("composite repo workflow launches from workspace captain");
+    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 20).await;
+    let task_keys: Vec<&str> = completed
+        .tasks
+        .iter()
+        .map(|t| t.task_key.as_str())
+        .collect();
+    assert!(
+        task_keys.contains(&"deploy_a_check"),
+        "expected project A workflow, got tasks {:?}",
+        task_keys
+    );
+    assert!(
+        !task_keys.contains(&"deploy_b_check"),
+        "must not resolve project B's same-slug workflow: {:?}",
+        task_keys
+    );
+    let task = completed
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "deploy_a_check")
+        .expect("deploy_a_check task");
+    assert_eq!(task.status, "completed");
+    let persisted: TeamworkRunConfig =
+        serde_json::from_str(&completed.run.config_json).expect("parse persisted run config");
+    assert_eq!(persisted.project_id.as_deref(), Some(project_a.id.as_str()));
+    assert_eq!(persisted.working_dir.as_deref(), Some(a_dir.as_str()));
+    let resolved = resolve_run_working_dir(&db, &completed.run)
+        .await
+        .expect("composite run resolves working dir");
+    assert_eq!(resolved, a_dir);
+
+    // Fallback: project_id None + workingDir hint still passes repo guard and resolves A.
+    let mut fallback = input.clone();
+    fallback.project_id = None;
+    let fallback_preview = preview_workflow_run(&db, &fallback).await;
+    assert!(
+        fallback_preview
+            .errors
+            .iter()
+            .all(|e| e.code != "WORKFLOW_NOT_FOUND" && e.code != "REPO_WORKFLOW_UNBOUND"),
+        "fallback preview errors: {:?}",
+        fallback_preview.errors
+    );
+    let (fallback_run, fallback_tasks, fallback_plan) =
+        compile_and_persist_workflow_run_detailed(None, &db, &fallback)
+            .await
+            .expect("workingDir hint fallback compiles");
+    assert!(fallback_tasks.iter().any(|t| t.task_key == "deploy_a_check"));
+    assert!(!fallback_tasks.iter().any(|t| t.task_key == "deploy_b_check"));
+    assert_eq!(fallback_plan.run_config.project_id, None);
+    assert_eq!(fallback_plan.run_config.working_dir.as_deref(), Some(a_dir.as_str()));
+    let fallback_resolved = resolve_run_working_dir(&db, &fallback_run)
+        .await
+        .expect("fallback run resolves working dir from run config");
+    assert_eq!(fallback_resolved, a_dir);
+
+    // No project and no workingDir in a workspace session: existing repo guard still fires.
+    let mut unbound = input.clone();
+    unbound.project_id = None;
+    unbound.working_dir = None;
+    let unbound_preview = preview_workflow_run(&db, &unbound).await;
+    assert!(
+        unbound_preview
+            .errors
+            .iter()
+            .any(|e| e.code == "REPO_WORKFLOW_UNBOUND"),
+        "preview errors: {:?}",
+        unbound_preview.errors
+    );
+    let unbound_err =
+        start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), unbound.clone())
+            .await
+            .expect_err("projectless composite repo launch without workingDir must be rejected");
+    assert_eq!(unbound_err.code, "REPO_WORKFLOW_UNBOUND");
+
+    // Legacy repo:<slug> with project scope keeps working as before.
+    let mut legacy = input.clone();
+    legacy.workflow_id = "repo:deploy".to_string();
+    legacy.working_dir = None;
+    let legacy_preview = preview_workflow_run(&db, &legacy).await;
+    assert!(
+        legacy_preview
+            .errors
+            .iter()
+            .all(|e| e.code != "WORKFLOW_NOT_FOUND" && e.code != "REPO_WORKFLOW_UNBOUND"),
+        "legacy preview errors: {:?}",
+        legacy_preview.errors
+    );
+    let (_legacy_run, legacy_tasks, legacy_plan) =
+        compile_and_persist_workflow_run_detailed(None, &db, &legacy)
+            .await
+            .expect("legacy repo id with project scope compiles");
+    assert!(legacy_tasks.iter().any(|t| t.task_key == "deploy_a_check"));
+    assert!(!legacy_tasks.iter().any(|t| t.task_key == "deploy_b_check"));
+    assert_eq!(legacy_plan.run_config.project_id.as_deref(), Some(project_a.id.as_str()));
+    let _ = project_b;
 }
 
 #[tokio::test]
@@ -500,6 +708,7 @@ stages:
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let preview = preview_workflow_run(&db, &input).await;
     assert!(

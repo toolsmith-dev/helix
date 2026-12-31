@@ -327,6 +327,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         };
 
         let preview = preview_workflow_run(&db, &launch_input).await;
@@ -695,6 +696,7 @@ stages:
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let (run, _tasks, _plan) = compile_and_persist_workflow_run_detailed(None, &db, &launch)
         .await

@@ -7310,10 +7310,29 @@ pub async fn handle_list_workflows(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
 ) -> Result<Value, AppControlError> {
-    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
-    let mut workflows = crate::workflows::list_workflows(ctx.db, project_id.as_deref())
-        .await
-        .map_err(AppControlError::action_failed)?;
+    let all_projects = args
+        .get("allProjects")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let project_id = if all_projects {
+        if opt_str(args, "projectId").is_some() || opt_str(args, "projectName").is_some() {
+            return Err(AppControlError::invalid_params(
+                "projectId cannot be combined with allProjects",
+            ));
+        }
+        None
+    } else {
+        resolve_optional_workflow_project_id(ctx, args).await?
+    };
+    let mut workflows = if all_projects {
+        crate::workflows::list_all_workflows(ctx.db)
+            .await
+            .map_err(AppControlError::action_failed)?
+    } else {
+        crate::workflows::list_workflows(ctx.db, project_id.as_deref())
+            .await
+            .map_err(AppControlError::action_failed)?
+    };
 
     if let Some(sk) = opt_str(args, "sourceKind") {
         workflows.retain(|w| w.source_kind.as_str() == sk);
@@ -7971,6 +7990,7 @@ pub async fn handle_start_workflow(
             Some(explicit_run_config_options)
         },
         binding_policy_override: None,
+        working_dir: None,
     };
 
     let started = match crate::workflows::start_workflow_run_detailed(

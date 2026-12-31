@@ -296,6 +296,7 @@ async fn human_gate_durable_pause_interpolates_payload_collects_pills_and_safe_p
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -491,6 +492,7 @@ async fn human_gate_survives_reconcile_interrupted_teamwork_runs_across_restarts
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -626,6 +628,7 @@ async fn resolve_workflow_gate_approve_resumes_dag_and_is_idempotent() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -802,6 +805,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1024,6 +1028,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1172,6 +1177,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1324,6 +1330,7 @@ async fn resolve_workflow_gate_abort_and_atomic_concurrent_double_resolve() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1393,6 +1400,7 @@ async fn resolve_workflow_gate_abort_and_atomic_concurrent_double_resolve() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1509,6 +1517,7 @@ async fn app_resolve_workflow_gate_mcp_tool_registry_validation_and_dispatch() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1643,6 +1652,7 @@ stages:
             agent_connection_id: Some(gate_agent.id.clone()),
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
         &BTreeMap::new(),
     )
@@ -1816,6 +1826,7 @@ async fn fast_resolve_workflow_gate_during_pause_window_never_stalls_or_overwrit
                 agent_connection_id: None,
                 config_options: None,
                 binding_policy_override: None,
+                working_dir: None,
             },
         )
         .await
@@ -1893,6 +1904,7 @@ async fn resolve_workflow_gate_rejects_unreached_pending_gate_with_explicit_erro
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
