@@ -1,0 +1,312 @@
+apiVersion: helix.workflow/v1
+id: ux-world-class-iteration
+name: UX Review Iteration
+description: Build and run the app -> OMP exercises each requested view and screenshots every state -> GitHub Copilot CLI Neon describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says "looking good".
+version: 1
+category: review
+mode: strict
+
+# -- Configure your agent/model here -------------------------------------------
+# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
+# capture, optimizer, and report agents, GitHub Copilot CLI + gemini-4-neon for
+# the view describer, and GitHub Copilot CLI + gemini-4-hydrogen for the UX
+# reviewer. To use another stack, change team.defaultAgentKind / team.defaultModel
+# (and the ux_engineer `thinking` option), and point roles.ux_describer and
+# roles.ux_reviewer at the agents/models you want. bindingPolicy: fallback skips
+# layers that do not resolve on the executing machine and lets session/project
+# defaults apply instead. Do not add team.preset or machine-local UUID pins to
+# this shared repo workflow.
+bindingPolicy: fallback
+
+team:
+  maxParallelWorkers: 1
+  maxRetries: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+  defaultAgentKind: omp
+  defaultModel: homelab/auto
+
+roles:
+  ux_describer:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-neon
+  ux_reviewer:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-hydrogen
+  ux_engineer:
+    configOptions:
+      thinking: auto
+
+inputs:
+  sections:
+    type: text
+    label: Sections / Views to Exercise and Review
+    placeholder: "Workflow Library, Mission Control, Inbox, Settings"
+    description: Comma-separated list of app sections or views to exercise, screenshot every state of, and iterate on until the UX looks world-class.
+    required: true
+    primary: true
+
+stages:
+  - id: build
+    name: Build Application
+    description: Install Node dependencies and build the frontend before inspecting the UI.
+    steps:
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+      - id: check_build
+        kind: check
+        title: Frontend Production Build
+        dependsOn:
+          - check_node_deps
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+  - id: capture
+    name: Exercise Views and Capture Screenshots
+    description: OMP runs the app in QA mode, exercises every control on the requested views, and screenshots every state in dark and light themes.
+    steps:
+      - id: capture_baseline
+        kind: agent
+        title: Exercise Views and Capture Baseline Screenshots
+        role: ux_engineer
+        useWorktree: false
+        prompt: |
+          Exercise the Helix app in QA mode and capture UX screenshots for these sections / views:
+          ${{ inputs.sections }}
+
+          The frontend build and node_modules are already prepared in this worktree.
+
+          1. Start the seeded QA backend that serves the built app in the background:
+             `node scripts/qa-mock-server.mjs --port 0`
+             (it prints `QA_SERVER_READY http://127.0.0.1:<port>`; `pnpm run qa:serve -- --port 0` is equivalent).
+             If a requested section needs real backend data, start
+             `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` instead.
+          2. Launch headless Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs`
+             shows a working no-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
+             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load).
+             Open the printed URL at 1440x900.
+          3. For each section / view in `${{ inputs.sections }}`, navigate the real app UI to that view
+             (sidebar/top tabs: Chat, Mission Control, Workflows, Inbox, PRs, Issues, Settings, or the
+             referenced panel/dialog), then EXERCISE ALL OF ITS FUNCTIONALITY and capture a screenshot of
+             EVERY distinct state you reach, in both dark and light themes:
+             - first paint / default state, then open every menu, popover, dropdown, picker, tab, accordion,
+               dialog, modal and confirmation prompt available on the view
+             - run filters/search/sort/selection/expand-collapse interactions and capture the resulting states
+             - exercise primary and secondary actions (run/launch, approve/rework, toggle, copy, edit, delete
+               prompts) using seeded/safe data, and capture the open/confirmation/result states
+             - capture empty, loading, and error states where they can be reached safely
+             - also capture keyboard focus / hover / selected states that reveal important UI affordances
+             Save each capture as
+             `${{ run.artifactsDir }}/ux-screenshots/baseline/<view-slug>/<NN>-<state-slug>-<theme>.png`.
+             If a view is a mobile-critical surface, also capture a 390x844 pass.
+          4. Write a manifest to `${{ run.artifactsDir }}/ux-screenshots/baseline/manifest.json` listing for
+             each view: the URL/route or navigation path used, every state captured (number, name, action
+             that produced it, screenshot file path per theme), and any functionality you could not exercise
+             (with the reason).
+          5. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
+             and never commit screenshots or scratch scripts.
+          6. Return `screenshot_dir` (the baseline screenshots directory), `manifest_path`, and
+             `screenshot_files` (every PNG captured).
+        outputs:
+          screenshot_dir:
+            type: file_path
+            required: true
+            description: Directory holding the baseline screenshots
+          manifest_path:
+            type: file_path
+            required: true
+            description: JSON manifest mapping views and states to screenshot files
+          screenshot_files:
+            type: file_path_array
+            required: false
+            description: Every PNG screenshot captured
+
+  - id: describe
+    name: Describe Views with GitHub Copilot CLI Neon
+    description: Neon inspects the captured state screenshots and describes what each view actually does.
+    steps:
+      - id: describe_views
+        kind: agent
+        title: Describe What Each View Does (Neon)
+        role: ux_describer
+        useWorktree: false
+        prompt: |
+          You are describing what the Helix app's views actually do, using the captured state screenshots for these sections / views:
+          ${{ inputs.sections }}
+
+          Screenshot directory: `${{ steps.capture_baseline.outputs.screenshot_dir }}`
+          State manifest: `${{ steps.capture_baseline.outputs.manifest_path }}`
+
+          Read the manifest, then open and visually inspect every state screenshot (dark and light) with your
+          image-reading tool. For each view, write a clear, factual description of what the view does:
+          - purpose and main job of the view
+          - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
+          - what each exercised interaction did and how the UI changed between states
+          - data shown and where it comes from (seeded QA data), plus empty/loading/error behavior observed
+          - anything ambiguous, hidden, or confusing about what the view does
+
+          Write the full description to `${{ run.artifactsDir }}/ux-view-descriptions.md` (organized by view,
+          then state) and return `descriptions_path` and `summary`.
+        outputs:
+          descriptions_path:
+            type: file_path
+            required: true
+            description: Markdown file describing what each view and state does
+          summary:
+            type: string
+            required: false
+            description: One-paragraph summary of the views described
+
+  - id: iterate
+    name: UX Review and Improve Loop
+    description: GitHub Copilot CLI Hydrogen reviews the current screenshots and Neon's view descriptions, OMP applies the improvements and recaptures every state, repeating until Hydrogen says the UX is looking good.
+    steps:
+      - id: ux_review_loop
+        kind: loop
+        title: UX Review and Improve Loop
+        maxIterations: 6
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}"
+        onExhausted: human_gate
+        evaluator:
+          kind: agent
+          title: UX Review (GitHub Copilot CLI - Gemini 4 Hydrogen)
+          role: ux_reviewer
+          useWorktree: false
+          prompt: |
+            You are the world-class UX reviewer for the Helix app, covering these sections / views:
+            ${{ inputs.sections }}
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            View descriptions written by the Neon describer:
+            `${{ steps.describe_views.outputs.descriptions_path }}`
+
+            Screenshots of the current build:
+            - Iteration 1: `${{ steps.capture_baseline.outputs.screenshot_dir }}` (manifest: `${{ steps.capture_baseline.outputs.manifest_path }}`)
+            - Later iterations: list `${{ run.artifactsDir }}/ux-screenshots/` and use the newest
+              `after-iteration-*` directory (normally `after-iteration-<previous iteration>`; it contains its own `manifest.json`).
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+            Last post-fix check stderr: ${{ loop.lastCheckStderr }}
+
+            First read the view descriptions so you understand what each view does, then visually inspect
+            every state screenshot (dark and light) with your image-reading tool.
+            The bar is: the UX must be as simple as possible and look world-class - clean visual hierarchy,
+            purposeful spacing and alignment, clear typography, legible contrast, calm semantic-token color
+            (no hardcoded colors or gradients), an obvious primary action, and polished empty/loading/error states.
+
+            For every view and state return:
+            (a) exactly how to improve the current view - concrete, actionable changes (layout, hierarchy,
+                spacing, typography, color and contrast, microcopy, states, interactions)
+            (b) any other feedback that would make it look better (consistency across views, polish, delight).
+
+            If a screenshot is missing or unreadable, set verdict `needs work` and explain what could not be reviewed.
+            Set verdict `looking good` ONLY when every reviewed view and state already meets the world-class bar;
+            otherwise `needs work`.
+          outputs:
+            feedback:
+              type: string
+              required: true
+              description: Full UX review feedback for the current screenshots
+            improvements:
+              type: string_array
+              required: true
+              description: Concrete, actionable improvements to apply to the views
+            verdict:
+              type: enum
+              values: [looking good, needs work]
+              required: true
+              description: looking good only when every reviewed view and state meets the world-class bar
+        optimizer:
+          kind: agent
+          title: Apply UX Improvements (OMP)
+          role: ux_engineer
+          useWorktree: true
+          prompt: |
+            You are implementing UX improvements for the Helix app, covering these sections / views:
+            ${{ inputs.sections }}
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Reviewer feedback:
+            ${{ loop.lastEvaluatorOutputs.feedback }}
+
+            Improvements to apply:
+            ${{ loop.lastEvaluatorOutputs.improvements }}
+
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+
+            Apply every improvement above to the frontend in this worktree, following AGENTS.md:
+            - Use semantic theme tokens only; no hardcoded colors, gradients, or dark:-only overrides.
+            - Use `SearchableConfigSelect` instead of native select elements.
+            - Keep all 5 locales (en, zh-CN, es, de, fr) synchronized for new or changed copy.
+            - Keep changes focused on the reviewed sections / views and do not break other screens.
+
+            Then verify and recapture:
+            1. If `node_modules` is missing in this worktree, run `pnpm install --frozen-lockfile`.
+            2. Run `pnpm run build` and fix any failures.
+            3. Run the built app in the background (`node scripts/qa-mock-server.mjs --port 0`), navigate to the
+               same views, EXERCISE ALL OF THEIR FUNCTIONALITY again, and capture a screenshot of EVERY distinct
+               state in both dark and light themes at 1440x900 into
+               `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/<view-slug>/<NN>-<state-slug>-<theme>.png`.
+               Write the matching manifest to `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/manifest.json`
+               covering the same views and states as the baseline so the next Hydrogen review can compare every state.
+               Stop the server and browser and remove temporary browser profiles when done.
+            Do not commit screenshots or scratch scripts. Return `summary`, `updated_files`, and `screenshots`.
+          outputs:
+            summary:
+              type: string
+              required: true
+              description: What was changed to address the review feedback
+            updated_files:
+              type: file_path_array
+              required: false
+              description: Source files changed
+            screenshots:
+              type: file_path_array
+              required: false
+              description: Screenshots recaptured after the fixes
+        postFixCheck:
+          kind: check
+          title: Build After Fix
+          command: pnpm run build
+          expect: exit_0
+          timeoutSeconds: 600
+
+  - id: report
+    name: UX Review Report
+    description: Write a concise report of the UX iterations, what changed, and where the final screenshots are.
+    steps:
+      - id: ux_report
+        kind: agent
+        title: Write UX Review Report
+        role: ux_engineer
+        useWorktree: false
+        prompt: |
+          The UX review iteration finished for these sections / views: ${{ inputs.sections }}
+
+          Loop verdict: ${{ steps.ux_review_loop.outputs.verdict }}
+          Iterations used: ${{ steps.ux_review_loop.outputs.iterationsUsed }} of ${{ steps.ux_review_loop.outputs.maxIterations }}
+          View descriptions: `${{ steps.describe_views.outputs.descriptions_path }}`
+
+          Write a concise report to `${{ run.artifactsDir }}/ux-review-report.md` covering:
+          - Each reviewed view and its final verdict
+          - What changed per iteration and the files touched
+          - Paths to the final dark + light screenshots for every state
+          - Any remaining polish ideas that did not block looking good
+
+          Do NOT edit tracked application files in this step. Return the report path.
+        outputs:
+          report_path:
+            type: file_path
+            required: false
+            description: Path to the generated UX review report

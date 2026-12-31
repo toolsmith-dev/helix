@@ -1,13 +1,14 @@
 # Quality Pipeline: Feature Development & Release QA Workflows
 
-This repo now has two git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
+This repo now has three git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
 
 | Workflow | File | Category | Purpose |
 | --- | --- | --- | --- |
 | `feature-development` | `.helix/workflows/feature-development.yaml` | `shipping` | Per-feature path: spec -> human spec gate -> implementation worktrees -> deterministic checks -> bounded review-fix loop -> final human gate -> PR or handoff. |
 | `release-qa` | `.helix/workflows/release-qa.yaml` | `release` | Pre-release gate: git-clean preflight -> full deterministic gates -> independent QA/dogfood audit -> bounded QA-fix loop -> human release approval -> handoff. |
+| `ux-world-class-iteration` | `.helix/workflows/ux-world-class-iteration.yaml` | `review` | Iterative UX polish: build and run the app in QA mode -> OMP exercises every control on the requested views and screenshots every state -> GitHub Copilot CLI Neon describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says `looking good`. |
 
-Both workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
+All three workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
 
 ## Root-Cause Analysis: Why Earlier QA Missed Issues
 
@@ -49,9 +50,21 @@ The previous process tested implementation boundaries and trusted them as releas
 5. **Final Human Release Gate (`approve_release`)** — previews the QA report/evidence artifacts; approve / rework (routes back to `qa_dogfood`) / reject; 48h timeout.
 6. **Post-Gate Handoff (`release_handoff`, role `release_engineer`)** — runs only after approval, writes `${{ run.artifactsDir }}/release-handoff.md`, and makes no tag/push/publish/merge side effects. This is what transitions an approved run to `completed`.
 
+### `ux-world-class-iteration.yaml`
+
+`ux-world-class-iteration` exercises the app in QA mode, describes what each view does, and iterates visually on the UX of the named sections until Hydrogen approves:
+
+1. **Build** — `check_node_deps` runs `pnpm install --frozen-lockfile`, then `check_build` (depends on `check_node_deps`) runs `pnpm run build`; both are required `exit_0` gates that fail closed.
+2. **Capture Baseline Screenshots (`capture_baseline`, role `ux_engineer`, OMP, no worktree)** — starts the seeded QA backend (`node scripts/qa-mock-server.mjs --port 0`), navigates to every section in the `sections` input, exercises all functionality there (menus, pickers, tabs, dialogs, filters, primary/secondary actions, empty/loading/error states), captures dark + light screenshots of every state under `${{ run.artifactsDir }}/ux-screenshots/baseline/`, and writes `manifest.json` mapping views and states to screenshot files. Returns `screenshot_dir`, `manifest_path`, and `screenshot_files`.
+3. **Describe Views (`describe_views`, role `ux_describer` = GitHub Copilot CLI + `gemini-4-neon`, no worktree)** — reads the manifest and screenshots and writes `${{ run.artifactsDir }}/ux-view-descriptions.md` describing what each view and state does, returning `descriptions_path` and `summary`.
+4. **Bounded Review-Fix Loop (`ux_review_loop`)** — `maxIterations: 6`, `onExhausted: human_gate`, `passWhen` on `${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}`. The evaluator (role `ux_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, no worktree) reads the descriptions and newest screenshots and returns `feedback`, `improvements`, and `verdict` (`looking good` | `needs work`); the optimizer (role `ux_engineer`, worktree) applies the improvements following AGENTS.md design rules, rebuilds, re-exercises the views, and recaptures every state into `${{ run.artifactsDir }}/ux-screenshots/after-iteration-<N>/` with its own `manifest.json`; `postFixCheck` runs `pnpm run build`.
+5. **Report (`ux_report`, role `ux_engineer`, OMP, no worktree)** — writes `${{ run.artifactsDir }}/ux-review-report.md` with per-view verdicts, changes per iteration, final screenshot paths, and remaining polish ideas.
+
+The `sections` input is primary and required. Role/config defaults: `ux_describer` = GitHub Copilot CLI + `gemini-4-neon`, `ux_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, and the capture/optimizer/report agents default to OMP + `homelab/auto` with `ux_engineer` `thinking: auto`; `bindingPolicy: fallback` lets session/project defaults apply when a configured layer does not resolve.
+
 ## Configuring Your Agent and Model
 
-Both YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
+All three YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
 
 - `bindingPolicy: fallback`
 - `team.defaultAgentKind: omp` (Oh My Pi)
@@ -106,7 +119,7 @@ pnpm run qa:screenshot -- --out <temp-dir> --theme both
 
 ## Regression Coverage Added by the Workflows
 
-`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, include the `check_node_deps` bootstrap step (`pnpm install --frozen-lockfile`, `exit_0`, fail action) with `check_frontend_typecheck` depending on it, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback).
+`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, include the `check_node_deps` bootstrap step (`pnpm install --frozen-lockfile`, `exit_0`, fail action) with `check_frontend_typecheck` depending on it, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback). It also asserts `ux-world-class-iteration` parses and validates with zero diagnostics and wires the `sections` input, build gates, baseline capture with its state manifest, the Neon `describe_views` step, and the Copilot-Hydrogen / OMP review loop in stage order.
 
 `crates/helix-core/tests/integration/workflows_quality_pipeline_e2e_tests.rs` closes the schema/runtime gap without an LLM:
 

@@ -50,6 +50,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
         "pr-review-fix",
         "feature-development",
         "release-qa",
+        "ux-world-class-iteration",
     ];
     for slug in expected_slugs {
         let path = workflows_dir.join(format!("{}.yaml", slug));
@@ -621,6 +622,188 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(handoff_prompt.contains("steps.approve_release.outputs.note"));
                 assert!(handoff_prompt.contains("Do NOT tag"));
                 assert!(stage_idx_of("approve_release") < stage_idx_of("release_handoff"));
+
+                for step in &all_steps {
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                    for actor in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(actor.agent_connection_id.is_none());
+                        assert!(actor.target_node_id.is_none());
+                    }
+                }
+            }
+            "ux-world-class-iteration" => {
+                assert_eq!(def.category, "review");
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+
+                let sections_input = def
+                    .inputs
+                    .get("sections")
+                    .expect("ux workflow must declare a 'sections' input");
+                assert_eq!(sections_input.input_type, WorkflowInputType::Text);
+                assert!(sections_input.required);
+                assert!(sections_input.primary);
+
+                let team = def.team.as_ref().expect("ux workflow team defaults");
+                assert!(
+                    team.preset.is_none(),
+                    "repo workflows must not use local team.preset"
+                );
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.auto_merge_worktrees, Some(true));
+                assert_eq!(team.auto_approve_workers, Some(true));
+
+                let describer_role = def
+                    .roles
+                    .get("ux_describer")
+                    .expect("ux workflow must declare a 'ux_describer' role");
+                assert_eq!(describer_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    describer_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(describer_role.model.as_deref(), Some("gemini-4-neon"));
+
+                let reviewer_role = def
+                    .roles
+                    .get("ux_reviewer")
+                    .expect("ux workflow must declare a 'ux_reviewer' role");
+                assert_eq!(reviewer_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    reviewer_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(reviewer_role.model.as_deref(), Some("gemini-4-hydrogen"));
+
+                let engineer_role = def
+                    .roles
+                    .get("ux_engineer")
+                    .expect("ux workflow must declare a 'ux_engineer' role");
+                assert_eq!(
+                    engineer_role.config_options.get("thinking").map(String::as_str),
+                    Some("auto")
+                );
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+                let stage_idx = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+
+                let node_deps = find_step("check_node_deps");
+                assert_eq!(node_deps.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    node_deps.command.as_deref(),
+                    Some("pnpm install --frozen-lockfile")
+                );
+                assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+
+                let build_check = find_step("check_build");
+                assert_eq!(build_check.kind, WorkflowStepKind::Check);
+                assert_eq!(build_check.command.as_deref(), Some("pnpm run build"));
+                assert_eq!(build_check.expect, Some(CheckExpectation::Exit0));
+                assert!(
+                    build_check.depends_on.iter().any(|dep| dep == "check_node_deps"),
+                    "check_build must depend on check_node_deps"
+                );
+
+                let capture = find_step("capture_baseline");
+                assert_eq!(capture.kind, WorkflowStepKind::Agent);
+                assert_eq!(capture.role.as_deref(), Some("ux_engineer"));
+                assert_eq!(capture.use_worktree, Some(false));
+                let capture_prompt = capture.prompt.as_deref().unwrap_or("");
+                assert!(
+                    capture_prompt.contains("${{ inputs.sections }}"),
+                    "capture prompt must reference inputs.sections"
+                );
+                assert!(
+                    capture_prompt.contains("manifest.json"),
+                    "capture prompt must write a state manifest"
+                );
+                assert!(capture.outputs.contains_key("screenshot_dir"));
+                let manifest_out = capture
+                    .outputs
+                    .get("manifest_path")
+                    .expect("capture step must emit manifest_path");
+                assert_eq!(manifest_out.output_type, WorkflowOutputType::FilePath);
+                assert!(manifest_out.required);
+
+                let describe = find_step("describe_views");
+                assert_eq!(describe.kind, WorkflowStepKind::Agent);
+                assert_eq!(describe.role.as_deref(), Some("ux_describer"));
+                assert_eq!(describe.use_worktree, Some(false));
+                let describe_prompt = describe.prompt.as_deref().unwrap_or("");
+                assert!(
+                    describe_prompt.contains("steps.capture_baseline.outputs.manifest_path"),
+                    "describe prompt must read the capture manifest"
+                );
+                let descriptions_out = describe
+                    .outputs
+                    .get("descriptions_path")
+                    .expect("describe step must emit descriptions_path");
+                assert_eq!(descriptions_out.output_type, WorkflowOutputType::FilePath);
+                assert!(descriptions_out.required);
+
+                let loop_step = find_step("ux_review_loop");
+                assert_eq!(loop_step.kind, WorkflowStepKind::Loop);
+                assert_eq!(loop_step.max_iterations, Some(6));
+                assert_eq!(
+                    loop_step.on_exhausted,
+                    Some(LoopExhaustedPolicy::HumanGate)
+                );
+                assert_eq!(
+                    loop_step.pass_when.as_deref(),
+                    Some("${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}")
+                );
+
+                let evaluator = loop_step.evaluator.as_ref().expect("ux loop evaluator");
+                assert_eq!(evaluator.role.as_deref(), Some("ux_reviewer"));
+                assert_eq!(evaluator.use_worktree, Some(false));
+                assert!(
+                    evaluator
+                        .prompt
+                        .contains("steps.describe_views.outputs.descriptions_path"),
+                    "evaluator prompt must read the Neon view descriptions"
+                );
+                assert!(evaluator.outputs.contains_key("feedback"));
+                assert!(evaluator.outputs.contains_key("improvements"));
+                let verdict = evaluator
+                    .outputs
+                    .get("verdict")
+                    .expect("evaluator verdict output");
+                assert_eq!(verdict.output_type, WorkflowOutputType::Enum);
+                assert_eq!(
+                    verdict.values,
+                    vec!["looking good".to_string(), "needs work".to_string()]
+                );
+
+                let optimizer = loop_step.optimizer.as_ref().expect("ux loop optimizer");
+                assert_eq!(optimizer.role.as_deref(), Some("ux_engineer"));
+                assert_eq!(optimizer.use_worktree, Some(true));
+
+                let post_fix = loop_step
+                    .post_fix_check
+                    .as_ref()
+                    .expect("ux loop postFixCheck");
+                assert_eq!(post_fix.command, "pnpm run build");
+                assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
+
+                assert!(stage_idx("check_build") < stage_idx("capture_baseline"));
+                assert!(stage_idx("capture_baseline") < stage_idx("describe_views"));
+                assert!(stage_idx("describe_views") < stage_idx("ux_review_loop"));
 
                 for step in &all_steps {
                     assert!(step.agent_connection_id.is_none());
