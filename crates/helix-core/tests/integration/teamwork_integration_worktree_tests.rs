@@ -1769,6 +1769,7 @@ struct ResolveOnGateAwaitingSink {
     acp: Arc<AcpSessionManager>,
     delay_ms: u64,
     triggered: std::sync::atomic::AtomicBool,
+    shared_sink: std::sync::OnceLock<std::sync::Weak<dyn EventSink>>,
     terminal_events: Mutex<Vec<Value>>,
     observed_worktree: Mutex<Option<(String, String)>>,
 }
@@ -1797,12 +1798,20 @@ impl EventSink for ResolveOnGateAwaitingSink {
             let db = self.db.clone();
             let acp = self.acp.clone();
             let delay_ms = self.delay_ms;
+            // Mirror production, where the same global sink is passed to the DAG and to
+            // `resolve_workflow_gate`: whichever DAG finishes the run (original or
+            // resolver-resumed) must emit its terminal event through this sink.
+            let shared_sink = self
+                .shared_sink
+                .get()
+                .expect("shared sink set before DAG execution")
+                .upgrade();
             tokio::spawn(async move {
                 if delay_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }
                 let _ = helix_core::teamwork::engine::resolve_workflow_gate(
-                    None,
+                    shared_sink,
                     db,
                     acp,
                     helix_core::teamwork::ResolveWorkflowGateInput {
@@ -1885,10 +1894,14 @@ async fn fast_gate_approve_on_check_workflow_cleans_integration_worktree() {
             acp: acp.clone(),
             delay_ms,
             triggered: std::sync::atomic::AtomicBool::new(false),
+            shared_sink: std::sync::OnceLock::new(),
             terminal_events: Mutex::new(Vec::new()),
             observed_worktree: Mutex::new(None),
         });
         let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        sink.shared_sink
+            .set(Arc::downgrade(&sink_dyn))
+            .expect("shared sink set once");
         execute_teamwork_dag(Some(sink_dyn), db.clone(), acp.clone(), run.id.clone()).await;
 
         let completed = wait_for_terminal_run(&db, &run.id).await;
