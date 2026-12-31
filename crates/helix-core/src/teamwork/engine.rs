@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -1469,6 +1469,209 @@ pub async fn ensure_teamwork_run_integration_worktree(
     Ok(Some((wt_path, wt_branch)))
 }
 
+const WORKTREE_CLEANUP_MAX_ATTEMPTS: u32 = 4;
+const WORKTREE_CLEANUP_BACKOFF_MS: [u64; 3] = [50, 150, 400];
+
+#[cfg(any(test, debug_assertions))]
+fn injected_worktree_cleanup_failures() -> &'static StdMutex<HashMap<String, usize>> {
+    static INJECTED: LazyLock<StdMutex<HashMap<String, usize>>> =
+        LazyLock::new(|| StdMutex::new(HashMap::new()));
+    &INJECTED
+}
+
+/// Test seam: make the next `count` worktree removal attempts for `path` fail with a
+/// simulated Windows sharing violation (`os error 32`). Pass `count = 0` to clear.
+#[cfg(any(test, debug_assertions))]
+#[doc(hidden)]
+pub fn inject_worktree_cleanup_failure_for_path(path: &str, count: usize) {
+    let mut map = injected_worktree_cleanup_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if count == 0 {
+        map.remove(path.trim());
+    } else {
+        map.insert(path.trim().to_string(), count);
+    }
+}
+
+#[cfg(any(test, debug_assertions))]
+fn maybe_injected_worktree_cleanup_failure(path: &str) -> Option<String> {
+    let mut map = injected_worktree_cleanup_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let remaining = map.get_mut(path.trim())?;
+    if *remaining == 0 {
+        map.remove(path.trim());
+        return None;
+    }
+    *remaining -= 1;
+    Some("Failed to remove worktree directory: os error 32 (sharing violation)".to_string())
+}
+
+#[cfg(not(any(test, debug_assertions)))]
+fn maybe_injected_worktree_cleanup_failure(_path: &str) -> Option<String> {
+    None
+}
+
+fn is_retryable_worktree_removal_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    [
+        "os error 32",
+        "sharing violation",
+        "being used by another process",
+        "used by another process",
+        "os error 5",
+        "access is denied",
+        "permission denied",
+        "directory not empty",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+async fn cleanup_worktree_with_retry(
+    repo_dir: &str,
+    worktree_path: &str,
+    branch: Option<&str>,
+) -> Result<crate::worktree::SafeWorktreeCleanupOutcome, String> {
+    for attempt in 0..WORKTREE_CLEANUP_MAX_ATTEMPTS {
+        let attempt_err = if let Some(injected) =
+            maybe_injected_worktree_cleanup_failure(worktree_path)
+        {
+            Some(injected)
+        } else {
+            let repo = repo_dir.to_string();
+            let wt = worktree_path.to_string();
+            let br = branch.map(str::to_string);
+            let result = tokio::task::spawn_blocking(move || {
+                crate::worktree::cleanup_worktree_if_safe(&repo, &wt, br.as_deref(), true, true)
+            })
+            .await;
+            match result {
+                Ok(Ok(outcome)) => return Ok(outcome),
+                Ok(Err(err)) => Some(err),
+                Err(err) => return Err(format!("worktree cleanup task failed: {}", err)),
+            }
+        };
+        let Some(err) = attempt_err else {
+            continue;
+        };
+        if !is_retryable_worktree_removal_error(&err) {
+            return Err(err);
+        }
+        let next_attempt = attempt + 1;
+        if next_attempt >= WORKTREE_CLEANUP_MAX_ATTEMPTS {
+            return Err(err);
+        }
+        eprintln!(
+            "[helix] Warning: worktree cleanup attempt {}/{} failed for '{}': {}; retrying after {}ms",
+            next_attempt,
+            WORKTREE_CLEANUP_MAX_ATTEMPTS,
+            worktree_path,
+            err,
+            WORKTREE_CLEANUP_BACKOFF_MS[attempt as usize]
+        );
+        tokio::time::sleep(Duration::from_millis(
+            WORKTREE_CLEANUP_BACKOFF_MS[attempt as usize],
+        ))
+        .await;
+    }
+    Err("worktree cleanup exhausted retries".to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeCleanupPrecheck {
+    Eligible,
+    Missing,
+    Ineligible,
+    NoRepo,
+}
+
+fn worktree_cleanup_precheck_sync(
+    repo_dir: Option<&str>,
+    worktree_path: &str,
+    branch: Option<&str>,
+) -> WorktreeCleanupPrecheck {
+    let wt = worktree_path.trim();
+    if wt.is_empty() {
+        return WorktreeCleanupPrecheck::Ineligible;
+    }
+    if !Path::new(wt).exists() {
+        return WorktreeCleanupPrecheck::Missing;
+    }
+    let Some(repo) = repo_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return WorktreeCleanupPrecheck::NoRepo;
+    };
+    if worktree_paths_match(repo, wt) {
+        return WorktreeCleanupPrecheck::Ineligible;
+    }
+    if !crate::worktree::is_worktree_clean(wt) {
+        return WorktreeCleanupPrecheck::Ineligible;
+    }
+    if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if !crate::worktree::is_branch_merged_into_target(repo, br) {
+            return WorktreeCleanupPrecheck::Ineligible;
+        }
+        if crate::worktree::has_unpushed_commits(repo, br) {
+            return WorktreeCleanupPrecheck::Ineligible;
+        }
+    }
+    WorktreeCleanupPrecheck::Eligible
+}
+
+async fn worktree_cleanup_precheck(
+    repo_dir: Option<&str>,
+    worktree_path: &str,
+    branch: Option<&str>,
+) -> WorktreeCleanupPrecheck {
+    let repo = repo_dir.map(str::to_string);
+    let wt = worktree_path.to_string();
+    let br = branch.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        worktree_cleanup_precheck_sync(repo.as_deref(), &wt, br.as_deref())
+    })
+    .await
+    .unwrap_or(WorktreeCleanupPrecheck::Ineligible)
+}
+
+/// Closes idle cached ACP clients (and PTYs) whose session references `worktree_path`
+/// via its configured worktree, cached working directory, or working-dir override.
+/// Active turns/workstreams must be checked by the caller before calling this.
+async fn evict_sessions_referencing_worktree(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    worktree_path: &str,
+) {
+    let session_ids =
+        service::session_ids_referencing_worktree(db, Some(acp_manager), worktree_path).await;
+    for sid in session_ids {
+        if let Some(cached) = acp_manager.sessions.lock().await.remove(&sid) {
+            let _ = cached.client.close().await;
+        }
+        acp_manager.pty_manager.close_for_session(&sid);
+    }
+    let mut overrides = acp_manager.session_working_dir_overrides.lock().await;
+    overrides.retain(|_, dir| {
+        !service::normalized_path_is_same_or_inside(dir, worktree_path)
+    });
+}
+
+#[derive(Debug, Clone)]
+struct TaskWorktreeCleanupTarget {
+    worker_session_id: Option<String>,
+    worktree_path: String,
+    branch: Option<String>,
+    repo_dir: Option<String>,
+}
+
+enum IntegrationCleanupDisposition {
+    Done,
+    Deferred {
+        worktree_path: String,
+        reason: String,
+    },
+}
+
 fn worktree_paths_match(a: &str, b: &str) -> bool {
     let a = a.trim();
     let b = b.trim();
@@ -1510,6 +1713,61 @@ pub async fn cleanup_teamwork_run_integration_worktree(
     acp_manager: Option<&AcpSessionManager>,
     run_id: &str,
 ) {
+    let disposition =
+        cleanup_teamwork_run_integration_worktree_inner(db, sink, acp_manager, run_id).await;
+    match disposition {
+        IntegrationCleanupDisposition::Done => {
+            if let Some(mgr) = acp_manager {
+                mgr.deferred_worktree_cleanups.lock().await.remove(run_id);
+            }
+        }
+        IntegrationCleanupDisposition::Deferred {
+            worktree_path,
+            reason,
+        } => {
+            if let Some(mgr) = acp_manager {
+                let should_log = {
+                    let mut map = mgr.deferred_worktree_cleanups.lock().await;
+                    let changed = map
+                        .get(run_id)
+                        .map(|prev| {
+                            prev.reason != reason || prev.worktree_path != worktree_path
+                        })
+                        .unwrap_or(true);
+                    map.insert(
+                        run_id.to_string(),
+                        crate::service::DeferredWorktreeCleanup {
+                            run_id: run_id.to_string(),
+                            worktree_path: worktree_path.clone(),
+                            reason: reason.clone(),
+                            db: db.clone(),
+                            sink: sink.cloned(),
+                        },
+                    );
+                    changed
+                };
+                if should_log {
+                    eprintln!(
+                        "[helix] Deferred worktree cleanup for teamwork run {} (path '{}'): {}",
+                        run_id, worktree_path, reason
+                    );
+                }
+            } else {
+                eprintln!(
+                    "[helix] Deferred worktree cleanup for teamwork run {} (path '{}'): {}",
+                    run_id, worktree_path, reason
+                );
+            }
+        }
+    }
+}
+
+async fn cleanup_teamwork_run_integration_worktree_inner(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<&AcpSessionManager>,
+    run_id: &str,
+) -> IntegrationCleanupDisposition {
     let run = match get_teamwork_run(db, run_id).await {
         Ok(run) => run,
         Err(err) => {
@@ -1517,32 +1775,33 @@ pub async fn cleanup_teamwork_run_integration_worktree(
                 "[helix] Warning: failed to load teamwork run {} for integration worktree cleanup: {}",
                 run_id, err
             );
-            return;
+            return IntegrationCleanupDisposition::Done;
         }
     };
     if run.remote_run_id.is_some() {
-        return;
+        return IntegrationCleanupDisposition::Done;
     }
-    let Some(wt_path) = run
-        .integration_worktree_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-    else {
-        return;
-    };
     if !crate::ui_preferences::get_ui_settings(db)
         .await
         .auto_cleanup_merged_worktrees
     {
-        return;
-    }
-    if service::has_active_session_in_worktree(db, acp_manager, &wt_path).await {
-        return;
+        return IntegrationCleanupDisposition::Done;
     }
 
     let host_session = service::get_session(db, run.session_id.clone()).await.ok();
+    let integration_wt = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let integration_branch = run
+        .integration_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
     let mut repo_dir: Option<String> = None;
     if let Some(pid) = host_session
         .as_ref()
@@ -1558,146 +1817,344 @@ pub async fn cleanup_teamwork_run_integration_worktree(
             }
         }
     }
-    let repo_dir =
-        repo_dir.or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&wt_path));
-    let branch = run
-        .integration_branch
+    if repo_dir.is_none() {
+        if let Some(wt) = integration_wt.as_deref() {
+            repo_dir = crate::worktree::resolve_main_repo_root_from_worktree(wt);
+        }
+    }
+
+    let task_discovery_dir = integration_wt
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    let outcome = if let Some(repo) = repo_dir {
-        let wt_clone = wt_path.clone();
-        let br_clone = branch.clone();
-        match tokio::task::spawn_blocking(move || {
-            crate::worktree::cleanup_worktree_if_safe(
-                &repo,
-                &wt_clone,
-                br_clone.as_deref(),
-                true,
-                true,
-            )
-        })
-        .await
-        {
-            Ok(Ok(outcome)) => Some(outcome),
-            Ok(Err(err)) => {
-                eprintln!(
-                    "[helix] Warning: failed to clean integration worktree '{}' for teamwork run {}: {}",
-                    wt_path, run.id, err
-                );
-                None
-            }
-            Err(err) => {
-                eprintln!(
-                    "[helix] Warning: integration worktree cleanup task failed for teamwork run {}: {}",
-                    run.id, err
-                );
-                None
-            }
-        }
-    } else if !std::path::Path::new(&wt_path).exists() {
-        // Repo cannot be resolved (e.g., project removed) but the worktree directory is
-        // already gone: treat as not-found so stale metadata is cleared without touching git.
-        Some(crate::worktree::SafeWorktreeCleanupOutcome::NotFound {
-            branch_deleted: false,
-        })
-    } else {
-        eprintln!(
-            "[helix] Warning: could not resolve repository for integration worktree '{}' of teamwork run {}; leaving worktree untouched",
-            wt_path, run.id
-        );
-        None
-    };
-
-    let Some(outcome) = outcome else {
-        return;
-    };
-    let (removed_or_missing, branch_deleted) = match outcome {
-        crate::worktree::SafeWorktreeCleanupOutcome::Removed { branch_deleted }
-        | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { branch_deleted } => {
-            (true, branch_deleted)
-        }
-        _ => (false, false),
-    };
-    if !removed_or_missing {
-        return;
-    }
-
-    let now = Utc::now();
-    let update_run = if branch_deleted {
-        query(
-            "UPDATE teamwork_runs SET integration_worktree_path = NULL, integration_branch = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(&run.id)
-        .execute(db)
-        .await
-    } else {
-        query(
-            "UPDATE teamwork_runs SET integration_worktree_path = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(&run.id)
-        .execute(db)
-        .await
-    };
-    if let Err(err) = update_run {
-        eprintln!(
-            "[helix] Warning: failed to clear integration worktree metadata for teamwork run {}: {}",
-            run.id, err
-        );
-    }
-    if let Ok(updated_run) = get_teamwork_run(db, &run.id).await {
-        emit_run_updated(sink, &updated_run);
-    }
-
-    if let Some(session) = host_session {
-        let session_path_matches = session
-            .worktree_path
-            .as_deref()
-            .is_some_and(|p| worktree_paths_match(p, &wt_path));
-        if !session_path_matches {
-            return;
-        }
-        let session_branch_matches = branch.as_deref().is_some_and(|br| {
-            session
+        .filter(|p| Path::new(p).exists())
+        .map(ToString::to_string)
+        .or_else(|| repo_dir.clone());
+    let mut task_targets: Vec<TaskWorktreeCleanupTarget> = Vec::new();
+    if let Ok(tasks) = list_teamwork_tasks(db, run_id).await {
+        for task in tasks {
+            let Some(branch) = task
                 .worktree_branch
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|sb| !sb.is_empty() && sb == br)
-        });
-        if let Some(mgr) = acp_manager {
-            if let Some(stale) = mgr.sessions.lock().await.remove(&session.id) {
-                let _ = stale.client.close().await;
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            let mut task_wt = resolve_task_session_worktree_path(db, &task).await;
+            if task_wt.is_none() {
+                if let Some(dir) = task_discovery_dir.as_deref() {
+                    let dir = dir.to_string();
+                    let br = branch.clone();
+                    task_wt = tokio::task::spawn_blocking(move || {
+                        find_worktree_path_for_branch(&dir, &br)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                }
             }
-            mgr.pty_manager.close_for_session(&session.id);
-        }
-        let update_session = if session_branch_matches {
-            query(
-                "UPDATE sessions SET worktree_path = NULL, worktree_branch = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
-            )
-            .bind(&now)
-            .bind(&session.id)
-            .execute(db)
-            .await
-        } else {
-            query(
-                "UPDATE sessions SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
-            )
-            .bind(&now)
-            .bind(&session.id)
-            .execute(db)
-            .await
-        };
-        if let Err(err) = update_session {
-            eprintln!(
-                "[helix] Warning: failed to clear host session worktree metadata for session {} (run {}): {}",
-                session.id, run.id, err
-            );
+            let Some(task_wt) = task_wt else {
+                continue;
+            };
+            let task_repo_dir = if let Some(int_wt) = integration_wt.as_deref() {
+                if Path::new(int_wt).exists() {
+                    Some(int_wt.to_string())
+                } else {
+                    repo_dir.clone()
+                }
+            } else {
+                repo_dir
+                    .clone()
+                    .or_else(|| crate::worktree::resolve_main_repo_root_from_worktree(&task_wt))
+            };
+            task_targets.push(TaskWorktreeCleanupTarget {
+                worker_session_id: task.worker_session_id,
+                worktree_path: task_wt,
+                branch: Some(branch),
+                repo_dir: task_repo_dir,
+            });
         }
     }
+
+    let integration_precheck = if let Some(wt) = integration_wt.as_deref() {
+        worktree_cleanup_precheck(repo_dir.as_deref(), wt, integration_branch.as_deref()).await
+    } else {
+        WorktreeCleanupPrecheck::Ineligible
+    };
+
+    let mut deferred: Option<(String, String)> = None;
+    let mut attempt_integration = false;
+    if let Some(wt) = integration_wt.as_deref() {
+        match integration_precheck {
+            WorktreeCleanupPrecheck::Eligible | WorktreeCleanupPrecheck::Missing => {
+                if service::has_active_session_in_worktree(db, acp_manager, wt).await {
+                    return IntegrationCleanupDisposition::Deferred {
+                        worktree_path: wt.to_string(),
+                        reason: format!(
+                            "active session is still using integration worktree '{}'",
+                            wt
+                        ),
+                    };
+                }
+                attempt_integration = true;
+            }
+            WorktreeCleanupPrecheck::NoRepo => {
+                deferred = Some((
+                    wt.to_string(),
+                    format!(
+                        "could not resolve repository for integration worktree '{}' of teamwork run {}; leaving worktree untouched",
+                        wt, run.id
+                    ),
+                ));
+            }
+            WorktreeCleanupPrecheck::Ineligible => {}
+        }
+    }
+
+    let mut task_clean_plan: Vec<TaskWorktreeCleanupTarget> = Vec::new();
+    for target in task_targets {
+        let pre = worktree_cleanup_precheck(
+            target.repo_dir.as_deref(),
+            &target.worktree_path,
+            target.branch.as_deref(),
+        )
+        .await;
+        match pre {
+            WorktreeCleanupPrecheck::Eligible | WorktreeCleanupPrecheck::Missing => {
+                if service::has_active_session_in_worktree(
+                    db,
+                    acp_manager,
+                    &target.worktree_path,
+                )
+                .await
+                {
+                    return IntegrationCleanupDisposition::Deferred {
+                        worktree_path: target.worktree_path.clone(),
+                        reason: format!(
+                            "active session is still using task worktree '{}'",
+                            target.worktree_path
+                        ),
+                    };
+                }
+                task_clean_plan.push(target);
+            }
+            WorktreeCleanupPrecheck::NoRepo => {
+                if deferred.is_none() {
+                    deferred = Some((
+                        target.worktree_path.clone(),
+                        format!(
+                            "could not resolve repository for task worktree '{}' of teamwork run {}; leaving worktree untouched",
+                            target.worktree_path, run.id
+                        ),
+                    ));
+                }
+            }
+            WorktreeCleanupPrecheck::Ineligible => {}
+        }
+    }
+
+    // Release idle cached ACP clients / PTYs whose cwd references these worktrees
+    // BEFORE attempting directory removal (Windows keeps the directory locked while a
+    // live child still holds it as its working directory).
+    if let Some(mgr) = acp_manager {
+        for target in &task_clean_plan {
+            evict_sessions_referencing_worktree(db, mgr, &target.worktree_path).await;
+        }
+        if attempt_integration {
+            if let Some(wt) = integration_wt.as_deref() {
+                evict_sessions_referencing_worktree(db, mgr, wt).await;
+            }
+        }
+    }
+
+    for target in task_clean_plan {
+        let outcome_res = if let Some(repo) = target.repo_dir.as_deref() {
+            cleanup_worktree_with_retry(
+                repo,
+                &target.worktree_path,
+                target.branch.as_deref(),
+            )
+            .await
+        } else if !Path::new(&target.worktree_path).exists() {
+            Ok(crate::worktree::SafeWorktreeCleanupOutcome::NotFound {
+                branch_deleted: false,
+            })
+        } else {
+            Err("could not resolve repository".to_string())
+        };
+        match outcome_res {
+            Ok(
+                crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. },
+            ) => {
+                if let Some(wsid) = target.worker_session_id.as_deref() {
+                    let _ = crate::worktree::prune_checkpoints_for_sessions(
+                        db,
+                        &[wsid.to_string()],
+                    )
+                    .await;
+                    let session_wt_matches = service::get_session(db, wsid.to_string())
+                        .await
+                        .ok()
+                        .and_then(|sess| sess.worktree_path)
+                        .is_some_and(|p| {
+                            service::normalize_worktree_path_for_compare(&p)
+                                == service::normalize_worktree_path_for_compare(
+                                    &target.worktree_path,
+                                )
+                        });
+                    if session_wt_matches {
+                        let now = Utc::now();
+                        let _ = query(
+                            "UPDATE sessions SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&now)
+                        .bind(wsid)
+                        .execute(db)
+                        .await;
+                    }
+                }
+            }
+            Ok(_skipped) => {}
+            Err(err) => {
+                if deferred.is_none() {
+                    deferred = Some((
+                        target.worktree_path.clone(),
+                        format!(
+                            "failed to clean task worktree '{}' for teamwork run {}: {}",
+                            target.worktree_path, run.id, err
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    if attempt_integration {
+        if let Some(wt_path) = integration_wt.as_deref() {
+            let outcome_res = if let Some(repo) = repo_dir.as_deref() {
+                cleanup_worktree_with_retry(
+                    repo,
+                    wt_path,
+                    integration_branch.as_deref(),
+                )
+                .await
+            } else if !Path::new(wt_path).exists() {
+                Ok(crate::worktree::SafeWorktreeCleanupOutcome::NotFound {
+                    branch_deleted: false,
+                })
+            } else {
+                Err("could not resolve repository".to_string())
+            };
+            match outcome_res {
+                Ok(outcome) => {
+                    let (removed_or_missing, branch_deleted) = match outcome {
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { branch_deleted }
+                        | crate::worktree::SafeWorktreeCleanupOutcome::NotFound {
+                            branch_deleted,
+                        } => (true, branch_deleted),
+                        _ => (false, false),
+                    };
+                    if removed_or_missing {
+                        let now = Utc::now();
+                        let update_run = if branch_deleted {
+                            query(
+                                "UPDATE teamwork_runs SET integration_worktree_path = NULL, integration_branch = NULL, updated_at = ? WHERE id = ?",
+                            )
+                            .bind(&now)
+                            .bind(&run.id)
+                            .execute(db)
+                            .await
+                        } else {
+                            query(
+                                "UPDATE teamwork_runs SET integration_worktree_path = NULL, updated_at = ? WHERE id = ?",
+                            )
+                            .bind(&now)
+                            .bind(&run.id)
+                            .execute(db)
+                            .await
+                        };
+                        if let Err(err) = update_run {
+                            eprintln!(
+                                "[helix] Warning: failed to clear integration worktree metadata for teamwork run {}: {}",
+                                run.id, err
+                            );
+                        }
+                        if let Ok(updated_run) = get_teamwork_run(db, &run.id).await {
+                            emit_run_updated(sink, &updated_run);
+                        }
+
+                        if let Some(session) = host_session {
+                            let session_path_matches = session
+                                .worktree_path
+                                .as_deref()
+                                .is_some_and(|p| worktree_paths_match(p, wt_path));
+                            if session_path_matches {
+                                let session_branch_matches =
+                                    integration_branch.as_deref().is_some_and(|br| {
+                                        session
+                                            .worktree_branch
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .is_some_and(|sb| !sb.is_empty() && sb == br)
+                                    });
+                                if let Some(mgr) = acp_manager {
+                                    if let Some(stale) =
+                                        mgr.sessions.lock().await.remove(&session.id)
+                                    {
+                                        let _ = stale.client.close().await;
+                                    }
+                                    mgr.pty_manager.close_for_session(&session.id);
+                                }
+                                let update_session = if session_branch_matches {
+                                    query(
+                                        "UPDATE sessions SET worktree_path = NULL, worktree_branch = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+                                    )
+                                    .bind(&now)
+                                    .bind(&session.id)
+                                    .execute(db)
+                                    .await
+                                } else {
+                                    query(
+                                        "UPDATE sessions SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+                                    )
+                                    .bind(&now)
+                                    .bind(&session.id)
+                                    .execute(db)
+                                    .await
+                                };
+                                if let Err(err) = update_session {
+                                    eprintln!(
+                                        "[helix] Warning: failed to clear host session worktree metadata for session {} (run {}): {}",
+                                        session.id, run.id, err
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    if deferred.is_none() {
+                        deferred = Some((
+                            wt_path.to_string(),
+                            format!(
+                                "failed to clean integration worktree '{}' for teamwork run {}: {}",
+                                wt_path, run.id, err
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((worktree_path, reason)) = deferred {
+        return IntegrationCleanupDisposition::Deferred {
+            worktree_path,
+            reason,
+        };
+    }
+    IntegrationCleanupDisposition::Done
 }
 
 /// Start a Teamwork run routed through this host's `LocalWorkstreamGovernor` when the
@@ -12141,12 +12598,13 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_acp(
 ) -> Result<UpstreamMergeResult, String> {
     let resolver =
         AcpMergeConflictResolver::new(sink.cloned(), db.clone(), acp_manager.clone(), run.clone());
-    auto_merge_remaining_completed_worktrees_for_run_with_resolver(
+    auto_merge_remaining_completed_worktrees_for_run_inner(
         db,
         sink,
         run,
         Some(&resolver),
         DEFAULT_CONFLICT_RESOLUTION_MAX_ATTEMPTS,
+        Some(acp_manager.as_ref()),
     )
     .await
 }
@@ -12157,6 +12615,25 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
     run: &TeamworkRun,
     resolver: Option<&dyn MergeConflictResolver>,
     max_attempts: usize,
+) -> Result<UpstreamMergeResult, String> {
+    auto_merge_remaining_completed_worktrees_for_run_inner(
+        db,
+        sink,
+        run,
+        resolver,
+        max_attempts,
+        None,
+    )
+    .await
+}
+
+async fn auto_merge_remaining_completed_worktrees_for_run_inner(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    resolver: Option<&dyn MergeConflictResolver>,
+    max_attempts: usize,
+    acp_manager: Option<&AcpSessionManager>,
 ) -> Result<UpstreamMergeResult, String> {
     let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
     if !cfg.auto_merge_worktrees {
@@ -12242,7 +12719,14 @@ pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
                 .await
                 .map_err(|e| e.to_string())?;
 
-                cleanup_merged_teamwork_task_worktree(db, None, &working_dir, &up, &branch).await;
+                cleanup_merged_teamwork_task_worktree(
+                    db,
+                    acp_manager,
+                    &working_dir,
+                    &up,
+                    &branch,
+                )
+                .await;
 
                 if let Ok(updated) = get_teamwork_task(db, &up.id).await {
                     emit_task_updated(sink, &updated);
@@ -12340,13 +12824,14 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_acp(
 ) -> Result<UpstreamMergeResult, String> {
     let resolver =
         AcpMergeConflictResolver::new(sink.cloned(), db.clone(), acp_manager.clone(), run.clone());
-    auto_merge_upstream_worktrees_for_task_with_resolver(
+    auto_merge_upstream_worktrees_for_task_inner(
         db,
         sink,
         run,
         downstream_task,
         Some(&resolver),
         DEFAULT_CONFLICT_RESOLUTION_MAX_ATTEMPTS,
+        Some(acp_manager.as_ref()),
     )
     .await
 }
@@ -12360,6 +12845,27 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
     downstream_task: &TeamworkTask,
     resolver: Option<&dyn MergeConflictResolver>,
     max_attempts: usize,
+) -> Result<UpstreamMergeResult, String> {
+    auto_merge_upstream_worktrees_for_task_inner(
+        db,
+        sink,
+        run,
+        downstream_task,
+        resolver,
+        max_attempts,
+        None,
+    )
+    .await
+}
+
+async fn auto_merge_upstream_worktrees_for_task_inner(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    downstream_task: &TeamworkTask,
+    resolver: Option<&dyn MergeConflictResolver>,
+    max_attempts: usize,
+    acp_manager: Option<&AcpSessionManager>,
 ) -> Result<UpstreamMergeResult, String> {
     let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
     if !cfg.auto_merge_worktrees {
@@ -12454,7 +12960,14 @@ pub async fn auto_merge_upstream_worktrees_for_task_with_resolver(
                 .await
                 .map_err(|e| e.to_string())?;
 
-                cleanup_merged_teamwork_task_worktree(db, None, &working_dir, &up, &branch).await;
+                cleanup_merged_teamwork_task_worktree(
+                    db,
+                    acp_manager,
+                    &working_dir,
+                    &up,
+                    &branch,
+                )
+                .await;
 
                 if let Ok(updated) = get_teamwork_task(db, &up.id).await {
                     emit_task_updated(sink, &updated);
@@ -12636,21 +13149,17 @@ async fn unblock_downstream_tasks_and_resume_after_merge(
 
 /// Best-effort cleanup of a teamwork task's worktree directory (and safe-deletion of its merged
 /// local branch via `git branch -d`) after its branch has been merged into `working_dir`.
+/// Evicts idle referencing ACP clients before removal and retries transient Windows sharing
+/// violations with bounded backoff.
 async fn cleanup_merged_teamwork_task_worktree(
     db: &Db,
-    acp_manager: Option<&Arc<AcpSessionManager>>,
+    acp_manager: Option<&AcpSessionManager>,
     working_dir: &str,
     task: &TeamworkTask,
     branch: &str,
 ) {
     let mut worktree_path: Option<String> = None;
-    if let Some(ref wsid) = task.worker_session_id {
-        if let Some(mgr) = acp_manager {
-            if let Some(cached) = mgr.sessions.lock().await.remove(wsid) {
-                let _ = cached.client.close().await;
-            }
-            mgr.pty_manager.close_for_session(wsid);
-        }
+    if let Some(wsid) = &task.worker_session_id {
         if let Ok(sess) = service::get_session(db, wsid.clone()).await {
             worktree_path = sess
                 .worktree_path
@@ -12660,46 +13169,81 @@ async fn cleanup_merged_teamwork_task_worktree(
                 .map(ToString::to_string);
         }
     }
-
     if worktree_path.is_none() {
         let wd = working_dir.to_string();
         let br = branch.to_string();
-        worktree_path =
-            tokio::task::spawn_blocking(move || find_worktree_path_for_branch(&wd, &br))
-                .await
-                .ok()
-                .flatten();
+        worktree_path = tokio::task::spawn_blocking(move || {
+            find_worktree_path_for_branch(&wd, &br)
+        })
+        .await
+        .ok()
+        .flatten();
     }
-
     let Some(wt_path) = worktree_path else {
         return;
     };
 
-    let wd = working_dir.to_string();
-    let wt = wt_path.clone();
-    let br = branch.to_string();
-    let outcome = tokio::task::spawn_blocking(move || {
-        crate::worktree::cleanup_worktree_if_safe(&wd, &wt, Some(&br), true, true)
-    })
-    .await
-    .ok()
-    .and_then(Result::ok);
+    let pre = worktree_cleanup_precheck(Some(working_dir), &wt_path, Some(branch)).await;
+    match pre {
+        WorktreeCleanupPrecheck::Ineligible => return,
+        WorktreeCleanupPrecheck::NoRepo => {
+            eprintln!(
+                "[helix] Warning: could not resolve repository for task worktree '{}' of task {}; leaving worktree untouched",
+                wt_path, task.task_key
+            );
+            return;
+        }
+        WorktreeCleanupPrecheck::Eligible | WorktreeCleanupPrecheck::Missing => {}
+    }
 
-    if matches!(
-        outcome,
-        Some(
+    if let Some(mgr) = acp_manager {
+        if service::has_active_session_in_worktree(db, Some(mgr), &wt_path).await {
+            eprintln!(
+                "[helix] Warning: task worktree '{}' for task {} still has an active session; deferring cleanup",
+                wt_path, task.task_key
+            );
+            return;
+        }
+        evict_sessions_referencing_worktree(db, mgr, &wt_path).await;
+    }
+
+    match cleanup_worktree_with_retry(working_dir, &wt_path, Some(branch)).await {
+        Ok(
             crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
-                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
-        )
-    ) {
-        if let Some(ref wsid) = task.worker_session_id {
-            let _ = crate::worktree::prune_checkpoints_for_sessions(db, &[wsid.clone()]).await;
-            let now = Utc::now();
-            let _ = query("UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?")
-                .bind(&now)
-                .bind(wsid)
-                .execute(db)
+            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. },
+        ) => {
+            if let Some(wsid) = &task.worker_session_id {
+                let _ = crate::worktree::prune_checkpoints_for_sessions(
+                    db,
+                    &[wsid.clone()],
+                )
                 .await;
+                let session_wt_matches = service::get_session(db, wsid.clone())
+                    .await
+                    .ok()
+                    .and_then(|sess| sess.worktree_path)
+                    .is_some_and(|p| {
+                        service::normalize_worktree_path_for_compare(&p)
+                            == service::normalize_worktree_path_for_compare(&wt_path)
+                    });
+                if session_wt_matches {
+                    let now = Utc::now();
+                    let _ = query(
+                        "UPDATE sessions SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(wsid)
+                    .execute(db)
+                    .await;
+                }
+            }
+        }
+        Ok(_skipped) => {}
+        Err(err) => {
+            eprintln!(
+                "[helix] Warning: failed to clean task worktree '{}' for task {}: {}",
+                wt_path, task.task_key, err
+            );
         }
     }
 }
@@ -12788,8 +13332,14 @@ pub async fn merge_teamwork_task_worktree_with_resolver(
             .await
             .map_err(|e| e.to_string())?;
 
-            cleanup_merged_teamwork_task_worktree(db, acp_manager, &working_dir, &task, &branch)
-                .await;
+            cleanup_merged_teamwork_task_worktree(
+                db,
+                acp_manager.map(|mgr| mgr.as_ref()),
+                &working_dir,
+                &task,
+                &branch,
+            )
+            .await;
 
             let updated = get_teamwork_task(db, &task_id).await?;
             emit_task_updated(sink, &updated);
