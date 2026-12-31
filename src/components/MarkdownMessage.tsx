@@ -511,7 +511,7 @@ function LocalMarkdownImage({
           )}
         </div>
         {!collapsed && (
-          <div className="p-2">
+          <div className="flex justify-center bg-muted/20 p-2">
             <img
               src={dataUrl}
               data-markdown-src={localPath}
@@ -523,7 +523,7 @@ function LocalMarkdownImage({
                   ? (e) => onImageContextMenu(e, dataUrl, localPath)
                   : undefined
               }
-              className={`block max-w-full max-h-[460px] rounded-md border border-border object-contain ${
+              className={`mx-auto block max-w-full max-h-[460px] rounded-md border border-border object-contain ${
                 onOpenFile
                   ? "cursor-pointer hover:opacity-95 transition-opacity"
                   : ""
@@ -958,7 +958,7 @@ function createMarkdownComponents(
   th: ({ children, style }) => (
     <th
       style={style}
-      className="px-3 py-2 font-semibold border-b border-border whitespace-nowrap [overflow-wrap:normal]"
+      className="border-b border-border px-2.5 py-1.5 font-semibold whitespace-nowrap [overflow-wrap:normal] first:sticky first:left-0 first:z-20 first:border-r first:bg-muted"
     >
       {children}
     </th>
@@ -969,17 +969,23 @@ function createMarkdownComponents(
     return (
       <td
         style={style}
-        className={`px-3 py-2 align-top ${
+        className={`px-2.5 py-1.5 align-top first:sticky first:left-0 first:z-10 first:border-r first:border-border/70 first:bg-card ${
           nowrap
             ? "whitespace-nowrap [overflow-wrap:normal]"
             : "whitespace-normal break-words"
         }`}
       >
-        {children}
+        {wrap ? (
+          <div className={nowrap ? "max-w-[260px]" : "max-w-[200px]"}>
+            {children}
+          </div>
+        ) : (
+          children
+        )}
       </td>
     );
   },
-  };
+};
 }
 
 const MarkdownMessage = memo(function MarkdownMessage({

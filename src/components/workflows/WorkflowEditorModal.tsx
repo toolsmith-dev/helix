@@ -2210,6 +2210,10 @@ export function WorkflowEditorModal({
               getCatalogProbe={getCatalogProbe}
               getWorkerAgents={getWorkerAgents}
               isReadOnly={yamlOutOfSync}
+              onFixInYaml={() => {
+                setViewMode("yaml");
+                setMobileTab("yaml");
+              }}
             />
           </div>
 

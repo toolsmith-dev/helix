@@ -746,4 +746,44 @@ describe("formatTriageCardText", () => {
       summary: "C:\\dev\\helix-acp\\run_tests.ps1",
     });
   });
+
+  it("collapses to the compact chip by default on narrow mobile viewports and expands on demand", () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("max-width: 639px"),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      render(
+        <CaptainFocusTriageDeck
+          sessionId="cap-mobile"
+          items={[makeItem({ id: "item-mobile" })]}
+          onOpenAllDrawer={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getByTestId("focus-deck-minimized-chip"),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("focus-deck-expand"));
+      expect(
+        screen.getByTestId("captain-focus-triage-deck"),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

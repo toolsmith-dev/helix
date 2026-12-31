@@ -816,4 +816,74 @@ describe("WorkflowAiBuilderPanel", () => {
     fireEvent.focusOut(tip);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
+
+  it("shows state-aware Ask me first helper copy and keeps the full panel title untruncated", () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      renderPanel();
+      expect(screen.getByTestId("workflow-ai-title")).toHaveTextContent(
+        "Ask AI to build or refine",
+      );
+      expect(screen.getByTestId("workflow-ai-title")).not.toHaveClass(
+        "truncate",
+      );
+      const hint = screen.getByTestId("workflow-ai-clarify-hint");
+      expect(hint).toHaveTextContent("Ask clarifying questions first");
+      fireEvent.click(screen.getByTestId("workflow-ai-clarify-toggle"));
+      expect(hint).toHaveTextContent("Generate directly without questions");
+      expect(
+        screen.getByText("Ctrl/Cmd + Enter to send · Esc to close"),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("hides the desktop keyboard shortcut hint on narrow or touch-first viewports", () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      renderPanel();
+      expect(
+        screen.queryByText("Ctrl/Cmd + Enter to send · Esc to close"),
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

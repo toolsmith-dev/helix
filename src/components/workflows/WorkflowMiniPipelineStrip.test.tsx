@@ -23,7 +23,7 @@ describe("WorkflowMiniPipelineStrip", () => {
 
     expect(screen.getByText("Spec")).toBeInTheDocument();
     expect(screen.getByText("Gate")).toBeInTheDocument();
-    expect(screen.getByText("2∥ Impl")).toBeInTheDocument();
+    expect(screen.getByText("2|| Impl")).toBeInTheDocument();
     expect(screen.getByText("Check")).toBeInTheDocument();
     expect(screen.getByText("3 Loop")).toBeInTheDocument();
     expect(screen.getByText("PR")).toBeInTheDocument();
@@ -104,7 +104,7 @@ describe("WorkflowMiniPipelineStrip", () => {
       />,
     );
 
-    expect(screen.getByText("2∥ Agents")).toBeInTheDocument();
+    expect(screen.getByText("2|| Agents")).toBeInTheDocument();
     expect(screen.getByText("Gate")).toBeInTheDocument();
     expect(screen.getByText("Check")).toBeInTheDocument();
     expect(screen.getByText("Loop")).toBeInTheDocument();

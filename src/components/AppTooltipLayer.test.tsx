@@ -36,6 +36,8 @@ describe("AppTooltipLayer", () => {
 
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip).toHaveTextContent("Response time: 7.5s");
+      // Portaled to body so it escapes #root's stacking context and stays above modals.
+      expect(tooltip.parentElement).toBe(document.body);
       expect(tooltip.className).toContain("bg-popover");
       expect(tooltip.className).toContain("border-border");
 

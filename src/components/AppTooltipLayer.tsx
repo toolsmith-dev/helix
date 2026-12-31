@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 interface TooltipState {
   text: string;
@@ -213,7 +214,7 @@ export default function AppTooltipLayer() {
         ? "translateY(-100%)"
         : undefined;
 
-  return (
+  const tooltipNode = (
     <div
       role="tooltip"
       style={{
@@ -227,4 +228,11 @@ export default function AppTooltipLayer() {
       {tooltip.text}
     </div>
   );
+
+  // Portal to document.body so the tooltip escapes `#root`'s stacking context
+  // (z-index: 1) and stays visible above body-level portals such as the
+  // workflow editor modal (z-[60]).
+  return typeof document !== "undefined"
+    ? createPortal(tooltipNode, document.body)
+    : tooltipNode;
 }

@@ -77,6 +77,8 @@
     "customAnswerAria": "{{question}} 的自定义回答",
     "customAnswerPlaceholder": "输入自定义回答...",
     "replyPlaceholder": "输入你的回复...",
+    "progress": "已回答 {{answered}} / {{total}}",
+    "allAnswered": "全部已回答",
     "submitAnswer": "提交回答",
     "sendAnswer": "发送回答",
     "answered": "已回答",

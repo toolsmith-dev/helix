@@ -905,9 +905,13 @@ export function QuestionChoiceCard({
     return parts.join(", ");
   };
 
+  const answeredCount = questions.reduce(
+    (count, _, idx) =>
+      count + (resolveAnswerText(idx).trim().length > 0 ? 1 : 0),
+    0,
+  );
   const allAnswered =
-    questions.length > 0 &&
-    questions.every((_, idx) => resolveAnswerText(idx).trim().length > 0);
+    questions.length > 0 && answeredCount === questions.length;
 
   const handleSubmit = () => {
     if (!allAnswered || disabled) return;
@@ -1124,7 +1128,20 @@ export function QuestionChoiceCard({
         );
       })}
 
-      <div className="flex justify-end pt-1">
+      <div className="flex items-center justify-between gap-2 pt-1">
+        {questions.length > 1 && (
+          <span
+            data-testid="question-card-progress"
+            className="text-[10.5px] text-muted-foreground tabular-nums"
+          >
+            {allAnswered
+              ? t("questionCard.allAnswered")
+              : t("questionCard.progress", {
+                  answered: answeredCount,
+                  total: questions.length,
+                })}
+          </span>
+        )}
         <Button
           type="button"
           size="xs"

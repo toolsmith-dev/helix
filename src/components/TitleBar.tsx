@@ -909,7 +909,7 @@ export default function TitleBar({
               className="sm:hidden h-10 px-2 rounded-full border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span>
+              <span className="hidden min-[460px]:inline">
                 {uiMode === "simple"
                   ? t("navigation:mode.simple")
                   : t("navigation:mode.advanced")}

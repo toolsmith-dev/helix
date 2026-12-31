@@ -502,6 +502,14 @@ describe("TeamworkTaskModal", () => {
 
     expect(screen.getByTestId("modal-loop-pass-badge")).toHaveTextContent("Pass 2/3");
     expect(screen.getByTestId("task-modal-loop-inspector")).toBeInTheDocument();
+    // Role summary lives in the modal header pills; the loop body must not duplicate it.
+    expect(screen.queryByTestId("modal-loop-role-pair")).toBeNull();
+    // Evaluator summary already covers the zero-blocking-issues verdict, so no duplicate heading.
+    expect(
+      within(screen.getByTestId("loop-iteration-panel-2")).queryByText(
+        /blocking issues/i,
+      ),
+    ).toBeNull();
     expect(screen.getByTestId("loop-iteration-panel-2")).toHaveTextContent(
       "All checks green on pass 2.",
     );

@@ -859,13 +859,16 @@ export default function WorkflowHumanGateHeroCard({
       ) : (
         <div className="space-y-2.5">
           <textarea
-            rows={isCompact ? 1 : 2}
+            rows={2}
             aria-label={t("workflows:liveRun.gate.steeringNoteLabel")}
             placeholder={t("workflows:liveRun.gate.steeringNotePlaceholder")}
             value={steeringNote}
             disabled={busyDecision !== null}
             onChange={(e) => setSteeringNote(e.target.value)}
-            className="w-full rounded-lg border border-border/80 bg-background/85 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className={cn(
+              "w-full rounded-lg border border-border/80 bg-background/85 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60",
+              isCompact ? "min-h-[64px]" : "min-h-[52px]",
+            )}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">

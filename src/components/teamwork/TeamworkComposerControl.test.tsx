@@ -676,7 +676,7 @@ describe("TeamworkComposerControl", () => {
         screen.getByTestId("workflow-source-badge-builtin"),
       ).toHaveTextContent("Blueprint");
       expect(screen.getByTestId("workflow-pipeline-feature-ship")).toHaveTextContent(
-        "Spec → Gate → 2∥ Impl → Check → Loop(3) → PR",
+        "Spec → Gate → 2|| Impl → Check → Loop(3) → PR",
       );
       expect(screen.getByText("Invalid")).toBeInTheDocument();
 

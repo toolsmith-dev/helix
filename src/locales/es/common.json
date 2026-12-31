@@ -77,6 +77,8 @@
     "customAnswerAria": "Respuesta personalizada para {{question}}",
     "customAnswerPlaceholder": "Escribe tu respuesta personalizada...",
     "replyPlaceholder": "Escribe tu respuesta...",
+    "progress": "{{answered}} de {{total}} respondidas",
+    "allAnswered": "Todas respondidas",
     "submitAnswer": "Enviar respuesta",
     "sendAnswer": "Enviar respuesta",
     "answered": "Respondida",

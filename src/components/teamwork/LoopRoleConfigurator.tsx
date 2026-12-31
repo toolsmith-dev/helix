@@ -230,74 +230,89 @@ export default function LoopRoleConfigurator({
             </button>
           </div>
           {agents.length > 0 && (
-            <SearchableConfigSelect
-              ariaLabel={t("teamwork:dag.switchLoopRoleAgentAria", {
-                role: selectedRoleName,
-              })}
-              optionName={t("teamwork:dag.loopRoleAgentLabel")}
-              choices={agents.map((a) => ({
-                value: a.id,
-                name: a.name,
-              }))}
-              value={draftAgentId}
-              placeholder={t("teamwork:dag.selectAgentPlaceholder")}
-              variant="compact"
-              stopPropagation
-              onChange={(val) => {
-                setDraftAgentId(val);
-                setDraftModel("");
-                ensureAgentProbed(val);
-              }}
-            />
-          )}
-          {modelConfigOpt && modelConfigOpt.options.length > 0 ? (
-            <SearchableConfigSelect
-              ariaLabel={t("teamwork:dag.switchLoopRoleModelAria", {
-                role: selectedRoleName,
-              })}
-              optionName={t("teamwork:dag.loopRoleModelLabel")}
-              choices={modelConfigOpt.options.map((o) => ({
-                value: o.value,
-                name: o.name,
-              }))}
-              value={draftModel}
-              placeholder={t("teamwork:dag.selectModelPlaceholder")}
-              variant="compact"
-              stopPropagation
-              onChange={(val) => setDraftModel(val)}
-            />
-          ) : (
-            <input
-              type="text"
-              aria-label={t("teamwork:dag.switchLoopRoleModelAria", {
-                role: selectedRoleName,
-              })}
-              value={draftModel}
-              onChange={(e) => setDraftModel(e.target.value)}
-              placeholder={t("teamwork:dag.modelOverridePlaceholder")}
-              className="w-full h-7 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-            />
-          )}
-          {workerNodes.length > 0 && (
-            <SearchableConfigSelect
-              ariaLabel={t("teamwork:dag.switchLoopRoleTargetAria", {
-                role: selectedRoleName,
-              })}
-              optionName={t("teamwork:dag.loopRoleTargetLabel")}
-              choices={workerNodes
-                .filter((n) => n.enabled)
-                .map((n) => ({
-                  value: n.id,
-                  name: n.os
-                    ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
-                    : n.name,
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {t("teamwork:dag.loopRoleAgentFieldLabel")}
+              </div>
+              <SearchableConfigSelect
+                ariaLabel={t("teamwork:dag.switchLoopRoleAgentAria", {
+                  role: selectedRoleName,
+                })}
+                optionName={t("teamwork:dag.loopRoleAgentLabel")}
+                choices={agents.map((a) => ({
+                  value: a.id,
+                  name: a.name,
                 }))}
-              value={draftTargetNodeId}
-              emptyOptionLabel={t("teamwork:dag.loopRoleTargetLocal")}
-              variant="compact"
-              stopPropagation
-              onChange={(val) => setDraftTargetNodeId(val)}
-            />
+                value={draftAgentId}
+                placeholder={t("teamwork:dag.selectAgentPlaceholder")}
+                variant="compact"
+                stopPropagation
+                onChange={(val) => {
+                  setDraftAgentId(val);
+                  setDraftModel("");
+                  ensureAgentProbed(val);
+                }}
+              />
+            </div>
+          )}
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {t("teamwork:dag.loopRoleModelFieldLabel")}
+            </div>
+            {modelConfigOpt && modelConfigOpt.options.length > 0 ? (
+              <SearchableConfigSelect
+                ariaLabel={t("teamwork:dag.switchLoopRoleModelAria", {
+                  role: selectedRoleName,
+                })}
+                optionName={t("teamwork:dag.loopRoleModelLabel")}
+                choices={modelConfigOpt.options.map((o) => ({
+                  value: o.value,
+                  name: o.name,
+                }))}
+                value={draftModel}
+                placeholder={t("teamwork:dag.selectModelPlaceholder")}
+                variant="compact"
+                stopPropagation
+                onChange={(val) => setDraftModel(val)}
+              />
+            ) : (
+              <input
+                type="text"
+                aria-label={t("teamwork:dag.switchLoopRoleModelAria", {
+                  role: selectedRoleName,
+                })}
+                value={draftModel}
+                onChange={(e) => setDraftModel(e.target.value)}
+                placeholder={t("teamwork:dag.modelOverridePlaceholder")}
+                className="w-full h-7 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            )}
+          </div>
+          {workerNodes.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {t("teamwork:dag.loopRoleTargetFieldLabel")}
+              </div>
+              <SearchableConfigSelect
+                ariaLabel={t("teamwork:dag.switchLoopRoleTargetAria", {
+                  role: selectedRoleName,
+                })}
+                optionName={t("teamwork:dag.loopRoleTargetLabel")}
+                choices={workerNodes
+                  .filter((n) => n.enabled)
+                  .map((n) => ({
+                    value: n.id,
+                    name: n.os
+                      ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                      : n.name,
+                  }))}
+                value={draftTargetNodeId}
+                emptyOptionLabel={t("teamwork:dag.loopRoleTargetLocal")}
+                variant="compact"
+                stopPropagation
+                onChange={(val) => setDraftTargetNodeId(val)}
+              />
+            </div>
           )}
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             <Button

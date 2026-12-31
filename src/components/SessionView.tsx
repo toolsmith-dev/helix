@@ -955,6 +955,8 @@ interface SessionViewProps {
     sessionId: string,
     handle: SessionControlHandle,
   ) => () => void;
+  /** Notifies the shell when the Teamwork Board drawer opens so narrow layouts can reclaim space. */
+  onTeamworkDrawerOpened?: () => void;
 }
 
 interface PromptUpdatePayload {
@@ -1245,6 +1247,7 @@ export default function SessionView({
   onCreateNewWorkflow,
   onSaveAsWorkflow,
   onRegisterControlHandle,
+  onTeamworkDrawerOpened,
 }: SessionViewProps) {
   const { t } = useTranslation([
     "chat",
@@ -4091,6 +4094,13 @@ export default function SessionView({
     TeamworkArtifactFile[]
   >([]);
   const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
+  useEffect(() => {
+    if (!showTeamworkDrawer || !onTeamworkDrawerOpened) return;
+    onTeamworkDrawerOpened();
+    const onResize = () => onTeamworkDrawerOpened();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [showTeamworkDrawer, onTeamworkDrawerOpened]);
   const [teamPresetModalState, setTeamPresetModalState] = useState<{
     mode: "create" | "edit";
     preset: TeamPreset | null;
@@ -10212,13 +10222,15 @@ export default function SessionView({
     !slashDismissed &&
     matchingSlashCommands.length > 0;
   const isSlashOpen =
-    isSlashCommandOpen ||
-    isSlashArgOpen ||
-    isSlashResumeOpen ||
-    isSlashLinkOpen ||
-    isSlashWorkstreamOpen ||
-    isSlashWorkflowOpen ||
-    isSlashProjectOpen;
+    !workflowPreflight &&
+    !isLaunchingWorkflow &&
+    (isSlashCommandOpen ||
+      isSlashArgOpen ||
+      isSlashResumeOpen ||
+      isSlashLinkOpen ||
+      isSlashWorkstreamOpen ||
+      isSlashWorkflowOpen ||
+      isSlashProjectOpen);
   const activeSlashCount = isSlashArgOpen
     ? slashArgMatch.choices.length
     : isSlashResumeOpen
@@ -10863,7 +10875,11 @@ export default function SessionView({
     : fileResults;
 
   const isMentionOpen =
-    mentionQuery !== null && !mentionDismissed && fileResults.length > 0;
+    mentionQuery !== null &&
+    !mentionDismissed &&
+    fileResults.length > 0 &&
+    !workflowPreflight &&
+    !isLaunchingWorkflow;
 
   const activeMacroToken =
     !isSlashOpen && !isMentionOpen
@@ -10875,7 +10891,9 @@ export default function SessionView({
   const isMacroOpen =
     activeMacroToken !== null &&
     !macroDismissed &&
-    matchingMacros.length > 0;
+    matchingMacros.length > 0 &&
+    !workflowPreflight &&
+    !isLaunchingWorkflow;
 
   useEffect(() => {
     setSelectedMacroIndex(0);
@@ -10914,7 +10932,9 @@ export default function SessionView({
   const isSkillOpen =
     activeSkillToken !== null &&
     !skillDismissed &&
-    matchingSkills.length > 0;
+    matchingSkills.length > 0 &&
+    !workflowPreflight &&
+    !isLaunchingWorkflow;
 
   useEffect(() => {
     setSelectedSkillIndex(0);
@@ -10963,7 +10983,9 @@ export default function SessionView({
   const isWorkstreamOpen =
     isCaptainSession &&
     activeWorkstreamToken !== null &&
-    !workstreamDismissed;
+    !workstreamDismissed &&
+    !workflowPreflight &&
+    !isLaunchingWorkflow;
 
   useEffect(() => {
     setSelectedWorkstreamIndex(0);
@@ -13971,10 +13993,17 @@ export default function SessionView({
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-muted-foreground">
                 <LayoutGrid className="h-8 w-8 opacity-40" />
                 <div className="text-sm font-medium text-foreground">
-                  No execution graph yet
+                  {isReadOnlyChildSession
+                    ? "Waiting for execution stages"
+                    : "No execution graph yet"}
                 </div>
                 <p className="text-xs max-w-md">
-                  {teamworkConfig.autoRoles && !teamworkConfig.presetId ? (
+                  {isReadOnlyChildSession ? (
+                    <>
+                      Waiting for the parent workflow to create execution
+                      stages.
+                    </>
+                  ) : teamworkConfig.autoRoles && !teamworkConfig.presetId ? (
                     <>
                       Describe your goal in the composer below — Helix will
                       automatically design tailored roles and a parallel DAG
@@ -19657,7 +19686,7 @@ export default function SessionView({
               aria-label="Close teamwork board"
               tabIndex={-1}
               onClick={() => setShowTeamworkDrawer(false)}
-              className="hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default"
+              className="hidden max-lg:block max-lg:absolute max-lg:inset-0 max-lg:z-10 max-lg:bg-black/50 max-lg:cursor-default"
             />
             <TeamworkDrawer
             initialTab={teamworkDrawerTab}

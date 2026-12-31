@@ -668,6 +668,7 @@ describe("TeamworkDrawer", () => {
     const asideClass = container.querySelector("aside")?.className ?? "";
     expect(asideClass).toContain("fixed");
     expect(asideClass).toContain("md:absolute");
+    expect(asideClass).toContain("lg:static");
     expect(asideClass).toContain("xl:static");
     const embedded = render(<TeamworkDrawer {...props} embedded />);
     const embeddedClass = embedded.container.querySelector("aside")?.className ?? "";

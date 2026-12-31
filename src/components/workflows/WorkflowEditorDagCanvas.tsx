@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
   Check,
+  Code2,
   Cpu,
   GitFork,
   Plus,
@@ -80,6 +81,8 @@ export interface WorkflowEditorDagCanvasProps {
     targetNodeName?: string | null,
   ) => WorkerAgentListView;
   isReadOnly?: boolean;
+  /** Switch the editor to YAML mode (used by the empty state when YAML is unsynced). */
+  onFixInYaml?: () => void;
 }
 
 export const DEFAULT_STAGE_COLUMNS: StageColumnCount = 3;
@@ -155,6 +158,7 @@ export function WorkflowEditorDagCanvas({
   getCatalogProbe = NO_CATALOG_PROBE,
   getWorkerAgents = NO_WORKER_AGENTS,
   isReadOnly = false,
+  onFixInYaml,
 }: WorkflowEditorDagCanvasProps) {
   const { t } = useTranslation("workflows");
 
@@ -686,13 +690,26 @@ export function WorkflowEditorDagCanvas({
           <p className="text-xs text-muted-foreground mt-1 max-w-sm">
             {t("editor.canvas.noStagesDescription")}
           </p>
-          <button
-            type="button"
-            onClick={onAddStage}
-            className="mt-3 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90"
-          >
-            {t("editor.toolbar.addStage")}
-          </button>
+          {isReadOnly && onFixInYaml ? (
+            <button
+              type="button"
+              data-testid="workflow-empty-fix-in-yaml-btn"
+              onClick={onFixInYaml}
+              className="mt-3 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-danger/45 bg-background hover:bg-danger/10 text-danger text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("editor.canvas.fixInYaml")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onAddStage}
+              disabled={isReadOnly}
+              className="mt-3 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t("editor.toolbar.addStage")}
+            </button>
+          )}
         </div>
       ) : (
         <div

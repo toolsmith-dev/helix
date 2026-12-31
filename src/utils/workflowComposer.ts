@@ -248,7 +248,7 @@ function formatStagePreviewToken(stage: WorkflowStagePreview): string {
     !/^\d/.test(baseName)
   ) {
     const withoutParallel = baseName.replace(/^parallel\s+/i, "").trim();
-    return `${stage.stepCount}∥ ${withoutParallel || baseName}`;
+    return `${stage.stepCount}|| ${withoutParallel || baseName}`;
   }
 
   return baseName;
@@ -256,7 +256,7 @@ function formatStagePreviewToken(stage: WorkflowStagePreview): string {
 
 /**
  * Format a concise inline stage pipeline summary for picker rows & cards, e.g.:
- * `Spec → Gate → 2∥ Impl → Check → Loop(3) → PR`.
+ * `Spec → Gate → 2|| Impl → Check → Loop(3) → PR`.
  * Falls back to stage/gate/check/loop counts when `stages` previews are absent.
  */
 export function formatWorkflowPipelineSummary(

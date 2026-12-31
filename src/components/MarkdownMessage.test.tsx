@@ -487,6 +487,8 @@ describe("MarkdownMessage", () => {
 
     const img = await screen.findByRole("img", { name: "Christmas dogs" });
     expect(img).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    expect(img.parentElement).toHaveClass("flex", "justify-center");
+    expect(img).toHaveClass("mx-auto");
     const toggle = screen.getByRole("button", {
       name: "Collapse image preview",
     });
@@ -504,6 +506,35 @@ describe("MarkdownMessage", () => {
     expect(
       screen.getByRole("img", { name: "Christmas dogs" }),
     ).toBeInTheDocument();
+  });
+
+  it("pins the first table column for horizontal scrolling and caps wrap-mode column width", () => {
+    const md = [
+      "| Service | Owner | Runbook |",
+      "| --- | --- | --- |",
+      "| helix-api-gateway-edge | Platform Core Team | docs/runbooks/api-gateway.md with a long description that must wrap inside a capped column width |",
+    ].join("\n");
+
+    render(<MarkdownMessage content={md} />);
+
+    const headers = screen.getAllByRole("columnheader");
+    // Tailwind first: variants only apply to :first-child cells at runtime.
+    expect(headers[0]).toHaveClass(
+      "first:sticky",
+      "first:bg-muted",
+      "first:border-r",
+    );
+    expect(headers[1]).toHaveClass("first:sticky", "first:bg-muted");
+
+    const rows = screen.getAllByRole("row");
+    const cells = within(rows[1]).getAllByRole("cell");
+    expect(cells[0]).toHaveClass(
+      "first:sticky",
+      "first:bg-card",
+      "first:border-r",
+    );
+    expect(cells[1]).toHaveClass("first:sticky", "first:bg-card");
+    expect(cells[2].firstElementChild?.className).toContain("max-w-[200px]");
   });
 
   it("surfaces the real read error when an inline local image cannot be loaded", async () => {

@@ -1993,26 +1993,28 @@ export default function TeamworkDagGraph({
                         {nodeKind !== "check" && nodeKind !== "human_gate" && (
                         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                            <span
-                              data-testid="task-agent-readout"
-                              className="font-mono text-[10px] text-muted-foreground/90 min-w-0 flex-1 truncate"
-                              title={
-                                !targetMeta.isRemote && targetMeta.osLabel
-                                  ? `${agentReadout} · ${targetMeta.osLabel}`
-                                  : agentReadout
-                              }
-                            >
-                              {agentReadout}
-                              {!targetMeta.isRemote && targetMeta.osLabel && (
-                                <span
-                                  data-testid="task-target-badge"
-                                  className="text-muted-foreground/75"
-                                >
-                                  {" · "}
-                                  {targetMeta.osLabel}
-                                </span>
-                              )}
-                            </span>
+                            {nodeKind !== "loop" && (
+                              <span
+                                data-testid="task-agent-readout"
+                                className="font-mono text-[10px] text-muted-foreground/90 min-w-0 flex-1 truncate"
+                                title={
+                                  !targetMeta.isRemote && targetMeta.osLabel
+                                    ? `${agentReadout} · ${targetMeta.osLabel}`
+                                    : agentReadout
+                                }
+                              >
+                                {agentReadout}
+                                {!targetMeta.isRemote && targetMeta.osLabel && (
+                                  <span
+                                    data-testid="task-target-badge"
+                                    className="text-muted-foreground/75"
+                                  >
+                                    {" · "}
+                                    {targetMeta.osLabel}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                             {task.retry_count > 0 && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/30 font-medium">
                                 <RotateCcw className="h-2.5 w-2.5" />
@@ -2235,13 +2237,16 @@ export default function TeamworkDagGraph({
                                 <button
                                   type="button"
                                   aria-label={`Configure ${task.task_key}`}
+                                  aria-expanded={isConfiguring}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     openTaskConfigurator(task);
                                   }}
                                   className={cn(
                                     DAG_FOOTER_ACTION_PILL_CLASS,
-                                    "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                                    isConfiguring
+                                      ? "border-loop/55 bg-loop/15 text-loop hover:bg-loop/25"
+                                      : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
                                   )}
                                   title={
                                     isTaskRunning(task.status)

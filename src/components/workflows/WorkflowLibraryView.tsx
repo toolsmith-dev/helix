@@ -557,6 +557,8 @@ export function WorkflowLibraryView({
     ? Boolean(controlledLoading)
     : internalLoading;
   const effectiveError = isControlled ? (controlledError ?? null) : internalError;
+  const showLoadingCounts =
+    effectiveLoading && effectiveWorkflows.length === 0;
 
   const activeProject = useMemo(() => {
     if (!projectId || !projects?.length) return null;
@@ -1078,12 +1080,11 @@ export function WorkflowLibraryView({
                     data-testid={`workflow-tab-count-${tab.key}`}
                     className={cn(
                       "font-mono text-[10.5px] px-1.5 py-0.5 rounded-full leading-none",
-                      isActive
-                        ? "bg-primary/15"
-                        : "bg-muted",
+                      isActive ? "bg-primary/15" : "bg-muted",
+                      showLoadingCounts && "animate-pulse",
                     )}
                   >
-                    {tab.count}
+                    {showLoadingCounts ? "–" : tab.count}
                   </span>
                 </button>
               );
@@ -1710,9 +1711,6 @@ export function WorkflowLibraryView({
                             aria-label={tWf("library.card.moreActionsAria", {
                               name: cardTitle,
                             })}
-                            title={tWf("library.card.moreActionsAria", {
-                              name: cardTitle,
-                            })}
                             onClick={(event) => {
                               event.stopPropagation();
                               toggleCardMenu(
@@ -2049,8 +2047,9 @@ export function WorkflowLibraryView({
                 <button
                   type="button"
                   data-testid="workflow-import-submit-btn"
+                  disabled={!importDraft.trim()}
                   onClick={handleContinueImportModal}
-                  className="h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold cursor-pointer"
+                  className="h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold cursor-pointer disabled:border disabled:border-border/80 disabled:bg-secondary/60 disabled:text-muted-foreground disabled:hover:bg-secondary/60 disabled:cursor-not-allowed"
                 >
                   {tWf("library.importModal.continueToEditor")}
                 </button>

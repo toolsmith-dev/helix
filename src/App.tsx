@@ -666,6 +666,11 @@ function App() {
     return window.matchMedia("(max-width: 767px)").matches;
   });
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobile);
+  const handleTeamworkDrawerOpened = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1280) {
+      setSidebarOpen(false);
+    }
+  }, []);
   const [mobileTabSwitcherOpen, setMobileTabSwitcherOpen] = useState(false);
   const [mobileMoreSheetOpen, setMobileMoreSheetOpen] = useState(false);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
@@ -8023,6 +8028,7 @@ function App() {
                     onBrowseWorkflowLibrary={(pid) => openWorkflowLibrary(pid)}
                     onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
                     onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
+                    onTeamworkDrawerOpened={handleTeamworkDrawerOpened}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
                     isVisible={true}
@@ -8585,6 +8591,7 @@ function App() {
                       }
                       onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
                       onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
+                      onTeamworkDrawerOpened={handleTeamworkDrawerOpened}
                       onDetachWindow={
                         topSimpleOverlay.session.session_kind === "captain"
                           ? undefined

@@ -962,6 +962,47 @@ describe("WorkflowEditorModal", () => {
     );
   });
 
+  it("replaces the empty-canvas Add Stage CTA with Fix in YAML when imported YAML is out of sync", async () => {
+    validateWorkflowMock.mockResolvedValueOnce({
+      valid: false,
+      diagnostics: [
+        {
+          path: "stages",
+          line: 5,
+          severity: "error",
+          code: "YAML_PARSE_ERROR",
+          message: "Invalid YAML",
+        },
+      ],
+      definition: null,
+    } satisfies WorkflowValidationResult);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialYaml={"apiVersion: helix.workflow/v1\nid: broken\nstages: [\n"}
+        initialSlug="broken"
+        hasGitProject={true}
+        projectId="proj-1"
+      />,
+    );
+
+    const fixBtn = await screen.findByTestId("workflow-empty-fix-in-yaml-btn");
+    expect(fixBtn).toHaveTextContent("Fix in YAML");
+    expect(screen.getByTestId("workflow-add-stage-btn")).toBeDisabled();
+    // Only the disabled header toolbar CTA remains; the canvas empty state no longer offers it.
+    expect(screen.getAllByRole("button", { name: "+ Add Stage" })).toHaveLength(
+      1,
+    );
+
+    fireEvent.click(fixBtn);
+    expect(screen.getByTestId("workflow-mode-yaml-btn")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
   it("converts step kind via SearchableConfigSelect and switches mobile tabs cleanly", async () => {
     render(
       <WorkflowEditorModal

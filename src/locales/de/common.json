@@ -77,6 +77,8 @@
     "customAnswerAria": "Eigene Antwort für {{question}}",
     "customAnswerPlaceholder": "Eigene Antwort eingeben...",
     "replyPlaceholder": "Antwort eingeben...",
+    "progress": "{{answered}} von {{total}} beantwortet",
+    "allAnswered": "Alle beantwortet",
     "submitAnswer": "Antwort absenden",
     "sendAnswer": "Antwort senden",
     "answered": "Beantwortet",

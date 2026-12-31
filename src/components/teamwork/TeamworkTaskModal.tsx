@@ -854,37 +854,6 @@ export default function TeamworkTaskModal({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
-                  <span
-                    data-testid="modal-loop-role-pair"
-                    className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-full border border-loop/40 bg-loop/12 text-loop font-semibold min-w-0"
-                  >
-                    <RefreshCw className="h-3 w-3 shrink-0" />
-                    <span className="inline-flex flex-wrap items-center gap-1 min-w-0">
-                      <span>
-                        {loopSummary.evaluatorRole
-                          ? formatRoleLabel(loopSummary.evaluatorRole)
-                          : t("workflows:liveRun.loop.evaluator")}
-                      </span>
-                      {loopEvaluatorReadout && (
-                        <span className="font-mono font-normal text-[10px] text-muted-foreground">
-                          {loopEvaluatorReadout}
-                        </span>
-                      )}
-                    </span>
-                    <span aria-hidden="true">⇄</span>
-                    <span className="inline-flex flex-wrap items-center gap-1 min-w-0">
-                      <span>
-                        {loopSummary.optimizerRole
-                          ? formatRoleLabel(loopSummary.optimizerRole)
-                          : t("workflows:liveRun.loop.optimizer")}
-                      </span>
-                      {loopOptimizerReadout && (
-                        <span className="font-mono font-normal text-[10px] text-muted-foreground">
-                          {loopOptimizerReadout}
-                        </span>
-                      )}
-                    </span>
-                  </span>
                   {loopSummary.verdict && (
                     <span
                       data-testid="modal-loop-verdict"
@@ -1063,22 +1032,24 @@ export default function TeamworkTaskModal({
                             {selectedLoopIter.evaluatorSummary}
                           </p>
                         )}
-                        <div className="space-y-1">
-                          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            {selectedLoopIter.findings.length > 0
-                              ? t("workflows:liveRun.loop.findingsTitle", {
-                                  count: selectedLoopIter.findings.length,
-                                })
-                              : t("workflows:liveRun.loop.noFindings")}
-                          </div>
-                          {selectedLoopIter.findings.length > 0 && (
+                        {selectedLoopIter.findings.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                              {t("workflows:liveRun.loop.findingsTitle", {
+                                count: selectedLoopIter.findings.length,
+                              })}
+                            </div>
                             <ul className="list-disc pl-4 space-y-1 text-xs text-warning">
                               {selectedLoopIter.findings.map((finding, idx) => (
                                 <li key={idx}>{finding}</li>
                               ))}
                             </ul>
-                          )}
-                        </div>
+                          </div>
+                        ) : !selectedLoopIter.evaluatorSummary ? (
+                          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            {t("workflows:liveRun.loop.noFindings")}
+                          </div>
+                        ) : null}
                       </div>
 
                       {/* Optimizer / Fixer */}
@@ -1614,7 +1585,12 @@ export default function TeamworkTaskModal({
                 variant="secondary"
                 data-testid="modal-loop-switch-btn"
                 aria-pressed={showLoopSwitch}
-                className="h-8 text-xs"
+                aria-expanded={showLoopSwitch}
+                className={cn(
+                  "h-8 text-xs",
+                  showLoopSwitch &&
+                    "border-loop/50 bg-loop/15 text-loop hover:bg-loop/25",
+                )}
                 onClick={() => setShowLoopSwitch((v) => !v)}
               >
                 <RefreshCw className="h-3.5 w-3.5 mr-1.5" />

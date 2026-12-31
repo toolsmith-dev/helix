@@ -116,7 +116,7 @@ function buildStageSummaryPills(
     }
 
     const kindShort = isParallel
-      ? `${stageTasks.length}∥`
+      ? `${stageTasks.length}||`
       : kind === "human_gate"
         ? "Gate"
         : kind === "check"
@@ -126,7 +126,7 @@ function buildStageSummaryPills(
             : cfg?.stageName || "Step";
 
     const title = isParallel
-      ? cfg?.stageName || `${stageTasks.length}∥ Parallel`
+      ? cfg?.stageName || `${stageTasks.length}|| Parallel`
       : first.title;
 
     let rightText = "";
@@ -168,7 +168,7 @@ function buildStageSummaryPills(
           : first.result_summary || "Human Gate";
     } else if (isParallel) {
       rightText = status === "completed" ? "✓" : status === "running" ? "…" : "";
-      meta = stageTasks.map((t) => t.task_key).join(" ∥ ");
+      meta = stageTasks.map((t) => t.task_key).join(" || ");
     } else {
       rightText = status === "completed" ? "✓" : status === "running" ? "…" : "";
       meta = first.assigned_role;

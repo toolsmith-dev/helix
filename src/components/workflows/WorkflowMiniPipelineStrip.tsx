@@ -72,7 +72,7 @@ function compactStageLabel(
   if (tone === "parallel" && stepCount > 1) {
     if (/^\d/.test(base)) return base;
     const stripped = base.replace(/^parallel\s+/i, "").trim();
-    return `${stepCount}∥ ${stripped || base}`;
+    return `${stepCount}|| ${stripped || base}`;
   }
 
   if (tone === "loop") {
@@ -150,7 +150,7 @@ function buildFallbackNodes(
       id: "agents",
       label:
         workflow.agentCount > 1
-          ? `${workflow.agentCount}∥ Agents`
+          ? `${workflow.agentCount}|| Agents`
           : "Agent",
       tone: workflow.agentCount > 1 ? "parallel" : "agent",
       stepCount: workflow.agentCount,
@@ -193,7 +193,7 @@ const NODE_TONE_CLASSES: Record<MiniPipelineNodeTone, string> = {
 
 /**
  * Semantic-tone inline stage pipeline strip
- * (`Spec → Gate → 2∥ Impl → Check → 3 Loop → PR`).
+ * (`Spec → Gate → 2|| Impl → Check → 3 Loop → PR`).
  */
 export function WorkflowMiniPipelineStrip({
   stages,

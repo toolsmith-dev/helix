@@ -373,7 +373,7 @@ export default function TeamworkDrawer({
         "bg-background flex flex-col min-h-0 min-w-0",
         embedded
           ? "flex-1 w-full h-full"
-          : "fixed inset-0 z-[45] h-dvh w-full max-w-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:absolute md:inset-y-0 md:left-auto md:right-0 md:z-20 md:h-full md:p-0 md:w-[380px] md:max-w-[85vw] md:border-l md:border-border md:shadow-2xl xl:static xl:z-auto xl:w-[420px] xl:max-w-[48vw] xl:shadow-none shrink-0",
+          : "fixed inset-0 z-[45] h-dvh w-full max-w-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:absolute md:inset-y-0 md:left-auto md:right-0 md:z-20 md:h-full md:p-0 md:w-[380px] md:max-w-[85vw] md:border-l md:border-border md:shadow-2xl lg:static lg:z-auto lg:w-[360px] lg:max-w-[42vw] lg:shadow-none xl:static xl:z-auto xl:w-[420px] xl:max-w-[48vw] xl:shadow-none shrink-0",
       )}
     >
       {!embedded && (

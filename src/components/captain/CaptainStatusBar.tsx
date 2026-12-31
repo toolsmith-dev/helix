@@ -149,7 +149,7 @@ export default function CaptainStatusBar({
 
       <div
         className={cn(
-          "flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs transition-colors",
+          "flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-xs transition-colors",
           effectiveState === "awaiting_user" || pendingAttentionCount > 0
             ? "border-amber-500/35 bg-amber-500/[0.06] text-foreground"
             : isActive
@@ -175,7 +175,7 @@ export default function CaptainStatusBar({
             type="button"
             onClick={onToggleWorkstreams}
             aria-label={t("statusBar.toggleActiveWorkstreams")}
-            className="inline-flex items-center gap-1.5 min-h-[28px] sm:min-h-0 px-2 py-0.5 rounded-md border border-border/80 bg-background/70 hover:bg-accent text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[24px] sm:min-h-0 px-1.5 sm:px-2 py-0.5 rounded-md border border-border/80 bg-background/70 hover:bg-accent text-[11px] font-medium text-foreground transition-colors cursor-pointer"
           >
             <GitFork className="h-3 w-3 text-muted-foreground" />
             <span>
@@ -213,7 +213,7 @@ export default function CaptainStatusBar({
             aria-label={t("header.toggleInternalLog")}
             aria-pressed={internalLogOpen}
             className={cn(
-              "inline-flex items-center gap-1 min-h-[28px] sm:min-h-0 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
+              "inline-flex items-center gap-1 min-h-[24px] sm:min-h-0 px-1.5 sm:px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
               internalLogOpen
                 ? "border-primary/40 bg-primary/15 text-primary"
                 : "border-border/80 bg-background/70 hover:bg-accent text-muted-foreground hover:text-foreground",

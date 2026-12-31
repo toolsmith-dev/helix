@@ -274,6 +274,7 @@ export function WorkflowAiBuilderPanel({
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
   const [clarifyFirst, setClarifyFirst] = useState(true);
+  const [showKeyboardHints, setShowKeyboardHints] = useState(true);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const promptRef = useRef("");
@@ -292,6 +293,26 @@ export function WorkflowAiBuilderPanel({
       activeTurnIdRef.current = null;
       activeRequestIdRef.current = null;
     };
+  }, []);
+
+  // Desktop-only shortcut hints: hide them on narrow or touch-first viewports.
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const media = window.matchMedia(
+      "(min-width: 640px) and (hover: hover) and (pointer: fine)",
+    );
+    const update = () => setShowKeyboardHints(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    return undefined;
   }, []);
 
   // Sync default agent selection if available connections change.
@@ -1257,14 +1278,17 @@ export function WorkflowAiBuilderPanel({
       )}
     >
       <header className="shrink-0 space-y-2 border-b border-border bg-card px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
             <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-loop/30 bg-loop/10 text-loop">
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="min-w-0 flex-1 truncate text-xs font-bold text-foreground">
+                <span
+                  data-testid="workflow-ai-title"
+                  className="min-w-0 break-words text-xs font-bold leading-snug text-foreground"
+                >
                   {t("editor.aiBuilder.title")}
                 </span>
                 <button
@@ -1280,6 +1304,8 @@ export function WorkflowAiBuilderPanel({
                 <span id="workflow-ai-captain-tip-desc" className="sr-only">
                   {t("editor.aiBuilder.captainTip")}
                 </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 min-w-0">
                 <span
                   data-testid="workflow-ai-mode-badge"
                   className={cn(
@@ -1299,7 +1325,7 @@ export function WorkflowAiBuilderPanel({
                     title={t("editor.aiBuilder.projectChipTitle", {
                       name: projectName.trim(),
                     })}
-                    className="inline-flex h-5 max-w-[110px] min-w-0 shrink items-center overflow-hidden rounded-full border border-border bg-muted/50 px-2 text-[10px] font-semibold text-foreground/85 whitespace-nowrap"
+                    className="inline-flex h-5 max-w-full min-w-0 items-center overflow-hidden rounded-full border border-border bg-muted/50 px-2 text-[10px] font-semibold text-foreground/85 whitespace-nowrap"
                   >
                     <span className="truncate">
                       {t("editor.aiBuilder.projectChip", {
@@ -1309,7 +1335,7 @@ export function WorkflowAiBuilderPanel({
                   </span>
                 )}
               </div>
-              <div className="text-[10.5px] leading-snug text-muted-foreground">
+              <div className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
                 {t("editor.aiBuilder.subtitle")}
               </div>
             </div>
@@ -1321,7 +1347,7 @@ export function WorkflowAiBuilderPanel({
             aria-label={t("editor.aiBuilder.collapseAria")}
             title={t("editor.aiBuilder.collapseAria")}
             onClick={handleCollapse}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            className="inline-flex h-7 w-7 shrink-0 self-start items-center justify-center rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
             <X
               className="h-3.5 w-3.5 sm:hidden"
@@ -1495,10 +1521,17 @@ export function WorkflowAiBuilderPanel({
             <span>{t("editor.aiBuilder.clarifyLabel")}</span>
           </button>
           <span
-            title={t("editor.aiBuilder.clarifyTooltip")}
+            data-testid="workflow-ai-clarify-hint"
+            title={
+              clarifyFirst
+                ? t("editor.aiBuilder.clarifyHintOn")
+                : t("editor.aiBuilder.clarifyHintOff")
+            }
             className="min-w-0 truncate text-[10px] text-muted-foreground"
           >
-            {t("editor.aiBuilder.clarifyTooltip")}
+            {clarifyFirst
+              ? t("editor.aiBuilder.clarifyHintOn")
+              : t("editor.aiBuilder.clarifyHintOff")}
           </span>
         </div>
         <div className="flex items-end gap-1.5 min-w-0">
@@ -1557,11 +1590,13 @@ export function WorkflowAiBuilderPanel({
             {promptError}
           </p>
         )}
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <span className="truncate text-[10.5px] text-muted-foreground">
-            {t("editor.aiBuilder.composerHint")}
-          </span>
-        </div>
+        {showKeyboardHints && (
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="truncate text-[10.5px] text-muted-foreground">
+              {t("editor.aiBuilder.composerHint")}
+            </span>
+          </div>
+        )}
       </div>
     </aside>
   );

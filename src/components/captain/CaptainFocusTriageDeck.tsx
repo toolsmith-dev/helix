@@ -88,6 +88,17 @@ export function formatTriageCardText(
   return { title, summary };
 }
 
+/** Mobile-width viewports default to the compact one-line chip to preserve chat space. */
+function prefersMinimizedOnNarrowViewport(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return false;
+  }
+  return window.matchMedia("(max-width: 639px)").matches;
+}
+
 /** Persists collapsed state per session while pending items remain. */
 const minimizedBySession = new Map<string, boolean>();
 
@@ -194,7 +205,10 @@ export default function CaptainFocusTriageDeck({
   const { t } = useTranslation(["captain", "common", "inbox"]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [minimized, setMinimized] = useState<boolean>(
-    () => minimizedBySession.get(sessionId) ?? false,
+    () => minimizedBySession.get(sessionId) ?? prefersMinimizedOnNarrowViewport(),
+  );
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    prefersMinimizedOnNarrowViewport(),
   );
   const [showClearedPill, setShowClearedPill] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
@@ -230,13 +244,36 @@ export default function CaptainFocusTriageDeck({
     };
   }, []);
 
+  // Track narrow viewports so the deck collapses to its compact chip on mobile.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 639px)");
+    const update = () => setIsNarrowViewport(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    return undefined;
+  }, []);
+
+  // Follow viewport changes unless the user already chose an explicit state for this session.
+  useEffect(() => {
+    if (minimizedBySession.has(sessionId)) return;
+    setMinimized(isNarrowViewport);
+  }, [isNarrowViewport, sessionId]);
+
   // Sync minimized state when switching sessions
   useEffect(() => {
     if (clearedTimerRef.current !== null) {
       window.clearTimeout(clearedTimerRef.current);
       clearedTimerRef.current = null;
     }
-    setMinimized(minimizedBySession.get(sessionId) ?? false);
+    setMinimized(
+      minimizedBySession.get(sessionId) ?? prefersMinimizedOnNarrowViewport(),
+    );
     setActiveIndex(0);
     setReplyOpen(false);
     setReplyDraft("");

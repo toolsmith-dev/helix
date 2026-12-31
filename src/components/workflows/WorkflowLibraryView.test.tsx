@@ -398,6 +398,33 @@ describe("WorkflowLibraryView", () => {
     return screen.getByTestId(`workflow-card-menu-${slug}`);
   }
 
+  it("uses placeholder counts while loading and suppresses native title tooltips on card menu triggers", () => {
+    const { props, rerender } = renderControlled({
+      workflows: [],
+      loading: true,
+    });
+    expect(screen.getByTestId("workflow-library-loading")).toBeInTheDocument();
+    for (const key of ["all", "repo", "workspace", "builtin"]) {
+      expect(
+        screen.getByTestId(`workflow-tab-count-${key}`),
+      ).toHaveTextContent("–");
+    }
+
+    rerender(
+      <WorkflowLibraryView
+        {...props}
+        workflows={sampleWorkflows}
+        loading={false}
+      />,
+    );
+    const trigger = screen.getByTestId("workflow-card-menu-btn-feature-ship");
+    expect(trigger).not.toHaveAttribute("title");
+    expect(trigger).toHaveAttribute(
+      "aria-label",
+      "More actions for Feature Ship Pipeline",
+    );
+  });
+
   it("renders header, source tabs with live counts, category pills, cards, provenance badges, and mini-pipeline strips", () => {
     const { container } = renderControlled();
 
@@ -429,7 +456,7 @@ describe("WorkflowLibraryView", () => {
     ).toHaveTextContent(".helix/workflows/feature-ship.yaml");
     expect(within(featureCard).getByText("Modified")).toBeInTheDocument();
     expect(within(featureCard).getByText("Spec")).toBeInTheDocument();
-    expect(within(featureCard).getByText("2∥ Impl")).toBeInTheDocument();
+    expect(within(featureCard).getByText("2|| Impl")).toBeInTheDocument();
     expect(within(featureCard).getByText("3 Loop")).toBeInTheDocument();
 
     // Shadowed badge on workspace workflow
@@ -954,18 +981,21 @@ describe("WorkflowLibraryView", () => {
     fireEvent.click(screen.getByTestId("workflow-library-import-btn"));
     expect(screen.getByTestId("workflow-import-modal")).toBeInTheDocument();
 
-    // Empty submit shows inline validation error
-    fireEvent.click(screen.getByTestId("workflow-import-submit-btn"));
+    // Empty submit is disabled until content is pasted or loaded.
+    const submitBtn = screen.getByTestId("workflow-import-submit-btn");
+    expect(submitBtn).toBeDisabled();
+    fireEvent.click(submitBtn);
     expect(
-      screen.getByText("Paste or load workflow content before continuing."),
-    ).toBeInTheDocument();
+      screen.queryByText("Paste or load workflow content before continuing."),
+    ).not.toBeInTheDocument();
 
     const pastedYaml =
       "apiVersion: helix.workflow/v1\nid: nightly-audit\nname: Nightly Audit\n";
     fireEvent.change(screen.getByTestId("workflow-import-textarea"), {
       target: { value: pastedYaml },
     });
-    fireEvent.click(screen.getByTestId("workflow-import-submit-btn"));
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.click(submitBtn);
 
     expect(props.onImportYaml).toHaveBeenCalledWith(pastedYaml, "nightly-audit");
     expect(

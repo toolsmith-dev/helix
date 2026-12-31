@@ -232,7 +232,7 @@ describe("workflowComposer", () => {
   it("formats concise inline pipeline summaries from stage previews or count fallback", () => {
     const featureShip = makeWorkflow();
     expect(formatWorkflowPipelineSummary(featureShip)).toBe(
-      "Spec → Gate → 2∥ Impl → Check → Loop(3) → PR",
+      "Spec → Gate → 2|| Impl → Check → Loop(3) → PR",
     );
 
     const releaseCut = makeWorkflow({

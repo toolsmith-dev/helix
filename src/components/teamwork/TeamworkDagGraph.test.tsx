@@ -2513,9 +2513,16 @@ describe("TeamworkDagGraph", () => {
     expect(within(card).getByTestId("dag-loop-last-result")).toHaveTextContent(
       "Pass 1 · Evaluator UX Reviewer: NEEDS WORK",
     );
+    // Both role actors are already shown above; omit the redundant generic agent readout.
+    expect(within(card).queryByTestId("task-agent-readout")).toBeNull();
 
     // Switch asks which role first, then scopes the picker to that role.
-    fireEvent.click(within(card).getByRole("button", { name: "Configure ux_review_loop" }));
+    const switchBtn = within(card).getByRole("button", {
+      name: "Configure ux_review_loop",
+    });
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(switchBtn);
+    expect(switchBtn).toHaveAttribute("aria-expanded", "true");
     const roleChooser = within(card).getByTestId("loop-role-configurator");
     expect(roleChooser).toHaveTextContent("Switch which role?");
     const evalChoice = within(roleChooser).getByTestId("loop-switch-role-evaluator");
@@ -2536,6 +2543,8 @@ describe("TeamworkDagGraph", () => {
     fireEvent.click(evalChoice);
     const evalPanel = within(card).getByTestId("loop-role-configurator");
     expect(evalPanel).toHaveTextContent("Switch Evaluator — UX Reviewer");
+    expect(evalPanel).toHaveTextContent("Agent");
+    expect(evalPanel).toHaveTextContent("Model");
     const evalModelInput = within(evalPanel).getByLabelText(
       "Model override for UX Reviewer",
     );
