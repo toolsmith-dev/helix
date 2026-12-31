@@ -36,6 +36,7 @@ vi.mock("../api", async () => {
   const { createSessionViewApiMock } = await import("./sessionViewTestHelpers");
   return {
     ...createSessionViewApiMock(),
+    createSession: vi.fn(),
     getHostResourceSnapshot: vi.fn(),
     getWorkerNodesTelemetry: vi.fn(),
     probeWorkerNode: vi.fn(),
@@ -260,6 +261,7 @@ const releaseCutWorkflow: WorkflowSummary = {
 describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowRun)", () => {
   beforeEach(() => {
     resetSessionViewMocks(api, listen);
+    vi.mocked(api.createSession).mockReset();
     vi.mocked(api.listAgentConnections).mockResolvedValue(sampleAgents);
     vi.mocked(api.listWorkerNodes).mockResolvedValue(sampleWorkers);
     vi.mocked(api.listTeamPresets).mockResolvedValue(samplePresets);
@@ -771,6 +773,79 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         goal: "Run locally on Helix with Codex overrides",
       },
     });
+  });
+
+  it("launches a workflow from a Captain session in a spawned child workstream session", async () => {
+    const captainSession: Session = {
+      ...projectSession,
+      id: "sess-cap-wf-child",
+      session_kind: "captain",
+    };
+    const childSession: Session = {
+      ...projectSession,
+      id: "child-wf-1",
+      project_id: "proj-helix",
+      parent_session_id: captainSession.id,
+      session_kind: "standard",
+      title: "Workflow: Feature Ship Pipeline",
+    };
+    const onOpenSession = vi.fn();
+    vi.mocked(api.createSession).mockResolvedValue(childSession);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(
+      await screen.findByTestId("workflow-option-feature-ship"),
+    );
+    fireEvent.change(screen.getByTestId("workflow-param-input-issue"), {
+      target: { value: "#370" },
+    });
+    fireEvent.change(textarea, {
+      target: { value: "Ship the workflow in a child workstream" },
+    });
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+      expect(onOpenSession).toHaveBeenCalledWith("child-wf-1");
+    });
+    expect(api.createSession).toHaveBeenCalledWith(
+      "proj-helix",
+      "Workflow: Feature Ship Pipeline",
+      undefined,
+      undefined,
+      undefined,
+      "sess-cap-wf-child",
+    );
+    expect(api.startWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "child-wf-1",
+        workflowId: "repo:feature-ship",
+        projectId: "proj-helix",
+        presetId: null,
+        workerNodeId: null,
+        goalOverride: null,
+        agentConnectionId: null,
+        configOptions: null,
+        inputs: expect.objectContaining({
+          issue: "#370",
+          goal: "Ship the workflow in a child workstream",
+        }),
+      }),
+    );
   });
 
   it("preserves draft, workflow selection, and input values while surfacing an error when startWorkflowRun fails", async () => {

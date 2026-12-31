@@ -239,6 +239,7 @@ import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   checkoutProjectGitBranch,
   createPullRequest,
+  createSession,
   dismissNotification,
   fetchRemoteAttachmentBlob,
   forgetMemory,
@@ -7672,7 +7673,43 @@ export default function SessionView({
     setError(null);
     setIsLaunchingWorkflow(true);
     try {
-      const run = await startWorkflowRun(launchPayload);
+      let effectivePayload = launchPayload;
+      let spawnedChildSessionId: string | null = null;
+      if (isCaptainSession && onOpenSession) {
+        const targetProjectId =
+          launchPayload.projectId ??
+          selectedWorkflow?.projectId ??
+          session.project_id ??
+          null;
+        const workflowName =
+          selectedWorkflow?.name?.trim() ||
+          launchPayload.workflowId.split(":").pop()?.trim() ||
+          launchPayload.workflowId;
+        const childTitle = `Workflow: ${workflowName}`.slice(0, 60);
+        const workerNodeId = launchPayload.workerNodeId;
+        const workerOptions =
+          workerNodeId && workerNodeId.toLowerCase() !== "local"
+            ? { workerNodeId }
+            : undefined;
+        const child = await createSession(
+          targetProjectId,
+          childTitle,
+          launchPayload.agentConnectionId ?? undefined,
+          workerOptions,
+          undefined,
+          session.id,
+        );
+        spawnedChildSessionId = child.id;
+        effectivePayload = {
+          ...launchPayload,
+          sessionId: child.id,
+          projectId: targetProjectId,
+        };
+      }
+      const run = await startWorkflowRun(effectivePayload);
+      if (spawnedChildSessionId) {
+        onOpenSession?.(spawnedChildSessionId);
+      }
       setWorkflowPreflight(null);
       setActiveTeamworkRun(run);
       setTeamworkTasks([]);
