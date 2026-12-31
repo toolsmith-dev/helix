@@ -640,7 +640,7 @@ export default function TeamworkDrawer({
                       </div>
                       <p
                         className={cn(
-                          "text-[11px] leading-relaxed",
+                          "text-[11px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-48 overflow-y-auto",
                           run.status === "paused"
                             ? "text-amber-300/90"
                             : "text-red-300/90",
@@ -1303,7 +1303,7 @@ export default function TeamworkDrawer({
                               className="flex items-start gap-1.5 rounded bg-red-500/10 border border-red-500/30 px-2 py-1 text-[11px] text-red-300"
                             >
                               <AlertTriangle className="h-3 w-3 text-red-400 shrink-0 mt-0.5" />
-                              <span className="min-w-0 flex-1 leading-snug">
+                              <span className="min-w-0 flex-1 line-clamp-3 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                 {task.worktree_merge_error}
                               </span>
                             </div>
@@ -1315,7 +1315,7 @@ export default function TeamworkDrawer({
                               className="flex items-start gap-1.5 rounded bg-red-500/10 border border-red-500/30 px-2 py-1 text-[11px] text-red-300"
                             >
                               <AlertTriangle className="h-3 w-3 text-red-400 shrink-0 mt-0.5" />
-                              <span className="min-w-0 flex-1 leading-snug">
+                              <span className="min-w-0 flex-1 line-clamp-3 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                 {mergeError}
                               </span>
                             </div>
@@ -1327,7 +1327,7 @@ export default function TeamworkDrawer({
                     {task.rework_feedback &&
                       task.status !== "completed" &&
                       task.status !== "skipped" && (
-                        <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200">
+                        <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200 line-clamp-3 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           {task.rework_feedback}
                         </div>
                       )}

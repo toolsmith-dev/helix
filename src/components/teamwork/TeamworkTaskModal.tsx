@@ -1132,7 +1132,7 @@ export default function TeamworkTaskModal({
               >
                 <div className="flex items-start gap-2 min-w-0 flex-1">
                   <AlertTriangle className="h-4 w-4 text-danger shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">
+                  <span className="min-w-0 flex-1 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-56 overflow-y-auto">
                     {task.worktree_merge_error}
                   </span>
                 </div>
@@ -1161,7 +1161,9 @@ export default function TeamworkTaskModal({
                   className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 p-2.5 text-xs text-danger"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">{mergeError}</span>
+                  <span className="min-w-0 flex-1 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-56 overflow-y-auto">
+                    {mergeError}
+                  </span>
                 </div>
               )}
             </section>
@@ -1174,7 +1176,7 @@ export default function TeamworkTaskModal({
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-warning">
                   Rework Feedback
                 </h3>
-                <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
+                <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning max-h-56 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {task.rework_feedback}
                 </div>
               </section>
@@ -1269,7 +1271,9 @@ export default function TeamworkTaskModal({
             className="shrink-0 mx-5 my-2 flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger"
           >
             <AlertTriangle className="h-3.5 w-3.5 text-danger shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{mergeError}</span>
+            <span className="min-w-0 flex-1 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto">
+              {mergeError}
+            </span>
           </div>
         )}
 

@@ -1043,6 +1043,65 @@ describe("TeamworkDrawer", () => {
     expect(onResume).toHaveBeenCalledTimes(2);
   });
 
+  it("wraps long unbreakable failure output in the failed-run banner and task cards", () => {
+    const longToken =
+      "workflows_webhooks_http_tests::http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project_isolation";
+    const failedTask: TeamworkTask = {
+      ...tasks[0],
+      status: "failed",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: `Merge conflict in src/app.ts: ${longToken}`,
+      rework_feedback: `Shell Check failed.\n\n${longToken}`,
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{
+          ...run,
+          status: "failed",
+          error: `Shell Check failed on check_rust_core_server (onFail.action=fail).\n\n${longToken}`,
+        }}
+        tasks={[failedTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const banner = screen.getByText(
+      /Shell Check failed on check_rust_core_server/,
+    );
+    expect(banner.textContent).toContain(longToken);
+    expect(banner.className).toContain("whitespace-pre-wrap");
+    expect(banner.className).toContain("break-words");
+    expect(banner.className).toContain("[overflow-wrap:anywhere]");
+    expect(banner.className).toContain("max-h-48");
+    expect(banner.className).toContain("overflow-y-auto");
+
+    const mergeAlert = screen.getByText(/Merge conflict in src\/app\.ts/);
+    expect(mergeAlert.textContent).toContain(longToken);
+    expect(mergeAlert.className).toContain("break-words");
+    expect(mergeAlert.className).toContain("[overflow-wrap:anywhere]");
+    expect(mergeAlert.className).toContain("line-clamp-3");
+
+    const feedback = screen.getByText(/Shell Check failed\./);
+    expect(feedback.textContent).toContain(longToken);
+    expect(feedback.className).toContain("whitespace-pre-wrap");
+    expect(feedback.className).toContain("break-words");
+    expect(feedback.className).toContain("[overflow-wrap:anywhere]");
+    expect(feedback.className).toContain("line-clamp-3");
+  });
+
   it("shows subtle Merged badge for merged branches and conflict alert with Resolve / Merge for conflicted branches", () => {
     const onMerge = vi.fn();
     const mergedTask: TeamworkTask = {

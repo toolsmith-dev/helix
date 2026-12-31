@@ -886,6 +886,63 @@ describe("TeamworkDagGraph", () => {
     expect(onResume).toHaveBeenCalledTimes(2);
   });
 
+  it("wraps long unbreakable failure output in the failed-run banner and task failure blocks", () => {
+    const longToken =
+      "workflows_webhooks_http_tests::http_inbound_webhook_enforces_body_limit_rate_limit_401_cap_and_project_isolation";
+    const failedTask: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "failed"),
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+      worktree_merged: false,
+      worktree_merge_error: `Merge conflict in src/app.ts: ${longToken}`,
+      rework_feedback: `Shell Check \`T1\` failed.\n\n${longToken}`,
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          status: "failed",
+          error: `Shell Check failed on check_rust_core_server (onFail.action=fail).\n\n${longToken}`,
+        }}
+        tasks={[failedTask]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const banner = screen.getByText(
+      /Shell Check failed on check_rust_core_server/,
+    );
+    expect(banner.textContent).toContain(longToken);
+    expect(banner.className).toContain("min-w-0");
+    expect(banner.className).toContain("flex-1");
+    expect(banner.className).toContain("whitespace-pre-wrap");
+    expect(banner.className).toContain("break-words");
+    expect(banner.className).toContain("[overflow-wrap:anywhere]");
+    expect(banner.className).toContain("max-h-48");
+    expect(banner.className).toContain("overflow-y-auto");
+
+    const card = screen
+      .getByText("Task T1")
+      .closest("[data-task-key]") as HTMLElement;
+    const mergeAlert = within(card).getByText(/Merge conflict in src\/app\.ts/);
+    expect(mergeAlert.textContent).toContain(longToken);
+    expect(mergeAlert.className).toContain("break-words");
+    expect(mergeAlert.className).toContain("[overflow-wrap:anywhere]");
+    expect(mergeAlert.className).toContain("line-clamp-3");
+
+    const feedback = within(card).getByText(/Shell Check `T1` failed/);
+    expect(feedback.textContent).toContain(longToken);
+    expect(feedback.className).toContain("break-words");
+    expect(feedback.className).toContain("[overflow-wrap:anywhere]");
+    expect(feedback.className).toContain("line-clamp-2");
+  });
+
   it("renders unmerged Merge button, subtle Merged badge, and conflicted Resolve / Merge alert in DAG cards", () => {
     const onMerge = vi.fn();
     const unmergedTask: TeamworkTask = {
