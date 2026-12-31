@@ -2,6 +2,7 @@ use helix_core::db::init_memory_db;
 use helix_core::service::{
     create_project, create_session, list_session_workspace_directory,
     list_workspace_directory_entries, list_workspace_files, read_workspace_file_at,
+    resolve_workspace_path_at,
 };
 use std::path::PathBuf;
 
@@ -224,4 +225,116 @@ async fn list_session_workspace_directory_reads_project_working_dir() {
     assert_eq!(app_entries[0].path, "app/index.ts");
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_relative_paths_resolve_via_suffix_fallback() {
+    let root = unique_temp_dir("helix-relpath-nested");
+    let review = root.join("deep/nested/review");
+    std::fs::create_dir_all(&review).unwrap();
+    std::fs::write(review.join("contact-sheet.md"), "sheet body").unwrap();
+    std::fs::write(review.join("contact-sheet.png"), b"not-a-real-png").unwrap();
+    let root_s = root.to_str().unwrap();
+
+    for req in [
+        "review/contact-sheet.md",
+        "review\\contact-sheet.md",
+        "./review/contact-sheet.md",
+    ] {
+        let content = read_workspace_file_at(root_s, req)
+            .unwrap_or_else(|e| panic!("read '{}' failed: {}", req, e));
+        assert_eq!(content.content, "sheet body");
+        assert_eq!(content.relative_path, "deep/nested/review/contact-sheet.md");
+    }
+
+    let png = read_workspace_file_at(root_s, "review/contact-sheet.png")
+        .expect("nested relative PNG path should resolve");
+    assert_eq!(png.relative_path, "deep/nested/review/contact-sheet.png");
+    assert!(png.image_data_url.is_some());
+
+    let resolved = resolve_workspace_path_at(root_s, "review/contact-sheet.png", false).unwrap();
+    assert_eq!(
+        resolved,
+        std::fs::canonicalize(review.join("contact-sheet.png")).unwrap()
+    );
+    let resolved_bs = resolve_workspace_path_at(root_s, "review\\contact-sheet.png", false).unwrap();
+    assert_eq!(resolved_bs, resolved);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_relative_path_prefers_shortest_then_exact_case() {
+    let root = unique_temp_dir("helix-relpath-ambiguity");
+    std::fs::create_dir_all(root.join("a/review")).unwrap();
+    std::fs::create_dir_all(root.join("b/c/review")).unwrap();
+    std::fs::write(root.join("a/review/contact-sheet.png"), b"short").unwrap();
+    std::fs::write(root.join("b/c/review/contact-sheet.png"), b"long").unwrap();
+    let root_s = root.to_str().unwrap();
+
+    // Shortest relative path wins among suffix matches.
+    let shortest = resolve_workspace_path_at(root_s, "review/contact-sheet.png", false).unwrap();
+    assert_eq!(
+        shortest,
+        std::fs::canonicalize(root.join("a/review/contact-sheet.png")).unwrap()
+    );
+
+    // Bare filename fallback still works and also prefers the shortest path.
+    let bare = resolve_workspace_path_at(root_s, "contact-sheet.png", false).unwrap();
+    assert_eq!(
+        bare,
+        std::fs::canonicalize(root.join("a/review/contact-sheet.png")).unwrap()
+    );
+
+    // Same-length candidates: exact casing beats an earlier lexicographic wrong-case match.
+    std::fs::remove_dir_all(root.join("a")).unwrap();
+    std::fs::remove_dir_all(root.join("b")).unwrap();
+    std::fs::create_dir_all(root.join("x/review")).unwrap();
+    std::fs::create_dir_all(root.join("y/review")).unwrap();
+    std::fs::write(root.join("x/review/Contact-Sheet.png"), b"wrong-case").unwrap();
+    std::fs::write(root.join("y/review/contact-sheet.png"), b"exact-case").unwrap();
+    let exact = resolve_workspace_path_at(root_s, "review/contact-sheet.png", false).unwrap();
+    assert_eq!(
+        exact,
+        std::fs::canonicalize(root.join("y/review/contact-sheet.png")).unwrap()
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn relative_path_fallback_rejects_parent_traversal_and_missing_files() {
+    let parent = unique_temp_dir("helix-relpath-traversal");
+    let root = parent.join("ws");
+    std::fs::create_dir_all(root.join("review")).unwrap();
+    std::fs::write(parent.join("secret.txt"), "secret").unwrap();
+    std::fs::write(root.join("review/note.txt"), "inside").unwrap();
+    let root_s = root.to_str().unwrap();
+
+    // Parent traversal to an existing outside file stays rejected.
+    let err = read_workspace_file_at(root_s, "../secret.txt")
+        .expect_err("parent traversal to existing file must fail");
+    assert!(err.contains("outside the workspace directory"), "got: {}", err);
+    let err = resolve_workspace_path_at(root_s, "../secret.txt", false)
+        .expect_err("parent traversal to existing file must fail");
+    assert!(err.contains("outside the workspace directory"), "got: {}", err);
+
+    // Parent traversal must never trigger the suffix fallback, even when the
+    // remainder of the path matches an in-workspace file.
+    let err = read_workspace_file_at(root_s, "../review/note.txt")
+        .expect_err("parent traversal must not fall back to workspace suffix match");
+    assert!(err.contains("Failed to open '../review/note.txt'"), "got: {}", err);
+    let err = resolve_workspace_path_at(root_s, "../review/note.txt", false)
+        .expect_err("parent traversal must not fall back to workspace suffix match");
+    assert!(err.contains("Failed to resolve '../review/note.txt'"), "got: {}", err);
+
+    // Missing multi-segment relative paths still surface the open/resolve error.
+    let err = read_workspace_file_at(root_s, "review/missing.png")
+        .expect_err("missing relative path must fail");
+    assert!(err.contains("Failed to open 'review/missing.png'"), "got: {}", err);
+    let err = resolve_workspace_path_at(root_s, "review/missing.png", false)
+        .expect_err("missing relative path must fail");
+    assert!(err.contains("Failed to resolve 'review/missing.png'"), "got: {}", err);
+
+    let _ = std::fs::remove_dir_all(&parent);
 }
