@@ -133,9 +133,9 @@ function formatBytes(bytes: number): string {
 
 export default function TeamworkMissionCard({
   run,
-  tasks,
-  notes = [],
-  stats,
+  tasks: rawTasks,
+  notes: rawNotes = [],
+  stats: rawStats,
   artifacts = [],
   isBoardOpen = false,
   plannerLivePreview,
@@ -154,6 +154,19 @@ export default function TeamworkMissionCard({
   onGateResolved,
 }: TeamworkMissionCardProps) {
   const { t } = useTranslation(["teamwork", "workflows", "common"]);
+  // Only ever render tasks, notes, and stats that belong to this run.
+  const tasks = useMemo(
+    () => rawTasks.filter((t) => t.run_id === run.id),
+    [rawTasks, run.id],
+  );
+  const notes = useMemo(
+    () => rawNotes.filter((n) => n.run_id === run.id),
+    [rawNotes, run.id],
+  );
+  const stats = useMemo(
+    () => (rawStats && rawStats.runId === run.id ? rawStats : null),
+    [rawStats, run.id],
+  );
   const workflowRun = useMemo(() => isWorkflowRun(run, tasks), [run, tasks]);
   const workflowName = useMemo(
     () => (workflowRun ? resolveWorkflowDisplayName(run, tasks) : null),

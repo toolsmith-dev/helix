@@ -117,6 +117,7 @@ import type {
   PlanEntry,
   PromptAttachment,
   RemoteDelegationSnapshot,
+  ResolveWorkflowGateResult,
   Session,
   SessionConfigOption,
   SessionGitDiffScope,
@@ -129,6 +130,7 @@ import type {
   TeamworkArtifactFile,
   TeamworkNote,
   TeamworkRun,
+  TeamworkRunSnapshot,
   TeamworkRunStats,
   TeamworkTask,
   ToolCallState,
@@ -4084,17 +4086,69 @@ export default function SessionView({
     autoMergeWorktrees: true,
     autoRoles: true,
   }));
-  const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
+  const [activeTeamworkRun, setActiveTeamworkRunState] = useState<TeamworkRun | null>(null);
   const activeTeamworkRunIdRef = useRef<string | null>(null);
-  activeTeamworkRunIdRef.current = activeTeamworkRun?.id ?? null;
-  const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
-  const [teamworkNotes, setTeamworkNotes] = useState<TeamworkNote[]>([]);
-  const [teamworkStats, setTeamworkStats] = useState<TeamworkRunStats | null>(
+  // Keep the run id ref synchronous with selection so broadcast events can be
+  // filtered against the current run even before React commits the render.
+  const setActiveTeamworkRun = useCallback((run: TeamworkRun | null) => {
+    activeTeamworkRunIdRef.current = run?.id ?? null;
+    setActiveTeamworkRunState(run);
+  }, []);
+  const [teamworkTasksRaw, setTeamworkTasks] = useState<TeamworkTask[]>([]);
+  const [teamworkNotesRaw, setTeamworkNotes] = useState<TeamworkNote[]>([]);
+  const [teamworkStatsRaw, setTeamworkStats] = useState<TeamworkRunStats | null>(
     null,
   );
   const [teamworkArtifacts, setTeamworkArtifacts] = useState<
     TeamworkArtifactFile[]
   >([]);
+  const activeTeamworkRunId = activeTeamworkRun?.id ?? null;
+  // Broadcast events and stale snapshots can carry data from concurrent runs.
+  // Scope every consumer (DAG, board, mission card, badge counts, effects) to
+  // the active run id instead of trusting raw state.
+  const teamworkTasks = useMemo(
+    () =>
+      activeTeamworkRunId
+        ? teamworkTasksRaw.filter((t) => t.run_id === activeTeamworkRunId)
+        : [],
+    [teamworkTasksRaw, activeTeamworkRunId],
+  );
+  const teamworkNotes = useMemo(
+    () =>
+      activeTeamworkRunId
+        ? teamworkNotesRaw.filter((n) => n.run_id === activeTeamworkRunId)
+        : [],
+    [teamworkNotesRaw, activeTeamworkRunId],
+  );
+  const teamworkStats = useMemo(
+    () =>
+      activeTeamworkRunId && teamworkStatsRaw?.runId === activeTeamworkRunId
+        ? teamworkStatsRaw
+        : null,
+    [teamworkStatsRaw, activeTeamworkRunId],
+  );
+  const applyTeamworkSnapshot = useCallback(
+    (snap: TeamworkRunSnapshot | null | undefined, expectedRunId: string) => {
+      if (!mountedRef.current) return false;
+      const run = snap?.run;
+      if (!run || run.id !== expectedRunId) return false;
+      if (run.session_id !== sessionIdRef.current) return false;
+      if (activeTeamworkRunIdRef.current !== run.id) return false;
+      setActiveTeamworkRun(run);
+      setTeamworkTasks(
+        (snap?.tasks ?? []).filter((t) => t.run_id === run.id),
+      );
+      setTeamworkNotes(
+        (snap?.notes ?? []).filter((n) => n.run_id === run.id),
+      );
+      setTeamworkStats(
+        snap?.stats && snap.stats.runId === run.id ? snap.stats : null,
+      );
+      setTeamworkArtifacts(snap?.artifacts ?? []);
+      return true;
+    },
+    [setActiveTeamworkRun],
+  );
   const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
   useEffect(() => {
     if (!showTeamworkDrawer || !onTeamworkDrawerOpened) return;
@@ -4338,22 +4392,16 @@ export default function SessionView({
       });
       try {
         const updated = await mergeTeamworkTaskWorktree(taskId);
-        if (updated) {
+        if (updated && updated.run_id === activeTeamworkRunIdRef.current) {
           setTeamworkTasks((prev) =>
             prev.map((t) => (t.id === updated.id ? updated : t)),
           );
         }
-        const runId = updated?.run_id ?? activeTeamworkRun?.id;
-        if (runId) {
+        const runId = updated?.run_id ?? activeTeamworkRunIdRef.current;
+        if (runId && runId === activeTeamworkRunIdRef.current) {
           try {
             const snap = await getTeamworkRunSnapshot?.(runId);
-            if (snap) {
-              setActiveTeamworkRun(snap.run);
-              setTeamworkTasks(snap.tasks);
-              setTeamworkNotes(snap.notes);
-              setTeamworkStats(snap.stats ?? null);
-              setTeamworkArtifacts(snap.artifacts ?? []);
-            }
+            applyTeamworkSnapshot(snap, runId);
           } catch {
             // ignore transient snapshot refresh errors after successful merge
           }
@@ -4368,32 +4416,30 @@ export default function SessionView({
         setMergingTaskIds(new Set(mergingTaskIdsRef.current));
       }
     },
-    [activeTeamworkRun?.id],
+    [applyTeamworkSnapshot],
   );
 
   const handleResumeTeamworkRun = useCallback(async (runId: string) => {
     try {
       const updated = await resumeTeamworkRun(runId);
-      if (updated) {
+      if (
+        updated &&
+        sessionIdRef.current === updated.session_id &&
+        activeTeamworkRunIdRef.current === runId
+      ) {
         setActiveTeamworkRun(updated);
         setTeamworkEnabled(true);
       }
       try {
         const snap = await getTeamworkRunSnapshot?.(runId);
-        if (snap) {
-          setActiveTeamworkRun(snap.run);
-          setTeamworkTasks(snap.tasks);
-          setTeamworkNotes(snap.notes);
-          setTeamworkStats(snap.stats ?? null);
-          setTeamworkArtifacts(snap.artifacts ?? []);
-        }
+        applyTeamworkSnapshot(snap, runId);
       } catch {
         // ignore transient snapshot refresh errors after successful resume
       }
     } catch (e) {
       setError(String(e));
     }
-  }, []);
+  }, [applyTeamworkSnapshot]);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
   const [externalAcpSessions, setExternalAcpSessions] = useState<
     AcpListedSession[]
@@ -5702,6 +5748,11 @@ export default function SessionView({
     setIsLocalSendInFlight(false);
     setLiveStateHydratedSessionId(null);
     setMessagesLoadedForSessionId(null);
+    setActiveTeamworkRun(null);
+    setTeamworkTasks((prev) => (prev.length === 0 ? prev : []));
+    setTeamworkNotes((prev) => (prev.length === 0 ? prev : []));
+    setTeamworkStats((prev) => (prev === null ? prev : null));
+    setTeamworkArtifacts((prev) => (prev.length === 0 ? prev : []));
     const currentBackendId = resolveActiveBackendId();
     const nextMessagesKey = `${currentBackendId}::${session.id}`;
     if (initializedMessagesKeyRef.current !== nextMessagesKey) {
@@ -5887,11 +5938,7 @@ export default function SessionView({
           setTeamworkEnabled(!isTerminal);
           const snap = await getTeamworkRunSnapshot?.(latest.id);
           if (active && snap) {
-            setActiveTeamworkRun(snap.run);
-            setTeamworkTasks(snap.tasks);
-            setTeamworkNotes(snap.notes);
-            setTeamworkStats(snap.stats ?? null);
-            setTeamworkArtifacts(snap.artifacts ?? []);
+            applyTeamworkSnapshot(snap, latest.id);
           }
         }
         const live = await getSessionLiveState?.(session.id);
@@ -6602,7 +6649,7 @@ export default function SessionView({
       runsPromise
         .then((runs) => {
           if (!active || !Array.isArray(runs) || runs.length === 0) {
-            if (active) {
+            if (active && activeTeamworkRunIdRef.current === null) {
               setActiveTeamworkRun(null);
               setTeamworkTasks([]);
               setTeamworkNotes([]);
@@ -6616,18 +6663,19 @@ export default function SessionView({
             latest.status === "completed" ||
             latest.status === "failed" ||
             latest.status === "cancelled";
-          setActiveTeamworkRun(latest);
-          setTeamworkEnabled(!isTerminal);
-          getTeamworkRunSnapshot?.(latest.id)
-            ?.then((snap) => {
-              if (!active) return;
-              setActiveTeamworkRun(snap.run);
-              setTeamworkTasks(snap.tasks);
-              setTeamworkNotes(snap.notes);
-              setTeamworkStats(snap.stats ?? null);
-              setTeamworkArtifacts(snap.artifacts ?? []);
-            })
-            .catch(() => {});
+          if (
+            activeTeamworkRunIdRef.current === null ||
+            activeTeamworkRunIdRef.current === latest.id
+          ) {
+            setActiveTeamworkRun(latest);
+            setTeamworkEnabled(!isTerminal);
+            getTeamworkRunSnapshot?.(latest.id)
+              ?.then((snap) => {
+                if (!active) return;
+                applyTeamworkSnapshot(snap, latest.id);
+              })
+              .catch(() => {});
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -6649,15 +6697,39 @@ export default function SessionView({
         );
       }
       if (run.session_id !== session.id) return;
+      const switchedRun = activeTeamworkRunIdRef.current !== run.id;
+      if (switchedRun) {
+        // Never carry tasks/notes/stats/artifacts from a previous run into the
+        // newly selected run; the snapshot below repopulates them scoped to run.id.
+        setTeamworkTasks([]);
+        setTeamworkNotes([]);
+        setTeamworkStats(null);
+        setTeamworkArtifacts([]);
+      }
       setActiveTeamworkRun(run);
-      if (
+      if (switchedRun) {
+        if (typeof getTeamworkRunSnapshot === "function") {
+          void getTeamworkRunSnapshot(run.id)
+            ?.then((snap) => {
+              applyTeamworkSnapshot(snap, run.id);
+            })
+            .catch(() => {});
+        }
+      } else if (
         run.status === "synthesizing" ||
         run.status === "completed"
       ) {
         getTeamworkRunSnapshot?.(run.id)
           ?.then((snap) => {
-            if (!active) return;
-            setTeamworkArtifacts(snap.artifacts ?? []);
+            if (!active || sessionIdRef.current !== session.id) return;
+            if (activeTeamworkRunIdRef.current !== run.id) return;
+            if (
+              snap?.run &&
+              (snap.run.id !== run.id || snap.run.session_id !== session.id)
+            ) {
+              return;
+            }
+            setTeamworkArtifacts(snap?.artifacts ?? []);
           })
           .catch(() => {});
       }
@@ -6704,6 +6776,13 @@ export default function SessionView({
     listen<TeamworkNote>("teamwork:note_added", (event) => {
       const note = event.payload;
       if (!note) return;
+      // Note events are broadcast globally; ignore notes from other runs.
+      if (
+        !activeTeamworkRunIdRef.current ||
+        note.run_id !== activeTeamworkRunIdRef.current
+      ) {
+        return;
+      }
       setTeamworkNotes((prev) =>
         prev.some((n) => n.id === note.id) ? prev : [...prev, note],
       );
@@ -6715,6 +6794,13 @@ export default function SessionView({
     listen<TeamworkRunStats>("teamwork:stats_updated", (event) => {
       const st = event.payload;
       if (!st) return;
+      // Stats events are broadcast globally; ignore stats from other runs.
+      if (
+        !activeTeamworkRunIdRef.current ||
+        st.runId !== activeTeamworkRunIdRef.current
+      ) {
+        return;
+      }
       setTeamworkStats(st);
     }).then((fn) => {
       if (!active) fn();
@@ -6801,23 +6887,25 @@ export default function SessionView({
   ]);
 
   const handleWorkflowGateResolved = useCallback(
-    (result: import("../types").ResolveWorkflowGateResult) => {
-      const targetRunId = result.runId || activeTeamworkRun?.id;
-      if (targetRunId && typeof getTeamworkRunSnapshot === "function") {
+    (result: ResolveWorkflowGateResult) => {
+      const currentRunId = activeTeamworkRunIdRef.current;
+      const targetRunId = result.runId || currentRunId;
+      if (
+        targetRunId &&
+        targetRunId === currentRunId &&
+        result.run &&
+        result.run.session_id === sessionIdRef.current &&
+        typeof getTeamworkRunSnapshot === "function"
+      ) {
         void getTeamworkRunSnapshot(targetRunId)
           ?.then((snap) => {
-            if (!snap) return;
-            setActiveTeamworkRun(snap.run);
-            setTeamworkTasks(snap.tasks);
-            setTeamworkNotes(snap.notes);
-            setTeamworkStats(snap.stats ?? null);
-            setTeamworkArtifacts(snap.artifacts ?? []);
+            applyTeamworkSnapshot(snap, targetRunId);
           })
           .catch(() => {});
       }
       onInboxSummaryNeedsRefresh?.();
     },
-    [activeTeamworkRun?.id, onInboxSummaryNeedsRefresh],
+    [applyTeamworkSnapshot, onInboxSummaryNeedsRefresh],
   );
 
   const handleSaveAsWorkflowFromRun = useCallback(
@@ -7842,7 +7930,11 @@ export default function SessionView({
         onOpenSession?.(spawnedChildSessionId);
       }
       setWorkflowPreflight(null);
-      if (!launchedInChildSession) {
+      if (
+        !launchedInChildSession &&
+        sessionIdRef.current === session.id &&
+        run.session_id === session.id
+      ) {
         setActiveTeamworkRun(run);
         setTeamworkTasks([]);
         setTeamworkNotes([]);
@@ -7879,17 +7971,14 @@ export default function SessionView({
         setOpenMenu(null);
       }
       onTeamworkStarted?.();
-      if (!launchedInChildSession) {
+      if (
+        !launchedInChildSession &&
+        sessionIdRef.current === session.id &&
+        run.session_id === session.id
+      ) {
         getTeamworkRunSnapshot?.(run.id)
           ?.then((snap) => {
-            if (!mountedRef.current || sessionIdRef.current !== session.id) {
-              return;
-            }
-            setActiveTeamworkRun(snap.run);
-            setTeamworkTasks(snap.tasks);
-            setTeamworkNotes(snap.notes);
-            setTeamworkStats(snap.stats ?? null);
-            setTeamworkArtifacts(snap.artifacts ?? []);
+            applyTeamworkSnapshot(snap, run.id);
           })
           .catch(() => {});
         void loadMessages();
@@ -9013,6 +9102,9 @@ export default function SessionView({
             pendingRemoteSyncMode ??
             null) as import("../types").RemoteSyncMode | null),
       });
+      if (sessionIdRef.current !== session.id || run.session_id !== session.id) {
+        return;
+      }
       pendingForceScrollToBottomRef.current = true;
       setActiveTeamworkRun(run);
       setTeamworkTasks([]);
@@ -19764,7 +19856,14 @@ export default function SessionView({
             onUpdateRunRoles={async (runId, roles) => {
               try {
                 const updated = await updateTeamworkRunConfig(runId, { roles });
-                setActiveTeamworkRun(updated);
+                if (
+                  updated &&
+                  updated.id === runId &&
+                  updated.session_id === sessionIdRef.current &&
+                  activeTeamworkRunIdRef.current === runId
+                ) {
+                  setActiveTeamworkRun(updated);
+                }
               } catch (e) {
                 setError(String(e));
               }
@@ -20103,10 +20202,16 @@ export default function SessionView({
                         activeTeamworkRun.id,
                         goal,
                       );
-                      setActiveTeamworkRun(updated);
-                      setTeamPresetModalState(null);
-                      setTeamworkDrawerTab("board");
-                      setShowTeamworkDrawer(true);
+                      if (
+                        updated &&
+                        updated.session_id === sessionIdRef.current &&
+                        activeTeamworkRunIdRef.current === updated.id
+                      ) {
+                        setActiveTeamworkRun(updated);
+                        setTeamPresetModalState(null);
+                        setTeamworkDrawerTab("board");
+                        setShowTeamworkDrawer(true);
+                      }
                     } catch (e) {
                       setError(String(e));
                     }
@@ -20260,6 +20365,12 @@ export default function SessionView({
                           pendingRemoteSyncMode ??
                           null) as import("../types").RemoteSyncMode | null),
                     });
+                    if (
+                      sessionIdRef.current !== session.id ||
+                      run.session_id !== session.id
+                    ) {
+                      return;
+                    }
                     pendingForceScrollToBottomRef.current = true;
                     setActiveTeamworkRun(run);
                     setTeamworkTasks([]);

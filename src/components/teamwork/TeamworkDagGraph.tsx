@@ -416,6 +416,7 @@ function resolveWorktreeMergeMeta(
   let matchingMergeNote: TeamworkNote | null = null;
   for (let i = notes.length - 1; i >= 0; i -= 1) {
     const note = notes[i];
+    if (note.run_id !== task.run_id) continue;
     if (!/merged\s+worktree\s+branch|was\s+already\s+merged/i.test(note.content)) {
       continue;
     }
@@ -739,8 +740,8 @@ export const DAG_NARROW_CONTAINER_WIDTH = 520;
 export default function TeamworkDagGraph({
   run,
   tasks: rawTasks,
-  notes = [],
-  stats,
+  notes: rawNotes = [],
+  stats: rawStats,
   agents,
   workerNodes = [],
   onApprove,
@@ -797,10 +798,18 @@ export default function TeamworkDagGraph({
     parsedRunCfg.autoMergeWorktrees,
   );
 
-  // Only ever render/inspect tasks that belong to this run.
+  // Only ever render/inspect tasks, notes, and stats that belong to this run.
   const tasks = useMemo(
     () => rawTasks.filter((t) => t.run_id === run.id),
     [rawTasks, run.id],
+  );
+  const notes = useMemo(
+    () => rawNotes.filter((n) => n.run_id === run.id),
+    [rawNotes, run.id],
+  );
+  const stats = useMemo(
+    () => (rawStats && rawStats.runId === run.id ? rawStats : null),
+    [rawStats, run.id],
   );
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
