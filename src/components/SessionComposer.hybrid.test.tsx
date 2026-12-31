@@ -361,7 +361,7 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
     const strip = screen.getByTestId("composer-active-modifiers-strip");
     const chip = within(strip).getByTestId("captain-dispatch-target-active-chip");
     expect(chip).toHaveTextContent("Linux · Next only");
-    expect(chip.className).toContain("border-cyan-500/40");
+    expect(chip.className).toContain("border-info/40");
 
     // Server icon highlights cyan with corner dot
     expect(serverBtn).toHaveAttribute("data-active", "true");

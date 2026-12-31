@@ -121,7 +121,7 @@ export function CaptainProjectTargetChip({
         scope: scopeFullLabel,
       })}
       className={cn(
-        "inline-flex items-center h-6 rounded-lg border border-amber-500/40 bg-amber-500/12 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        "inline-flex items-center h-6 rounded-lg border border-warning/40 bg-warning/12 text-warning text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
         disabled && "opacity-50",
       )}
     >
@@ -141,12 +141,12 @@ export function CaptainProjectTargetChip({
           name: project.name,
           scope: scopeFullLabel,
         })}
-        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-amber-500/15 dark:hover:bg-amber-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/50"
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-warning/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span
           data-testid="captain-project-target-accent-dot"
           aria-hidden="true"
-          className="h-2 w-2 rounded-full shrink-0 bg-amber-500"
+          className="h-2 w-2 rounded-full shrink-0 bg-warning"
           style={accentColor ? { backgroundColor: accentColor } : undefined}
         />
         <span className="truncate min-w-0">
@@ -167,7 +167,7 @@ export function CaptainProjectTargetChip({
           e.stopPropagation();
           onClear();
         }}
-        className="inline-flex items-center justify-center h-full w-[22px] border-l border-amber-500/25 text-current opacity-80 hover:opacity-100 hover:bg-amber-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/50"
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-warning/25 text-current opacity-80 hover:opacity-100 hover:bg-warning/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <X className="h-2.5 w-2.5" />
       </button>
@@ -197,7 +197,7 @@ export function CaptainDispatchTargetChip({
       data-tone={tone}
       data-persistence={persistence}
       className={cn(
-        "inline-flex items-center h-6 rounded-lg border border-cyan-500/40 bg-cyan-500/12 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        "inline-flex items-center h-6 rounded-lg border border-info/40 bg-info/12 text-info text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
         disabled && "opacity-50",
       )}
     >
@@ -212,7 +212,7 @@ export function CaptainDispatchTargetChip({
           onOpenEdit();
         }}
         title={`${summary} · ${scopeLabel}`}
-        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-cyan-500/15 dark:hover:bg-cyan-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/50"
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-info/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span className="truncate min-w-0">
@@ -230,7 +230,7 @@ export function CaptainDispatchTargetChip({
           e.stopPropagation();
           onReset();
         }}
-        className="inline-flex items-center justify-center h-full w-[22px] border-l border-cyan-500/25 text-current opacity-80 hover:opacity-100 hover:bg-cyan-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/50"
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-info/25 text-current opacity-80 hover:opacity-100 hover:bg-info/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <X className="h-2.5 w-2.5" />
       </button>
@@ -775,9 +775,9 @@ export default function CaptainDispatchTargetControl({
             : `${t("dispatchTarget.triggerAriaAuto")} — ${t("dispatchTarget.clarityNote")}`
         }
         className={cn(
-          "relative h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50",
+          "relative h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isActive && summaryInfo
-            ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20"
+            ? "border-info/40 bg-info/15 text-info hover:bg-info/20"
             : "border-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
           disabled && "opacity-50 cursor-not-allowed",
         )}
@@ -787,7 +787,7 @@ export default function CaptainDispatchTargetControl({
           <span
             data-testid="captain-dispatch-target-active-dot"
             aria-hidden="true"
-            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-cyan-500 dark:bg-cyan-400 ring-[1.5px] ring-card pointer-events-none"
+            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-info ring-[1.5px] ring-card pointer-events-none"
           />
         )}
       </button>
@@ -963,7 +963,7 @@ export default function CaptainDispatchTargetControl({
                   <div
                     role="note"
                     data-testid="captain-dispatch-teamwork-cloud-hint"
-                    className="px-2.5 py-1.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-[11px] text-violet-700 dark:text-violet-300 leading-snug"
+                    className="px-2.5 py-1.5 rounded-md border border-loop/30 bg-loop/10 text-[11px] text-loop leading-snug"
                   >
                     {t("dispatchTarget.teamwork.cloudAcpDisabledHint")}
                   </div>
@@ -975,8 +975,8 @@ export default function CaptainDispatchTargetControl({
                     data-testid="captain-dispatch-local-telemetry"
                     className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1 sm:py-1.5 rounded-lg border border-border/80 bg-background text-[11px]"
                   >
-                    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                      <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-success">
+                      <span className="h-2 w-2 rounded-full bg-success shrink-0" />
                       <Laptop className="h-3 w-3 shrink-0" />
                       <span>{t("dispatchTarget.local.hostLabel")}</span>
                     </span>
@@ -995,7 +995,7 @@ export default function CaptainDispatchTargetControl({
                             })}
                           </span>
                           {hostSnapshot.queuedLocalWorkstreams > 0 && (
-                            <span className="text-amber-600 dark:text-amber-400">
+                            <span className="text-warning">
                               ·{" "}
                               {t("dispatchTarget.local.queued", {
                                 count: hostSnapshot.queuedLocalWorkstreams,
@@ -1045,7 +1045,7 @@ export default function CaptainDispatchTargetControl({
                           className={cn(
                             "flex flex-col gap-0.5 px-2.5 py-1.5 rounded-lg border text-left transition-colors min-w-0",
                             selected
-                              ? "border-sky-500/60 bg-sky-500/10 ring-1 ring-sky-500/25"
+                              ? "border-info/60 bg-info/10 ring-1 ring-info/25"
                               : "border-border/80 bg-background hover:border-primary/40 hover:bg-accent/40",
                           )}
                         >
@@ -1055,9 +1055,9 @@ export default function CaptainDispatchTargetControl({
                                 className={cn(
                                   "h-2 w-2 rounded-full shrink-0",
                                   online === true
-                                    ? "bg-emerald-500"
+                                    ? "bg-success"
                                     : online === false
-                                      ? "bg-rose-500"
+                                      ? "bg-danger"
                                       : "bg-muted-foreground/50",
                                 )}
                                 title={
@@ -1068,7 +1068,7 @@ export default function CaptainDispatchTargetControl({
                                       : undefined
                                 }
                               />
-                              <Server className="h-3 w-3 text-sky-500 shrink-0" />
+                              <Server className="h-3 w-3 text-info shrink-0" />
                               <span className="truncate">{node.name}</span>
                             </span>
                             {osLabel && (
@@ -1097,7 +1097,7 @@ export default function CaptainDispatchTargetControl({
                                 })}
                               </>
                             ) : status && !status.online ? (
-                              <span className="text-rose-500">
+                              <span className="text-danger">
                                 {t("dispatchTarget.remote.offline")}
                               </span>
                             ) : (
@@ -1129,8 +1129,8 @@ export default function CaptainDispatchTargetControl({
                             "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0",
                             selected
                               ? isHermes
-                                ? "border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                                : "border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                ? "border-loop/50 bg-loop/15 text-loop"
+                                : "border-info/50 bg-info/15 text-info"
                               : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent/50",
                           )}
                         >

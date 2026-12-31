@@ -356,8 +356,8 @@ export default function SessionWakeupBar({
               className={cn(
                 "min-w-0 break-words font-medium tabular-nums leading-4",
                 countdown.isDue
-                  ? "text-amber-700 dark:text-amber-300"
-                  : "text-sky-700 dark:text-sky-300",
+                  ? "text-warning"
+                  : "text-info",
               )}
             >
               {countdown.isDue
@@ -502,7 +502,7 @@ export default function SessionWakeupBar({
                   className={cn(
                     "inline-flex items-center px-1.5 py-0 rounded border font-medium tabular-nums",
                     isFailingExit
-                      ? "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                      ? "bg-warning/12 text-warning border-warning/30"
                       : "bg-muted text-muted-foreground border-border/70",
                   )}
                 >
@@ -512,7 +512,7 @@ export default function SessionWakeupBar({
             </div>
             <pre
               data-testid={`${idPrefix}-command`}
-              className="m-0 font-mono text-[10.5px] leading-snug text-foreground/85 bg-muted/60 dark:bg-muted/40 border border-border/60 rounded px-2 py-1.5 whitespace-pre-wrap break-all overflow-x-auto max-w-full"
+              className="m-0 font-mono text-[10.5px] leading-snug text-foreground/85 bg-muted/60 border border-border/60 rounded px-2 py-1.5 whitespace-pre-wrap break-all overflow-x-auto max-w-full"
             >
               $ {wakeup.checkCommand!.trim()}
             </pre>
@@ -520,10 +520,10 @@ export default function SessionWakeupBar({
               <div
                 data-testid={`${idPrefix}-stderr`}
                 title={stderrInfo.truncated ? rawLastStderr : undefined}
-                className="flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200 min-w-0"
+                className="flex items-start gap-1.5 rounded border border-warning/30 bg-warning/10 px-2 py-1 text-[10.5px] leading-snug text-warning min-w-0"
               >
                 <AlertTriangle
-                  className="h-3 w-3 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400"
+                  className="h-3 w-3 shrink-0 mt-0.5 text-warning"
                   aria-hidden="true"
                 />
                 <span className="font-mono break-all min-w-0">
@@ -543,7 +543,7 @@ export default function SessionWakeupBar({
       aria-label={t("chat:wakeup.regionAria")}
       data-testid="session-wakeup-bar"
       className={cn(
-        "mb-1.5 rounded-lg border border-sky-500/25 bg-sky-500/[0.06] dark:bg-sky-500/[0.08] text-foreground overflow-hidden max-w-full",
+        "mb-1.5 rounded-lg border border-info/25 bg-info/[0.06] text-foreground overflow-hidden max-w-full",
         compact ? "text-[11px]" : "text-xs",
         className,
       )}
@@ -563,13 +563,13 @@ export default function SessionWakeupBar({
                 : t("chat:wakeup.expandDetailsAria")
           }
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md py-0.5 -my-0.5 px-1 -mx-1 hover:bg-sky-500/10 transition-colors cursor-pointer overflow-hidden"
+          className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md py-0.5 -my-0.5 px-1 -mx-1 hover:bg-info/10 transition-colors cursor-pointer overflow-hidden"
         >
           <Timer
-            className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+            className="h-3.5 w-3.5 shrink-0 text-info"
             aria-hidden="true"
           />
-          <span className="font-medium text-sky-700 dark:text-sky-300 shrink-0 text-[11px] sm:text-xs">
+          <span className="font-medium text-info shrink-0 text-[11px] sm:text-xs">
             {t("chat:wakeup.waitingLabel")}
           </span>
           <span
@@ -584,8 +584,8 @@ export default function SessionWakeupBar({
             className={cn(
               "inline-flex items-center shrink-0 tabular-nums text-[10.5px] sm:text-[11px] font-medium px-1.5 py-0.5 rounded border whitespace-nowrap",
               primaryCountdown.isDue
-                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30"
-                : "bg-sky-500/12 text-sky-800 dark:text-sky-200 border-sky-500/25",
+                ? "bg-warning/15 text-warning border-warning/30"
+                : "bg-info/12 text-info border-info/25",
             )}
           >
             {primaryCountdown.text}
@@ -594,7 +594,7 @@ export default function SessionWakeupBar({
             <span
               data-testid="session-wakeup-conditional-badge"
               title={`${t("chat:wakeup.zeroTokenBadge")} · ${formatWakeOnLabel(primary.wakeOn)}`}
-              className="hidden md:inline-flex items-center gap-0.5 shrink-0 tabular-nums text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+              className="hidden md:inline-flex items-center gap-0.5 shrink-0 tabular-nums text-[10.5px] px-1.5 py-0.5 rounded bg-success/12 text-success border border-success/25"
             >
               <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{primaryProgress}</span>
@@ -654,7 +654,7 @@ export default function SessionWakeupBar({
       {expanded && (
         <div
           data-testid="session-wakeup-details"
-          className="border-t border-sky-500/20 bg-background/55 dark:bg-background/40 px-2.5 sm:px-3 py-2.5 min-w-0 overflow-hidden"
+          className="border-t border-info/20 bg-background/55 px-2.5 sm:px-3 py-2.5 min-w-0 overflow-hidden"
         >
           {renderWakeupDetailBody(primary, "session-wakeup-primary")}
 
@@ -688,8 +688,8 @@ export default function SessionWakeupBar({
                             className={cn(
                               "inline-flex items-center shrink-0 tabular-nums text-[10.5px] font-medium px-1.5 py-0.5 rounded border whitespace-nowrap",
                               countdown.isDue
-                                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30"
-                                : "bg-sky-500/12 text-sky-800 dark:text-sky-200 border-sky-500/25",
+                                ? "bg-warning/15 text-warning border-warning/30"
+                                : "bg-info/12 text-info border-info/25",
                             )}
                           >
                             {countdown.text}

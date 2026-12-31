@@ -93,7 +93,7 @@ const WorkingStatusBar = memo(function WorkingStatusBar({
     >
       <div
         className={cn(
-          "flex w-full items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/40 dark:bg-card/75 backdrop-blur-sm text-xs text-muted-foreground transition-colors",
+          "flex w-full items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/40 backdrop-blur-sm text-xs text-muted-foreground transition-colors",
           compact ? "pl-2.5 pr-1 py-1" : "pl-2.5 sm:pl-3 pr-1.5 py-1",
         )}
       >
@@ -121,7 +121,7 @@ const WorkingStatusBar = memo(function WorkingStatusBar({
           <span
             key={statusLabel}
             title={statusLabel}
-            className="truncate text-foreground/85 dark:text-foreground/90 transition-opacity duration-300"
+            className="truncate text-foreground/85 transition-opacity duration-300"
           >
             {statusLabel}
           </span>
@@ -146,9 +146,8 @@ const WorkingStatusBar = memo(function WorkingStatusBar({
             disabled={isStopping}
             onClick={onStop}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 shrink-0 h-[26px] px-2.5 rounded-[9px] border text-[11.5px] font-semibold transition-colors cursor-pointer active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 disabled:opacity-65 disabled:cursor-wait",
+              "inline-flex items-center justify-center gap-1.5 shrink-0 h-[26px] px-2.5 rounded-xl border text-[11.5px] font-semibold transition-colors cursor-pointer active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 disabled:opacity-65 disabled:cursor-wait",
               "border-destructive/30 bg-destructive/[0.12] text-destructive hover:bg-destructive/20 hover:border-destructive/45",
-              "dark:border-destructive/45 dark:bg-destructive/15 dark:text-red-400 dark:hover:bg-destructive/25 dark:hover:text-red-300 dark:hover:border-red-400/50",
             )}
           >
             {isStopping ? (

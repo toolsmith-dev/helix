@@ -75,6 +75,35 @@ const recentlyAddedComponentModules = import.meta.glob(
   },
 ) as Record<string, string>;
 
+// Composer controls rendered inside SessionView/SessionComposer share the same
+// theme-token contract; keep them under the static compliance scan so stock
+// Tailwind palette utilities or `dark:` overrides cannot regress.
+const composerControlModules = import.meta.glob(
+  [
+    "../SessionComposer.tsx",
+    "../UnifiedModelPicker.tsx",
+    "../VoiceInputButton.tsx",
+    "../LiveTranscriptPreview.tsx",
+    "../PendingMessagesBar.tsx",
+    "../RemoteWorkersBadge.tsx",
+    "../WorkingStatusBar.tsx",
+    "../SessionWakeupBar.tsx",
+    "../NewChatContextBar.tsx",
+    "../captain/CaptainDispatchTargetControl.tsx",
+  ],
+  {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  },
+) as Record<string, string>;
+
+const sessionViewModule = import.meta.glob("../SessionView.tsx", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
 function normalizeComponentPath(filePath: string): string {
   if (filePath.startsWith("./")) {
     return `src/components/workflows/${filePath.slice(2)}`;
@@ -94,6 +123,7 @@ function collectSources(): SourceFile[] {
     ...teamworkModules,
     ...actionNeededModules,
     ...recentlyAddedComponentModules,
+    ...composerControlModules,
   };
   return Object.entries(modules)
     .filter(([filePath]) => !/\.test\.tsx?$/.test(filePath))
@@ -272,9 +302,38 @@ describe("workflow UI theme compliance", () => {
       "src/components/ContextTransferModal.tsx",
       "src/components/ModelFallbackSettingsSection.tsx",
       "src/components/MissionControlKanbanBoard.tsx",
+      "src/components/SessionComposer.tsx",
+      "src/components/UnifiedModelPicker.tsx",
+      "src/components/VoiceInputButton.tsx",
+      "src/components/LiveTranscriptPreview.tsx",
+      "src/components/PendingMessagesBar.tsx",
+      "src/components/RemoteWorkersBadge.tsx",
+      "src/components/WorkingStatusBar.tsx",
+      "src/components/SessionWakeupBar.tsx",
+      "src/components/NewChatContextBar.tsx",
+      "src/components/captain/CaptainDispatchTargetControl.tsx",
     ]) {
       expect(paths).toContain(required);
     }
+  });
+
+  it("keeps SessionView composer controls on semantic theme tokens", () => {
+    const source = Object.values(sessionViewModule)[0] ?? "";
+    const startMarker = 'data-testid="composer-column"';
+    const endMarker = "{sidePanelPresence.shouldRender && (() => {";
+    const start = source.indexOf(startMarker);
+    const end = source.indexOf(endMarker, start);
+    expect(start, `missing ${startMarker}`).toBeGreaterThan(-1);
+    expect(end, `missing ${endMarker}`).toBeGreaterThan(start);
+    const composerRegion = source.slice(start, end);
+    expect(findViolations(composerRegion)).toEqual([]);
+
+    const launchButtonClass = composerRegion.match(
+      /data-testid="composer-workflow-launch-btn"\s+className="([^"]+)"/,
+    )?.[1];
+    expect(launchButtonClass).toBeDefined();
+    expect(launchButtonClass).toContain("bg-primary");
+    expect(launchButtonClass).toContain("text-primary-foreground");
   });
 
   it("ignores comments when scanning for hardcoded styles", () => {
