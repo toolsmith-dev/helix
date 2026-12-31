@@ -47,6 +47,13 @@ inputs:
     description: Comma-separated list of app sections or views to exercise, screenshot every state of, and iterate on until the UX looks world-class.
     required: true
     primary: true
+  themes:
+    type: enum
+    label: Theme(s) to Capture and Review
+    placeholder: "dark (default) | light | both"
+    description: "Theme(s) to capture and review: dark (default) captures dark only, light captures light only, both captures dark and light."
+    default: dark
+    values: [dark, light, both]
 
 stages:
   - id: build
@@ -75,7 +82,7 @@ stages:
 
   - id: capture
     name: Exercise Views and Capture Screenshots
-    description: OMP runs the app in QA mode, exercises every control on the requested views, and screenshots every state in dark and light themes.
+    description: OMP runs the app in QA mode, exercises every control on the requested views, and screenshots every state for the selected theme(s) (the `themes` input, dark by default).
     steps:
       - id: capture_baseline
         kind: agent
@@ -86,6 +93,9 @@ stages:
           Exercise the Helix app in QA mode and capture UX screenshots for these sections / views:
           ${{ inputs.sections }}
 
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+          Capture and review ONLY the selected theme(s); do not capture other themes.
+
           The frontend build and node_modules are already prepared in this worktree.
 
           1. Start the seeded QA backend that serves the built app in the background:
@@ -95,12 +105,12 @@ stages:
              `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` instead.
           2. Launch headless Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs`
              shows a working no-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
-             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load).
-             Open the printed URL at 1440x900.
+             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load: `dark` or
+             `light`). For each selected theme, inject that theme before load. Open the printed URL at 1440x900.
           3. For each section / view in `${{ inputs.sections }}`, navigate the real app UI to that view
              (sidebar/top tabs: Chat, Mission Control, Workflows, Inbox, PRs, Issues, Settings, or the
              referenced panel/dialog), then EXERCISE ALL OF ITS FUNCTIONALITY and capture a screenshot of
-             EVERY distinct state you reach, in both dark and light themes:
+             EVERY distinct state you reach, for the selected theme(s) (`${{ inputs.themes }}`) only:
              - first paint / default state, then open every menu, popover, dropdown, picker, tab, accordion,
                dialog, modal and confirmation prompt available on the view
              - run filters/search/sort/selection/expand-collapse interactions and capture the resulting states
@@ -109,16 +119,21 @@ stages:
              - capture empty, loading, and error states where they can be reached safely
              - also capture keyboard focus / hover / selected states that reveal important UI affordances
              Save each capture as
-             `${{ run.artifactsDir }}/ux-screenshots/baseline/<view-slug>/<NN>-<state-slug>-<theme>.png`.
-             If a view is a mobile-critical surface, also capture a 390x844 pass.
-          4. Write a manifest to `${{ run.artifactsDir }}/ux-screenshots/baseline/manifest.json` listing for
-             each view: the URL/route or navigation path used, every state captured (number, name, action
-             that produced it, screenshot file path per theme), and any functionality you could not exercise
-             (with the reason).
+             `${{ run.artifactsDir }}/ux-screenshots/baseline/<view-slug>/<NN>-<state-slug>-<theme>.png`
+             where `<theme>` is `dark` or `light`. Capture one screenshot per state for `dark` or `light`,
+             and two screenshots per state only when `themes` is `both`.
+             If a view is a mobile-critical surface, also capture a 390x844 pass in the same selected theme(s).
+          4. Write a manifest to `${{ run.artifactsDir }}/ux-screenshots/baseline/manifest.json` recording:
+             - `themes`: the theme(s) captured, in order (one of `["dark"]`, `["light"]`, or `["dark", "light"]`)
+             - for each view: the URL/route or navigation path used, every state captured (number, name, action
+               that produced it, screenshot file path/filename per captured theme), and any functionality you
+               could not exercise (with the reason)
+             The screenshot count must reflect the selected theme(s): one file per state for `dark` or `light`,
+             two files per state for `both`.
           5. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
              and never commit screenshots or scratch scripts.
           6. Return `screenshot_dir` (the baseline screenshots directory), `manifest_path`, and
-             `screenshot_files` (every PNG captured).
+             `screenshot_files` (every PNG captured for the selected theme(s)).
         outputs:
           screenshot_dir:
             type: file_path
@@ -146,11 +161,14 @@ stages:
           You are describing what the Helix app's views actually do, using the captured state screenshots for these sections / views:
           ${{ inputs.sections }}
 
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+
           Screenshot directory: `${{ steps.capture_baseline.outputs.screenshot_dir }}`
           State manifest: `${{ steps.capture_baseline.outputs.manifest_path }}`
 
-          Read the manifest, then open and visually inspect every state screenshot (dark and light) with your
-          image-reading tool. For each view, write a clear, factual description of what the view does:
+          Read the manifest, then open and visually inspect every captured state screenshot for the selected
+          theme(s) (`${{ inputs.themes }}`) with your image-reading tool. Do not expect screenshots for
+          unselected themes. For each view, write a clear, factual description of what the view does:
           - purpose and main job of the view
           - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
           - what each exercised interaction did and how the UI changed between states
@@ -187,6 +205,7 @@ stages:
           prompt: |
             You are the world-class UX reviewer for the Helix app, covering these sections / views:
             ${{ inputs.sections }}
+            Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             View descriptions written by the Neon describer:
@@ -200,7 +219,9 @@ stages:
             Last post-fix check stderr: ${{ loop.lastCheckStderr }}
 
             First read the view descriptions so you understand what each view does, then visually inspect
-            every state screenshot (dark and light) with your image-reading tool.
+            every state screenshot for the selected theme(s) (`${{ inputs.themes }}`) with your image-reading tool.
+            Review only the themes that were captured: do not ask for or flag missing screenshots for themes
+            that were not selected.
             The bar is: the UX must be as simple as possible and look world-class - clean visual hierarchy,
             purposeful spacing and alignment, clear typography, legible contrast, calm semantic-token color
             (no hardcoded colors or gradients), an obvious primary action, and polished empty/loading/error states.
@@ -235,6 +256,7 @@ stages:
           prompt: |
             You are implementing UX improvements for the Helix app, covering these sections / views:
             ${{ inputs.sections }}
+            Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             Reviewer feedback:
@@ -256,10 +278,11 @@ stages:
             2. Run `pnpm run build` and fix any failures.
             3. Run the built app in the background (`node scripts/qa-mock-server.mjs --port 0`), navigate to the
                same views, EXERCISE ALL OF THEIR FUNCTIONALITY again, and capture a screenshot of EVERY distinct
-               state in both dark and light themes at 1440x900 into
+               state in the selected theme(s) (`${{ inputs.themes }}`) at 1440x900 into
                `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/<view-slug>/<NN>-<state-slug>-<theme>.png`.
                Write the matching manifest to `${{ run.artifactsDir }}/ux-screenshots/after-iteration-${{ loop.iteration }}/manifest.json`
-               covering the same views and states as the baseline so the next Hydrogen review can compare every state.
+               recording the captured theme(s) and covering the same views, states, and selected theme(s) as the
+               baseline so the next Hydrogen review can compare every state.
                Stop the server and browser and remove temporary browser profiles when done.
             Do not commit screenshots or scratch scripts. Return `summary`, `updated_files`, and `screenshots`.
           outputs:
@@ -293,6 +316,7 @@ stages:
         useWorktree: false
         prompt: |
           The UX review iteration finished for these sections / views: ${{ inputs.sections }}
+          Theme(s) reviewed: `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light)
 
           Loop verdict: ${{ steps.ux_review_loop.outputs.verdict }}
           Iterations used: ${{ steps.ux_review_loop.outputs.iterationsUsed }} of ${{ steps.ux_review_loop.outputs.maxIterations }}
@@ -301,7 +325,7 @@ stages:
           Write a concise report to `${{ run.artifactsDir }}/ux-review-report.md` covering:
           - Each reviewed view and its final verdict
           - What changed per iteration and the files touched
-          - Paths to the final dark + light screenshots for every state
+          - Paths to the final screenshots for every state in each captured theme (`${{ inputs.themes }}`)
           - Any remaining polish ideas that did not block looking good
 
           Do NOT edit tracked application files in this step. Return the report path.

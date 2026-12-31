@@ -647,6 +647,26 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(sections_input.required);
                 assert!(sections_input.primary);
 
+                let themes_input = def
+                    .inputs
+                    .get("themes")
+                    .expect("ux workflow must declare a 'themes' input");
+                assert_eq!(themes_input.input_type, WorkflowInputType::Enum);
+                assert!(
+                    !themes_input.required,
+                    "themes input must be optional so it defaults to dark"
+                );
+                assert!(!themes_input.primary);
+                assert_eq!(
+                    themes_input.values,
+                    vec![
+                        "dark".to_string(),
+                        "light".to_string(),
+                        "both".to_string()
+                    ]
+                );
+                assert_eq!(themes_input.default, Some(serde_json::json!("dark")));
+
                 let team = def.team.as_ref().expect("ux workflow team defaults");
                 assert!(
                     team.preset.is_none(),
@@ -730,6 +750,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must reference inputs.sections"
                 );
                 assert!(
+                    capture_prompt.contains("${{ inputs.themes }}"),
+                    "capture prompt must reference inputs.themes"
+                );
+                assert!(
                     capture_prompt.contains("manifest.json"),
                     "capture prompt must write a state manifest"
                 );
@@ -793,6 +817,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 let optimizer = loop_step.optimizer.as_ref().expect("ux loop optimizer");
                 assert_eq!(optimizer.role.as_deref(), Some("ux_engineer"));
                 assert_eq!(optimizer.use_worktree, Some(true));
+                let optimizer_prompt = optimizer.prompt.as_str();
 
                 let post_fix = loop_step
                     .post_fix_check
@@ -801,9 +826,56 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(post_fix.command, "pnpm run build");
                 assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
 
+                let report = find_step("ux_report");
+                assert_eq!(report.kind, WorkflowStepKind::Agent);
+                assert_eq!(report.role.as_deref(), Some("ux_engineer"));
+                assert_eq!(report.use_worktree, Some(false));
+                let report_prompt = report.prompt.as_deref().unwrap_or("");
+                assert!(
+                    report_prompt.contains("steps.ux_review_loop.outputs.verdict"),
+                    "report prompt must include the loop verdict"
+                );
+
+                for (name, prompt) in [
+                    ("capture_baseline", capture_prompt),
+                    ("describe_views", describe_prompt),
+                    ("ux_reviewer", evaluator.prompt.as_str()),
+                    ("ux_optimizer", optimizer_prompt),
+                    ("ux_report", report_prompt),
+                ] {
+                    assert!(
+                        prompt.contains("${{ inputs.themes }}"),
+                        "{name} prompt must reference the themes input"
+                    );
+                    assert!(
+                        !prompt.contains("dark and light"),
+                        "{name} prompt must not hardcode dark and light unconditionally"
+                    );
+                    assert!(
+                        !prompt.contains("both dark and light"),
+                        "{name} prompt must not hardcode both dark and light themes"
+                    );
+                }
+
+                // Absent themes input defaults to dark; explicit values pass through.
+                let mut inputs = BTreeMap::from([(
+                    "sections".to_string(),
+                    serde_json::json!("Workflow Library"),
+                )]);
+                let resolved_default = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("themes should default when omitted");
+                assert_eq!(resolved_default.get("themes"), Some(&json!("dark")));
+                for value in ["dark", "light", "both"] {
+                    inputs.insert("themes".to_string(), json!(value));
+                    let resolved = validate_and_resolve_inputs(&def, &inputs, None)
+                        .unwrap_or_else(|e| panic!("themes='{}' should resolve: {}", value, e));
+                    assert_eq!(resolved.get("themes"), Some(&json!(value)));
+                }
+
                 assert!(stage_idx("check_build") < stage_idx("capture_baseline"));
                 assert!(stage_idx("capture_baseline") < stage_idx("describe_views"));
                 assert!(stage_idx("describe_views") < stage_idx("ux_review_loop"));
+                assert!(stage_idx("ux_review_loop") < stage_idx("ux_report"));
 
                 for step in &all_steps {
                     assert!(step.agent_connection_id.is_none());
