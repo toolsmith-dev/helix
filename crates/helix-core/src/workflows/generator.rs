@@ -1673,50 +1673,16 @@ fn build_unsupported_result(
     }
 }
 
-fn summarize_error_diagnostics(diagnostics: &[WorkflowValidationDiagnostic]) -> String {
-    let mut parts = Vec::new();
-    for diagnostic in diagnostics
-        .iter()
-        .filter(|d| d.severity == WorkflowDiagnosticSeverity::Error)
-        .take(3)
-    {
-        let location = match (diagnostic.path.trim(), diagnostic.line) {
-            ("", Some(line)) => format!("line {}", line),
-            (path, Some(line)) => format!("{} (line {})", path, line),
-            ("", None) => String::new(),
-            (path, None) => path.to_string(),
-        };
-        if location.is_empty() {
-            parts.push(diagnostic.message.clone());
-        } else {
-            parts.push(format!("{}: {}", location, diagnostic.message));
-        }
-    }
-    if parts.is_empty() {
-        "validation still reported errors".to_string()
-    } else {
-        clamp_chars(&parts.join("; "), 500)
-    }
-}
-
-fn build_invalid_assistant_message(
-    repair_attempts: u32,
-    diagnostics: &[WorkflowValidationDiagnostic],
-) -> String {
+fn build_invalid_assistant_message(repair_attempts: u32) -> String {
     let attempts = if repair_attempts == 1 {
         "1 repair attempt".to_string()
     } else {
         format!("{} repair attempts", repair_attempts)
     };
-    let issues = summarize_error_diagnostics(diagnostics);
-    sanitize_assistant_message(&format!(
-        "I couldn't get this workflow fully valid after {}. Remaining issues: {}. Review the issues below, apply the draft to fix them by hand, or send a follow-up to simplify the request.",
-        attempts, issues
-    ))
-    .unwrap_or_else(|| {
-        "I couldn't get this workflow fully valid after automatic repairs. Review the validation issues below or send a follow-up to simplify the request."
-            .to_string()
-    })
+    format!(
+        "I couldn't get this workflow into a valid state after {}. This usually means the request is unusually broad or has conflicting requirements. Retry generation to try again with a fresh repair budget, or edit and simplify your prompt below.",
+        attempts
+    )
 }
 
 /// Core testable generation + validation + bounded auto-repair pipeline.
@@ -1846,8 +1812,7 @@ where
                         validation.valid,
                     )
                 });
-            let assistant_message =
-                build_invalid_assistant_message(repair_attempts, &validation.diagnostics);
+            let assistant_message = build_invalid_assistant_message(repair_attempts);
             return Ok(GeneratedWorkflowResult {
                 raw_content: extracted.raw_content,
                 format: target_format,

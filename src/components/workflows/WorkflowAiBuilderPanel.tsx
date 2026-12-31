@@ -437,7 +437,7 @@ export function WorkflowAiBuilderPanel({
               : outcome === "invalid"
                 ? "invalid"
                 : "result";
-          if (nextStatus === "result" || nextStatus === "invalid") {
+          if (nextStatus === "result") {
             setPendingDraft(
               result.rawContent.trim() ? result.rawContent : null,
             );
@@ -454,9 +454,12 @@ export function WorkflowAiBuilderPanel({
                 : turn,
             ),
           );
+          // Exhausted drafts keep the prompt editable so the user can either edit it
+          // or click Retry generation (a fresh backend call with a fresh repair budget).
           if (
-            options.clearPromptOnSuccess ||
-            promptRef.current.trim() === trimmedPrompt
+            nextStatus !== "invalid" &&
+            (options.clearPromptOnSuccess ||
+              promptRef.current.trim() === trimmedPrompt)
           ) {
             setPrompt("");
           }
@@ -628,10 +631,7 @@ export function WorkflowAiBuilderPanel({
     turn: AiChatTurn,
     result: GeneratedWorkflowResult,
   ) => {
-    const outcome = resolveOutcome(result);
-    const isInvalid = outcome === "invalid";
     const diagnostics = resolveDiagnostics(result);
-    const errors = diagnostics.filter((d) => d.severity === "error");
     const warnings = diagnostics.filter((d) => d.severity === "warning");
     const signals = resolveStackSignals(result);
     const definition = result.definition ?? null;
@@ -641,11 +641,9 @@ export function WorkflowAiBuilderPanel({
     const applyDisabled = turn.applied || isGenerating || !canApply;
     const applyLabel = turn.applied
       ? t("editor.aiBuilder.appliedState")
-      : isInvalid
-        ? t("editor.aiBuilder.applyDraftAnyway")
-        : isRefineMode
-          ? t("editor.aiBuilder.applyChanges")
-          : t("editor.aiBuilder.insertWorkflow");
+      : isRefineMode
+        ? t("editor.aiBuilder.applyChanges")
+        : t("editor.aiBuilder.insertWorkflow");
     const kindCounts: Array<{ kind: WorkflowStepKind; count: number }> = counts
       ? [
           { kind: "agent" as const, count: counts.agent },
@@ -658,47 +656,21 @@ export function WorkflowAiBuilderPanel({
     return (
       <div
         data-testid="workflow-ai-result-card"
-        className={cn(
-          "min-w-0 overflow-hidden rounded-xl border bg-card text-foreground",
-          isInvalid ? "border-warning/45" : "border-loop/35",
-        )}
+        className="min-w-0 overflow-hidden rounded-xl border border-loop/35 bg-card text-foreground"
       >
-        <div
-          className={cn(
-            "flex flex-wrap items-center gap-1.5 border-b px-3 py-2 min-w-0",
-            isInvalid
-              ? "border-warning/30 bg-warning/10"
-              : "border-loop/25 bg-loop/10",
-          )}
-        >
-          {isInvalid ? (
-            <AlertCircle
-              className="h-3.5 w-3.5 shrink-0 text-warning"
-              aria-hidden="true"
-            />
-          ) : (
-            <CheckCircle2
-              className="h-3.5 w-3.5 shrink-0 text-success"
-              aria-hidden="true"
-            />
-          )}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-loop/25 bg-loop/10 px-3 py-2 min-w-0">
+          <CheckCircle2
+            className="h-3.5 w-3.5 shrink-0 text-success"
+            aria-hidden="true"
+          />
           <span
             data-testid="workflow-ai-result-name"
             className="text-xs font-bold text-foreground min-w-0 break-words"
           >
             {name}
           </span>
-          <span
-            className={cn(
-              "inline-flex items-center h-5 px-1.5 rounded-full border text-[10px] font-semibold whitespace-nowrap",
-              isInvalid
-                ? "border-warning/40 bg-background/70 text-warning"
-                : "border-success/40 bg-background/70 text-success",
-            )}
-          >
-            {isInvalid
-              ? t("editor.aiBuilder.resultNeedsReviewBadge")
-              : t("editor.aiBuilder.resultValidBadge")}
+          <span className="inline-flex items-center h-5 px-1.5 rounded-full border border-success/40 bg-background/70 text-[10px] font-semibold text-success whitespace-nowrap">
+            {t("editor.aiBuilder.resultValidBadge")}
           </span>
           {result.repairAttempts > 0 && (
             <span
@@ -728,14 +700,6 @@ export function WorkflowAiBuilderPanel({
         </div>
 
         <div className="space-y-2 px-3 py-2.5 min-w-0">
-          {isInvalid && result.assistantMessage && (
-            <p
-              data-testid="workflow-ai-assistant-note"
-              className="text-[11px] leading-relaxed text-foreground/90 break-words"
-            >
-              {result.assistantMessage}
-            </p>
-          )}
           <p
             data-testid="workflow-ai-result-summary"
             className="text-xs leading-relaxed text-foreground/90 break-words"
@@ -789,30 +753,6 @@ export function WorkflowAiBuilderPanel({
                 </li>
               ))}
             </ol>
-          )}
-
-          {errors.length > 0 && (
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-danger">
-                <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {t("editor.aiBuilder.errorsHeading")} · {errors.length}
-                </span>
-              </div>
-              <ul className="space-y-1">
-                {errors.map((diagnostic, index) => (
-                  <li
-                    key={`${diagnostic.code}-${index}`}
-                    className="flex items-start gap-1.5 text-[11px] leading-snug text-danger min-w-0"
-                  >
-                    <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-danger" />
-                    <span className="min-w-0 break-words">
-                      {formatDiagnosticText(diagnostic)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
           )}
 
           {warnings.length > 0 && (
@@ -888,9 +828,7 @@ export function WorkflowAiBuilderPanel({
               "inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap min-w-0",
               turn.applied
                 ? "border border-success/40 bg-success/10 text-success cursor-default"
-                : isInvalid
-                  ? "border border-warning/45 bg-warning/15 text-warning hover:bg-warning/25 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                  : "bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                : "bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
             )}
           >
             {turn.applied ? (
@@ -904,6 +842,54 @@ export function WorkflowAiBuilderPanel({
       </div>
     );
   };
+
+  const renderExhaustedCard = (turn: AiChatTurn, result: GeneratedWorkflowResult) => (
+    <div
+      data-testid="workflow-ai-exhausted-card"
+      className="min-w-0 overflow-hidden rounded-xl border border-warning/45 bg-warning/10 text-foreground"
+    >
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-warning/30 px-3 py-2 min-w-0">
+        <AlertCircle
+          className="h-3.5 w-3.5 shrink-0 text-warning"
+          aria-hidden="true"
+        />
+        <span
+          data-testid="workflow-ai-exhausted-title"
+          className="text-xs font-bold text-foreground min-w-0 break-words"
+        >
+          {t("editor.aiBuilder.exhaustedTitle")}
+        </span>
+        <span className="inline-flex items-center h-5 px-1.5 rounded-full border border-warning/40 bg-background/70 text-[10px] font-semibold text-warning whitespace-nowrap">
+          {t("editor.aiBuilder.exhaustedBadge")}
+        </span>
+      </div>
+      <div className="space-y-1.5 px-3 py-2.5 min-w-0">
+        <p
+          data-testid="workflow-ai-exhausted-message"
+          className="text-xs leading-relaxed text-foreground/90 break-words"
+        >
+          {result.assistantMessage?.trim() ||
+            t("editor.aiBuilder.invalidFallbackMessage")}
+        </p>
+        <p className="text-[11px] leading-relaxed text-muted-foreground break-words">
+          {t("editor.aiBuilder.exhaustedHint")}
+        </p>
+      </div>
+      <div className="flex items-center justify-end gap-1.5 border-t border-warning/25 bg-background/40 px-3 py-2 min-w-0">
+        <button
+          type="button"
+          data-testid="workflow-ai-retry-generation-btn"
+          aria-label={t("editor.aiBuilder.retryGenerationAria")}
+          disabled={isGenerating}
+          onClick={() => handleRetry(turn)}
+          className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+        >
+          <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("editor.aiBuilder.retryGenerationAction")}</span>
+        </button>
+      </div>
+    </div>
+  );
 
   const renderTurn = (turn: AiChatTurn) => {
     const progress =
@@ -1078,15 +1064,23 @@ export function WorkflowAiBuilderPanel({
               </div>
             )}
 
-            {(turn.status === "result" || turn.status === "invalid") &&
-              turn.result && (
-                <div
-                  data-testid="workflow-ai-assistant-message"
-                  className="min-w-0"
-                >
-                  {renderDraftCard(turn, turn.result)}
-                </div>
-              )}
+            {turn.status === "result" && turn.result && (
+              <div
+                data-testid="workflow-ai-assistant-message"
+                className="min-w-0"
+              >
+                {renderDraftCard(turn, turn.result)}
+              </div>
+            )}
+
+            {turn.status === "invalid" && turn.result && (
+              <div
+                data-testid="workflow-ai-assistant-message"
+                className="min-w-0"
+              >
+                {renderExhaustedCard(turn, turn.result)}
+              </div>
+            )}
           </div>
         </div>
       </div>

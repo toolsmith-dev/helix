@@ -5384,6 +5384,35 @@ function handleRpc(cmd, args) {
       const stackSignals = ["Rust (Cargo)", "Node (pnpm)", "TypeScript"];
 
       if (
+        lowerPrompt.includes("exhausted") ||
+        lowerPrompt.includes("conflicting requirement")
+      ) {
+        return {
+          rawContent: "apiVersion: helix.workflow/v1\nid: retry-needed\nstages: [\n",
+          format: "yaml",
+          definition: null,
+          diagnostics: [
+            {
+              path: "stages[0].steps[0].maxIterations",
+              line: 8,
+              severity: "error",
+              code: "INVALID_LOOP_MAX_ITERATIONS",
+              message: "maxIterations must be between 1 and 10",
+            },
+          ],
+          valid: false,
+          summary:
+            "Generated workflow draft with validation diagnostics to review.",
+          repairAttempts: 3,
+          stackSignals,
+          outcome: "invalid",
+          assistantMessage:
+            "I couldn't get this workflow into a valid state after 3 repair attempts. This usually means the request is unusually broad or has conflicting requirements. Retry generation to try again with a fresh repair budget, or edit and simplify your prompt below.",
+          suggestions: [],
+        };
+      }
+
+      if (
         lowerPrompt.includes("unsupported") ||
         lowerPrompt.includes("impossible") ||
         lowerPrompt.includes("slack dm") ||

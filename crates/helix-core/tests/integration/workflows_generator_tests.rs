@@ -9,7 +9,8 @@ use helix_core::events::EventSink;
 use helix_core::workflows::{
     build_workflow_generation_prompt, build_workflow_repair_prompt, extract_model_reply,
     generate_workflow_with_runner, inspect_repo_stack, ExtractedModelReply,
-    ExtractedWorkflowReply, GenerateWorkflowWithAiInput, RepoStackContext, WorkflowAiOutcome,
+    ExtractedWorkflowReply, GenerateWorkflowWithAiInput, RepoStackContext,
+    WorkflowAiConversationRole, WorkflowAiConversationTurn, WorkflowAiOutcome,
     WorkflowAiProgressEvent, WorkflowDiagnosticSeverity, WorkflowFormat,
     MAX_WORKFLOW_AI_PROMPT_LEN, MAX_WORKFLOW_AI_REPAIR_ATTEMPTS, WORKFLOW_AI_PROGRESS_EVENT,
 };
@@ -810,14 +811,75 @@ async fn generate_workflow_with_runner_exhausts_repairs_and_returns_invalid_outc
         .as_deref()
         .expect("invalid outcome carries a friendly assistant message");
     assert!(assistant_message.contains("after 3 repair attempts"));
-    assert!(assistant_message.contains("INVALID_LOOP_MAX_ITERATIONS")
-        || assistant_message.contains("maxIterations"));
+    assert!(assistant_message.contains("Retry generation"));
+    assert!(assistant_message.contains("fresh repair budget"));
+    // Raw parser/validator diagnostics stay in the structured payload for the editor, not the chat message.
+    assert!(!assistant_message.contains("INVALID_LOOP_MAX_ITERATIONS"));
+    assert!(!assistant_message.contains("maxIterations"));
     assert!(result
         .diagnostics
         .iter()
         .any(|d| d.severity == WorkflowDiagnosticSeverity::Error
             && d.code == "INVALID_LOOP_MAX_ITERATIONS"));
     assert_eq!(sink.progress_events().len(), 4);
+}
+
+#[tokio::test]
+async fn generate_workflow_with_runner_supports_repeated_calls_with_fresh_repair_budgets() {
+    let input = GenerateWorkflowWithAiInput {
+        prompt: "Build a review loop workflow".to_string(),
+        history: vec![
+            WorkflowAiConversationTurn {
+                role: WorkflowAiConversationRole::User,
+                content: "Earlier request".to_string(),
+            },
+            WorkflowAiConversationTurn {
+                role: WorkflowAiConversationRole::Assistant,
+                content: "Earlier summary".to_string(),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    for _ in 0..2 {
+        let calls_ref = calls.clone();
+        let prompts_ref = prompts.clone();
+        let result = generate_workflow_with_runner(
+            &input,
+            RepoStackContext::default(),
+            None,
+            move |prompt| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                let prompts_capture = prompts_ref.clone();
+                async move {
+                    prompts_capture.lock().unwrap().push(prompt);
+                    Ok(format!("```yaml\n{}\n```", INVALID_GENERATED_YAML))
+                }
+            },
+        )
+        .await
+        .expect("repeated call should return a structured invalid outcome");
+        assert_eq!(result.outcome, WorkflowAiOutcome::Invalid);
+        assert_eq!(result.repair_attempts, MAX_WORKFLOW_AI_REPAIR_ATTEMPTS);
+    }
+
+    // Each independent call gets a fresh 1 + 3 repair budget.
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2 * (1 + MAX_WORKFLOW_AI_REPAIR_ATTEMPTS as usize)
+    );
+    let prompts = prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 8);
+    assert!(prompts[0].contains("## Conversation History"));
+    assert!(prompts[0].contains("User: Earlier request"));
+    assert!(prompts[0].contains("Assistant: Earlier summary"));
+    assert_eq!(prompts[0], prompts[4]);
+    assert!(prompts[1].contains("Repair attempt 1 of 3"));
+    assert!(!prompts[4].contains("Repair attempt 1 of 3"));
+    assert!(prompts[5].contains("Repair attempt 1 of 3"));
 }
 
 #[tokio::test]
