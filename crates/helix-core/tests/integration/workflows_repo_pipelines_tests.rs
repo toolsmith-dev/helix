@@ -7,7 +7,8 @@ use helix_core::service::{create_project, create_session};
 use helix_core::workflows::{
     compile_workflow_plan, discover_workflows, parse_workflow_yaml, validate_and_resolve_inputs,
     validate_workflow, CheckExpectation, LoopExhaustedPolicy, StartWorkflowRunInput,
-    WorkflowFormat, WorkflowSourceKind, WorkflowStepKind, WORKFLOW_API_VERSION,
+    WorkflowBindingPolicy, WorkflowFormat, WorkflowInputType, WorkflowOutputType,
+    WorkflowSourceKind, WorkflowStepKind, WORKFLOW_API_VERSION,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -44,7 +45,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
         workflows_dir.display()
     );
 
-    let expected_slugs = ["feature-ship", "pr-review-fix"];
+    let expected_slugs = [
+        "feature-ship",
+        "pr-review-fix",
+        "feature-development",
+        "release-qa",
+    ];
     for slug in expected_slugs {
         let path = workflows_dir.join(format!("{}.yaml", slug));
         assert!(
@@ -183,6 +189,398 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     ship_stage.steps.iter().any(|s| s.id == "open_pr"),
                     "ship stage must contain open_pr step"
                 );
+            }
+            "feature-development" => {
+                assert_eq!(def.category, "shipping");
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+                let team = def.team.as_ref().expect("feature-development team defaults");
+                assert!(team.preset.is_none(), "repo workflows must not use local team.preset");
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.max_parallel_workers, Some(3));
+                assert_eq!(team.max_retries, Some(3));
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                let stage_idx_of = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+
+                for role in [
+                    "architect",
+                    "backend_engineer",
+                    "frontend_engineer",
+                    "reviewer",
+                    "implementer",
+                    "release_engineer",
+                ] {
+                    let binding = def
+                        .roles
+                        .get(role)
+                        .unwrap_or_else(|| panic!("missing role binding '{}'", role));
+                    assert_eq!(
+                        binding.config_options.get("thinking").map(String::as_str),
+                        Some("auto"),
+                        "role '{}' must default thinking to auto",
+                        role
+                    );
+                    assert!(binding.agent_connection_id.is_none());
+                    assert!(binding.agent_kind.is_none());
+                    assert!(binding.model.is_none());
+                }
+
+                // Intake/spec agent + durable human spec gate.
+                let draft_spec = find_step("draft_spec");
+                assert_eq!(draft_spec.kind, WorkflowStepKind::Agent);
+                assert_eq!(draft_spec.role.as_deref(), Some("architect"));
+                assert_eq!(draft_spec.use_worktree, Some(false));
+                let spec_output = draft_spec
+                    .outputs
+                    .get("spec_path")
+                    .expect("draft_spec must declare spec_path output");
+                assert_eq!(spec_output.output_type, WorkflowOutputType::FilePath);
+                assert!(spec_output.required);
+
+                let approve_spec = find_step("approve_spec");
+                assert_eq!(approve_spec.kind, WorkflowStepKind::HumanGate);
+                assert_eq!(approve_spec.timeout_hours, Some(48));
+                assert_eq!(
+                    approve_spec.preview_artifacts,
+                    vec!["${{ steps.draft_spec.outputs.spec_path }}".to_string()]
+                );
+                let spec_actions = approve_spec.actions.as_ref().expect("spec gate actions");
+                assert_eq!(
+                    spec_actions.approve.as_ref().and_then(|a| a.next.as_deref()),
+                    Some("continue")
+                );
+                assert_eq!(
+                    spec_actions.rework.as_ref().and_then(|a| a.route_to.as_deref()),
+                    Some("draft_spec")
+                );
+                assert_eq!(
+                    spec_actions.reject.as_ref().and_then(|a| a.next.as_deref()),
+                    Some("cancel")
+                );
+                assert!(stage_idx_of("draft_spec") < stage_idx_of("approve_spec"));
+
+                // Guarded parallel implementation worktrees.
+                for (id, role, input_flag) in [
+                    ("impl_backend", "backend_engineer", "include_backend"),
+                    ("impl_frontend", "frontend_engineer", "include_ui"),
+                ] {
+                    let step = find_step(id);
+                    assert_eq!(step.kind, WorkflowStepKind::Agent);
+                    assert_eq!(step.role.as_deref(), Some(role));
+                    assert_eq!(step.use_worktree, Some(true));
+                    assert!(
+                        step.when.as_deref().unwrap_or("").contains(input_flag),
+                        "step '{}' must guard on inputs.{}",
+                        id,
+                        input_flag
+                    );
+                }
+
+                // Deterministic checks use commands present in package.json / repo scripts
+                // and route failures back to the owning implementation step.
+                for (id, expected_command, expected_route) in [
+                    (
+                        "check_backend",
+                        "cargo nextest run -p helix-core -p helix-server",
+                        "impl_backend",
+                    ),
+                    ("check_frontend_typecheck", "pnpm exec tsc --noEmit", "impl_frontend"),
+                    ("check_frontend_tests", "pnpm test", "impl_frontend"),
+                    ("check_frontend_build", "pnpm run build", "impl_frontend"),
+                ] {
+                    let step = find_step(id);
+                    assert_eq!(step.kind, WorkflowStepKind::Check);
+                    assert_eq!(step.command.as_deref(), Some(expected_command));
+                    assert_eq!(step.expect, Some(CheckExpectation::Exit0));
+                    assert!(step.timeout_seconds.unwrap_or(0) > 0);
+                    let on_fail = step.on_fail.as_ref().expect("check onFail policy");
+                    assert_eq!(on_fail.route_to.as_deref(), Some(expected_route));
+                    assert_eq!(on_fail.max_iterations, Some(3));
+                    assert!(
+                        stage_idx_of(expected_route) < stage_idx_of(id),
+                        "onFail.routeTo '{}' must target an upstream step of '{}'",
+                        expected_route,
+                        id
+                    );
+                }
+                assert_eq!(
+                    find_step("check_frontend_tests").depends_on,
+                    vec!["check_frontend_typecheck".to_string()]
+                );
+                assert_eq!(
+                    find_step("check_frontend_build").depends_on,
+                    vec!["check_frontend_tests".to_string()]
+                );
+
+                // Bounded review-fix loop with evaluator, optimizer and postFixCheck.
+                let review_fix = find_step("review_fix");
+                assert_eq!(review_fix.kind, WorkflowStepKind::Loop);
+                assert_eq!(review_fix.max_iterations, Some(3));
+                assert_eq!(review_fix.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+                assert!(review_fix
+                    .pass_when
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("loop.lastEvaluatorOutputs.verdict"));
+                let evaluator = review_fix.evaluator.as_ref().expect("review evaluator");
+                let optimizer = review_fix.optimizer.as_ref().expect("review optimizer");
+                assert_eq!(evaluator.role.as_deref(), Some("reviewer"));
+                assert_eq!(optimizer.role.as_deref(), Some("implementer"));
+                assert_eq!(optimizer.use_worktree, Some(true));
+                let post_fix = review_fix
+                    .post_fix_check
+                    .as_ref()
+                    .expect("review postFixCheck");
+                assert_eq!(post_fix.command, "pnpm run build");
+                assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
+
+                // Final human gate + ship/handoff step gated by open_pr input.
+                let final_gate = find_step("approve_delivery");
+                assert_eq!(final_gate.kind, WorkflowStepKind::HumanGate);
+                assert_eq!(final_gate.timeout_hours, Some(48));
+                assert!(final_gate
+                    .preview_artifacts
+                    .iter()
+                    .any(|a| a == "${{ steps.draft_spec.outputs.spec_path }}"));
+                assert!(final_gate
+                    .preview_artifacts
+                    .iter()
+                    .any(|a| a == "${{ steps.impl_frontend.outputs.screenshots }}"));
+                let final_actions = final_gate.actions.as_ref().expect("final gate actions");
+                assert_eq!(
+                    final_actions.rework.as_ref().and_then(|a| a.route_to.as_deref()),
+                    Some("draft_spec")
+                );
+                assert!(stage_idx_of("draft_spec") < stage_idx_of("approve_delivery"));
+
+                let open_pr_input = def.inputs.get("open_pr").expect("open_pr input");
+                assert_eq!(open_pr_input.input_type, WorkflowInputType::Boolean);
+                assert_eq!(open_pr_input.default, Some(serde_json::json!(true)));
+                let open_pr = find_step("open_pr");
+                assert_eq!(open_pr.kind, WorkflowStepKind::Agent);
+                assert_eq!(open_pr.role.as_deref(), Some("release_engineer"));
+                assert_eq!(open_pr.use_worktree, Some(false));
+                let open_pr_prompt = open_pr.prompt.as_deref().unwrap_or("");
+                assert!(open_pr_prompt.contains("${{ inputs.open_pr }}"));
+                assert!(open_pr_prompt.contains("Do NOT auto-merge"));
+                assert!(stage_idx_of("approve_delivery") < stage_idx_of("open_pr"));
+
+                for step in &all_steps {
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                    for actor in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(actor.agent_connection_id.is_none());
+                        assert!(actor.target_node_id.is_none());
+                    }
+                }
+            }
+            "release-qa" => {
+                assert!(
+                    matches!(def.category.as_str(), "release" | "qa"),
+                    "release-qa category must be release or qa, got '{}'",
+                    def.category
+                );
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+                let team = def.team.as_ref().expect("release-qa team defaults");
+                assert!(team.preset.is_none(), "repo workflows must not use local team.preset");
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.max_parallel_workers, Some(2));
+                assert_eq!(team.max_retries, Some(3));
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                let stage_idx_of = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+
+                for role in ["qa_engineer", "reviewer", "implementer", "release_engineer"] {
+                    let binding = def
+                        .roles
+                        .get(role)
+                        .unwrap_or_else(|| panic!("missing role binding '{}'", role));
+                    assert_eq!(
+                        binding.config_options.get("thinking").map(String::as_str),
+                        Some("auto"),
+                        "role '{}' must default thinking to auto",
+                        role
+                    );
+                    assert!(binding.agent_connection_id.is_none());
+                    assert!(binding.agent_kind.is_none());
+                    assert!(binding.model.is_none());
+                }
+
+                // Git-clean preflight checks block the release before expensive gates run.
+                let git_clean = find_step("check_git_clean");
+                assert_eq!(git_clean.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    git_clean.command.as_deref(),
+                    Some("git status --porcelain --untracked-files=all")
+                );
+                assert_eq!(git_clean.expect, Some(CheckExpectation::OutputMatches));
+                assert_eq!(git_clean.pattern.as_deref(), Some("^$"));
+                assert_eq!(
+                    git_clean.on_fail.as_ref().and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                assert!(git_clean.timeout_seconds.unwrap_or(0) > 0);
+
+                let diff_hygiene = find_step("check_diff_hygiene");
+                assert_eq!(diff_hygiene.kind, WorkflowStepKind::Check);
+                assert_eq!(diff_hygiene.command.as_deref(), Some("git diff --check"));
+                assert_eq!(diff_hygiene.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(
+                    diff_hygiene.on_fail.as_ref().and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                for (id, expected_command) in [
+                    ("check_frontend_typecheck", "pnpm exec tsc --noEmit"),
+                    ("check_frontend_tests", "pnpm test"),
+                    ("check_frontend_build", "pnpm run build"),
+                    (
+                        "check_rust_core_server",
+                        "cargo nextest run -p helix-core -p helix-server",
+                    ),
+                ] {
+                    let step = find_step(id);
+                    assert_eq!(step.kind, WorkflowStepKind::Check);
+                    assert_eq!(step.command.as_deref(), Some(expected_command));
+                    assert_eq!(step.expect, Some(CheckExpectation::Exit0));
+                    assert!(step.timeout_seconds.unwrap_or(0) > 0);
+                    assert_eq!(
+                        step.on_fail.as_ref().and_then(|f| f.action.as_deref()),
+                        Some("fail")
+                    );
+                }
+                assert_eq!(
+                    find_step("check_frontend_tests").depends_on,
+                    vec!["check_frontend_typecheck".to_string()]
+                );
+                assert_eq!(
+                    find_step("check_frontend_build").depends_on,
+                    vec!["check_frontend_tests".to_string()]
+                );
+
+                // Independent QA/dogfood agent writes evidence to the run artifacts dir.
+                let qa_dogfood = find_step("qa_dogfood");
+                assert_eq!(qa_dogfood.kind, WorkflowStepKind::Agent);
+                assert_eq!(qa_dogfood.role.as_deref(), Some("qa_engineer"));
+                assert_eq!(qa_dogfood.use_worktree, Some(false));
+                let report_output = qa_dogfood
+                    .outputs
+                    .get("report_path")
+                    .expect("qa_dogfood report_path output");
+                assert_eq!(report_output.output_type, WorkflowOutputType::FilePath);
+                assert!(report_output.required);
+                let verdict_output = qa_dogfood
+                    .outputs
+                    .get("verdict")
+                    .expect("qa_dogfood verdict output");
+                assert_eq!(verdict_output.output_type, WorkflowOutputType::Enum);
+                assert_eq!(verdict_output.values, vec!["pass", "needs_fix"]);
+                let qa_prompt = qa_dogfood.prompt.as_deref().unwrap_or("");
+                assert!(qa_prompt.contains("${{ run.artifactsDir }}"));
+                assert!(qa_prompt.contains("qa-evidence.md"));
+                assert!(qa_prompt.contains("qa-mock-server.mjs"));
+                assert!(qa_prompt.contains("helix-server"));
+                assert!(qa_prompt.contains("qa:screenshot"));
+
+                // Bounded QA-fix loop with evaluator, optimizer and postFixCheck.
+                let qa_loop = find_step("qa_fix_loop");
+                assert_eq!(qa_loop.kind, WorkflowStepKind::Loop);
+                assert_eq!(qa_loop.max_iterations, Some(3));
+                assert_eq!(qa_loop.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+                let loop_evaluator = qa_loop.evaluator.as_ref().expect("QA loop evaluator");
+                let loop_optimizer = qa_loop.optimizer.as_ref().expect("QA loop optimizer");
+                assert_eq!(loop_evaluator.role.as_deref(), Some("reviewer"));
+                assert_eq!(loop_optimizer.role.as_deref(), Some("implementer"));
+                assert_eq!(loop_optimizer.use_worktree, Some(true));
+                assert!(loop_evaluator
+                    .prompt
+                    .contains("${{ steps.qa_dogfood.outputs.report_path }}"));
+                let loop_post_fix = qa_loop
+                    .post_fix_check
+                    .as_ref()
+                    .expect("QA loop postFixCheck");
+                assert_eq!(loop_post_fix.command, "pnpm run build");
+                assert_eq!(loop_post_fix.expect, Some(CheckExpectation::Exit0));
+
+                // Final human approval gate previews the QA report and hands off after approval.
+                let approve_release = find_step("approve_release");
+                assert_eq!(approve_release.kind, WorkflowStepKind::HumanGate);
+                assert_eq!(approve_release.timeout_hours, Some(48));
+                assert!(approve_release.title.contains("${{ inputs.release_version }}"));
+                assert!(approve_release
+                    .preview_artifacts
+                    .iter()
+                    .any(|a| a == "${{ steps.qa_dogfood.outputs.report_path }}"));
+                let release_actions = approve_release.actions.as_ref().expect("release gate actions");
+                assert_eq!(
+                    release_actions.approve.as_ref().and_then(|a| a.next.as_deref()),
+                    Some("continue")
+                );
+                assert_eq!(
+                    release_actions.rework.as_ref().and_then(|a| a.route_to.as_deref()),
+                    Some("qa_dogfood")
+                );
+                assert_eq!(
+                    release_actions.reject.as_ref().and_then(|a| a.next.as_deref()),
+                    Some("cancel")
+                );
+                assert!(stage_idx_of("qa_dogfood") < stage_idx_of("approve_release"));
+
+                let release_handoff = find_step("release_handoff");
+                assert_eq!(release_handoff.kind, WorkflowStepKind::Agent);
+                assert_eq!(release_handoff.role.as_deref(), Some("release_engineer"));
+                assert_eq!(release_handoff.use_worktree, Some(false));
+                let handoff_output = release_handoff
+                    .outputs
+                    .get("handoff_path")
+                    .expect("release_handoff handoff_path output");
+                assert_eq!(handoff_output.output_type, WorkflowOutputType::FilePath);
+                assert!(handoff_output.required);
+                let handoff_prompt = release_handoff.prompt.as_deref().unwrap_or("");
+                assert!(handoff_prompt.contains("steps.approve_release.outputs.decision"));
+                assert!(handoff_prompt.contains("steps.approve_release.outputs.note"));
+                assert!(handoff_prompt.contains("Do NOT tag"));
+                assert!(stage_idx_of("approve_release") < stage_idx_of("release_handoff"));
+
+                for step in &all_steps {
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                    for actor in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(actor.agent_connection_id.is_none());
+                        assert!(actor.target_node_id.is_none());
+                    }
+                }
             }
             "pr-review-fix" => {
                 // Declarative webhook trigger for GitHub PR reviews
@@ -342,6 +740,124 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
             !compiled.tasks.is_empty(),
             "Compiled plan for '{}' must produce tasks",
             slug
+        );
+    }
+}
+
+#[tokio::test]
+async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_omp_is_absent() {
+    let db = init_memory_db().await.unwrap();
+    let root = repo_root();
+    let empty_home = make_empty_temp_dir("quality-fallback-home");
+
+    let discovered = discover_workflows(&db, None, Some(&root), Some(&empty_home.0))
+        .await
+        .expect("discover_workflows should succeed on repo root");
+
+    let proj = create_project(
+        &db,
+        "Helix Repo Fallback".into(),
+        "".into(),
+        "".into(),
+        root.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Quality Fallback Compile Test".into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let compile_agent = helix_core::service::create_agent_connection(
+        &db,
+        "Fallback Compile Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create fallback compile agent");
+
+    for (slug, sample_inputs) in [
+        (
+            "feature-development",
+            BTreeMap::from([
+                ("issue".to_string(), json!("#999")),
+                ("goal".to_string(), json!("Add quality pipeline workflows")),
+            ]),
+        ),
+        (
+            "release-qa",
+            BTreeMap::from([
+                ("release_version".to_string(), json!("v0.1.147")),
+                ("release_notes".to_string(), json!("Fallback compile sample")),
+            ]),
+        ),
+    ] {
+        let repo_id = format!("repo:{}", slug);
+        let repo_rec = discovered
+            .iter()
+            .find(|r| r.summary.workflow_id == repo_id)
+            .unwrap_or_else(|| panic!("Expected discovered repo workflow '{}'", repo_id));
+        let def = repo_rec
+            .definition
+            .as_ref()
+            .expect("discovered repo record must carry parsed definition");
+        assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+
+        let resolved_inputs = validate_and_resolve_inputs(def, &sample_inputs, None)
+            .unwrap_or_else(|e| panic!("Input resolution failed for '{}': {}", slug, e));
+        let launch_input = StartWorkflowRunInput {
+            session_id: sess.id.clone(),
+            workflow_id: repo_id.clone(),
+            inputs: sample_inputs,
+            project_id: Some(proj.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        };
+        let compiled = compile_workflow_plan(&db, repo_rec, &launch_input, &resolved_inputs)
+            .await
+            .unwrap_or_else(|e| panic!("fallback compile failed for '{}': {}", slug, e));
+        assert_eq!(compiled.workflow_slug, slug);
+
+        let actor_tasks: Vec<_> = compiled
+            .tasks
+            .iter()
+            .filter(|t| matches!(t.node_kind.as_str(), "agent" | "loop"))
+            .collect();
+        assert!(
+            !actor_tasks.is_empty(),
+            "workflow '{}' must produce agent/loop tasks",
+            slug
+        );
+        for task in &actor_tasks {
+            assert_eq!(
+                task.agent_connection_id.as_deref(),
+                Some(compile_agent.id.as_str()),
+                "task '{}' in '{}' should fall back to the runtime default agent when OMP is absent",
+                task.task_key,
+                slug
+            );
+        }
+        assert!(
+            compiled.binding_report.iter().any(|entry| {
+                entry.agent.resolved_id.as_deref() == Some(compile_agent.id.as_str())
+                    && !entry.warnings.is_empty()
+            }),
+            "fallback for '{}' must resolve the runtime default agent and record skipped OMP/model warnings; report={:?} warnings={:?}",
+            slug,
+            compiled.binding_report,
+            compiled.binding_warnings
         );
     }
 }
