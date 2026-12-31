@@ -22,11 +22,11 @@ export function WorkflowActiveChip({
 }: WorkflowActiveChipProps) {
   const { t } = useTranslation("workflows");
 
+  // Compact (mobile) chips omit the stage count so the workflow name has room
+  // and drop the native title tooltip that would duplicate the chip caption.
   const stagesText =
-    workflow.stageCount > 0
-      ? compact
-        ? t("chip.stagesCompact", { count: workflow.stageCount })
-        : t("chip.stagesMeta", { count: workflow.stageCount })
+    !compact && workflow.stageCount > 0
+      ? t("chip.stagesMeta", { count: workflow.stageCount })
       : null;
 
   const fullStagesText =
@@ -54,7 +54,7 @@ export function WorkflowActiveChip({
         aria-label={t("chip.editAria", { name: workflow.name })}
         aria-expanded={menuOpen}
         disabled={disabled}
-        title={titleText}
+        title={compact ? undefined : titleText}
         onClick={(e) => {
           e.stopPropagation();
           onConfigure();

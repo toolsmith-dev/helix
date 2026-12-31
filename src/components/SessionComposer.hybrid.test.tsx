@@ -944,7 +944,8 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
 
       // Compact mobile workflow chip + mobile launch bar appear
       const wfChip = screen.getByTestId("composer-workflow-active-chip");
-      expect(wfChip).toHaveTextContent("Feature Ship · 6");
+      expect(wfChip).toHaveTextContent("Feature Ship");
+      expect(wfChip).not.toHaveTextContent("6");
       expect(screen.getByTestId("workflow-launch-bar")).toHaveAttribute(
         "data-mobile",
         "true",

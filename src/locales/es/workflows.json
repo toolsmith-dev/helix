@@ -167,7 +167,8 @@
     },
     "card": {
       "editWorkflowAria": "Editar flujo {{name}}",
-      "openInEditorAria": "Abrir {{name}} en el editor"
+      "openInEditorAria": "Abrir {{name}} en el editor",
+      "moreActionsAria": "Más acciones para {{name}}"
     },
     "tabs": {
       "ariaLabel": "Filtrar flujos por origen",
@@ -299,6 +300,9 @@
       "slugLabel": "Slug del flujo",
       "teamPresetLabel": "Plantilla de equipo",
       "workflowDefaultsLabel": "Valores predeterminados del flujo",
+      "defaultsLabel": "Valores predeterminados",
+      "roleBindingsTab": "Vinculaciones de rol",
+      "closeDefaultsAria": "Cerrar valores predeterminados del flujo",
       "portableLabel": "Referencias portables",
       "makePortable": "Hacer portable",
       "makePortableAria": "Convertir pines UUID locales resolubles a referencias portables de tipo/nombre y nombre de nodo",
@@ -312,8 +316,8 @@
       "repo": "Repo (.helix/workflows/)",
       "repoShort": "Repo",
       "workspace": "Espacio",
-      "saveToRepo": "Guardar en .helix/workflows/",
-      "saveToWorkspace": "Guardar en espacio",
+      "save": "Guardar",
+      "saveAsCopy": "Guardar como copia",
       "saving": "Guardando…",
       "saved": "Flujo guardado",
       "saveFailed": "No se pudo guardar el flujo: {{error}}",
@@ -342,6 +346,7 @@
     "canvas": {
       "stageLabel": "Etapa {{index}} · {{name}}",
       "parallelLanes": "Carriles paralelos",
+      "lanesCount": "{{count}} carriles",
       "autoMergeBridge": "Fusión auto de worktrees → Verificar",
       "noStagesTitle": "Aún no se analizaron etapas",
       "noStagesDescription": "Añade una etapa visualmente o escribe una definición YAML helix.workflow/v1 válida para previsualizar el DAG.",
@@ -401,6 +406,8 @@
       "onExhaustedFail": "Fallar etapa",
       "evaluator": "Evaluador",
       "optimizer": "Optimizador (Corrector)",
+      "evaluatorOverride": "Anulaciones del evaluador",
+      "optimizerOverride": "Anulaciones del optimizador",
       "postFixCheck": "Verificación Shell tras arreglo",
       "inputsOutputs": "Contrato de entradas / salidas",
       "schemaValidated": "Esquema validado",
@@ -472,7 +479,7 @@
       "roleBindingOptionValueAria": "Valor para {{key}}",
       "roleBindingAddOption": "Añadir opción",
       "roleBindingRemoveOptionAria": "Eliminar opción {{key}}",
-      "loopParentBindingTitle": "Vínculo del paso de bucle",
+      "loopParentBindingTitle": "Valores predeterminados del bucle",
       "loopParentBindingBadge": "Evaluador + Optimizador",
       "loopParentBindingSubtitle": "Agente y modelo compartidos que heredan ambos actores, salvo que una pestaña de actor los sobrescriba."
     },

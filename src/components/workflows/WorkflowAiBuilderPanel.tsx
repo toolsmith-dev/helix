@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Sparkles,
   Wrench,
+  X,
 } from "lucide-react";
 import type {
   AgentConnection,
@@ -246,6 +247,16 @@ export function WorkflowAiBuilderPanel({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusToken]);
+
+  // Auto-grow the prompt textarea up to ~5 lines as the prompt wraps.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(Math.max(el.scrollHeight, 56), 112)}px`;
+    }
+  }, [prompt, open]);
 
   // Subscribe to backend generation/repair progress events for the active request.
   useEffect(() => {
@@ -688,15 +699,6 @@ export function WorkflowAiBuilderPanel({
           <span className="inline-flex items-center h-5 px-1.5 rounded-full border border-border bg-muted/60 text-muted-foreground text-[10px] font-semibold whitespace-nowrap">
             {t("editor.aiBuilder.notSavedBadge")}
           </span>
-          {turn.applied && (
-            <span
-              data-testid="workflow-ai-applied-badge"
-              className="inline-flex items-center gap-1 h-5 px-1.5 rounded-full border border-success/40 bg-success/10 text-success text-[10px] font-semibold whitespace-nowrap"
-            >
-              <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>{t("editor.aiBuilder.appliedState")}</span>
-            </span>
-          )}
         </div>
 
         <div className="space-y-2 px-3 py-2.5 min-w-0">
@@ -1145,7 +1147,14 @@ export function WorkflowAiBuilderPanel({
             onClick={handleCollapse}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
-            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <X
+              className="h-3.5 w-3.5 sm:hidden"
+              aria-hidden="true"
+            />
+            <ChevronRight
+              className="hidden h-3.5 w-3.5 sm:block"
+              aria-hidden="true"
+            />
           </button>
         </div>
 
@@ -1296,7 +1305,7 @@ export function WorkflowAiBuilderPanel({
                 void submitPrompt(prompt);
               }
             }}
-            className="min-h-[56px] min-w-0 flex-1 resize-y rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-loop/45 disabled:opacity-60"
+            className="min-h-[56px] max-h-[112px] min-w-0 flex-1 resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-loop/45 disabled:opacity-60"
           />
           {isGenerating ? (
             <button

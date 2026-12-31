@@ -175,6 +175,7 @@ import {
   buildInitialWorkflowInputs,
   collectWorkflowLaunchInputs,
   findPrimaryWorkflowInput,
+  formatWorkflowInputLabel,
   formatWorkflowPipelineSummary,
   validateWorkflowInputs,
 } from "../utils/workflowComposer";
@@ -3760,6 +3761,43 @@ export default function SessionView({
         : null,
     [selectedWorkflow, workflowInputs, input],
   );
+  const workflowValidationMessage = useMemo(() => {
+    if (
+      !showWorkflowValidation ||
+      !selectedWorkflow ||
+      !activeWorkflowValidation
+    ) {
+      return null;
+    }
+    if (activeWorkflowValidation.missingKeys.length > 0) {
+      const missingLabels = activeWorkflowValidation.missingKeys.map((key) => {
+        const spec = selectedWorkflow.inputs?.[key];
+        return formatWorkflowInputLabel(
+          spec?.label?.trim() || key.replace(/_/g, " "),
+        );
+      });
+      return t("workflows:composer.validationMissingFields", {
+        fields: missingLabels.join(", "),
+      });
+    }
+    if (activeWorkflowValidation.missingPrimary) {
+      const primaryLabel = formatWorkflowInputLabel(
+        selectedWorkflowPrimaryInput?.spec.label?.trim() ||
+          selectedWorkflowPrimaryInput?.key ||
+          selectedWorkflow.name,
+      );
+      return t("workflows:composer.validationMissingPrimary", {
+        field: primaryLabel,
+      });
+    }
+    return null;
+  }, [
+    activeWorkflowValidation,
+    selectedWorkflow,
+    selectedWorkflowPrimaryInput,
+    showWorkflowValidation,
+    t,
+  ]);
   const clearSelectedWorkflow = useCallback(() => {
     setSelectedWorkflow((prev) => (prev === null ? prev : null));
     setWorkflowInputs((prev) => (Object.keys(prev).length === 0 ? prev : {}));
@@ -3768,8 +3806,17 @@ export default function SessionView({
     setShowWorkflowValidation((prev) => (prev ? false : prev));
     setWorkflowPreflight((prev) => (prev === null ? prev : null));
   }, []);
+  const lastSelectedWorkflowIdRef = useRef<string | null>(null);
   const selectWorkflowForComposer = useCallback(
     (wf: WorkflowSummary) => {
+      const previousWorkflowId = lastSelectedWorkflowIdRef.current;
+      lastSelectedWorkflowIdRef.current = wf.workflowId;
+      if (
+        previousWorkflowId !== null &&
+        previousWorkflowId !== wf.workflowId
+      ) {
+        setInput("");
+      }
       setSelectedWorkflow(wf);
       setWorkflowInputs(buildInitialWorkflowInputs(wf));
       setWorkflowPresetOverrideId(null);
@@ -4338,6 +4385,10 @@ export default function SessionView({
   const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
   const [skillDismissed, setSkillDismissed] = useState(false);
   const [composerCursor, setComposerCursor] = useState(0);
+  useEffect(() => {
+    if (input.length > 0) return;
+    setComposerCursor((prev) => (prev === 0 ? prev : 0));
+  }, [input]);
   const macroItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const skillItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [expandedSentMacros, setExpandedSentMacros] = useState<
@@ -8398,18 +8449,10 @@ export default function SessionView({
         trimmedPrimaryText,
       );
       if (!validation.valid) {
+        setError(null);
         setWorkflowMissingKeys(validation.missingKeys);
         setShowWorkflowValidation(true);
         if (validation.missingKeys.length > 0) {
-          const missingLabels = validation.missingKeys.map((key) => {
-            const spec = selectedWorkflow.inputs?.[key];
-            return spec?.label?.trim() || key;
-          });
-          setError(
-            t("workflows:composer.validationMissingFields", {
-              fields: missingLabels.join(", "),
-            }),
-          );
           const focusedNow = workflowLaunchBarRef.current?.focusFirstMissing();
           if (!focusedNow) {
             window.requestAnimationFrame(() => {
@@ -8417,15 +8460,6 @@ export default function SessionView({
             });
           }
         } else if (validation.missingPrimary) {
-          const primaryLabel =
-            selectedWorkflowPrimaryInput?.spec.label?.trim() ||
-            selectedWorkflowPrimaryInput?.key ||
-            selectedWorkflow.name;
-          setError(
-            t("workflows:composer.validationMissingPrimary", {
-              field: primaryLabel,
-            }),
-          );
           composerInputRef.current?.focus();
         }
         return;
@@ -17699,6 +17733,7 @@ export default function SessionView({
           }
           workflowLaunchSlot={
             isWorkflowActiveChipVisible && selectedWorkflow ? (
+              <>
               <WorkflowLaunchBar
                 ref={workflowLaunchBarRef}
                 workflow={selectedWorkflow}
@@ -17741,6 +17776,22 @@ export default function SessionView({
                 isMobile={isMobileViewport}
                 disabled={isLaunchingWorkflow || isConnectingAgent}
               />
+              {workflowValidationMessage && (
+                <div
+                  role="alert"
+                  data-testid="workflow-composer-validation"
+                  className="mx-2.5 sm:mx-3 mt-1.5 mb-1 px-2.5 py-1.5 rounded-lg border border-danger/40 bg-danger/10 text-danger text-[11px] font-medium flex items-center gap-2 min-w-0"
+                >
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 break-words">
+                    {workflowValidationMessage}
+                  </span>
+                </div>
+              )}
+              </>
             ) : undefined
           }
           middleChipsSlot={
@@ -18205,6 +18256,11 @@ export default function SessionView({
               selectedWorkflow &&
               !isLocalBtwDraft
             ) {
+              if (workflowPreflight) {
+                // The embedded Binding preflight panel owns the single primary
+                // launch action while it is open.
+                return <></>;
+              }
               const launchAria = t("workflows:composer.launchAria", {
                 name: selectedWorkflow.name,
               });

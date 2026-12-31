@@ -1090,7 +1090,10 @@ describe("TeamworkComposerControl", () => {
       );
       expect(
         screen.getByTestId("composer-workflow-active-chip"),
-      ).toHaveTextContent("Feature Ship Pipeline · 6");
+      ).toHaveTextContent("Feature Ship Pipeline");
+      expect(
+        screen.getByTestId("composer-workflow-active-chip"),
+      ).not.toHaveTextContent("6");
       expect(
         screen.getByTestId("composer-workflow-chip-edit"),
       ).toHaveAttribute("aria-expanded", "true");

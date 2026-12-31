@@ -167,7 +167,8 @@
     },
     "card": {
       "editWorkflowAria": "编辑工作流 {{name}}",
-      "openInEditorAria": "在编辑器中打开 {{name}}"
+      "openInEditorAria": "在编辑器中打开 {{name}}",
+      "moreActionsAria": "{{name}} 的更多操作"
     },
     "tabs": {
       "ariaLabel": "按来源筛选工作流",
@@ -299,6 +300,9 @@
       "slugLabel": "工作流标识",
       "teamPresetLabel": "团队预设",
       "workflowDefaultsLabel": "工作流默认值",
+      "defaultsLabel": "默认值",
+      "roleBindingsTab": "角色绑定",
+      "closeDefaultsAria": "关闭工作流默认值",
       "portableLabel": "可移植引用",
       "makePortable": "设为可移植",
       "makePortableAria": "将可解析的本地 UUID 固定绑定转换为可移植的 kind/name 和节点名称引用",
@@ -312,8 +316,8 @@
       "repo": "仓库 (.helix/workflows/)",
       "repoShort": "仓库",
       "workspace": "工作区",
-      "saveToRepo": "保存到 .helix/workflows/",
-      "saveToWorkspace": "保存到工作区",
+      "save": "保存",
+      "saveAsCopy": "另存为副本",
       "saving": "保存中…",
       "saved": "工作流已保存",
       "saveFailed": "保存工作流失败：{{error}}",
@@ -342,6 +346,7 @@
     "canvas": {
       "stageLabel": "阶段 {{index}} · {{name}}",
       "parallelLanes": "并行泳道",
+      "lanesCount": "{{count}} 条并行",
       "autoMergeBridge": "自动合并 Worktree → 验证",
       "noStagesTitle": "尚未解析到阶段",
       "noStagesDescription": "可视化添加阶段，或编写有效的 helix.workflow/v1 YAML 定义以预览 DAG。",
@@ -401,6 +406,8 @@
       "onExhaustedFail": "阶段失败",
       "evaluator": "评审者",
       "optimizer": "修复者",
+      "evaluatorOverride": "评审者覆盖",
+      "optimizerOverride": "修复者覆盖",
       "postFixCheck": "修复后 Shell 检查",
       "inputsOutputs": "输入 / 输出契约",
       "schemaValidated": "Schema 已校验",
@@ -472,7 +479,7 @@
       "roleBindingOptionValueAria": "{{key}} 的值",
       "roleBindingAddOption": "添加选项",
       "roleBindingRemoveOptionAria": "移除 {{key}} 选项",
-      "loopParentBindingTitle": "循环步骤绑定",
+      "loopParentBindingTitle": "共享循环默认值",
       "loopParentBindingBadge": "评估器 + 优化器",
       "loopParentBindingSubtitle": "共享的智能体与模型；两个角色都会继承，除非在各自标签页中覆盖。"
     },

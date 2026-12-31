@@ -14,6 +14,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
+  Pencil,
   SlidersHorizontal,
   Users,
   X,
@@ -26,6 +27,7 @@ import type {
   WorkflowSummary,
 } from "../../types";
 import {
+  formatWorkflowInputLabel,
   getSecondaryWorkflowInputs,
   validateWorkflowInputs,
 } from "../../utils/workflowComposer";
@@ -338,7 +340,11 @@ function readIsMobileViewport(): boolean {
 
 function getInputLabel(key: string, spec: WorkflowInputSpec): string {
   const trimmed = spec.label?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : key;
+  const fallback = key.replace(/_/g, " ");
+  return (
+    formatWorkflowInputLabel(trimmed && trimmed.length > 0 ? trimmed : fallback) ||
+    fallback
+  );
 }
 
 function isGateEnumHighlight(
@@ -1082,6 +1088,7 @@ const WorkflowLaunchBar = forwardRef<
                         }
                         emptyOptionLabel={t("launchBar.teamOverrideDefault")}
                         variant="form"
+                        popoverMinWidth={300}
                         stopPropagation={true}
                         disabled={disabled}
                         triggerClassName="rounded-lg"
@@ -1147,44 +1154,54 @@ const WorkflowLaunchBar = forwardRef<
 
         if (spec.type === "boolean") {
           const boolVal = toBooleanValue(values[key], spec);
+          const stateLabel = boolVal
+            ? t("launchBar.booleanOn")
+            : t("launchBar.booleanOff");
           return (
-            <button
+            <span
               key={key}
-              ref={(el) => {
-                fieldInputRefs.current[key] = el;
-              }}
-              id={fieldId}
-              type="button"
-              data-testid={`workflow-param-toggle-${key}`}
-              aria-pressed={boolVal}
-              disabled={disabled}
-              title={`${label}: ${
-                boolVal ? t("launchBar.booleanOn") : t("launchBar.booleanOff")
-              }`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onChangeValue(key, !boolVal);
-              }}
-              className={cn(
-                "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
-                boolVal
-                  ? "border-success/45 bg-success/12 text-success hover:bg-success/20"
-                  : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
-              )}
+              className="relative inline-flex min-w-0 max-w-full group/toggle"
             >
-              {boolVal ? (
-                <Check
-                  className="h-3 w-3 shrink-0 text-success"
-                  aria-hidden="true"
-                />
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 rounded-full border border-muted-foreground/60 shrink-0"
-                />
-              )}
-              <span className="truncate">{label}</span>
-            </button>
+              <span
+                role="tooltip"
+                className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-0.5 text-[10px] font-medium text-popover-foreground shadow-lg opacity-0 transition-opacity group-hover/toggle:opacity-100 group-focus-within/toggle:opacity-100 z-50"
+              >
+                {label}: {stateLabel}
+              </span>
+              <button
+                ref={(el) => {
+                  fieldInputRefs.current[key] = el;
+                }}
+                id={fieldId}
+                type="button"
+                data-testid={`workflow-param-toggle-${key}`}
+                aria-pressed={boolVal}
+                disabled={disabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChangeValue(key, !boolVal);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
+                  boolVal
+                    ? "border-success/45 bg-success/12 text-success hover:bg-success/20"
+                    : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
+                )}
+              >
+                {boolVal ? (
+                  <Check
+                    className="h-3 w-3 shrink-0 text-success"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full border border-muted-foreground/60 shrink-0"
+                  />
+                )}
+                <span className="truncate">{label}</span>
+              </button>
+            </span>
           );
         }
 
@@ -1218,11 +1235,8 @@ const WorkflowLaunchBar = forwardRef<
               <span className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none">
                 {label}
                 {spec.required && (
-                  <span
-                    className="text-warning ml-0.5"
-                    aria-hidden="true"
-                  >
-                    *
+                  <span className="text-warning" aria-hidden="true">
+                    {" "}*
                   </span>
                 )}
                 :
@@ -1281,11 +1295,8 @@ const WorkflowLaunchBar = forwardRef<
               >
                 {label}
                 {spec.required && (
-                  <span
-                    className="text-warning ml-0.5"
-                    aria-hidden="true"
-                  >
-                    *
+                  <span className="text-warning" aria-hidden="true">
+                    {" "}*
                   </span>
                 )}
                 :
@@ -1307,6 +1318,10 @@ const WorkflowLaunchBar = forwardRef<
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => handleNumberInputChange(key, e.target.value)}
                 className="min-w-[36px] max-w-[100px] bg-transparent border-0 outline-none p-0 font-mono text-[10.5px] font-semibold text-foreground placeholder:font-sans placeholder:font-normal placeholder:text-muted-foreground/70 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              />
+              <Pencil
+                className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
+                aria-hidden="true"
               />
             </div>
           );
@@ -1346,11 +1361,8 @@ const WorkflowLaunchBar = forwardRef<
             >
               {label}
               {spec.required && (
-                <span
-                  className="text-warning ml-0.5"
-                  aria-hidden="true"
-                >
-                  *
+                <span className="text-warning" aria-hidden="true">
+                  {" "}*
                 </span>
               )}
               :
@@ -1376,6 +1388,10 @@ const WorkflowLaunchBar = forwardRef<
                   ? "max-w-[220px] font-sans text-[11px] font-medium"
                   : "max-w-[180px] font-mono text-[10.5px] font-semibold",
               )}
+            />
+            <Pencil
+              className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
+              aria-hidden="true"
             />
           </div>
         );
@@ -1416,6 +1432,7 @@ const WorkflowLaunchBar = forwardRef<
             }
             emptyOptionLabel={t("launchBar.teamOverrideDefault")}
             variant="pill"
+            popoverMinWidth={300}
             stopPropagation={true}
             disabled={disabled}
             triggerClassName={cn(

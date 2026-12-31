@@ -393,6 +393,11 @@ describe("WorkflowLibraryView", () => {
     };
   }
 
+  function openCardMenu(slug: string): HTMLElement {
+    fireEvent.click(screen.getByTestId(`workflow-card-menu-btn-${slug}`));
+    return screen.getByTestId(`workflow-card-menu-${slug}`);
+  }
+
   it("renders header, source tabs with live counts, category pills, cards, provenance badges, and mini-pipeline strips", () => {
     const { container } = renderControlled();
 
@@ -690,41 +695,45 @@ describe("WorkflowLibraryView", () => {
       "Feature Ship Pipeline",
     );
 
-    // Keyboard Enter/Space on inner buttons must not bubble into card activation
-    const innerButtonTestIds = [
+    // Keyboard Enter/Space on directly visible footer buttons must not bubble into card activation
+    for (const testId of [
       "workflow-edit-btn-feature-ship",
-      "workflow-copy-btn-feature-ship",
-      "workflow-fork-primary-btn-feature-ship",
-      "workflow-duplicate-repo-btn-feature-ship",
-      "workflow-delete-btn-feature-ship",
+      "workflow-card-menu-btn-feature-ship",
       "workflow-run-btn-feature-ship",
-    ];
-    for (const testId of innerButtonTestIds) {
+    ]) {
       const innerButton = within(featureCard).getByTestId(testId);
       fireEvent.keyDown(innerButton, { key: "Enter" });
       fireEvent.keyDown(innerButton, { key: " " });
     }
     expect(onEditWorkflow).not.toHaveBeenCalled();
 
-    // Clicking inner action buttons runs their own handler and never opens the editor
-    fireEvent.click(
-      within(featureCard).getByTestId("workflow-copy-btn-feature-ship"),
-    );
+    // Secondary actions live in the portaled overflow menu. Opening it never opens the editor.
+    openCardMenu("feature-ship");
+    expect(onEditWorkflow).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByTestId("workflow-card-menu-feature-ship"),
+    ).not.toBeInTheDocument();
+
+    // Copy YAML runs its handler and closes the menu.
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-copy-btn-feature-ship"));
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalledWith(
         "apiVersion: helix.workflow/v1\nid: feature-ship\n",
       );
     });
+    expect(
+      screen.queryByTestId("workflow-card-menu-feature-ship"),
+    ).not.toBeInTheDocument();
 
-    fireEvent.click(
-      within(featureCard).getByTestId("workflow-fork-primary-btn-feature-ship"),
-    );
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-fork-primary-btn-feature-ship"));
     await waitFor(() => {
       expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(1);
     });
-    fireEvent.click(
-      within(featureCard).getByTestId("workflow-duplicate-repo-btn-feature-ship"),
-    );
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-duplicate-repo-btn-feature-ship"));
     await waitFor(() => {
       expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(2);
     });
@@ -735,7 +744,8 @@ describe("WorkflowLibraryView", () => {
     expect(onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
     expect(onEditWorkflow).not.toHaveBeenCalled();
 
-    // Blueprint secondary fork button also does not open the editor
+    // Blueprint secondary fork action in the overflow menu also does not open the editor
+    openCardMenu("design-mockup-build");
     fireEvent.click(
       screen.getByTestId("workflow-fork-workspace-btn-design-mockup-build"),
     );
@@ -743,10 +753,9 @@ describe("WorkflowLibraryView", () => {
       expect(mockApi.forkWorkflow).toHaveBeenCalledTimes(3);
     });
 
-    // Delete flow: delete button, cancel button, confirm button, and confirm keyboard never edit
-    fireEvent.click(
-      within(featureCard).getByTestId("workflow-delete-btn-feature-ship"),
-    );
+    // Delete flow: menu item -> inline confirm cancel/confirm never edits
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-feature-ship"));
     const confirmBar = screen.getByTestId(
       "workflow-delete-confirm-feature-ship",
     );
@@ -759,9 +768,8 @@ describe("WorkflowLibraryView", () => {
     ).not.toBeInTheDocument();
     expect(onEditWorkflow).not.toHaveBeenCalled();
 
-    fireEvent.click(
-      within(featureCard).getByTestId("workflow-delete-btn-feature-ship"),
-    );
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-feature-ship"));
     const confirmBtn = screen.getByTestId(
       "workflow-delete-confirm-btn-feature-ship",
     );
@@ -807,6 +815,7 @@ describe("WorkflowLibraryView", () => {
     } satisfies WorkflowRecord);
 
     renderControlled();
+    openCardMenu("feature-ship");
 
     fireEvent.click(screen.getByTestId("workflow-copy-btn-feature-ship"));
 
@@ -841,6 +850,7 @@ describe("WorkflowLibraryView", () => {
     renderControlled({ onWorkflowForked, onRefresh });
 
     // Workspace workflow displays Promote to Repo when hasGitProject is true
+    openCardMenu("ci-auto-healer");
     const promoteBtn = screen.getByTestId("workflow-fork-primary-btn-ci-auto-healer");
     expect(promoteBtn).toHaveTextContent("Promote to Repo");
     fireEvent.click(promoteBtn);
@@ -859,7 +869,8 @@ describe("WorkflowLibraryView", () => {
       "Forked CI Failure Auto-Healer to .helix/workflows/",
     );
 
-    // Secondary Fork to Workspace icon button on Blueprint
+    // Secondary Fork to Workspace action on Blueprint lives in the overflow menu
+    openCardMenu("design-mockup-build");
     fireEvent.click(
       screen.getByTestId("workflow-fork-workspace-btn-design-mockup-build"),
     );
@@ -876,6 +887,7 @@ describe("WorkflowLibraryView", () => {
   it("falls back to Fork to Workspace as primary fork button when no git project is active", () => {
     renderControlled({ hasGitProject: false, projectId: null, projectName: null });
 
+    openCardMenu("design-mockup-build");
     const forkBtn = screen.getByTestId("workflow-fork-primary-btn-design-mockup-build");
     expect(forkBtn).toHaveTextContent("Fork to Workspace");
   });
@@ -886,6 +898,7 @@ describe("WorkflowLibraryView", () => {
     const onRefresh = vi.fn();
     renderControlled({ onWorkflowDeleted, onRefresh });
 
+    openCardMenu("pr-review-fix");
     fireEvent.click(screen.getByTestId("workflow-delete-btn-pr-review-fix"));
     const confirmBar = screen.getByTestId("workflow-delete-confirm-pr-review-fix");
     expect(confirmBar).toHaveTextContent('Delete "PR Review & Fix Loop"?');
@@ -898,6 +911,7 @@ describe("WorkflowLibraryView", () => {
     ).not.toBeInTheDocument();
 
     // Open again and confirm delete
+    openCardMenu("pr-review-fix");
     fireEvent.click(screen.getByTestId("workflow-delete-btn-pr-review-fix"));
     fireEvent.click(
       screen.getByTestId("workflow-delete-confirm-btn-pr-review-fix"),
@@ -1017,6 +1031,7 @@ describe("WorkflowLibraryView", () => {
 
     renderControlled();
 
+    openCardMenu("feature-ship");
     const primaryBtn = screen.getByTestId(
       "workflow-fork-primary-btn-feature-ship",
     );
@@ -1025,7 +1040,7 @@ describe("WorkflowLibraryView", () => {
     const duplicateBtn = screen.getByTestId(
       "workflow-duplicate-repo-btn-feature-ship",
     );
-    expect(duplicateBtn).toHaveAttribute("title", "Duplicate in Repo");
+    expect(duplicateBtn).toHaveTextContent("Duplicate in Repo");
 
     fireEvent.click(primaryBtn);
     await waitFor(() => {
@@ -1036,7 +1051,8 @@ describe("WorkflowLibraryView", () => {
       });
     });
 
-    fireEvent.click(duplicateBtn);
+    openCardMenu("feature-ship");
+    fireEvent.click(screen.getByTestId("workflow-duplicate-repo-btn-feature-ship"));
     await waitFor(() => {
       expect(mockApi.forkWorkflow).toHaveBeenLastCalledWith({
         sourceWorkflowId: "repo:feature-ship",
@@ -1106,6 +1122,7 @@ describe("WorkflowLibraryView", () => {
     });
 
     // Open delete confirm on proj-2, then switch project -> confirmation resets
+    openCardMenu("ci-auto-healer");
     fireEvent.click(screen.getByTestId("workflow-delete-btn-ci-auto-healer"));
     expect(
       screen.getByTestId("workflow-delete-confirm-ci-auto-healer"),
@@ -1246,9 +1263,10 @@ describe("WorkflowLibraryView", () => {
             "min-w-[140px]",
           );
 
-          expect(actions.className, `${cardId} actions wrapper wraps`).toContain(
-            "flex-wrap",
-          );
+          expect(
+            actions.className,
+            `${cardId} actions wrapper stays a single row`,
+          ).not.toContain("flex-wrap");
           expect(actions.className, `${cardId} actions wrapper spans mobile width`).toContain(
             "w-full",
           );

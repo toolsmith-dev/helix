@@ -20,6 +20,7 @@ import {
   GitFork,
   Layers,
   Loader2,
+  MoreHorizontal,
   Palette,
   Pencil,
   Play,
@@ -112,14 +113,6 @@ export interface WorkflowLibraryViewProps {
   className?: string;
 }
 
-const CORE_CATEGORY_KEYS: WorkflowLibraryCategoryKey[] = [
-  "all",
-  "shipping",
-  "review",
-  "qa",
-  "ops",
-];
-
 const ORDERED_CATEGORY_KEYS: WorkflowLibraryCategoryKey[] = [
   "all",
   "shipping",
@@ -130,6 +123,12 @@ const ORDERED_CATEGORY_KEYS: WorkflowLibraryCategoryKey[] = [
   "ops",
   "general",
 ];
+
+// The library always renders the seven top-level category pills so filtering
+// stays predictable across loading, empty, and error states. `general` is a
+// fallback bucket that only surfaces under `all`.
+const FIXED_CATEGORY_KEYS: WorkflowLibraryCategoryKey[] =
+  ORDERED_CATEGORY_KEYS.filter((key) => key !== "general");
 
 function normalizeCategoryKey(raw?: string | null): WorkflowLibraryCategoryKey {
   const value = (raw ?? "").trim().toLowerCase();
@@ -349,6 +348,14 @@ function formatErrorMessage(err: unknown): string {
   return "Unknown error";
 }
 
+interface CardMenuState {
+  workflowId: string;
+  left: number;
+  width: number;
+  top?: number;
+  bottom?: number;
+}
+
 const CARD_INTERACTIVE_SELECTOR =
   'a, button, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [contenteditable="true"]';
 
@@ -429,8 +436,10 @@ export function WorkflowLibraryView({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importDraft, setImportDraft] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cardMenuRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -476,6 +485,7 @@ export function WorkflowLibraryView({
     setPendingDeleteId(null);
     setFeedback(null);
     setCopiedWorkflowId(null);
+    setCardMenu(null);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -507,6 +517,38 @@ export function WorkflowLibraryView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [importModalOpen, closeImportModal]);
+
+  useEffect(() => {
+    if (!cardMenu) return;
+    const closeMenu = () => setCardMenu(null);
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (cardMenuRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest('[data-card-menu-trigger="true"]')
+      ) {
+        return;
+      }
+      setCardMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setCardMenu(null);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", closeMenu, true);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", closeMenu, true);
+    };
+  }, [cardMenu]);
 
   const effectiveWorkflows = isControlled
     ? controlledWorkflows
@@ -563,13 +605,24 @@ export function WorkflowLibraryView({
     };
   }, [effectiveWorkflows]);
 
-  const visibleCategoryKeys = useMemo<WorkflowLibraryCategoryKey[]>(() => {
-    const present = new Set<WorkflowLibraryCategoryKey>(CORE_CATEGORY_KEYS);
+  const cardDisplayNames = useMemo(() => {
+    const kindsByName = new Map<string, Set<WorkflowSourceKind>>();
     for (const wf of effectiveWorkflows) {
-      present.add(normalizeCategoryKey(wf.category));
+      const key = wf.name.trim();
+      const set = kindsByName.get(key) ?? new Set<WorkflowSourceKind>();
+      set.add(wf.sourceKind);
+      kindsByName.set(key, set);
     }
-    return ORDERED_CATEGORY_KEYS.filter((key) => present.has(key));
-  }, [effectiveWorkflows]);
+    const workspaceLabel = tWf("library.badges.workspace");
+    const names = new Map<string, string>();
+    for (const wf of effectiveWorkflows) {
+      const kinds = kindsByName.get(wf.name.trim());
+      if (wf.sourceKind === "workspace" && kinds && kinds.size > 1) {
+        names.set(wf.workflowId, `${wf.name} (${workspaceLabel})`);
+      }
+    }
+    return names;
+  }, [effectiveWorkflows, tWf]);
 
   const filteredWorkflows = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -612,6 +665,38 @@ export function WorkflowLibraryView({
     setCategoryFilter("all");
     setSearchQuery("");
   }, []);
+
+  const toggleCardMenu = useCallback(
+    (trigger: HTMLElement, workflowId: string) => {
+      setCardMenu((prev) => {
+        if (prev?.workflowId === workflowId) return null;
+        const rect = trigger.getBoundingClientRect();
+        const viewportWidth = window.innerWidth || 1024;
+        const viewportHeight = window.innerHeight || 768;
+        const width = 220;
+        const left = Math.max(
+          8,
+          Math.min(rect.right - width, viewportWidth - width - 8),
+        );
+        const spaceBelow = viewportHeight - rect.bottom;
+        const openAbove = spaceBelow < 280 && rect.top > spaceBelow;
+        return openAbove
+          ? {
+              workflowId,
+              left,
+              width,
+              bottom: viewportHeight - rect.top + 4,
+            }
+          : {
+              workflowId,
+              left,
+              width,
+              top: rect.bottom + 4,
+            };
+      });
+    },
+    [],
+  );
 
   const handleFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1037,9 +1122,9 @@ export function WorkflowLibraryView({
         <div
           role="group"
           aria-label={tWf("library.categories.ariaLabel")}
-          className="flex items-center flex-wrap gap-1.5 min-w-0"
+          className="flex items-center flex-nowrap gap-1.5 min-w-0 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {visibleCategoryKeys.map((catKey) => {
+          {FIXED_CATEGORY_KEYS.map((catKey) => {
             const active = categoryFilter === catKey;
             return (
               <button
@@ -1049,7 +1134,7 @@ export function WorkflowLibraryView({
                 data-testid={`workflow-category-${catKey}`}
                 onClick={() => setCategoryFilter(catKey)}
                 className={cn(
-                  "inline-flex items-center h-6 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                  "inline-flex items-center shrink-0 h-6 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
                   active
                     ? "bg-primary/14 border-primary/45 text-primary font-semibold"
                     : "border-border/75 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border",
@@ -1111,9 +1196,10 @@ export function WorkflowLibraryView({
       {/* Scrollable Main Content */}
       <div
         data-testid="workflow-library-scroll"
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 pt-4 pb-24 sm:p-5"
       >
-        {effectiveLoading && effectiveWorkflows.length === 0 ? (
+        {effectiveError && effectiveWorkflows.length === 0 ? null : effectiveLoading &&
+          effectiveWorkflows.length === 0 ? (
           <div
             data-testid="workflow-library-loading"
             className="grid grid-cols-1 lg:grid-cols-2 gap-3.5"
@@ -1233,6 +1319,10 @@ export function WorkflowLibraryView({
               const isRunning =
                 runningWorkflowId === workflow.workflowId ||
                 localRunningId === workflow.workflowId;
+              const cardTitle =
+                cardDisplayNames.get(workflow.workflowId) ?? workflow.name;
+              const isMenuOpen = cardMenu?.workflowId === workflow.workflowId;
+              const pathText = formatProvenancePath(workflow, tWf);
 
               const sourceBadgeClass =
                 workflow.sourceKind === "repo"
@@ -1264,10 +1354,6 @@ export function WorkflowLibraryView({
                 primaryForkScope === "repo"
                   ? isForkingRepo
                   : isForkingWorkspace;
-              const highlightIndigoFork =
-                workflow.sourceKind === "workspace" ||
-                workflow.sourceKind === "builtin";
-
               const showSecondaryWorkspaceFork =
                 canWriteRepo && workflow.sourceKind === "builtin";
               const showSecondaryRepoDuplicate =
@@ -1324,10 +1410,10 @@ export function WorkflowLibraryView({
                     aria-label={
                       workflow.isReadOnly
                         ? tWf("library.card.openInEditorAria", {
-                            name: workflow.name,
+                            name: cardTitle,
                           })
                         : tWf("library.card.editWorkflowAria", {
-                            name: workflow.name,
+                            name: cardTitle,
                           })
                     }
                     onClick={(event) => {
@@ -1336,27 +1422,27 @@ export function WorkflowLibraryView({
                     }}
                     className="absolute inset-0 z-0 rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   />
-                  <div className="relative z-10 flex flex-col gap-3 min-w-0">
+                  <div className="relative z-10 flex flex-1 flex-col gap-3 min-w-0">
                   {/* Card Header */}
-                  <div className="flex items-start justify-between gap-2.5 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
                         {getCategoryIcon(workflow.category)}
                         <h2
-                          title={workflow.name}
-                          className="text-sm font-bold tracking-tight text-foreground truncate"
+                          title={cardTitle}
+                          className="text-sm font-bold tracking-tight text-foreground leading-snug break-words line-clamp-2 min-w-0"
                         >
-                          {workflow.name}
+                          {cardTitle}
                         </h2>
                       </div>
                       {workflow.description && (
                         <p className="mt-1 text-xs text-muted-foreground leading-relaxed line-clamp-2">
-                          {workflow.description}
+                          {workflow.description.replace(/\s*->\s*/g, " → ")}
                         </p>
                       )}
                     </div>
 
-                    <div className="flex items-center flex-wrap justify-end gap-1.5 shrink-0">
+                    <div className="flex items-center flex-wrap gap-1.5 min-w-0 sm:justify-end sm:shrink-0">
                       <span
                         data-testid={`workflow-source-badge-${workflow.slug}`}
                         className={cn(
@@ -1380,6 +1466,14 @@ export function WorkflowLibraryView({
                           ? tWf("library.badges.bindingPolicyFallback")
                           : tWf("library.badges.bindingPolicyStrict")}
                       </span>
+                      {workflow.sourceKind === "builtin" && (
+                        <span
+                          data-testid={`workflow-auto-match-badge-${workflow.slug}`}
+                          className="inline-flex items-center h-[22px] px-2 rounded-full border border-border/80 bg-muted/65 text-[10.5px] font-semibold text-foreground/80 whitespace-nowrap"
+                        >
+                          {tWf("library.triggers.captainAutoMatch")}
+                        </span>
+                      )}
                       {needsReview && (
                         <span
                           data-testid={`workflow-needs-review-badge-${workflow.slug}`}
@@ -1467,7 +1561,7 @@ export function WorkflowLibraryView({
 
                   {/* Metadata & Triggers Strip */}
                   <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
-                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span className="inline-flex items-center gap-1 h-[21px] px-2 rounded-md border border-border/80 bg-muted/65 text-[10.5px] font-medium text-foreground/85 whitespace-nowrap">
                         {(() => {
                           const manualLabel = tWf("library.triggers.manual");
@@ -1488,11 +1582,6 @@ export function WorkflowLibraryView({
                           ? tWf("library.badges.guidedMode")
                           : tWf("library.badges.strictMode")}
                       </span>
-                      {workflow.sourceKind === "builtin" && (
-                        <span className="inline-flex items-center h-[21px] px-2 rounded-md border border-border/80 bg-muted/65 text-[10.5px] font-medium text-foreground/80 whitespace-nowrap">
-                          {tWf("library.triggers.captainAutoMatch")}
-                        </span>
-                      )}
                     </div>
 
                     <div className="inline-flex items-center flex-wrap gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
@@ -1546,7 +1635,7 @@ export function WorkflowLibraryView({
                       >
                         <span className="text-[11px] font-medium text-danger min-w-0 break-words">
                           {tWf("library.feedback.deleteConfirmMessage", {
-                            name: workflow.name,
+                            name: cardTitle,
                           })}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1585,16 +1674,16 @@ export function WorkflowLibraryView({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-x-3 gap-y-2 min-w-0">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-x-3 gap-y-2 min-w-0">
                         <span
                           data-testid={`workflow-path-${workflow.slug}`}
-                          title={formatProvenancePath(workflow, tWf)}
+                          title={pathText}
                           className="font-mono text-[10.5px] text-muted-foreground/85 truncate w-full sm:flex-1 min-w-0"
                         >
-                          {formatProvenancePath(workflow, tWf)}
+                          {pathText}
                         </span>
 
-                        <div className="flex items-center flex-wrap gap-1.5 w-full min-w-0 sm:w-auto">
+                        <div className="flex items-center gap-1.5 w-full min-w-0 sm:w-auto">
                           <button
                             type="button"
                             data-testid={`workflow-edit-btn-${workflow.slug}`}
@@ -1614,134 +1703,35 @@ export function WorkflowLibraryView({
 
                           <button
                             type="button"
-                            data-testid={`workflow-copy-btn-${workflow.slug}`}
-                            aria-label={
-                              isCopied
-                                ? tWf("library.actions.copiedYaml")
-                                : tWf("library.actions.copyYaml")
-                            }
-                            title={
-                              isCopied
-                                ? tWf("library.actions.copiedYaml")
-                                : tWf("library.actions.copyYaml")
-                            }
-                            disabled={isCopying}
-                            onClick={() => void handleCopyYaml(workflow)}
+                            data-testid={`workflow-card-menu-btn-${workflow.slug}`}
+                            data-card-menu-trigger="true"
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            aria-label={tWf("library.card.moreActionsAria", {
+                              name: cardTitle,
+                            })}
+                            title={tWf("library.card.moreActionsAria", {
+                              name: cardTitle,
+                            })}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleCardMenu(
+                                event.currentTarget,
+                                workflow.workflowId,
+                              );
+                            }}
                             className={cn(
-                              "inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
-                              isCopied
-                                ? "border-success/45 bg-success/12 text-success"
+                              "inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border transition-colors cursor-pointer",
+                              isMenuOpen
+                                ? "border-primary/50 bg-primary/12 text-primary"
                                 : "border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground",
                             )}
                           >
-                            {isCopying ? (
-                              <Loader2
-                                className="h-3 w-3 animate-spin"
-                                aria-hidden="true"
-                              />
-                            ) : isCopied ? (
-                              <Check className="h-3 w-3" aria-hidden="true" />
-                            ) : (
-                              <Copy className="h-3 w-3" aria-hidden="true" />
-                            )}
+                            <MoreHorizontal
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                           </button>
-
-                          <button
-                            type="button"
-                            data-testid={`workflow-fork-primary-btn-${workflow.slug}`}
-                            disabled={primaryForkBusy}
-                            onClick={() =>
-                              void handleFork(workflow, primaryForkScope)
-                            }
-                            className={cn(
-                              "inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg border text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50",
-                              highlightIndigoFork
-                                ? "border-primary/45 bg-primary/12 hover:bg-primary/20 text-primary"
-                                : "border-border bg-secondary/70 hover:bg-secondary text-foreground",
-                            )}
-                          >
-                            {primaryForkBusy ? (
-                              <Loader2
-                                className="h-3 w-3 animate-spin"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <GitFork
-                                className="h-3 w-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>
-                              {primaryForkBusy
-                                ? tWf("library.actions.forking")
-                                : primaryForkLabel}
-                            </span>
-                          </button>
-
-                          {showSecondaryWorkspaceFork && (
-                            <button
-                              type="button"
-                              data-testid={`workflow-fork-workspace-btn-${workflow.slug}`}
-                              aria-label={tWf("library.actions.forkToWorkspace")}
-                              title={tWf("library.actions.forkToWorkspace")}
-                              disabled={isForkingWorkspace}
-                              onClick={() =>
-                                void handleFork(workflow, "workspace")
-                              }
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              {isForkingWorkspace ? (
-                                <Loader2
-                                  className="h-3 w-3 animate-spin"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <FolderPlus
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </button>
-                          )}
-
-                          {showSecondaryRepoDuplicate && (
-                            <button
-                              type="button"
-                              data-testid={`workflow-duplicate-repo-btn-${workflow.slug}`}
-                              aria-label={tWf("library.actions.duplicateInRepo")}
-                              title={tWf("library.actions.duplicateInRepo")}
-                              disabled={isForkingRepo}
-                              onClick={() => void handleFork(workflow, "repo")}
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              {isForkingRepo ? (
-                                <Loader2
-                                  className="h-3 w-3 animate-spin"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <FolderPlus
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </button>
-                          )}
-
-                          {!workflow.isReadOnly && (
-                            <button
-                              type="button"
-                              data-testid={`workflow-delete-btn-${workflow.slug}`}
-                              aria-label={tWf("library.actions.delete")}
-                              title={tWf("library.actions.delete")}
-                              onClick={() =>
-                                setPendingDeleteId(workflow.workflowId)
-                              }
-                              className="inline-flex items-center justify-center h-[26px] w-[26px] rounded-lg border border-border bg-secondary/70 hover:border-danger/45 hover:bg-danger/12 text-muted-foreground hover:text-danger transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          )}
 
                           <button
                             type="button"
@@ -1753,7 +1743,7 @@ export function WorkflowLibraryView({
                                 : tWf("library.actions.run")
                             }
                             onClick={() => void handleRun(workflow)}
-                            className="inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                            className="ml-auto sm:ml-0 inline-flex items-center justify-center gap-1 h-[26px] px-2.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                           >
                             {isRunning ? (
                               <Loader2
@@ -1776,6 +1766,181 @@ export function WorkflowLibraryView({
                       </div>
                     )}
                   </div>
+                  {isMenuOpen &&
+                    typeof document !== "undefined" &&
+                    createPortal(
+                      <div
+                        ref={cardMenuRef}
+                        data-testid={`workflow-card-menu-${workflow.slug}`}
+                        role="menu"
+                        aria-label={tWf("library.card.moreActionsAria", {
+                          name: cardTitle,
+                        })}
+                        style={{
+                          position: "fixed",
+                          left: cardMenu.left,
+                          width: cardMenu.width,
+                          ...(cardMenu.top !== undefined
+                            ? { top: cardMenu.top }
+                            : { bottom: cardMenu.bottom }),
+                        }}
+                        className="z-[80] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1 flex flex-col min-w-0"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid={`workflow-copy-btn-${workflow.slug}`}
+                          disabled={isCopying}
+                          onClick={() => {
+                            setCardMenu(null);
+                            void handleCopyYaml(workflow);
+                          }}
+                          className={cn(
+                            "flex w-full items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                            isCopied
+                              ? "text-success"
+                              : "text-foreground hover:bg-accent",
+                          )}
+                        >
+                          {isCopying ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : isCopied ? (
+                            <Check
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Copy
+                              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncate">
+                            {isCopied
+                              ? tWf("library.actions.copiedYaml")
+                              : tWf("library.actions.copyYaml")}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid={`workflow-fork-primary-btn-${workflow.slug}`}
+                          disabled={primaryForkBusy}
+                          onClick={() => {
+                            setCardMenu(null);
+                            void handleFork(workflow, primaryForkScope);
+                          }}
+                          className="flex w-full items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-foreground transition-colors cursor-pointer hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {primaryForkBusy ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <GitFork
+                              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncate">
+                            {primaryForkBusy
+                              ? tWf("library.actions.forking")
+                              : primaryForkLabel}
+                          </span>
+                        </button>
+
+                        {showSecondaryRepoDuplicate && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid={`workflow-duplicate-repo-btn-${workflow.slug}`}
+                            disabled={isForkingRepo}
+                            onClick={() => {
+                              setCardMenu(null);
+                              void handleFork(workflow, "repo");
+                            }}
+                            className="flex w-full items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-foreground transition-colors cursor-pointer hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {isForkingRepo ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <FolderPlus
+                                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate">
+                              {tWf("library.actions.duplicateInRepo")}
+                            </span>
+                          </button>
+                        )}
+
+                        {showSecondaryWorkspaceFork && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid={`workflow-fork-workspace-btn-${workflow.slug}`}
+                            disabled={isForkingWorkspace}
+                            onClick={() => {
+                              setCardMenu(null);
+                              void handleFork(workflow, "workspace");
+                            }}
+                            className="flex w-full items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-foreground transition-colors cursor-pointer hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {isForkingWorkspace ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <FolderPlus
+                                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate">
+                              {tWf("library.actions.forkToWorkspace")}
+                            </span>
+                          </button>
+                        )}
+
+                        {!workflow.isReadOnly && (
+                          <>
+                            <div
+                              className="my-1 h-px bg-border/70"
+                              aria-hidden="true"
+                            />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              data-testid={`workflow-delete-btn-${workflow.slug}`}
+                              onClick={() => {
+                                setCardMenu(null);
+                                setPendingDeleteId(workflow.workflowId);
+                              }}
+                              className="flex w-full items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-danger transition-colors cursor-pointer hover:bg-danger/10"
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">
+                                {tWf("library.actions.delete")}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                      </div>,
+                      document.body,
+                    )}
                   </div>
                 </article>
               );

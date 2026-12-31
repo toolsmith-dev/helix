@@ -167,7 +167,8 @@
     },
     "card": {
       "editWorkflowAria": "Modifier le workflow {{name}}",
-      "openInEditorAria": "Ouvrir {{name}} dans l'éditeur"
+      "openInEditorAria": "Ouvrir {{name}} dans l'éditeur",
+      "moreActionsAria": "Plus d’actions pour {{name}}"
     },
     "tabs": {
       "ariaLabel": "Filtrer les workflows par source",
@@ -299,6 +300,9 @@
       "slugLabel": "Identifiant du workflow",
       "teamPresetLabel": "Préréglage d'équipe",
       "workflowDefaultsLabel": "Valeurs par défaut du workflow",
+      "defaultsLabel": "Par défaut",
+      "roleBindingsTab": "Liaisons de rôle",
+      "closeDefaultsAria": "Fermer les valeurs par défaut du workflow",
       "portableLabel": "Références portables",
       "makePortable": "Rendre portable",
       "makePortableAria": "Convertir les épingles UUID locales résolvables en références portables type/nom et nom de nœud",
@@ -312,8 +316,8 @@
       "repo": "Dépôt (.helix/workflows/)",
       "repoShort": "Dépôt",
       "workspace": "Espace",
-      "saveToRepo": "Enregistrer dans .helix/workflows/",
-      "saveToWorkspace": "Enregistrer dans l'espace",
+      "save": "Enregistrer",
+      "saveAsCopy": "Enregistrer comme copie",
       "saving": "Enregistrement…",
       "saved": "Workflow enregistré",
       "saveFailed": "Échec de l'enregistrement du workflow : {{error}}",
@@ -342,6 +346,7 @@
     "canvas": {
       "stageLabel": "Étape {{index}} · {{name}}",
       "parallelLanes": "Voies parallèles",
+      "lanesCount": "{{count}} voies",
       "autoMergeBridge": "Fusion auto des worktrees → Vérifier",
       "noStagesTitle": "Aucune étape analysée",
       "noStagesDescription": "Ajoutez une étape visuellement ou saisissez un YAML helix.workflow/v1 valide pour prévisualiser le DAG.",
@@ -401,6 +406,8 @@
       "onExhaustedFail": "Échouer l'étape",
       "evaluator": "Évaluateur",
       "optimizer": "Correcteur",
+      "evaluatorOverride": "Surcharges de l’évaluateur",
+      "optimizerOverride": "Surcharges du correcteur",
       "postFixCheck": "Contrôle Shell post-correctif",
       "inputsOutputs": "Contrat entrées / sorties",
       "schemaValidated": "Schéma validé",
@@ -472,7 +479,7 @@
       "roleBindingOptionValueAria": "Valeur pour {{key}}",
       "roleBindingAddOption": "Ajouter une option",
       "roleBindingRemoveOptionAria": "Supprimer l'option {{key}}",
-      "loopParentBindingTitle": "Liaison de l'étape de boucle",
+      "loopParentBindingTitle": "Valeurs par défaut de la boucle",
       "loopParentBindingBadge": "Évaluateur + Optimiseur",
       "loopParentBindingSubtitle": "Agent et modèle partagés hérités par les deux acteurs, sauf si un onglet d'acteur les remplace."
     },

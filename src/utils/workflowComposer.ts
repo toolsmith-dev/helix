@@ -34,6 +34,23 @@ export function findPrimaryWorkflowInput(
 }
 
 /**
+ * Normalize a workflow input label for display: lowercase schema labels such as
+ * "issue" become "Issue" while already-cased labels ("UI Changes", "CI Run URL")
+ * are left untouched.
+ */
+export function formatWorkflowInputLabel(
+  rawLabel: string | null | undefined,
+): string {
+  const trimmed = (rawLabel ?? "").trim();
+  if (!trimmed) return "";
+  if (/[A-Z]/.test(trimmed)) return trimmed;
+  return trimmed
+    .split(/\s+/)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/**
  * Return ordered `[key, WorkflowInputSpec]` pairs for all inputs other than the primary textarea input.
  */
 export function getSecondaryWorkflowInputs(

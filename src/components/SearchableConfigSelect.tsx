@@ -13,6 +13,8 @@ import { cn } from "../lib/utils";
 
 export interface SelectChoice extends ConfigOptionChoice {
   disabled?: boolean;
+  /** Shorter label shown on narrow (< sm) viewports when the full name would truncate. */
+  nameCompact?: string;
 }
 
 export interface SearchableConfigSelectProps {
@@ -31,6 +33,7 @@ export interface SearchableConfigSelectProps {
   stopPropagation?: boolean;
   variant?: "form" | "compact" | "pill";
   triggerClassName?: string;
+  popoverMinWidth?: number;
   disabled?: boolean;
 }
 
@@ -67,6 +70,7 @@ export default function SearchableConfigSelect({
   stopPropagation = false,
   variant = "form",
   triggerClassName,
+  popoverMinWidth = 256,
   disabled = false,
 }: SearchableConfigSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -122,7 +126,10 @@ export default function SearchableConfigSelect({
     const viewportWidth = window.innerWidth || 1024;
     const viewportHeight = window.innerHeight || 768;
 
-    const width = Math.max(256, Math.min(rect.width || 256, 320));
+    const width = Math.max(
+      popoverMinWidth,
+      Math.min(rect.width || popoverMinWidth, 320),
+    );
     const maxLeft = Math.max(8, viewportWidth - width - 8);
     const left = Math.min(Math.max(8, rect.left), maxLeft);
 
@@ -220,7 +227,16 @@ export default function SearchableConfigSelect({
           triggerClassName,
         )}
       >
-        <span className="truncate flex-1">{displayLabel}</span>
+        <span className="truncate flex-1">
+          {activeChoice?.nameCompact ? (
+            <>
+              <span className="sm:hidden">{activeChoice.nameCompact}</span>
+              <span className="hidden sm:inline">{displayLabel}</span>
+            </>
+          ) : (
+            displayLabel
+          )}
+        </span>
         <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
       </button>
 
@@ -343,7 +359,7 @@ export default function SearchableConfigSelect({
                             {choice.name}
                           </div>
                           {choice.description && (
-                            <div className="text-[10px] text-muted-foreground truncate">
+                            <div className="whitespace-normal break-words text-[10px] leading-snug text-muted-foreground">
                               {choice.description}
                             </div>
                           )}

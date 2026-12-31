@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Cpu,
+  GitFork,
   Plus,
   RefreshCw,
   Shield,
@@ -395,11 +396,6 @@ export function WorkflowEditorDagCanvas({
         >
           <div className="min-w-0 flex-1 flex">
             <span
-              title={
-                isParallelLane && step.kind === "agent"
-                  ? step.title || t("editor.stepKinds.agent")
-                  : undefined
-              }
               className={cn(
                 "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider min-w-0 max-w-full overflow-hidden",
                 step.kind === "human_gate" &&
@@ -427,11 +423,9 @@ export function WorkflowEditorDagCanvas({
                 />
               )}
               <span className="truncate">
-                {isParallelLane && step.kind === "agent"
-                  ? step.title || t("editor.stepKinds.agent")
-                  : step.kind === "agent" && isLastStageShip
-                    ? `${t("editor.stepKinds.agent")} · PR`
-                    : t(`editor.stepKinds.${step.kind}`)}
+                {step.kind === "agent" && isLastStageShip
+                  ? `${t("editor.stepKinds.agent")} · PR`
+                  : t(`editor.stepKinds.${step.kind}`)}
               </span>
             </span>
           </div>
@@ -465,12 +459,10 @@ export function WorkflowEditorDagCanvas({
           )}
         </div>
 
-        {/* Title (for parallel agent cards, title is already in the top pill unless distinct) */}
-        {!(isParallelLane && step.kind === "agent") && (
-          <div className="text-[12.5px] font-bold text-foreground leading-snug truncate">
-            {step.title || step.id}
-          </div>
-        )}
+        {/* Title */}
+        <div className="text-[12.5px] font-bold text-foreground leading-snug break-words">
+          {step.title || step.id}
+        </div>
 
         {/* Kind-specific Body */}
         {step.kind === "check" && step.command && (
@@ -734,7 +726,9 @@ export function WorkflowEditorDagCanvas({
                       (s) => s.id === selectedStepId,
                     );
                     const stageHeading = isParallel
-                      ? `${stage.name} (${stage.steps.length}∥)`
+                      ? `${stage.name} (${t("editor.canvas.lanesCount", {
+                          count: stage.steps.length,
+                        })})`
                       : stage.name;
 
                     return (
@@ -801,8 +795,14 @@ export function WorkflowEditorDagCanvas({
                                   {sIdx > 0 && (
                                     <div className="flex items-center gap-1.5 px-1 text-[9.5px] font-bold uppercase tracking-[0.06em] text-info">
                                       <span className="h-px flex-1 bg-info/25" />
-                                      <span>
-                                        ∥ {t("editor.canvas.parallelLanes")}
+                                      <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                                        <GitFork
+                                          className="h-2.5 w-2.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>
+                                          {t("editor.canvas.parallelLanes")}
+                                        </span>
                                       </span>
                                       <span className="h-px flex-1 bg-info/25" />
                                     </div>

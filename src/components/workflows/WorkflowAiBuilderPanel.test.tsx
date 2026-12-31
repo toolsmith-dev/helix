@@ -308,7 +308,7 @@ describe("WorkflowAiBuilderPanel", () => {
     ).toBe("");
 
     fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
-    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toHaveTextContent(
       "Applied to editor",
     );
     expect(screen.getByTestId("workflow-ai-apply-btn")).toBeDisabled();
@@ -445,7 +445,9 @@ describe("WorkflowAiBuilderPanel", () => {
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
       "Refining Current",
     );
-    expect(screen.getByTestId("workflow-ai-applied-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toHaveTextContent(
+      "Applied to editor",
+    );
 
     const secondRaw = `${draftYaml}# refined\n`;
     const second = makeResult({
@@ -606,7 +608,7 @@ describe("WorkflowAiBuilderPanel", () => {
     expect(resultCards[1]).toHaveTextContent("Added the constraint safely.");
     const applyButtons = screen.getAllByTestId("workflow-ai-apply-btn");
     fireEvent.click(applyButtons[applyButtons.length - 1]);
-    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+    expect(applyButtons[applyButtons.length - 1]).toHaveTextContent(
       "Applied to editor",
     );
     expect(textarea.value).toBe("");

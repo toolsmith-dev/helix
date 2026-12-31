@@ -442,9 +442,11 @@ export default function TeamworkMissionCard({
           {workflowInputs.slice(0, 4).map(([key, val]) => (
             <span
               key={key}
-              className="inline-flex items-center px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono max-w-[160px] truncate"
+              className="inline-flex items-center min-w-0 max-w-[180px] pl-2 pr-2.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono"
             >
-              {key}: {typeof val === "string" ? val : JSON.stringify(val)}
+              <span className="min-w-0 truncate">
+                {key}: {typeof val === "string" ? val : JSON.stringify(val)}
+              </span>
             </span>
           ))}
           {run.integration_branch && (

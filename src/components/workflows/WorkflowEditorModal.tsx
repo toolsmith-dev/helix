@@ -3,10 +3,12 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Code2,
   Columns2,
+  Copy,
   Info,
   LayoutGrid,
   Loader2,
@@ -54,6 +56,7 @@ import SearchableConfigSelect, {
 import WorkflowEditorDagCanvas from "./WorkflowEditorDagCanvas";
 import WorkflowStepInspector from "./WorkflowStepInspector";
 import WorkflowEditorYamlPane from "./WorkflowEditorYamlPane";
+import WorkflowRoleBindingsSection from "./WorkflowRoleBindingsSection";
 import WorkflowAiBuilderPanel, {
   WorkflowAiCollapsedBanner,
 } from "./WorkflowAiBuilderPanel";
@@ -177,6 +180,7 @@ export function WorkflowEditorModal({
   const [mobileTab, setMobileTab] = useState<MobilePaneTab>("visual");
   const [isMaximized, setIsMaximized] = useState(false);
   const [showMetaBar, setShowMetaBar] = useState(false);
+  const [metaTab, setMetaTab] = useState<"defaults" | "roles">("defaults");
   const [aiBuilderOpen, setAiBuilderOpen] = useState(false);
   const [aiFocusToken, setAiFocusToken] = useState(0);
   const [preAiSnapshot, setPreAiSnapshot] =
@@ -621,6 +625,7 @@ export function WorkflowEditorModal({
     setYamlOutOfSync(false);
     setIsMaximized(false);
     setShowMetaBar(false);
+    setMetaTab("defaults");
     setAiBuilderOpen(Boolean(initialAiBuilderOpen));
     if (initialAiBuilderOpen) {
       setAiFocusToken((n) => n + 1);
@@ -1215,6 +1220,7 @@ export function WorkflowEditorModal({
       {
         value: "repo",
         name: t("editor.destination.repo"),
+        nameCompact: t("editor.destination.repoShort"),
         description: hasGitProject
           ? t("editor.subtitleRepo")
           : "Requires a Git project workspace",
@@ -1296,6 +1302,12 @@ export function WorkflowEditorModal({
     targetScope === "repo"
       ? `.helix/workflows/${normalizedSlugPreview}.${pathExt}`
       : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
+  // The destination select already shows the root directory, so the header chip
+  // only needs the file name (or workspace scope + slug) to stay untruncated.
+  const headerPathChipText =
+    targetScope === "repo"
+      ? `${normalizedSlugPreview}.${pathExt}`
+      : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
   const modeLabel =
     definition?.mode === "guided"
       ? t("editor.toolbar.guidedDag")
@@ -1303,9 +1315,9 @@ export function WorkflowEditorModal({
 
   const primarySaveLabel = isSaving
     ? t("editor.destination.saving")
-    : targetScope === "repo"
-      ? t("editor.destination.saveToRepo")
-      : t("editor.destination.saveToWorkspace");
+    : isReadOnlyBlueprint
+      ? t("editor.destination.saveAsCopy")
+      : t("editor.destination.save");
 
   const modalContent = (
     <div
@@ -1336,22 +1348,24 @@ export function WorkflowEditorModal({
         )}
       >
         {/* TOP BUILDER HEADER BAR (Screen 2) */}
-        <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 px-3 py-2 border-b border-border bg-card shrink-0 min-w-0">
+        <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1 px-3 py-2 border-b border-border bg-card shrink-0 min-w-0">
           {/* Left Cluster: Back + Name + Path Chip + Mode Chip */}
-          <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto sm:flex-1 xl:flex-initial">
+          <div className="flex items-center gap-1 min-w-0 w-full sm:w-auto sm:flex-1">
             <button
               type="button"
               data-testid="workflow-editor-back-btn"
               onClick={handleClose}
-              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border bg-muted/50 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors shrink-0"
+              aria-label={t("editor.backToLibrary")}
+              title={t("editor.backToLibrary")}
+              className="inline-flex items-center justify-center gap-1 h-7 w-7 2xl:w-auto 2xl:px-2 rounded-lg border border-border bg-muted/50 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors shrink-0"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
+              <span className="hidden 2xl:inline">
                 {t("editor.backToLibrary")}
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
+            <div className="flex items-center gap-0.5 min-w-0 flex-1">
               <Zap
                 className="h-4 w-4 text-primary shrink-0"
                 aria-hidden="true"
@@ -1364,10 +1378,10 @@ export function WorkflowEditorModal({
                   value={definition.name}
                   disabled={yamlOutOfSync}
                   onChange={(e) => handleNameChange(e.target.value)}
-                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 w-full sm:w-auto min-w-0 sm:min-w-[100px] sm:max-w-[155px] xl:max-w-[180px] truncate disabled:opacity-60"
+                  className="bg-transparent text-sm font-bold tracking-tight text-foreground focus:outline-none focus:bg-background/80 focus:ring-1 focus:ring-ring rounded px-1 -mx-1 w-full sm:w-auto sm:min-w-[100px] sm:max-w-[170px] xl:max-w-[280px] [field-sizing:content] truncate disabled:opacity-60"
                 />
               ) : (
-                <h2 className="text-sm font-bold tracking-tight truncate min-w-0 sm:max-w-[155px] xl:max-w-[180px]">
+                <h2 className="text-sm font-bold tracking-tight truncate min-w-0 sm:max-w-[170px] xl:max-w-[280px]">
                   {displayName}
                 </h2>
               )}
@@ -1375,16 +1389,19 @@ export function WorkflowEditorModal({
               <button
                 type="button"
                 data-testid="workflow-editor-path-chip"
-                onClick={() => setShowMetaBar((v) => !v)}
-                title="Edit workflow slug & team defaults"
+                onClick={() => {
+                  setMetaTab("defaults");
+                  setShowMetaBar((v) => !v);
+                }}
+                title={pathChipText}
                 className={cn(
-                  "hidden md:inline-flex items-center gap-1 h-6 px-2 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[205px] truncate",
+                  "hidden md:inline-flex items-center gap-1 h-6 px-1 rounded-full border text-[11px] font-mono font-semibold transition-colors max-w-[210px] truncate",
                   targetScope === "repo"
                     ? "border-success/40 bg-success/12 text-success hover:bg-success/20"
                     : "border-agent/40 bg-agent/12 text-agent hover:bg-agent/20",
                 )}
               >
-                <span className="truncate">{pathChipText}</span>
+                <span className="truncate">{headerPathChipText}</span>
               </button>
 
               <button
@@ -1407,7 +1424,7 @@ export function WorkflowEditorModal({
                         : t("editor.bindingPolicy.strict"),
                   })}
                   className={cn(
-                    "inline-flex items-center h-6 px-2 rounded-full border text-[10.5px] font-semibold transition-colors shrink-0",
+                    "inline-flex items-center h-6 px-1 rounded-full border text-[10.5px] font-semibold transition-colors shrink-0",
                     bindingPolicy === "fallback"
                       ? "border-warning/45 bg-warning/12 text-warning"
                       : "border-success/40 bg-success/10 text-success",
@@ -1437,7 +1454,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-mode-visual-btn"
               onClick={() => handleSwitchViewMode("visual")}
               className={cn(
-                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                "inline-flex items-center gap-1 h-7 px-1.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "visual"
                   ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -1453,7 +1470,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-mode-yaml-btn"
               onClick={() => handleSwitchViewMode("yaml")}
               className={cn(
-                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                "inline-flex items-center gap-1 h-7 px-1.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "yaml"
                   ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -1469,7 +1486,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-mode-split-btn"
               onClick={() => handleSwitchViewMode("split")}
               className={cn(
-                "hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-semibold transition-colors",
+                "hidden xl:inline-flex items-center gap-1 h-7 px-1.5 rounded-md text-xs font-semibold transition-colors",
                 viewMode === "split"
                   ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -1481,7 +1498,7 @@ export function WorkflowEditorModal({
           </div>
 
           {/* Right Cluster: AI Builder, Settings, Validate, Destination Split-Control, Save, Delete, Close */}
-          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto shrink-0 max-w-full">
+          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between sm:justify-end gap-1 w-full sm:w-auto shrink-0 max-w-full">
             <button
               type="button"
               data-testid="workflow-ai-builder-toggle"
@@ -1498,7 +1515,7 @@ export function WorkflowEditorModal({
                 });
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0",
+                "inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0",
                 aiBuilderOpen
                   ? "border-loop/60 bg-loop/18 text-loop"
                   : "border-loop/35 bg-loop/10 hover:bg-loop/18 text-loop",
@@ -1514,14 +1531,18 @@ export function WorkflowEditorModal({
               type="button"
               data-testid="workflow-editor-settings-toggle"
               onClick={() => setShowMetaBar((v) => !v)}
-              aria-label="Workflow metadata and slug"
-              title="Workflow metadata and slug"
+              aria-label={t("editor.toolbar.workflowDefaultsLabel")}
+              title={t("editor.toolbar.workflowDefaultsLabel")}
+              aria-pressed={showMetaBar}
               className={cn(
-                "inline-flex items-center justify-center h-8 w-8 rounded-lg border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors",
+                "inline-flex items-center justify-center gap-1.5 h-8 px-2 rounded-lg border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
                 showMetaBar && "border-primary text-primary",
               )}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline text-xs font-semibold">
+                {t("editor.toolbar.defaultsLabel")}
+              </span>
             </button>
 
             <button
@@ -1538,7 +1559,7 @@ export function WorkflowEditorModal({
                   showToastNote: true,
                 });
               }}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground transition-colors disabled:opacity-50"
             >
               {isValidating ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1554,7 +1575,7 @@ export function WorkflowEditorModal({
 
             {/* Save Destination Split-Control */}
             <div className="inline-flex items-center gap-1 min-w-0">
-              <div className="w-[96px] sm:w-[110px]">
+              <div className="w-[96px] sm:w-[184px]">
                 <SearchableConfigSelect
                   dataTestId="workflow-destination-select"
                   ariaLabel={t("editor.destination.label")}
@@ -1562,6 +1583,7 @@ export function WorkflowEditorModal({
                   choices={destinationChoices}
                   value={targetScope}
                   variant="compact"
+                  popoverMinWidth={300}
                   triggerClassName="h-8 rounded-lg border-border bg-background text-xs font-semibold"
                   onChange={(val) => {
                     const nextScope = val as WorkflowTargetScope;
@@ -1589,15 +1611,26 @@ export function WorkflowEditorModal({
                     ? t("editor.validation.fixErrorsBeforeSave")
                     : primarySaveLabel
                 }
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg font-bold text-xs shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap",
+                  isReadOnlyBlueprint
+                    ? "border border-warning/50 bg-warning/15 text-warning hover:bg-warning/25"
+                    : "bg-primary text-primary-foreground hover:bg-primary/90",
+                )}
               >
                 {isSaving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                ) : isReadOnlyBlueprint ? (
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
                 ) : (
                   <Save className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span className="hidden sm:inline">{primarySaveLabel}</span>
-                <span className="sm:hidden">Save</span>
+                <span className="sm:hidden">
+                  {isReadOnlyBlueprint
+                    ? t("editor.destination.saveAsCopy")
+                    : t("editor.destination.save")}
+                </span>
               </button>
             </div>
 
@@ -1616,33 +1649,6 @@ export function WorkflowEditorModal({
               </button>
             )}
 
-            {canDeleteExisting && confirmingDelete && (
-              <div className="inline-flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="workflow-confirm-delete-btn"
-                  disabled={isDeleting}
-                  onClick={() => void handleDelete()}
-                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold disabled:opacity-50"
-                >
-                  {isDeleting ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3 w-3" />
-                  )}
-                  {t("editor.destination.confirmDelete")}
-                </button>
-                <button
-                  type="button"
-                  data-testid="workflow-cancel-delete-btn"
-                  disabled={isDeleting}
-                  onClick={() => setConfirmingDelete(false)}
-                  className="inline-flex items-center h-8 px-2 rounded-lg border border-border bg-background text-xs font-semibold text-muted-foreground hover:text-foreground"
-                >
-                  {t("editor.destination.cancel")}
-                </button>
-              </div>
-            )}
 
             <button
               type="button"
@@ -1669,7 +1675,7 @@ export function WorkflowEditorModal({
               data-testid="workflow-editor-close-btn"
               aria-label={t("editor.closeAria")}
               onClick={handleClose}
-              className="inline-flex items-center justify-center h-8 w-8 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              className="hidden sm:inline-flex items-center justify-center h-8 w-8 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1720,6 +1726,52 @@ export function WorkflowEditorModal({
           </div>
         )}
 
+        {/* DELETE CONFIRMATION BANNER */}
+        {canDeleteExisting && confirmingDelete && (
+          <div
+            role="alert"
+            data-testid="workflow-editor-delete-banner"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-danger/45 bg-danger/10 text-danger text-xs shrink-0"
+          >
+            <div className="inline-flex items-center gap-2 min-w-0 font-semibold">
+              <Trash2
+                className="h-4 w-4 shrink-0 text-danger"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words">
+                {t("library.feedback.deleteConfirmMessage", {
+                  name: displayName,
+                })}
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="workflow-cancel-delete-btn"
+                disabled={isDeleting}
+                onClick={() => setConfirmingDelete(false)}
+                className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground disabled:opacity-50"
+              >
+                {t("editor.destination.cancel")}
+              </button>
+              <button
+                type="button"
+                data-testid="workflow-confirm-delete-btn"
+                disabled={isDeleting}
+                onClick={() => void handleDelete()}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold disabled:opacity-50"
+              >
+                {isDeleting ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                )}
+                {t("editor.destination.confirmDelete")}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* YAML OUT-OF-SYNC BANNER (prevents clobbering edited YAML from stale visual state) */}
         {yamlOutOfSync && (
           <div
@@ -1763,202 +1815,295 @@ export function WorkflowEditorModal({
           </div>
         )}
 
-        {/* COLLAPSIBLE METADATA & SLUG BAR */}
+        {/* COLLAPSIBLE WORKFLOW DEFAULTS DRAWER */}
         {showMetaBar && (
           <div
             data-testid="workflow-editor-meta-bar"
-            className="flex flex-wrap items-end gap-3 px-4 py-2.5 border-b border-border bg-muted/40 text-xs shrink-0"
+            className="flex flex-col gap-2.5 px-4 py-2.5 border-b border-border bg-muted/40 text-xs shrink-0 min-w-0"
           >
-            <label className="flex flex-col gap-1 min-w-[160px] flex-1 max-w-[260px]">
-              <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                {t("editor.toolbar.slugLabel" as never, {
-                  defaultValue: "Workflow Slug",
-                })}
-              </span>
-              <input
-                type="text"
-                data-testid="workflow-editor-slug-input"
-                aria-label="Workflow slug"
-                value={slug}
-                onChange={(e) => handleSlugChange(e.target.value)}
-                className="h-8 px-2.5 rounded-lg border border-input bg-background font-mono text-xs"
-              />
-            </label>
-
-            {presetChoices.length > 0 && definition && (
-              <div className="flex flex-col gap-1 min-w-[170px] max-w-[240px]">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                  {t("editor.toolbar.teamPresetLabel" as never, {
-                    defaultValue: "Team Preset",
-                  })}
-                </span>
-                <SearchableConfigSelect
-                  dataTestId="workflow-meta-preset-select"
-                  ariaLabel="Team preset"
-                  optionName="Team Preset"
-                  choices={presetChoices}
-                  emptyOptionLabel={t("editor.inspector.noneOption")}
-                  value={definition.team?.preset ?? ""}
-                  variant="compact"
-                  triggerClassName="h-8 rounded-lg"
-                  onChange={(val) =>
-                    applyVisualDefinition(
-                      updateWorkflowMeta(definition, { preset: val || null }),
-                    )
-                  }
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="inline-flex items-center gap-1.5 min-w-0">
+                <SlidersHorizontal
+                  className="h-3.5 w-3.5 shrink-0 text-primary"
+                  aria-hidden="true"
                 />
-              </div>
-            )}
-
-            {definition && teamDefaultsEffective && (
-              <div className="flex flex-col gap-1 min-w-[260px] flex-1 max-w-[420px]">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-foreground">
                   {t("editor.toolbar.workflowDefaultsLabel")}
                 </span>
-                <WorkflowAgentModelFields
-                  idPrefix="workflow-meta-default"
-                  actorKey="team-defaults"
-                  resetKey={`${definition.id}:${definition.version}:team`}
-                  agentConnections={agentConnections}
-                  explicitAgentConnectionId={
-                    definition.team?.defaultAgentConnectionId ?? null
-                  }
-                  explicitAgentKind={
-                    definition.team?.defaultAgentKind ?? null
-                  }
-                  explicitAgentName={
-                    definition.team?.defaultAgentName ?? null
-                  }
-                  bindingScope={targetScope}
-                  explicitModel={definition.team?.defaultModel ?? null}
-                  targetNodeId={null}
-                  effectiveBinding={teamDefaultsEffective}
-                  inheritedAgentName={
-                    teamDefaultsInheritedAgent?.agentName ??
-                    teamDefaultsInheritedAgent?.agentConnectionId ??
-                    null
-                  }
-                  inheritedAgentSource={
-                    teamDefaultsInheritedAgent?.agentSource ?? "default"
-                  }
-                  inheritedModelBinding={teamDefaultsInheritedModel}
-                  getCatalogProbe={getCatalogProbe}
-                  retryCatalogProbe={retryCatalogProbe}
-                  onChangeAgent={handleTeamAgentChange}
-                  onChangeModel={(value) =>
-                    applyVisualDefinition(
-                      updateWorkflowMeta(definition, {
-                        defaultModel: value,
-                      }),
-                    )
-                  }
-                  diagnostics={teamDefaultsDiagnostics}
-                  isReadOnly={yamlOutOfSync}
-                  compact
-                />
               </div>
-            )}
-
-            {definition && (
-              <div className="flex flex-col gap-1 min-w-[160px] max-w-[220px]">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                  {t("editor.bindingPolicy.label")}
-                </span>
-                <SearchableConfigSelect
-                  dataTestId="workflow-binding-policy-select"
-                  ariaLabel={t("editor.bindingPolicy.label")}
-                  optionName={t("editor.bindingPolicy.label")}
-                  choices={policyChoices}
-                  value={bindingPolicy}
-                  variant="compact"
-                  triggerClassName={cn(
-                    "h-8 rounded-lg",
-                    bindingPolicy === "fallback" &&
-                      "border-warning/45 bg-warning/10 text-warning",
-                  )}
-                  onChange={(val) =>
-                    applyVisualDefinition(
-                      updateWorkflowMeta(definition, {
-                        bindingPolicy: val === "fallback" ? "fallback" : "strict",
-                      }),
-                    )
-                  }
-                />
-              </div>
-            )}
-
-            {definition && (
-              <div className="flex flex-col gap-1 min-w-[120px]">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                  {t("editor.toolbar.portableLabel")}
-                </span>
-                <button
-                  type="button"
-                  data-testid="workflow-make-portable-btn"
-                  disabled={yamlOutOfSync}
-                  onClick={handleMakePortableWorkflow}
-                  title={t("editor.toolbar.makePortableAria")}
-                  className="inline-flex items-center gap-1 h-8 px-2 rounded-lg border border-success/40 bg-success/10 hover:bg-success/20 text-xs font-semibold text-success disabled:opacity-50 shrink-0"
+              <div className="inline-flex items-center gap-1.5 shrink-0">
+                <div
+                  role="tablist"
+                  aria-label={t("editor.toolbar.workflowDefaultsLabel")}
+                  className="inline-flex items-center p-0.5 rounded-lg border border-border bg-background/70"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {t("editor.toolbar.makePortable")}
-                </button>
-              </div>
-            )}
-
-            {portableNotice && (
-              <div
-                data-testid="workflow-make-portable-result"
-                role="status"
-                className="w-full basis-full rounded-md border border-success/35 bg-success/10 px-2 py-1 text-[10.5px] text-success"
-              >
-                {portableNotice}
-              </div>
-            )}
-
-            {definition && (
-              <div className="flex flex-col gap-1">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                  {t("editor.canvas.maxParallelLabel", {
-                    count: definition.team?.maxParallelWorkers ?? 2,
-                  })}
-                </span>
-                <div className="inline-flex items-center gap-2 h-8 px-2 rounded-lg border border-input bg-background font-mono font-bold">
                   <button
                     type="button"
-                    aria-label="Decrease max parallel workers"
-                    disabled={(definition.team?.maxParallelWorkers ?? 2) <= 1}
-                    onClick={() =>
-                      applyVisualDefinition(
-                        updateWorkflowMeta(definition, {
-                          maxParallelWorkers:
-                            (definition.team?.maxParallelWorkers ?? 2) - 1,
-                        }),
-                      )
-                    }
-                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                    role="tab"
+                    aria-selected={metaTab === "defaults"}
+                    data-testid="workflow-meta-tab-defaults"
+                    onClick={() => setMetaTab("defaults")}
+                    className={cn(
+                      "inline-flex items-center h-6 px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer",
+                      metaTab === "defaults"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
                   >
-                    <Minus className="h-3 w-3" />
+                    {t("editor.toolbar.defaultsLabel")}
                   </button>
-                  <span>{definition.team?.maxParallelWorkers ?? 2}</span>
                   <button
                     type="button"
-                    aria-label="Increase max parallel workers"
-                    disabled={(definition.team?.maxParallelWorkers ?? 2) >= 8}
-                    onClick={() =>
-                      applyVisualDefinition(
-                        updateWorkflowMeta(definition, {
-                          maxParallelWorkers:
-                            (definition.team?.maxParallelWorkers ?? 2) + 1,
-                        }),
-                      )
-                    }
-                    className="p-0.5 hover:text-foreground disabled:opacity-40"
+                    role="tab"
+                    aria-selected={metaTab === "roles"}
+                    data-testid="workflow-meta-tab-roles"
+                    onClick={() => setMetaTab("roles")}
+                    className={cn(
+                      "inline-flex items-center h-6 px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer",
+                      metaTab === "roles"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
                   >
-                    <Plus className="h-3 w-3" />
+                    {t("editor.toolbar.roleBindingsTab")}
                   </button>
                 </div>
+                <button
+                  type="button"
+                  data-testid="workflow-meta-close-btn"
+                  aria-label={t("editor.toolbar.closeDefaultsAria")}
+                  title={t("editor.toolbar.closeDefaultsAria")}
+                  onClick={() => {
+                    setShowMetaBar(false);
+                    setMetaTab("defaults");
+                  }}
+                  className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
               </div>
+            </div>
+
+            {metaTab === "defaults" ? (
+              <>
+                <div className="flex flex-wrap items-start gap-3 min-w-0">
+                  <label className="flex flex-col gap-1 min-w-[160px] flex-1 max-w-[260px]">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                      {t("editor.toolbar.slugLabel" as never, {
+                        defaultValue: "Workflow Slug",
+                      })}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="workflow-editor-slug-input"
+                      aria-label="Workflow slug"
+                      value={slug}
+                      onChange={(e) => handleSlugChange(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-input bg-background font-mono text-xs"
+                    />
+                  </label>
+
+                  {presetChoices.length > 0 && definition && (
+                    <div className="flex flex-col gap-1 min-w-[170px] max-w-[240px]">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                        {t("editor.toolbar.teamPresetLabel" as never, {
+                          defaultValue: "Team Preset",
+                        })}
+                      </span>
+                      <SearchableConfigSelect
+                        dataTestId="workflow-meta-preset-select"
+                        ariaLabel="Team preset"
+                        optionName="Team Preset"
+                        choices={presetChoices}
+                        emptyOptionLabel={t("editor.inspector.noneOption")}
+                        value={definition.team?.preset ?? ""}
+                        variant="compact"
+                        popoverMinWidth={300}
+                        triggerClassName="h-8 rounded-lg"
+                        onChange={(val) =>
+                          applyVisualDefinition(
+                            updateWorkflowMeta(definition, {
+                              preset: val || null,
+                            }),
+                          )
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {definition && teamDefaultsEffective && (
+                    <div className="min-w-[260px] flex-1 max-w-[420px]">
+                      <WorkflowAgentModelFields
+                        idPrefix="workflow-meta-default"
+                        actorKey="team-defaults"
+                        resetKey={`${definition.id}:${definition.version}:team`}
+                        agentConnections={agentConnections}
+                        explicitAgentConnectionId={
+                          definition.team?.defaultAgentConnectionId ?? null
+                        }
+                        explicitAgentKind={
+                          definition.team?.defaultAgentKind ?? null
+                        }
+                        explicitAgentName={
+                          definition.team?.defaultAgentName ?? null
+                        }
+                        bindingScope={targetScope}
+                        explicitModel={definition.team?.defaultModel ?? null}
+                        targetNodeId={null}
+                        effectiveBinding={teamDefaultsEffective}
+                        inheritedAgentName={
+                          teamDefaultsInheritedAgent?.agentName ??
+                          teamDefaultsInheritedAgent?.agentConnectionId ??
+                          null
+                        }
+                        inheritedAgentSource={
+                          teamDefaultsInheritedAgent?.agentSource ?? "default"
+                        }
+                        inheritedModelBinding={teamDefaultsInheritedModel}
+                        getCatalogProbe={getCatalogProbe}
+                        retryCatalogProbe={retryCatalogProbe}
+                        onChangeAgent={handleTeamAgentChange}
+                        onChangeModel={(value) =>
+                          applyVisualDefinition(
+                            updateWorkflowMeta(definition, {
+                              defaultModel: value,
+                            }),
+                          )
+                        }
+                        diagnostics={teamDefaultsDiagnostics}
+                        isReadOnly={yamlOutOfSync}
+                        compact
+                      />
+                    </div>
+                  )}
+
+                  {definition && (
+                    <div className="flex flex-col gap-1 min-w-[160px] max-w-[220px]">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                        {t("editor.bindingPolicy.label")}
+                      </span>
+                      <SearchableConfigSelect
+                        dataTestId="workflow-binding-policy-select"
+                        ariaLabel={t("editor.bindingPolicy.label")}
+                        optionName={t("editor.bindingPolicy.label")}
+                        choices={policyChoices}
+                        value={bindingPolicy}
+                        variant="compact"
+                        popoverMinWidth={300}
+                        triggerClassName={cn(
+                          "h-8 rounded-lg",
+                          bindingPolicy === "fallback" &&
+                            "border-warning/45 bg-warning/10 text-warning",
+                        )}
+                        onChange={(val) =>
+                          applyVisualDefinition(
+                            updateWorkflowMeta(definition, {
+                              bindingPolicy:
+                                val === "fallback" ? "fallback" : "strict",
+                            }),
+                          )
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {definition && (
+                    <div className="flex flex-col gap-1 min-w-[120px]">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                        {t("editor.toolbar.portableLabel")}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="workflow-make-portable-btn"
+                        disabled={yamlOutOfSync}
+                        onClick={handleMakePortableWorkflow}
+                        title={t("editor.toolbar.makePortableAria")}
+                        className="inline-flex items-center gap-1 h-8 px-2 rounded-lg border border-success/40 bg-success/10 hover:bg-success/20 text-xs font-semibold text-success disabled:opacity-50 shrink-0"
+                      >
+                        <CheckCircle2
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        {t("editor.toolbar.makePortable")}
+                      </button>
+                    </div>
+                  )}
+
+                  {definition && (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                        {t("editor.canvas.maxParallelLabel", {
+                          count: definition.team?.maxParallelWorkers ?? 2,
+                        })}
+                      </span>
+                      <div className="inline-flex items-center gap-2 h-8 px-2 rounded-lg border border-input bg-background font-mono font-bold">
+                        <button
+                          type="button"
+                          aria-label="Decrease max parallel workers"
+                          disabled={
+                            (definition.team?.maxParallelWorkers ?? 2) <= 1
+                          }
+                          onClick={() =>
+                            applyVisualDefinition(
+                              updateWorkflowMeta(definition, {
+                                maxParallelWorkers:
+                                  (definition.team?.maxParallelWorkers ?? 2) -
+                                  1,
+                              }),
+                            )
+                          }
+                          className="p-0.5 hover:text-foreground disabled:opacity-40"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span>{definition.team?.maxParallelWorkers ?? 2}</span>
+                        <button
+                          type="button"
+                          aria-label="Increase max parallel workers"
+                          disabled={
+                            (definition.team?.maxParallelWorkers ?? 2) >= 8
+                          }
+                          onClick={() =>
+                            applyVisualDefinition(
+                              updateWorkflowMeta(definition, {
+                                maxParallelWorkers:
+                                  (definition.team?.maxParallelWorkers ?? 2) +
+                                  1,
+                              }),
+                            )
+                          }
+                          className="p-0.5 hover:text-foreground disabled:opacity-40"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {portableNotice && (
+                  <div
+                    data-testid="workflow-make-portable-result"
+                    role="status"
+                    className="w-full rounded-md border border-success/35 bg-success/10 px-2 py-1 text-[10.5px] text-success"
+                  >
+                    {portableNotice}
+                  </div>
+                )}
+              </>
+            ) : (
+              <WorkflowRoleBindingsSection
+                definition={definition}
+                diagnostics={diagnostics}
+                teamPresets={teamPresets}
+                agentConnections={agentConnections}
+                defaultAgentConnectionId={defaultAgentConnectionId}
+                bindingScope={targetScope}
+                getCatalogProbe={getCatalogProbe}
+                retryCatalogProbe={retryCatalogProbe}
+                isReadOnly={yamlOutOfSync}
+                onUpdateRoleBinding={handleUpdateRoleBinding}
+              />
             )}
           </div>
         )}
@@ -2053,7 +2198,7 @@ export function WorkflowEditorModal({
               onSelectStep={(stepId) => {
                 setSelectedStepId(stepId);
               }}
-              stageColumns={viewMode === "split" ? 2 : 3}
+              stageColumns={viewMode === "split" || aiBuilderOpen ? 2 : 3}
               onAddStage={handleAddStage}
               onAddParallelStep={handleAddParallelStep}
               teamPresets={teamPresets}
@@ -2116,7 +2261,6 @@ export function WorkflowEditorModal({
               onRemoveStage={handleRemoveStage}
               onMoveStage={handleMoveStage}
               onSelectStepId={setSelectedStepId}
-              onUpdateRoleBinding={handleUpdateRoleBinding}
             />
           </div>
         </div>
@@ -2174,18 +2318,39 @@ export function WorkflowEditorModal({
                 </span>
               </button>
             ) : hasValidatedOnce ? (
-              <span
-                data-testid="workflow-editor-valid-summary"
-                className="inline-flex items-center gap-1.5 text-success font-medium"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {validationStatusNote || t("editor.validation.validBadge")}
-                  {warningCount > 0
-                    ? ` · ${t("editor.validation.warningsBadge", { count: warningCount })}`
-                    : ""}
+              <div className="inline-flex flex-wrap items-center gap-2 min-w-0">
+                <span
+                  data-testid="workflow-editor-valid-summary"
+                  className="inline-flex items-center gap-1.5 text-success font-medium"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {validationStatusNote || t("editor.validation.validBadge")}
+                  </span>
                 </span>
-              </span>
+                {warningCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="workflow-editor-warnings-summary"
+                    title={t("editor.validation.diagnosticsTitle")}
+                    onClick={() => {
+                      setViewMode("yaml");
+                      setMobileTab("yaml");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-warning/45 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning hover:bg-warning/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <AlertTriangle
+                      className="h-3 w-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t("editor.validation.warningsBadge", {
+                        count: warningCount,
+                      })}
+                    </span>
+                  </button>
+                )}
+              </div>
             ) : (
               <span className="text-muted-foreground">
                 {t("editor.canvas.selectStepHint")}

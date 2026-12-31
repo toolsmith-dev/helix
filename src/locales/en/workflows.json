@@ -167,7 +167,8 @@
     },
     "card": {
       "editWorkflowAria": "Edit workflow {{name}}",
-      "openInEditorAria": "Open {{name}} in editor"
+      "openInEditorAria": "Open {{name}} in editor",
+      "moreActionsAria": "More actions for {{name}}"
     },
     "tabs": {
       "ariaLabel": "Filter workflows by source",
@@ -299,6 +300,9 @@
       "slugLabel": "Workflow Slug",
       "teamPresetLabel": "Team Preset",
       "workflowDefaultsLabel": "Workflow Defaults",
+      "defaultsLabel": "Defaults",
+      "roleBindingsTab": "Role Bindings",
+      "closeDefaultsAria": "Close workflow defaults",
       "portableLabel": "Portable Refs",
       "makePortable": "Make portable",
       "makePortableAria": "Convert resolvable local UUID pins to portable kind/name and node-name references",
@@ -312,8 +316,8 @@
       "repo": "Repo (.helix/workflows/)",
       "repoShort": "Repo",
       "workspace": "Workspace",
-      "saveToRepo": "Save to .helix/workflows/",
-      "saveToWorkspace": "Save to Workspace",
+      "save": "Save",
+      "saveAsCopy": "Save as Copy",
       "saving": "Saving…",
       "saved": "Workflow saved",
       "saveFailed": "Failed to save workflow: {{error}}",
@@ -342,6 +346,7 @@
     "canvas": {
       "stageLabel": "Stage {{index}} · {{name}}",
       "parallelLanes": "Parallel Lanes",
+      "lanesCount": "{{count}} lanes",
       "autoMergeBridge": "Auto-merge worktrees → Verify",
       "noStagesTitle": "No stages parsed yet",
       "noStagesDescription": "Add a stage visually or write a valid helix.workflow/v1 YAML definition to preview the DAG.",
@@ -401,6 +406,8 @@
       "onExhaustedFail": "Fail Stage",
       "evaluator": "Evaluator",
       "optimizer": "Optimizer (Fixer)",
+      "evaluatorOverride": "Evaluator Overrides",
+      "optimizerOverride": "Optimizer Overrides",
       "postFixCheck": "Post-Fix Shell Check",
       "inputsOutputs": "Inputs / Outputs Contract",
       "schemaValidated": "Schema Validated",
@@ -472,7 +479,7 @@
       "roleBindingOptionValueAria": "Value for {{key}}",
       "roleBindingAddOption": "Add option",
       "roleBindingRemoveOptionAria": "Remove {{key}} option",
-      "loopParentBindingTitle": "Loop Step Binding",
+      "loopParentBindingTitle": "Shared Loop Defaults",
       "loopParentBindingBadge": "Evaluator + Optimizer",
       "loopParentBindingSubtitle": "Shared agent and model inherited by both actors unless an actor tab overrides them."
     },

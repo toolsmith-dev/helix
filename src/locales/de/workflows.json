@@ -167,7 +167,8 @@
     },
     "card": {
       "editWorkflowAria": "Workflow {{name}} bearbeiten",
-      "openInEditorAria": "{{name}} im Editor öffnen"
+      "openInEditorAria": "{{name}} im Editor öffnen",
+      "moreActionsAria": "Weitere Aktionen für {{name}}"
     },
     "tabs": {
       "ariaLabel": "Workflows nach Quelle filtern",
@@ -299,6 +300,9 @@
       "slugLabel": "Workflow-Slug",
       "teamPresetLabel": "Team-Vorlage",
       "workflowDefaultsLabel": "Workflow-Standards",
+      "defaultsLabel": "Standardwerte",
+      "roleBindingsTab": "Rollenbindungen",
+      "closeDefaultsAria": "Workflow-Standards schließen",
       "portableLabel": "Portable Referenzen",
       "makePortable": "Portabel machen",
       "makePortableAria": "Auflösbare lokale UUID-Pins in portable Art/Name- und Knotenname-Referenzen umwandeln",
@@ -312,8 +316,8 @@
       "repo": "Repo (.helix/workflows/)",
       "repoShort": "Repo",
       "workspace": "Workspace",
-      "saveToRepo": "In .helix/workflows/ speichern",
-      "saveToWorkspace": "In Workspace speichern",
+      "save": "Speichern",
+      "saveAsCopy": "Als Kopie speichern",
       "saving": "Speichert…",
       "saved": "Workflow gespeichert",
       "saveFailed": "Workflow konnte nicht gespeichert werden: {{error}}",
@@ -342,6 +346,7 @@
     "canvas": {
       "stageLabel": "Phase {{index}} · {{name}}",
       "parallelLanes": "Parallele Bahnen",
+      "lanesCount": "{{count}} Spuren",
       "autoMergeBridge": "Worktrees automatisch mergen → Prüfen",
       "noStagesTitle": "Noch keine Phasen erkannt",
       "noStagesDescription": "Füge eine Phase visuell hinzu oder schreibe eine gültige helix.workflow/v1 YAML-Definition für die DAG-Vorschau.",
@@ -401,6 +406,8 @@
       "onExhaustedFail": "Phase fehlschlagen lassen",
       "evaluator": "Prüfer",
       "optimizer": "Beheber",
+      "evaluatorOverride": "Prüfer-Überschreibungen",
+      "optimizerOverride": "Beheber-Überschreibungen",
       "postFixCheck": "Shell-Prüfung nach Fix",
       "inputsOutputs": "Ein- / Ausgaben-Vertrag",
       "schemaValidated": "Schema validiert",
@@ -472,7 +479,7 @@
       "roleBindingOptionValueAria": "Wert für {{key}}",
       "roleBindingAddOption": "Option hinzufügen",
       "roleBindingRemoveOptionAria": "Option {{key}} entfernen",
-      "loopParentBindingTitle": "Loop-Schritt-Bindung",
+      "loopParentBindingTitle": "Gemeinsame Schleifenstandards",
       "loopParentBindingBadge": "Evaluator + Optimizer",
       "loopParentBindingSubtitle": "Gemeinsamer Agent und gemeinsames Modell, die beide Akteure erben, sofern ein Akteur-Tab sie nicht überschreibt."
     },

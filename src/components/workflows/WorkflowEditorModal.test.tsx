@@ -425,6 +425,12 @@ function getEditorYaml(): string {
     .value;
 }
 
+function openRoleBindingsTab(): HTMLElement {
+  fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
+  fireEvent.click(screen.getByTestId("workflow-meta-tab-roles"));
+  return screen.getByTestId("workflow-role-bindings");
+}
+
 function createMockHistoryController(): {
   controller: BrowserHistoryController;
   registered: Map<string, () => void>;
@@ -791,9 +797,9 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
-    // Defaults to Save to .helix/workflows/ when hasGitProject=true
+    // Save label stays short; the adjacent destination select carries the scope.
     const saveBtn = screen.getByTestId("workflow-save-btn");
-    expect(saveBtn).toHaveTextContent("Save to .helix/workflows/");
+    expect(saveBtn).toHaveTextContent("Save");
 
     // Switch destination to Workspace via SearchableConfigSelect
     fireEvent.click(screen.getByTestId("workflow-destination-select"));
@@ -801,7 +807,7 @@ describe("WorkflowEditorModal", () => {
       name: /Save destination options/i,
     });
     fireEvent.click(within(listbox).getByText("Workspace"));
-    expect(saveBtn).toHaveTextContent("Save to Workspace");
+    expect(saveBtn).toHaveTextContent("Save");
 
     // Click Save -> calls saveWorkflow with targetScope: "workspace" and omits repo workflowId
     fireEvent.click(saveBtn);
@@ -830,9 +836,7 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
-    expect(screen.getByTestId("workflow-save-btn")).toHaveTextContent(
-      "Save to Workspace",
-    );
+    expect(screen.getByTestId("workflow-save-btn")).toHaveTextContent("Save");
 
     fireEvent.click(screen.getByTestId("workflow-destination-select"));
     const listbox = screen.getByRole("listbox", {
@@ -862,6 +866,9 @@ describe("WorkflowEditorModal", () => {
       screen.getByTestId("workflow-editor-readonly-notice"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("workflow-delete-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-save-btn")).toHaveTextContent(
+      "Save as Copy",
+    );
 
     fireEvent.click(screen.getByTestId("workflow-save-btn"));
     await waitFor(() => {
@@ -893,6 +900,9 @@ describe("WorkflowEditorModal", () => {
     );
 
     fireEvent.click(screen.getByTestId("workflow-delete-btn"));
+    expect(
+      screen.getByTestId("workflow-editor-delete-banner"),
+    ).toBeInTheDocument();
     expect(
       screen.getByTestId("workflow-confirm-delete-btn"),
     ).toBeInTheDocument();
@@ -948,7 +958,7 @@ describe("WorkflowEditorModal", () => {
     fireEvent.change(slugInput, { target: { value: "custom-release-flow" } });
 
     expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
-      ".helix/workflows/custom-release-flow.yaml",
+      "custom-release-flow.yaml",
     );
   });
 
@@ -1032,7 +1042,7 @@ describe("WorkflowEditorModal", () => {
       "repo",
     );
     expect(screen.getByTestId("workflow-editor-path-chip")).toHaveTextContent(
-      ".helix/workflows/feature-ship.md",
+      "feature-ship.md",
     );
 
     // Switch to YAML and enter invalid content
@@ -1351,7 +1361,7 @@ describe("WorkflowEditorModal", () => {
     expect(
       screen.getByTestId("dag-step-card-approve_release"),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toHaveTextContent(
       "Applied to editor",
     );
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
@@ -1369,9 +1379,9 @@ describe("WorkflowEditorModal", () => {
     // 1-click Undo / Revert restores exact pre-generation YAML & clean state
     fireEvent.click(screen.getByTestId("workflow-ai-undo-btn"));
     expect(screen.getByTestId("workflow-ai-result-card")).toBeInTheDocument();
-    expect(
-      screen.queryByTestId("workflow-ai-applied-badge"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toHaveTextContent(
+      "Insert workflow",
+    );
     expect(screen.getByTestId("workflow-ai-reverted-banner")).toHaveTextContent(
       "Reverted to previous workflow draft.",
     );
@@ -1591,7 +1601,7 @@ describe("WorkflowEditorModal", () => {
     expect(backdrop.className).toContain("sm:p-3");
   });
 
-  it("prevents long parallel lane titles from clipping the right-hand role badge", () => {
+  it("renders long parallel lane titles on their own line below kind and role badges", () => {
     const longParallelDef: WorkflowDefinition = {
       ...sampleDefinition,
       stages: [
@@ -1644,10 +1654,7 @@ describe("WorkflowEditorModal", () => {
     expect(titleWrapper.className).toContain("flex-1");
 
     const titlePill = titleWrapper.firstElementChild as HTMLElement;
-    expect(titlePill).toHaveAttribute(
-      "title",
-      "Implement Rust Backend & Integration Tests",
-    );
+    expect(titlePill).toHaveTextContent("Agent");
     expect(titlePill.className).toContain("min-w-0");
     expect(titlePill.className).toContain("overflow-hidden");
     expect(titlePill.className).not.toContain("shrink-0");
@@ -1659,6 +1666,12 @@ describe("WorkflowEditorModal", () => {
     expect(roleBadge.className).toContain("max-w-[45%]");
     expect(roleBadge.className).toContain("overflow-hidden");
     expect(roleBadge.firstElementChild?.className).toContain("truncate");
+
+    const titleLine = within(
+      screen.getByTestId("dag-step-card-impl_rust_backend"),
+    ).getByText("Implement Rust Backend & Integration Tests");
+    expect(titleLine.className).toContain("break-words");
+    expect(titleLine.className).not.toContain("truncate");
   });
 
   it("computes inter-row bridge geometry from the stage column count", () => {
@@ -2109,12 +2122,16 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
+    expect(screen.getByTestId("inspector-loop-parent-binding")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("inspector-loop-parent-agent-select"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("inspector-loop-parent-toggle"));
     await waitFor(() => {
       expect(
         screen.queryByTestId("inspector-loop-parent-model-loading"),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("inspector-loop-parent-binding")).toBeInTheDocument();
     expect(
       screen.getByTestId("inspector-loop-parent-agent-select"),
     ).toHaveTextContent("Claude Code");
@@ -2220,6 +2237,7 @@ describe("WorkflowEditorModal", () => {
       ).toHaveTextContent("Workflow default");
     });
 
+    openRoleBindingsTab();
     expect(screen.getByTestId("workflow-role-bindings")).toBeInTheDocument();
     expect(screen.getByTestId("role-binding-row-reviewer")).toBeInTheDocument();
     expect(
@@ -2546,6 +2564,7 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("inspector-model-diagnostic-0")).toHaveTextContent(
       "Model 'claude-missing' is not available",
     );
+    openRoleBindingsTab();
     expect(screen.getByTestId("role-binding-diagnostic-count-reviewer")).toHaveTextContent(
       "1",
     );
@@ -2642,6 +2661,7 @@ describe("WorkflowEditorModal", () => {
         /Model 'claude-missing' is not available on agent Claude Code/,
       );
     });
+    openRoleBindingsTab();
     expect(
       screen.getByTestId("role-binding-diagnostic-count-code_reviewer"),
     ).toHaveTextContent("1");
@@ -3641,6 +3661,7 @@ describe("WorkflowEditorModal", () => {
     expect(
       screen.getByTestId("inspector-target-node-diagnostic-0"),
     ).toHaveTextContent("Worker node 'Missing Node' was not found");
+    openRoleBindingsTab();
     expect(
       screen.getByTestId("role-binding-diagnostic-count-reviewer"),
     ).toHaveTextContent("1");
