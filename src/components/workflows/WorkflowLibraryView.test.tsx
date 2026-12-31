@@ -1288,6 +1288,43 @@ describe("WorkflowLibraryView", () => {
     }
   });
 
+  it("bounds the full-height root so the inner workflow list is the scroll container", () => {
+    render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        hasGitProject={true}
+        workflows={sampleWorkflows}
+        onNewWorkflow={vi.fn()}
+        onGenerateWithAi={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    const root = screen.getByTestId("workflow-library-view");
+    // App mounts this view directly inside <main className="flex-1 min-h-0
+    // overflow-hidden relative">, which is not a flex container. `flex-1` is
+    // inert there, so without `h-full` the root grows to its content height
+    // and <main>'s overflow-hidden clips the list with nothing to scroll.
+    expect(root.className).toContain("h-full");
+    expect(root.className).toContain("min-h-0");
+    expect(root.className).toContain("flex-col");
+    expect(root.className).toContain("overflow-hidden");
+
+    const scroll = screen.getByTestId("workflow-library-scroll");
+    expect(scroll).not.toBe(root);
+    expect(root.contains(scroll)).toBe(true);
+    expect(scroll.className).toContain("flex-1");
+    expect(scroll.className).toContain("min-h-0");
+    expect(scroll.className).toContain("overflow-y-auto");
+    expect(scroll.className).toContain("overflow-x-hidden");
+
+    const grid = screen.getByTestId("workflow-library-grid");
+    expect(scroll.contains(grid)).toBe(true);
+  });
+
   it("renders workflow surfaces and stage tones with semantic theme tokens", () => {
     const { container } = render(
       <WorkflowLibraryView

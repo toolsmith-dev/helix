@@ -847,7 +847,7 @@ export function WorkflowLibraryView({
     <div
       data-testid="workflow-library-view"
       className={cn(
-        "flex-1 flex flex-col min-h-0 min-w-0 max-w-full overflow-hidden bg-background text-foreground",
+        "h-full flex-1 flex flex-col min-h-0 min-w-0 max-w-full overflow-hidden bg-background text-foreground",
         className,
       )}
     >
@@ -1109,7 +1109,10 @@ export function WorkflowLibraryView({
       )}
 
       {/* Scrollable Main Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5">
+      <div
+        data-testid="workflow-library-scroll"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5"
+      >
         {effectiveLoading && effectiveWorkflows.length === 0 ? (
           <div
             data-testid="workflow-library-loading"
