@@ -316,6 +316,35 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         id
                     );
                 }
+                let node_deps = find_step("check_node_deps");
+                assert_eq!(node_deps.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    node_deps.command.as_deref(),
+                    Some("pnpm install --frozen-lockfile")
+                );
+                assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+                assert!(node_deps.timeout_seconds.unwrap_or(0) > 0);
+                assert_eq!(
+                    node_deps.on_fail.as_ref().and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                assert_eq!(
+                    find_step("check_frontend_typecheck").depends_on,
+                    vec!["check_node_deps".to_string()]
+                );
+                let verify_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "verify")
+                    .expect("feature-development must have a 'verify' stage");
+                let verify_step_idx = |step_id: &str| {
+                    verify_stage
+                        .steps
+                        .iter()
+                        .position(|s| s.id == step_id)
+                        .unwrap_or_else(|| panic!("step '{}' not found in verify stage", step_id))
+                };
+                assert!(verify_step_idx("check_node_deps") < verify_step_idx("check_frontend_typecheck"));
                 assert_eq!(
                     find_step("check_frontend_tests").depends_on,
                     vec!["check_frontend_typecheck".to_string()]
@@ -459,6 +488,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some("fail")
                 );
                 for (id, expected_command) in [
+                    ("check_node_deps", "pnpm install --frozen-lockfile"),
                     ("check_frontend_typecheck", "pnpm exec tsc --noEmit"),
                     ("check_frontend_tests", "pnpm test"),
                     ("check_frontend_build", "pnpm run build"),
@@ -477,6 +507,28 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         Some("fail")
                     );
                 }
+                assert_eq!(
+                    find_step("check_frontend_typecheck").depends_on,
+                    vec!["check_node_deps".to_string()]
+                );
+                let deterministic_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "deterministic_gates")
+                    .expect("release-qa must have a 'deterministic_gates' stage");
+                let deterministic_step_idx = |step_id: &str| {
+                    deterministic_stage
+                        .steps
+                        .iter()
+                        .position(|s| s.id == step_id)
+                        .unwrap_or_else(|| {
+                            panic!("step '{}' not found in deterministic_gates stage", step_id)
+                        })
+                };
+                assert!(
+                    deterministic_step_idx("check_node_deps")
+                        < deterministic_step_idx("check_frontend_typecheck")
+                );
                 assert_eq!(
                     find_step("check_frontend_tests").depends_on,
                     vec!["check_frontend_typecheck".to_string()]

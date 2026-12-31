@@ -78,11 +78,22 @@ stages:
 
   - id: deterministic_gates
     name: Full Deterministic Gates
-    description: Run the complete frontend and Rust test, typecheck, and build gates before QA.
+    description: Bootstrap Node dependencies in the run worktree, then run the complete frontend and Rust test, typecheck, and build gates before QA.
     steps:
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
       - id: check_frontend_typecheck
         kind: check
         title: Frontend TypeScript Typecheck
+        dependsOn:
+          - check_node_deps
         command: pnpm exec tsc --noEmit
         expect: exit_0
         timeoutSeconds: 300

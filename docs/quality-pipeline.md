@@ -20,6 +20,7 @@ The previous process tested implementation boundaries and trusted them as releas
 5. **Ad hoc release gates** — Release verification depended on whoever ran a subset of commands manually, with inconsistent commands and no durable approval record.
 6. **Cleanup and side-effect drift** — Temporary screenshot directories, scratch databases, and untracked files could survive checks; no preflight enforced a clean worktree.
 7. **AI-generated workflow validation errors** — Generated YAML often passed syntax checks but failed runtime binding/schema rules, and the failures surfaced only when a run was launched.
+8. **Worktree dependency bootstrap** — Integration worktrees created per run do not inherit `node_modules`, and `scripts/ensure-node-modules.mjs` returns early when `node_modules` is absent, so plain `pnpm exec` does not self-heal. On the first real `release-qa` run, `pnpm exec tsc --noEmit` failed inside the run integration worktree with `'"tsc"' is not recognized...` / `ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL Command "tsc" not found`. Deterministic gates must therefore bootstrap dependencies explicitly with `pnpm install --frozen-lockfile` before any `pnpm` check.
 
 ## The New Process
 
@@ -28,12 +29,13 @@ The previous process tested implementation boundaries and trusted them as releas
 1. **Intake & Spec (`draft_spec`, role `architect`)** writes `${{ run.artifactsDir }}/spec.md`, target file lists, risk level, the concrete regression/e2e test plan, and visual QA plan.
 2. **Human Spec Gate (`approve_spec`)** — durable gate with `previewArtifacts` = `spec.md`; actions `approve` / `rework` (routes back to `draft_spec`) / `reject`; 48h timeout.
 3. **Implementation in worktrees** — guarded parallel steps `impl_backend` (role `backend_engineer`, `when: inputs.include_backend`) and `impl_frontend` (role `frontend_engineer`, `when: inputs.include_ui`), both `useWorktree: true`. Frontend work includes 5-locale parity and dark+light screenshot capture into the run artifacts directory; backend work requires Rust integration tests registered in `tests/integration/main.rs`.
-4. **Deterministic Verification** — checks with `onFail.routeTo` back to the owning implementation step and `maxIterations: 3`:
-   - `cargo nextest run -p helix-core -p helix-server`
-   - `pnpm exec tsc --noEmit`
-   - `pnpm test`
-   - `pnpm run build`
-   Frontend test/build checks depend on typecheck in order; every command is derived from existing repo scripts/tooling.
+4. **Deterministic Verification** — `check_node_deps` runs first (`pnpm install --frozen-lockfile`, fails closed) to bootstrap `node_modules` in the run integration worktree, then checks run with `onFail.routeTo` back to the owning implementation step and `maxIterations: 3`:
+   - `pnpm install --frozen-lockfile` (Node dependency bootstrap)
+   - `cargo nextest run -p helix-core -p helix-server` (independent of Node deps)
+   - `pnpm exec tsc --noEmit` (depends on `check_node_deps`)
+   - `pnpm test` (depends on typecheck)
+   - `pnpm run build` (depends on tests)
+   Every command is derived from existing repo scripts/tooling.
 5. **Bounded Review-Fix Loop (`review_fix`)** — evaluator (`reviewer`) + optimizer (`implementer`, worktree) + `postFixCheck: pnpm run build`; `maxIterations: 3`; `onExhausted: human_gate`.
 6. **Final Human Gate (`approve_delivery`)** — previews the spec and optional screenshots; approve / rework (routes back to `draft_spec`) / reject; 48h timeout.
 7. **Ship / Handoff (`open_pr`, role `release_engineer`)** — controlled by the `open_pr` boolean input (default `true`). When true it verifies clean git state, writes the PR body, pushes the integration branch, and opens a PR with `gh pr create --body-file` including `Closes <issue>. When false it writes only `${{ run.artifactsDir }}/handoff.md`. It never auto-merges.
@@ -41,7 +43,7 @@ The previous process tested implementation boundaries and trusted them as releas
 ### `release-qa.yaml`
 
 1. **Git-Clean Preflight** — `git status --porcelain --untracked-files=all` must produce no output (`output_matches: "^$"`) and `git diff --check` must exit 0; failures fail the run before expensive gates.
-2. **Full Deterministic Gates** — frontend typecheck, frontend tests, frontend build, and Rust core/server tests (`cargo nextest run -p helix-core -p helix-server`), all required and failing closed.
+2. **Full Deterministic Gates** — `check_node_deps` first bootstraps `node_modules` in the run integration worktree with `pnpm install --frozen-lockfile` (plain `pnpm exec` fails without it), then frontend typecheck (depends on `check_node_deps`), frontend tests, frontend build, and Rust core/server tests (`cargo nextest run -p helix-core -p helix-server`), all required and failing closed.
 3. **Independent QA / Dogfood Audit (`qa_dogfood`, role `qa_engineer`)** — exercises build + seeded mock UI (`scripts/qa-mock-server.mjs` / `pnpm run qa:serve`), real backend (`helix-server`), dark/light screenshots (`pnpm run qa:screenshot -- --theme both`), error/edge paths, and cleanup. It writes `${{ run.artifactsDir }}/qa-evidence.md` and returns structured `report_path`, `verdict`, `findings`, and `evidence_paths`.
 4. **Bounded QA-Fix Loop (`qa_fix_loop`)** — evaluator (`reviewer`) verifies findings against the integrated diff and re-runs affected gates; optimizer (`implementer`, worktree) fixes root causes; `postFixCheck: pnpm run build`; `maxIterations: 3`; `onExhausted: human_gate`.
 5. **Final Human Release Gate (`approve_release`)** — previews the QA report/evidence artifacts; approve / rework (routes back to `qa_dogfood`) / reject; 48h timeout.
@@ -85,9 +87,10 @@ cargo test -p helix-core --test integration workflows_repo_pipelines_tests
 cargo test -p helix-core --test integration workflows_quality_pipeline_e2e_tests
 ```
 
-The deterministic gates the workflows themselves run:
+The deterministic gates the workflows themselves run (an integration worktree without `node_modules` must run the install step first):
 
 ```powershell
+pnpm install --frozen-lockfile
 pnpm exec tsc --noEmit
 pnpm test
 pnpm run build
@@ -103,7 +106,7 @@ pnpm run qa:screenshot -- --out <temp-dir> --theme both
 
 ## Regression Coverage Added by the Workflows
 
-`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback).
+`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, include the `check_node_deps` bootstrap step (`pnpm install --frozen-lockfile`, `exit_0`, fail action) with `check_frontend_typecheck` depending on it, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback).
 
 `crates/helix-core/tests/integration/workflows_quality_pipeline_e2e_tests.rs` closes the schema/runtime gap without an LLM:
 

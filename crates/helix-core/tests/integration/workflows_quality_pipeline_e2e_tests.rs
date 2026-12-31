@@ -219,6 +219,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                 "approve_spec",
                 "impl_backend",
                 "impl_frontend",
+                "check_node_deps",
                 "check_backend",
                 "check_frontend_typecheck",
                 "check_frontend_tests",
@@ -240,6 +241,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
             vec![
                 "check_git_clean",
                 "check_diff_hygiene",
+                "check_node_deps",
                 "check_frontend_typecheck",
                 "check_frontend_tests",
                 "check_frontend_build",
@@ -475,6 +477,10 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                     Some("draft_spec")
                 );
                 assert_eq!(
+                    by_key["check_frontend_typecheck"].depends_on,
+                    vec!["check_node_deps".to_string()]
+                );
+                assert_eq!(
                     by_key["check_frontend_tests"].depends_on,
                     vec!["check_frontend_typecheck".to_string()]
                 );
@@ -503,6 +509,10 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                 assert_eq!(
                     actions.rework.and_then(|a| a.route_to).as_deref(),
                     Some("qa_dogfood")
+                );
+                assert_eq!(
+                    by_key["check_frontend_typecheck"].depends_on,
+                    vec!["check_node_deps".to_string()]
                 );
                 assert_eq!(
                     by_key["approve_release"].depends_on,
