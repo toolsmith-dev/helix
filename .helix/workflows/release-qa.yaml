@@ -1,0 +1,290 @@
+apiVersion: helix.workflow/v1
+id: release-qa
+name: Helix Release QA Gate
+description: Git-Clean Preflight -> Full Deterministic Gates -> Independent QA/Dogfood Audit -> Bounded QA-Fix Loop -> Human Release Approval -> Handoff
+version: 1
+category: release
+mode: strict
+
+# ── Configure your agent/model here ───────────────────────────────────────────
+# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto +
+# thinking: auto. To use another stack, change team.defaultAgentKind and
+# team.defaultModel, and adjust the role-level `thinking` config option (or remove
+# it if your agent does not expose that option). bindingPolicy: fallback skips
+# layers that do not resolve on the executing machine and lets session/project
+# defaults apply instead. Do not add team.preset or machine-local UUID pins to
+# this shared repo workflow.
+bindingPolicy: fallback
+
+team:
+  maxParallelWorkers: 2
+  maxRetries: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+  defaultAgentKind: omp
+  defaultModel: homelab/auto
+
+roles:
+  qa_engineer:
+    configOptions:
+      thinking: auto
+  reviewer:
+    configOptions:
+      thinking: auto
+  implementer:
+    configOptions:
+      thinking: auto
+  release_engineer:
+    configOptions:
+      thinking: auto
+
+inputs:
+  release_version:
+    type: string
+    label: Release Version / Tag
+    placeholder: "v0.1.147 or next"
+    required: true
+    primary: true
+  release_notes:
+    type: text
+    label: Release Scope / Notes
+    placeholder: Optional release notes, included PRs, or focus areas for QA...
+    required: false
+
+stages:
+  - id: preflight
+    name: Git-Clean Preflight
+    description: Block releases from dirty or whitespace-damaged worktrees before any costly checks run.
+    steps:
+      - id: check_git_clean
+        kind: check
+        title: Working Tree Must Be Clean
+        command: git status --porcelain --untracked-files=all
+        expect: output_matches
+        # Empty output (empty worktree diff) is the only passing result.
+        pattern: "^$"
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
+      - id: check_diff_hygiene
+        kind: check
+        title: Diff Whitespace Hygiene
+        command: git diff --check
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
+  - id: deterministic_gates
+    name: Full Deterministic Gates
+    description: Run the complete frontend and Rust test, typecheck, and build gates before QA.
+    steps:
+      - id: check_frontend_typecheck
+        kind: check
+        title: Frontend TypeScript Typecheck
+        command: pnpm exec tsc --noEmit
+        expect: exit_0
+        timeoutSeconds: 300
+        onFail:
+          action: fail
+
+      - id: check_frontend_tests
+        kind: check
+        title: Frontend Vitest Suite
+        dependsOn:
+          - check_frontend_typecheck
+        command: pnpm test
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+      - id: check_frontend_build
+        kind: check
+        title: Frontend Production Build
+        dependsOn:
+          - check_frontend_tests
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 300
+        onFail:
+          action: fail
+
+      - id: check_rust_core_server
+        kind: check
+        title: Rust Core & Server Tests
+        command: cargo nextest run -p helix-core -p helix-server
+        expect: exit_0
+        timeoutSeconds: 900
+        onFail:
+          action: fail
+
+  - id: qa_audit
+    name: Independent QA & Dogfood Audit
+    description: Run real app, mock/server, and backend user journeys and produce an evidence report.
+    steps:
+      - id: qa_dogfood
+        kind: agent
+        title: Independent QA / Dogfood Audit
+        role: qa_engineer
+        useWorktree: false
+        prompt: |
+          You are the independent QA/dogfood engineer for Helix release ${{ inputs.release_version }}.
+          Release scope / notes: ${{ inputs.release_notes }}
+
+          Do not trust unit tests alone. Exercise real user journeys against the built app and record
+          evidence. Write the full evidence report to `${{ run.artifactsDir }}/qa-evidence.md` and return
+          that path as `report_path`.
+
+          Required coverage (document the exact command, exit status, and artifact paths):
+          - Build + seeded UI path: run `pnpm run build`, then start `node scripts/qa-mock-server.mjs --port 0`
+            (or `pnpm run qa:serve -- --port 0`) and verify real UI flows with the seeded backend data
+            (Workflow Library, workflow launch prefill, human approval gate approve/rework, workflow run
+            progress and completion, theme persistence).
+          - Real backend path: start `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>`
+            with a temp DB and verify RPC/WebSocket boot, session/project creation, workflow discovery,
+            and persistence/cleanup behavior where practical.
+          - Visual QA across themes and viewports: capture dark + light screenshots with
+            `pnpm run qa:screenshot -- --out "${{ run.artifactsDir }}/screenshots" --theme both`
+            (and a narrower viewport if relevant) and inspect them for overflow, clipping, contrast, and
+            modal layering. Never commit temporary screenshot directories.
+          - Error/edge paths: missing/dirty inputs, invalid workflow YAML diagnostics, strict vs fallback
+            binding behavior, and cleanup of scratch files/temp DBs after tests.
+          - Test hygiene: any new regression/e2e test must be deterministic and CI-safe (no external network,
+            no brittle sleep-based browser polling).
+
+          Return `verdict: pass` only when no blocking issue remains, otherwise `verdict: needs_fix` with
+          concrete, actionable `findings` (file:line or UI surface + repro steps).
+        outputs:
+          report_path:
+            type: file_path
+            required: true
+          verdict:
+            type: enum
+            values: [pass, needs_fix]
+            required: true
+          findings:
+            type: string_array
+            required: false
+          evidence_paths:
+            type: file_path_array
+            required: false
+
+  - id: qa_fix
+    name: Bounded QA-Fix Loop
+    description: Evaluator validates QA findings, optimizer fixes them in a worktree, and post-fix build check verifies.
+    steps:
+      - id: qa_fix_loop
+        kind: loop
+        title: QA Findings Fix Cycle
+        maxIterations: 3
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'pass' }}"
+        onExhausted: human_gate
+        evaluator:
+          kind: agent
+          role: reviewer
+          useWorktree: false
+          prompt: |
+            Evaluate whether the QA findings for release ${{ inputs.release_version }} are fully resolved
+            (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}).
+
+            QA evidence report: `${{ steps.qa_dogfood.outputs.report_path }}`
+            Initial QA verdict (before fixes): ${{ steps.qa_dogfood.outputs.verdict }}
+            QA findings to verify against the current diff: ${{ steps.qa_dogfood.outputs.findings }}
+            Previous iteration findings: ${{ loop.previousFindings }}
+            Last post-fix check stderr: ${{ loop.lastCheckStderr }}
+
+            Inspect the integrated diff and re-run the affected deterministic gates before passing
+            (`pnpm exec tsc --noEmit`, `pnpm test`, `pnpm run build` for frontend changes;
+            `cargo nextest run -p helix-core -p helix-server` for Rust changes). Verify fixes target
+            root causes, not symptoms, and that no scratch files remain.
+
+            Return verdict `pass` only when every blocking QA finding is fixed and verified, otherwise
+            `needs_rework` with concrete `file:line` findings.
+          outputs:
+            verdict:
+              type: enum
+              values: [pass, needs_rework]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          kind: agent
+          role: implementer
+          useWorktree: true
+          prompt: |
+            Fix the blocking QA findings for release ${{ inputs.release_version }}
+            (Iteration ${{ loop.iteration }}/${{ loop.maxIterations }}):
+            ${{ loop.lastEvaluatorOutputs.findings }}
+
+            Last post-fix check stderr:
+            ${{ loop.lastCheckStderr }}
+
+            Address root causes, add focused deterministic tests where appropriate, and follow `AGENTS.md`.
+            Do not commit scratch files, temp databases, or screenshot directories.
+        postFixCheck:
+          kind: check
+          title: Post-Fix Typecheck & Build Verification
+          command: pnpm run build
+          expect: exit_0
+          timeoutSeconds: 300
+
+  - id: final_gate
+    name: Human Release Approval
+    description: Durable approve/rework/reject gate with the QA evidence report attached.
+    steps:
+      - id: approve_release
+        kind: human_gate
+        title: Approve Release ${{ inputs.release_version }}
+        prompt: |
+          Release ${{ inputs.release_version }} QA verdict: **${{ steps.qa_dogfood.outputs.verdict }}**.
+          QA fix loop verdict: **${{ steps.qa_fix_loop.outputs.verdict }}** after
+          ${{ steps.qa_fix_loop.outputs.iterationsUsed }} iteration(s).
+          Release scope: ${{ inputs.release_notes }}
+
+          Review the evidence report and findings:
+          ${{ steps.qa_dogfood.outputs.findings }}
+
+          Approve to complete the release handoff, request changes to re-run QA, or abort the release.
+        previewArtifacts:
+          - ${{ steps.qa_dogfood.outputs.report_path }}
+          - ${{ steps.qa_dogfood.outputs.evidence_paths }}
+        actions:
+          approve:
+            label: Approve Release
+            next: continue
+          rework:
+            label: Re-run QA Audit
+            routeTo: qa_dogfood
+          reject:
+            label: Block Release
+            next: cancel
+        timeoutHours: 48
+
+  - id: handoff
+    name: Release Handoff
+    description: Post-approval handoff summary; no tag, push, publish, or merge side effects.
+    steps:
+      - id: release_handoff
+        kind: agent
+        title: Prepare Release Handoff
+        role: release_engineer
+        useWorktree: false
+        prompt: |
+          Release ${{ inputs.release_version }} was approved by a human
+          (decision: ${{ steps.approve_release.outputs.decision }}, note: ${{ steps.approve_release.outputs.note }}).
+
+          QA evidence report: `${{ steps.qa_dogfood.outputs.report_path }}`
+          QA fix loop verdict: ${{ steps.qa_fix_loop.outputs.verdict }}
+          (`${{ steps.qa_fix_loop.outputs.iterationsUsed }}` iteration(s)).
+
+          Do NOT tag, push, publish, merge, or edit tracked files. Write a concise release handoff to
+          `${{ run.artifactsDir }}/release-handoff.md` covering: release version and scope, deterministic
+          gate outcomes, QA evidence and fix-loop outcomes, and any residual risks or caveats for the
+          release manager. Return the handoff file path.
+        outputs:
+          handoff_path:
+            type: file_path
+            required: true

@@ -1,0 +1,111 @@
+# Quality Pipeline: Feature Development & Release QA Workflows
+
+This repo now has two git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
+
+| Workflow | File | Category | Purpose |
+| --- | --- | --- | --- |
+| `feature-development` | `.helix/workflows/feature-development.yaml` | `shipping` | Per-feature path: spec -> human spec gate -> implementation worktrees -> deterministic checks -> bounded review-fix loop -> final human gate -> PR or handoff. |
+| `release-qa` | `.helix/workflows/release-qa.yaml` | `release` | Pre-release gate: git-clean preflight -> full deterministic gates -> independent QA/dogfood audit -> bounded QA-fix loop -> human release approval -> handoff. |
+
+Both workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
+
+## Root-Cause Analysis: Why Earlier QA Missed Issues
+
+The previous process tested implementation boundaries and trusted them as release evidence. That left gaps that the two workflows now close explicitly:
+
+1. **Boundary-only tests** — Unit tests mocked RPC handlers, stores, and components, so wiring mistakes between real layers (DAG compiler -> persisted tasks -> runtime -> gate resolution -> resumption) passed unit tests but failed in real runs.
+2. **No real backend + UI journeys** — Nothing drove the built frontend against the seeded mock server or `helix-server`, so Workflow Library rendering, launch prefill, human gate cards, approve/rework, workflow completion, and side-effect cleanup were never observed end to end.
+3. **Schema/runtime mismatches** — Workflows could parse and statically validate while failing at compile or execution: unresolved agent/model bindings, missing upstream `routeTo` targets, invalid template references, optional outputs on skipped steps, and dropped `configOptions`.
+4. **No real-run visual matrix** — Dark/light themes, narrow viewports, modal layering, overflow, and contrast were not inspected via screenshots on real seeded states.
+5. **Ad hoc release gates** — Release verification depended on whoever ran a subset of commands manually, with inconsistent commands and no durable approval record.
+6. **Cleanup and side-effect drift** — Temporary screenshot directories, scratch databases, and untracked files could survive checks; no preflight enforced a clean worktree.
+7. **AI-generated workflow validation errors** — Generated YAML often passed syntax checks but failed runtime binding/schema rules, and the failures surfaced only when a run was launched.
+
+## The New Process
+
+### `feature-development.yaml`
+
+1. **Intake & Spec (`draft_spec`, role `architect`)** writes `${{ run.artifactsDir }}/spec.md`, target file lists, risk level, the concrete regression/e2e test plan, and visual QA plan.
+2. **Human Spec Gate (`approve_spec`)** — durable gate with `previewArtifacts` = `spec.md`; actions `approve` / `rework` (routes back to `draft_spec`) / `reject`; 48h timeout.
+3. **Implementation in worktrees** — guarded parallel steps `impl_backend` (role `backend_engineer`, `when: inputs.include_backend`) and `impl_frontend` (role `frontend_engineer`, `when: inputs.include_ui`), both `useWorktree: true`. Frontend work includes 5-locale parity and dark+light screenshot capture into the run artifacts directory; backend work requires Rust integration tests registered in `tests/integration/main.rs`.
+4. **Deterministic Verification** — checks with `onFail.routeTo` back to the owning implementation step and `maxIterations: 3`:
+   - `cargo nextest run -p helix-core -p helix-server`
+   - `pnpm exec tsc --noEmit`
+   - `pnpm test`
+   - `pnpm run build`
+   Frontend test/build checks depend on typecheck in order; every command is derived from existing repo scripts/tooling.
+5. **Bounded Review-Fix Loop (`review_fix`)** — evaluator (`reviewer`) + optimizer (`implementer`, worktree) + `postFixCheck: pnpm run build`; `maxIterations: 3`; `onExhausted: human_gate`.
+6. **Final Human Gate (`approve_delivery`)** — previews the spec and optional screenshots; approve / rework (routes back to `draft_spec`) / reject; 48h timeout.
+7. **Ship / Handoff (`open_pr`, role `release_engineer`)** — controlled by the `open_pr` boolean input (default `true`). When true it verifies clean git state, writes the PR body, pushes the integration branch, and opens a PR with `gh pr create --body-file` including `Closes <issue>. When false it writes only `${{ run.artifactsDir }}/handoff.md`. It never auto-merges.
+
+### `release-qa.yaml`
+
+1. **Git-Clean Preflight** — `git status --porcelain --untracked-files=all` must produce no output (`output_matches: "^$"`) and `git diff --check` must exit 0; failures fail the run before expensive gates.
+2. **Full Deterministic Gates** — frontend typecheck, frontend tests, frontend build, and Rust core/server tests (`cargo nextest run -p helix-core -p helix-server`), all required and failing closed.
+3. **Independent QA / Dogfood Audit (`qa_dogfood`, role `qa_engineer`)** — exercises build + seeded mock UI (`scripts/qa-mock-server.mjs` / `pnpm run qa:serve`), real backend (`helix-server`), dark/light screenshots (`pnpm run qa:screenshot -- --theme both`), error/edge paths, and cleanup. It writes `${{ run.artifactsDir }}/qa-evidence.md` and returns structured `report_path`, `verdict`, `findings`, and `evidence_paths`.
+4. **Bounded QA-Fix Loop (`qa_fix_loop`)** — evaluator (`reviewer`) verifies findings against the integrated diff and re-runs affected gates; optimizer (`implementer`, worktree) fixes root causes; `postFixCheck: pnpm run build`; `maxIterations: 3`; `onExhausted: human_gate`.
+5. **Final Human Release Gate (`approve_release`)** — previews the QA report/evidence artifacts; approve / rework (routes back to `qa_dogfood`) / reject; 48h timeout.
+6. **Post-Gate Handoff (`release_handoff`, role `release_engineer`)** — runs only after approval, writes `${{ run.artifactsDir }}/release-handoff.md`, and makes no tag/push/publish/merge side effects. This is what transitions an approved run to `completed`.
+
+## Configuring Your Agent and Model
+
+Both YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
+
+- `bindingPolicy: fallback`
+- `team.defaultAgentKind: omp` (Oh My Pi)
+- `team.defaultModel: homelab/auto`
+- role-level `configOptions: { thinking: auto }`
+
+To use another stack:
+
+1. Change `team.defaultAgentKind` and `team.defaultModel` in the block. The value is a logical `agentKind` (for example `claude-code`, `codex`, `gemini-cli`, `omp`) plus a model value/display name/unique prefix from that agent's catalog.
+2. Update or remove the role-level `thinking` config option if your agent uses a different config key/value or has no thinking option. Role bindings can also declare `agentKind`/`model` locally if different roles need different agents.
+3. Keep `bindingPolicy: fallback`: if the configured agent or model is unavailable on the executing machine, that layer is skipped and session/project defaults apply. Skipped layers are recorded in the binding report, run notes, and launch preflight warnings; nothing is silently substituted. If you need fail-fast behavior on a controlled machine, you can override the policy at launch.
+
+Do not add `team.preset` or UUID `agentConnectionId`/`targetNodeId` values to these shared repo workflows — repo-scope validation flags those as non-portable warnings.
+
+## Running Locally
+
+### Run the workflows
+
+- **From the app**: open **Workflow Library**, pick **Helix Feature Development Pipeline** (`feature-development`) or **Helix Release QA Gate** (`release-qa`) from the repo source, fill inputs, launch, and resolve human gates from the approval card/Inbox.
+- **Inputs**:
+  - `feature-development`: `issue`, `goal` (primary), optional `target_branch` (default `main`), `include_backend`, `include_ui`, `open_pr` (default `true`).
+  - `release-qa`: `release_version` (primary), optional `release_notes`.
+
+### Run the tests
+
+Targeted Rust tests for the repo workflow pipelines (static validation, discovery, compile, fallback, and the repo-scoped runtime gate/handoff regression test):
+
+```powershell
+cargo nextest run -p helix-core --test integration workflows_repo_pipelines_tests
+cargo nextest run -p helix-core --test integration workflows_quality_pipeline_e2e_tests
+# Without cargo-nextest:
+cargo test -p helix-core --test integration workflows_repo_pipelines_tests
+cargo test -p helix-core --test integration workflows_quality_pipeline_e2e_tests
+```
+
+The deterministic gates the workflows themselves run:
+
+```powershell
+pnpm exec tsc --noEmit
+pnpm test
+pnpm run build
+cargo nextest run -p helix-core -p helix-server
+```
+
+Manual QA helpers used by `release-qa`:
+
+```powershell
+pnpm run qa:serve -- --port 0
+pnpm run qa:screenshot -- --out <temp-dir> --theme both
+```
+
+## Regression Coverage Added by the Workflows
+
+`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback).
+
+`crates/helix-core/tests/integration/workflows_quality_pipeline_e2e_tests.rs` closes the schema/runtime gap without an LLM:
+
+- Seeds an `omp` agent + persisted model catalog and validates both repo workflows through repo-scope DB-aware validation (zero errors/warnings), `preview_workflow_run`, and full compile/persist. It verifies resolved OMP connection, canonical `homelab/auto`, merged `thinking: auto` config options, compiled DAG dependencies, gate previews/actions, and loop evaluator/optimizer/post-fix structure.
+- Discovers a repo-scoped check-only workflow from a temp `.helix/workflows/` directory, compiles it through the real workflow compiler, executes the real Teamwork DAG, pauses on a human gate with a resolved preview artifact, approves via `resolve_workflow_gate`, and waits for the post-gate handoff step to complete with interpolated gate outputs. This catches regressions in discovery -> compile -> runtime -> gate -> resume -> completion that boundary unit tests miss.
