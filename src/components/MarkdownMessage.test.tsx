@@ -465,6 +465,68 @@ describe("MarkdownMessage", () => {
     expect(onOpenFile).toHaveBeenCalledWith("C:/Users/justi/cursor.jpg");
   });
 
+  it("renders inline image previews in a collapsible section with a keyboard-accessible toggle", async () => {
+    const user = userEvent.setup();
+    vi.mocked(readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:/Users/justi/.copilot/session-state/abc/images/image-110e27b9825125a4.png",
+      relativePath: "image-110e27b9825125a4.png",
+      content: "",
+      sizeBytes: 2048,
+      truncated: false,
+      isBinary: true,
+      language: "image",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    render(
+      <MarkdownMessage
+        sessionId="sess-img-toggle"
+        content="![Christmas dogs](file:///C:/Users/justi/.copilot/session-state/abc/images/image-110e27b9825125a4.png)"
+      />,
+    );
+
+    const img = await screen.findByRole("img", { name: "Christmas dogs" });
+    expect(img).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    const toggle = screen.getByRole("button", {
+      name: "Collapse image preview",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("img", { name: "Christmas dogs" }),
+    ).not.toBeInTheDocument();
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("img", { name: "Christmas dogs" }),
+    ).toBeInTheDocument();
+  });
+
+  it("surfaces the real read error when an inline local image cannot be loaded", async () => {
+    vi.mocked(readSessionWorkspaceFile).mockRejectedValueOnce(
+      new Error(
+        "Failed to open 'C:/Users/justi/missing.png': No such file or directory (os error 2)",
+      ),
+    );
+
+    render(
+      <MarkdownMessage
+        sessionId="sess-img-error"
+        content="![Missing](file:///C:/Users/justi/missing.png)"
+      />,
+    );
+
+    expect(
+      await screen.findByText(
+        /Couldn't load image: Failed to open 'C:\/Users\/justi\/missing\.png': No such file or directory/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("opens custom right-click menu on inline markdown images with Copy Image", async () => {
     const write = vi.fn().mockResolvedValue(undefined);
     const writeText = vi.fn().mockResolvedValue(undefined);

@@ -23085,6 +23085,56 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+fn copilot_home_dir_from_env() -> Option<std::path::PathBuf> {
+    std::env::var_os("COPILOT_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Pure helper: returns true when `canonical` is an image file inside
+/// `<copilot-home>/session-state/<session-id>/images/`.
+/// `copilot_home` (from `COPILOT_HOME`) overrides `user_home/.copilot`.
+/// Only the per-session `images` subdirectory is allowed, never the root
+/// `session-state` directory or other Copilot credentials/logs.
+pub fn is_allowed_copilot_session_image_path_with_roots(
+    canonical: &std::path::Path,
+    user_home: Option<&std::path::Path>,
+    copilot_home: Option<&std::path::Path>,
+) -> bool {
+    if image_mime_for_path(canonical).is_none() {
+        return false;
+    }
+    let copilot_dir = copilot_home
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| user_home.map(|h| h.join(".copilot")));
+    let Some(copilot_dir) = copilot_dir else {
+        return false;
+    };
+    let Ok(session_state_root) = std::fs::canonicalize(copilot_dir.join("session-state")) else {
+        return false;
+    };
+    let Ok(rel) = canonical.strip_prefix(&session_state_root) else {
+        return false;
+    };
+    let components: Vec<_> = rel.components().collect();
+    components.len() >= 3
+        && matches!(components[0], std::path::Component::Normal(_))
+        && components[1].as_os_str() == "images"
+        && components[2..]
+            .iter()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn is_allowed_copilot_session_image_path(canonical: &std::path::Path) -> bool {
+    let home = user_home_dir();
+    let copilot_home = copilot_home_dir_from_env();
+    is_allowed_copilot_session_image_path_with_roots(
+        canonical,
+        home.as_deref(),
+        copilot_home.as_deref(),
+    )
+}
+
 fn helix_app_data_dir_candidates() -> Vec<std::path::PathBuf> {
     const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
 
@@ -23228,6 +23278,9 @@ pub fn is_allowed_external_image_path_with_artifact_dirs(
             }
         }
     }
+    if is_allowed_copilot_session_image_path(canonical) {
+        return true;
+    }
     for dir in artifact_dirs.iter().chain(extra_image_dirs.iter()) {
         if let Ok(root) = std::fs::canonicalize(dir) {
             if canonical.starts_with(&root) {
@@ -23268,6 +23321,9 @@ pub fn is_allowed_agent_artifact_path_with_artifact_dirs(
                 }
             }
         }
+    }
+    if is_allowed_copilot_session_image_path(canonical) {
+        return true;
     }
     for dir in artifact_dirs {
         if let Ok(root) = std::fs::canonicalize(dir) {
@@ -23564,25 +23620,18 @@ pub fn read_workspace_file_with_roots_and_extra_image_dirs(
         Err(err) => err,
     };
 
-    let mut saw_outside_err = false;
     for extra_root in additional_allowed_roots {
         let trimmed = extra_root.trim();
         if trimmed.is_empty() {
             continue;
         }
-        match read_workspace_file_at_with_extra_image_dirs(trimmed, requested_path, extra_image_dirs) {
-            Ok(content) => return Ok(content),
-            Err(err) => {
-                if err.contains("outside the workspace directory") {
-                    saw_outside_err = true;
-                }
-            }
+        if let Ok(content) =
+            read_workspace_file_at_with_extra_image_dirs(trimmed, requested_path, extra_image_dirs)
+        {
+            return Ok(content);
         }
     }
 
-    if saw_outside_err && !primary_err.contains("outside the workspace directory") {
-        return Err("Path is outside the workspace directory".to_string());
-    }
     Err(primary_err)
 }
 
@@ -24369,30 +24418,21 @@ pub fn resolve_workspace_path_with_roots_and_extra_image_dirs(
         Err(err) => err,
     };
 
-    let mut saw_outside_err = false;
     for extra_root in additional_allowed_roots {
         let trimmed = extra_root.trim();
         if trimmed.is_empty() {
             continue;
         }
-        match resolve_workspace_path_at_with_extra_image_dirs(
+        if let Ok(p) = resolve_workspace_path_at_with_extra_image_dirs(
             trimmed,
             requested_path,
             allow_dir,
             extra_image_dirs,
         ) {
-            Ok(p) => return Ok(p),
-            Err(err) => {
-                if err.contains("outside the workspace directory") {
-                    saw_outside_err = true;
-                }
-            }
+            return Ok(p);
         }
     }
 
-    if saw_outside_err && !primary_err.contains("outside the workspace directory") {
-        return Err("Path is outside the workspace directory".to_string());
-    }
     Err(primary_err)
 }
 
@@ -26473,6 +26513,20 @@ pub struct SessionGitFileMeta {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SessionGitDiffWorktreeScope {
+    pub task_id: String,
+    pub task_key: String,
+    pub title: String,
+    pub status: String,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_session_id: Option<String>,
+    pub in_progress: bool,
+    pub changed_files: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionGitDiffView {
     pub scope: SessionGitDiffScope,
     pub branch: Option<String>,
@@ -26482,6 +26536,8 @@ pub struct SessionGitDiffView {
     pub is_git: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub file_meta: BTreeMap<String, SessionGitFileMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<SessionGitDiffWorktreeScope>,
     pub files: Vec<FileChangeEntry>,
 }
 
@@ -26505,6 +26561,7 @@ pub fn legacy_remote_session_git_diff_view(
         has_worktree,
         is_git,
         file_meta: BTreeMap::new(),
+        worktrees: Vec::new(),
         files,
     }
 }
@@ -27251,6 +27308,7 @@ pub fn get_directory_git_diff_view(
         has_worktree,
         is_git,
         file_meta: BTreeMap::new(),
+        worktrees: Vec::new(),
         files: Vec::new(),
     };
     let trimmed = dir.trim();
@@ -27310,8 +27368,213 @@ pub fn get_directory_git_diff_view(
         has_worktree,
         is_git: true,
         file_meta,
+        worktrees: Vec::new(),
         files,
     }
+}
+
+fn is_active_task_worktree_status(status: &str) -> bool {
+    !matches!(status, "completed" | "failed" | "cancelled" | "skipped")
+}
+
+fn find_worktree_path_for_branch_in_repo(repo_dir: &str, branch: &str) -> Option<String> {
+    let repo_dir = repo_dir.trim();
+    let branch = branch.trim();
+    if repo_dir.is_empty() || branch.is_empty() {
+        return None;
+    }
+    let out = git_command(repo_dir)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut current_path: Option<String> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("worktree ") {
+            current_path = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("branch ") {
+            if let Some(branch_name) = rest.trim().strip_prefix("refs/heads/") {
+                if branch_name == branch {
+                    if let Some(path) = current_path.clone() {
+                        if std::path::Path::new(&path).exists() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+        } else if trimmed.is_empty() {
+            current_path = None;
+        }
+    }
+    None
+}
+
+async fn resolve_task_worktree_dir(
+    db: &Db,
+    task: &crate::teamwork::TeamworkTask,
+    fallback_repo_dirs: &[String],
+) -> Option<String> {
+    if let Some(wsid) = task
+        .worker_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(sess) = fetch_session(db, wsid).await {
+            if let Some(path) = sess
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+            {
+                return Some(path.to_string());
+            }
+        }
+    }
+    let branch = task.worktree_branch.as_deref()?.trim();
+    if branch.is_empty() {
+        return None;
+    }
+    for repo_dir in fallback_repo_dirs {
+        if let Some(path) = find_worktree_path_for_branch_in_repo(repo_dir, branch) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn task_worktree_repo_dirs(
+    session: &Session,
+    run: &crate::teamwork::TeamworkRun,
+    project: Option<&Project>,
+) -> Vec<String> {
+    let mut dirs: Vec<String> = Vec::new();
+    for dir in [
+        session.worktree_path.as_deref(),
+        run.integration_worktree_path.as_deref(),
+        project.map(|p| p.working_dir.as_str()),
+    ] {
+        if let Some(dir) = dir.map(str::trim).filter(|s| !s.is_empty()) {
+            if std::path::Path::new(dir).exists() && !dirs.iter().any(|existing| existing == dir) {
+                dirs.push(dir.to_string());
+            }
+        }
+    }
+    dirs
+}
+
+async fn collect_session_worktree_scopes(
+    db: &Db,
+    session: &Session,
+    project: Option<&Project>,
+    requested_scope: SessionGitDiffScope,
+    project_default_branch: Option<&str>,
+    ignore_whitespace: bool,
+) -> Vec<SessionGitDiffWorktreeScope> {
+    let runs = match crate::teamwork::list_teamwork_runs_for_session(db, session.id.clone()).await {
+        Ok(runs) => runs,
+        Err(_) => return Vec::new(),
+    };
+    let Some(run) = runs.first() else {
+        return Vec::new();
+    };
+    let tasks = match crate::teamwork::list_teamwork_tasks(db, &run.id).await {
+        Ok(tasks) => tasks,
+        Err(_) => return Vec::new(),
+    };
+    let fallback_repo_dirs = task_worktree_repo_dirs(session, run, project);
+    let mut scopes = Vec::new();
+    for task in tasks {
+        if !task.use_worktree
+            || task.worktree_merged
+            || !is_active_task_worktree_status(&task.status)
+        {
+            continue;
+        }
+        let Some(branch) = task
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            continue;
+        };
+        let Some(dir) = resolve_task_worktree_dir(db, &task, &fallback_repo_dirs).await else {
+            continue;
+        };
+        let default_branch = project_default_branch.map(String::from);
+        let changed_files = tokio::task::spawn_blocking(move || {
+            get_directory_git_diff_view(
+                &dir,
+                requested_scope,
+                default_branch.as_deref(),
+                true,
+                ignore_whitespace,
+            )
+            .files
+            .len()
+        })
+        .await
+        .unwrap_or(0);
+        let in_progress = task.status == "in_progress";
+        scopes.push(SessionGitDiffWorktreeScope {
+            task_id: task.id,
+            task_key: task.task_key,
+            title: task.title,
+            status: task.status,
+            branch,
+            worker_session_id: task.worker_session_id,
+            in_progress,
+            changed_files,
+        });
+    }
+    scopes
+}
+
+async fn resolve_session_git_default_branch(
+    db: &Db,
+    session: &Session,
+    base_branch_override: Option<String>,
+) -> Option<String> {
+    let binding_default_branch = match session.project_id.as_deref() {
+        Some(pid) => crate::source_control::get_project_source_control(db, pid)
+            .await
+            .ok()
+            .flatten()
+            .map(|binding| binding.default_branch)
+            .filter(|branch| !branch.trim().is_empty()),
+        None => None,
+    };
+    base_branch_override
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .or(binding_default_branch)
+}
+
+async fn resolve_session_task_worktree(
+    db: &Db,
+    session: &Session,
+    project: Option<&Project>,
+    task_id: &str,
+) -> Result<String, String> {
+    let runs = crate::teamwork::list_teamwork_runs_for_session(db, session.id.clone()).await?;
+    let run = runs
+        .first()
+        .ok_or_else(|| "No teamwork run found for this session".to_string())?;
+    let tasks = crate::teamwork::list_teamwork_tasks(db, &run.id).await?;
+    let task = tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .ok_or_else(|| "Task worktree not found for this session".to_string())?;
+    let fallback_repo_dirs = task_worktree_repo_dirs(session, run, project);
+    resolve_task_worktree_dir(db, task, &fallback_repo_dirs)
+        .await
+        .ok_or_else(|| "Task worktree directory is not available".to_string())
 }
 
 pub async fn get_session_git_diff_view(
@@ -27381,7 +27644,8 @@ pub async fn get_session_git_diff_view_with_base(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .is_some();
-    tokio::task::spawn_blocking(move || {
+    let scopes_default_branch = project_default_branch.clone();
+    let mut view = tokio::task::spawn_blocking(move || {
         get_directory_git_diff_view(
             &dir,
             requested_scope,
@@ -27391,7 +27655,87 @@ pub async fn get_session_git_diff_view_with_base(
         )
     })
     .await
-    .map_err(|e| format!("Git diff task failed: {}", e))
+    .map_err(|e| format!("Git diff task failed: {}", e))?;
+    view.worktrees = collect_session_worktree_scopes(
+        db,
+        &session,
+        project.as_ref(),
+        requested_scope,
+        scopes_default_branch.as_deref(),
+        ignore_whitespace,
+    )
+    .await;
+    Ok(view)
+}
+
+pub async fn get_session_worktree_git_diff_view(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    task_id: String,
+    scope: Option<String>,
+) -> Result<SessionGitDiffView, String> {
+    get_session_worktree_git_diff_view_with_base(
+        db,
+        acp_manager,
+        session_id,
+        task_id,
+        scope,
+        None,
+        true,
+    )
+    .await
+}
+
+pub async fn get_session_worktree_git_diff_view_with_base(
+    db: &Db,
+    _acp_manager: &AcpSessionManager,
+    session_id: String,
+    task_id: String,
+    scope: Option<String>,
+    base_branch_override: Option<String>,
+    ignore_whitespace: bool,
+) -> Result<SessionGitDiffView, String> {
+    let requested_scope = SessionGitDiffScope::parse(scope.as_deref())?;
+    let session = fetch_session(db, &session_id).await?;
+    let project_default_branch =
+        resolve_session_git_default_branch(db, &session, base_branch_override).await;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return Err("Task worktree diffs are unavailable for remote sessions".to_string());
+    }
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let dir = resolve_session_task_worktree(db, &session, project.as_ref(), &task_id).await?;
+    let default_branch = project_default_branch.clone();
+    let mut view = tokio::task::spawn_blocking(move || {
+        get_directory_git_diff_view(
+            &dir,
+            requested_scope,
+            default_branch.as_deref(),
+            true,
+            ignore_whitespace,
+        )
+    })
+    .await
+    .map_err(|e| format!("Git diff task failed: {}", e))?;
+    view.worktrees = collect_session_worktree_scopes(
+        db,
+        &session,
+        project.as_ref(),
+        requested_scope,
+        project_default_branch.as_deref(),
+        ignore_whitespace,
+    )
+    .await;
+    Ok(view)
 }
 
 fn sanitize_git_diff_file_path(file_path: &str) -> Result<String, String> {
@@ -27589,6 +27933,69 @@ pub async fn get_session_git_file_diff_with_base(
         None => String::new(),
     };
     let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    tokio::task::spawn_blocking(move || {
+        get_directory_git_file_diff(
+            &dir,
+            &file_path,
+            requested_scope,
+            project_default_branch.as_deref(),
+            ignore_whitespace,
+        )
+    })
+    .await
+    .map_err(|e| format!("Git file diff task failed: {}", e))?
+}
+
+pub async fn get_session_worktree_git_file_diff(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    task_id: String,
+    file_path: String,
+    scope: Option<String>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    get_session_worktree_git_file_diff_with_base(
+        db,
+        acp_manager,
+        session_id,
+        task_id,
+        file_path,
+        scope,
+        None,
+        ignore_whitespace,
+    )
+    .await
+}
+
+pub async fn get_session_worktree_git_file_diff_with_base(
+    db: &Db,
+    _acp_manager: &AcpSessionManager,
+    session_id: String,
+    task_id: String,
+    file_path: String,
+    scope: Option<String>,
+    base_branch_override: Option<String>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    let requested_scope = SessionGitDiffScope::parse(scope.as_deref())?;
+    let session = fetch_session(db, &session_id).await?;
+    let project_default_branch =
+        resolve_session_git_default_branch(db, &session, base_branch_override).await;
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return Err("Task worktree diffs are unavailable for remote sessions".to_string());
+    }
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let dir = resolve_session_task_worktree(db, &session, project.as_ref(), &task_id).await?;
     tokio::task::spawn_blocking(move || {
         get_directory_git_file_diff(
             &dir,

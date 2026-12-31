@@ -301,6 +301,16 @@
       "workingTreeScope": "Árbol de trabajo",
       "mergeBase": "base de fusión {{sha}}"
     },
+    "worktrees": {
+      "label": "Ámbito de worktree",
+      "integration": "Rama de integración",
+      "inProgress": "en curso",
+      "filesChanged_one": "{{count}} archivo modificado",
+      "filesChanged_other": "{{count}} archivos modificados",
+      "emptyIntegrationWithActive": "Aún no hay cambios en la rama de integración — el worktree de tarea activo {{branch}} tiene {{count}} archivos modificados.",
+      "viewWorktreeDiff": "Ver diff del worktree",
+      "taskFallback": "Tarea {{taskKey}}"
+    },
     "refreshGitDiffAriaLabel": "Actualizar git diff",
     "refreshDiff": "Actualizar diff",
     "summary": {

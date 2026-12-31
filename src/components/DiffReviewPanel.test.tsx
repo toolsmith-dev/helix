@@ -780,6 +780,101 @@ describe("DiffReviewPanel", () => {
     expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
   });
 
+  it("lists active task worktree scopes with status and file counts and switches selection", async () => {
+    const user = userEvent.setup();
+    const onSelectWorktree = vi.fn();
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/integration.ts",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+integrated",
+          },
+        ]}
+        branch="helix/tw-9b10afb3"
+        baseBranch="main"
+        mergeBase="550ac72a"
+        diffScope="branch"
+        worktrees={[
+          {
+            taskId: "task-fix-1",
+            taskKey: "ux_review_loop",
+            title: "UX Review Loop",
+            status: "in_progress",
+            branch: "helix/tw-9b10afb3-ux-review-loop-fix-1",
+            workerSessionId: "ws-opt-1",
+            inProgress: true,
+            changedFiles: 3,
+          },
+        ]}
+        selectedWorktreeTaskId="task-fix-1"
+        onSelectWorktree={onSelectWorktree}
+      />,
+    );
+
+    const scopes = screen.getByTestId("diff-worktree-scopes");
+    expect(
+      within(scopes).getByTestId("diff-worktree-scope-integration"),
+    ).toHaveAttribute("aria-pressed", "false");
+    const taskChip = within(scopes).getByTestId(
+      "diff-worktree-scope-task-fix-1",
+    );
+    expect(taskChip).toHaveAttribute("aria-pressed", "true");
+    expect(taskChip).toHaveTextContent(
+      "helix/tw-9b10afb3-ux-review-loop-fix-1",
+    );
+    expect(taskChip).toHaveTextContent("in progress");
+    expect(taskChip).toHaveTextContent("3 changed files");
+
+    await user.click(taskChip);
+    expect(onSelectWorktree).toHaveBeenCalledWith("task-fix-1");
+
+    await user.click(
+      within(scopes).getByTestId("diff-worktree-scope-integration"),
+    );
+    expect(onSelectWorktree).toHaveBeenLastCalledWith(null);
+  });
+
+  it("shows an honest empty state naming an active task worktree with a one-click diff action", async () => {
+    const user = userEvent.setup();
+    const onSelectWorktree = vi.fn();
+    render(
+      <DiffReviewPanel
+        changes={[]}
+        branch="helix/tw-9b10afb3"
+        baseBranch="main"
+        mergeBase="550ac72a"
+        diffScope="branch"
+        worktrees={[
+          {
+            taskId: "task-fix-1",
+            taskKey: "ux_review_loop",
+            title: "UX Review Loop",
+            status: "in_progress",
+            branch: "helix/tw-9b10afb3-ux-review-loop-fix-1",
+            workerSessionId: "ws-opt-1",
+            inProgress: true,
+            changedFiles: 4,
+          },
+        ]}
+        selectedWorktreeTaskId={null}
+        onSelectWorktree={onSelectWorktree}
+      />,
+    );
+
+    expect(
+      screen.queryByText("No changes compared to main yet."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("diff-active-worktree-empty")).toHaveTextContent(
+      "No changes on the integration branch yet — active task worktree helix/tw-9b10afb3-ux-review-loop-fix-1 has 4 changed files.",
+    );
+    await user.click(screen.getByTestId("diff-view-worktree-task-fix-1"));
+    expect(onSelectWorktree).toHaveBeenCalledWith("task-fix-1");
+  });
+
   it("renders content-identical renames, empty files, and mode-only entries with per-file state", () => {
     const onCommit = vi.fn().mockResolvedValue("abc1234");
     const onCreatePr = vi.fn().mockResolvedValue("PR opened");

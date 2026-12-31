@@ -504,6 +504,34 @@ export const getSessionGitFileDiff = (
     ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
   });
 
+export const getSessionWorktreeGitDiffView = (
+  sessionId: string,
+  taskId: string,
+  scope?: SessionGitDiffScope,
+  ignoreWhitespace?: boolean,
+): Promise<SessionGitDiffView> =>
+  invoke("get_session_worktree_git_diff_view", {
+    sessionId,
+    taskId,
+    ...(scope ? { scope } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+  });
+
+export const getSessionWorktreeGitFileDiff = (
+  sessionId: string,
+  taskId: string,
+  filePath: string,
+  scope?: SessionGitDiffScope,
+  ignoreWhitespace?: boolean,
+): Promise<FileChangeEntry | null> =>
+  invoke("get_session_worktree_git_file_diff", {
+    sessionId,
+    taskId,
+    filePath,
+    ...(scope ? { scope } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+  });
+
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
   invoke("list_sessions_for_project", { projectId });
 

@@ -208,5 +208,12 @@
     "dismiss": "关闭",
     "dismissAria": "关闭发送失败的消息",
     "requestFailed": "请求失败"
+  },
+  "inlineImage": {
+    "preview": "图片预览",
+    "expand": "展开图片预览",
+    "collapse": "收起图片预览",
+    "open": "打开",
+    "loadFailed": "无法加载图片"
   }
 }

@@ -301,6 +301,16 @@
       "workingTreeScope": "Arbeitsverzeichnis",
       "mergeBase": "Merge-Basis {{sha}}"
     },
+    "worktrees": {
+      "label": "Worktree-Bereich",
+      "integration": "Integrationsbranch",
+      "inProgress": "läuft",
+      "filesChanged_one": "{{count}} geänderte Datei",
+      "filesChanged_other": "{{count}} geänderte Dateien",
+      "emptyIntegrationWithActive": "Noch keine Änderungen auf dem Integrationsbranch — der aktive Task-Worktree {{branch}} hat {{count}} geänderte Dateien.",
+      "viewWorktreeDiff": "Worktree-Diff anzeigen",
+      "taskFallback": "Task {{taskKey}}"
+    },
     "refreshGitDiffAriaLabel": "Git-Diff aktualisieren",
     "refreshDiff": "Diff aktualisieren",
     "summary": {

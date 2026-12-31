@@ -822,6 +822,14 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
       expect(onOpenSession).toHaveBeenCalledWith("child-wf-1");
     });
+    expect(api.getTeamworkRunSnapshot).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("tablist", { name: "Session views" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("teamwork-goal-prompt")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Ship the workflow in a child workstream"),
+    ).not.toBeInTheDocument();
     expect(api.createSession).toHaveBeenCalledWith(
       "proj-helix",
       "Workflow: Feature Ship Pipeline",

@@ -1407,6 +1407,17 @@ export interface SessionGitFileMeta {
   uncommitted: boolean;
 }
 
+export interface SessionGitDiffWorktreeScope {
+  taskId: string;
+  taskKey: string;
+  title: string;
+  status: string;
+  branch: string;
+  workerSessionId?: string | null;
+  inProgress: boolean;
+  changedFiles: number;
+}
+
 export interface SessionGitDiffView {
   scope: "branch" | "workingTree" | string;
   branch: string | null;
@@ -1415,6 +1426,7 @@ export interface SessionGitDiffView {
   hasWorktree: boolean;
   isGit: boolean;
   fileMeta?: Record<string, SessionGitFileMeta>;
+  worktrees?: SessionGitDiffWorktreeScope[];
   files: FileChangeEntry[];
 }
 

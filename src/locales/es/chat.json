@@ -208,5 +208,12 @@
     "dismiss": "Descartar",
     "dismissAria": "Descartar mensaje fallido",
     "requestFailed": "Error en la solicitud"
+  },
+  "inlineImage": {
+    "preview": "Vista previa de la imagen",
+    "expand": "Expandir vista previa de la imagen",
+    "collapse": "Contraer vista previa de la imagen",
+    "open": "Abrir",
+    "loadFailed": "No se pudo cargar la imagen"
   }
 }

@@ -12,7 +12,8 @@ import {
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, Download, Eye, FileText, FolderOpen, Image as ImageIcon } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, Eye, FileText, FolderOpen, Image as ImageIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   openFileLink,
@@ -404,11 +405,18 @@ function LocalMarkdownImage({
     return null;
   }, [src]);
 
+  const { t } = useTranslation("chat");
   const cacheKey = localPath && sessionId ? `${sessionId}::${localPath}` : null;
   const [dataUrl, setDataUrl] = useState<string | null>(() =>
     cacheKey ? (inlineImageDataUrlCache.get(cacheKey) ?? null) : null,
   );
   const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    setCollapsed(false);
+  }, [localPath]);
 
   useEffect(() => {
     if (!localPath || !sessionId) return;
@@ -417,10 +425,12 @@ function LocalMarkdownImage({
     if (cached) {
       setDataUrl(cached);
       setFailed(false);
+      setLoadError(null);
       return;
     }
     let cancelled = false;
     setFailed(false);
+    setLoadError(null);
     readSessionWorkspaceFile(sessionId, localPath)
       .then((res) => {
         if (cancelled) return;
@@ -431,8 +441,10 @@ function LocalMarkdownImage({
           setFailed(true);
         }
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : String(err));
+        setFailed(true);
       });
     return () => {
       cancelled = true;
@@ -455,41 +467,100 @@ function LocalMarkdownImage({
   }
 
   if (dataUrl) {
+    const fileName =
+      localPath.split(/[\\/]/).filter(Boolean).pop() ||
+      alt ||
+      t("inlineImage.preview");
     return (
-      <img
-        src={dataUrl}
-        data-markdown-src={localPath}
-        alt={alt ?? localPath}
-        title={onOpenFile ? `Click to open ${localPath}` : alt ?? localPath}
-        onClick={onOpenFile ? () => onOpenFile(localPath) : undefined}
-        onContextMenu={
-          onImageContextMenu
-            ? (e) => onImageContextMenu(e, dataUrl, localPath)
-            : undefined
-        }
-        className={`my-2 max-w-full max-h-[460px] rounded-lg border border-border object-contain ${
-          onOpenFile ? "cursor-pointer hover:opacity-95 transition-opacity" : ""
-        }`}
-      />
+      <div
+        data-testid="markdown-image-preview"
+        className="my-2 max-w-full rounded-lg border border-border bg-card/40 overflow-hidden"
+      >
+        <div className="flex items-center gap-2 px-2.5 py-1.5 border-b border-border/60 bg-muted/30">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            aria-label={
+              collapsed ? t("inlineImage.expand") : t("inlineImage.collapse")
+            }
+            onClick={() => setCollapsed((v) => !v)}
+            className="inline-flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          >
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                collapsed ? "-rotate-90" : ""
+              }`}
+              aria-hidden="true"
+            />
+            <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide">
+              {t("inlineImage.preview")}
+            </span>
+            <span className="truncate text-[11px] text-foreground/85">
+              {fileName}
+            </span>
+          </button>
+          {onOpenFile && (
+            <button
+              type="button"
+              onClick={() => onOpenFile(localPath)}
+              className="ml-auto shrink-0 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Eye className="h-3 w-3" aria-hidden="true" />
+              <span>{t("inlineImage.open")}</span>
+            </button>
+          )}
+        </div>
+        {!collapsed && (
+          <div className="p-2">
+            <img
+              src={dataUrl}
+              data-markdown-src={localPath}
+              alt={alt ?? localPath}
+              title={onOpenFile ? `Click to open ${localPath}` : alt ?? localPath}
+              onClick={onOpenFile ? () => onOpenFile(localPath) : undefined}
+              onContextMenu={
+                onImageContextMenu
+                  ? (e) => onImageContextMenu(e, dataUrl, localPath)
+                  : undefined
+              }
+              className={`block max-w-full max-h-[460px] rounded-md border border-border object-contain ${
+                onOpenFile
+                  ? "cursor-pointer hover:opacity-95 transition-opacity"
+                  : ""
+              }`}
+            />
+          </div>
+        )}
+      </div>
     );
   }
 
   if (failed || !sessionId) {
     return (
-      <button
-        type="button"
-        onClick={() => {
-          if (onOpenFile) {
-            onOpenFile(localPath);
-          } else {
-            void openFileLink(localPath).catch(() => {});
-          }
-        }}
-        className="my-1 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-primary hover:bg-accent transition-colors"
+      <div
+        data-testid="markdown-image-preview"
+        className="my-2 max-w-full rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-xs"
       >
-        <FileText className="h-3.5 w-3.5 shrink-0" />
-        <span>{alt || localPath}</span>
-      </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenFile) {
+              onOpenFile(localPath);
+            } else {
+              void openFileLink(localPath).catch(() => {});
+            }
+          }}
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-primary hover:bg-accent transition-colors"
+        >
+          <FileText className="h-3.5 w-3.5 shrink-0" />
+          <span>{alt || localPath}</span>
+        </button>
+        {failed && loadError && (
+          <p className="mt-1 text-[11px] text-danger break-words">
+            {t("inlineImage.loadFailed")}: {loadError}
+          </p>
+        )}
+      </div>
     );
   }
 

@@ -40,6 +40,7 @@ import {
 import type {
   FileChangeEntry,
   SessionGitFileMeta,
+  SessionGitDiffWorktreeScope,
   WorktreeCheckpoint,
 } from "../types";
 import { getWorkerKindStyle } from "./SessionWorkerPill";
@@ -334,6 +335,9 @@ interface DiffReviewPanelProps {
   onChangeDiffScope?: (scope: "branch" | "workingTree") => void;
   diffError?: string | null;
   fileMeta?: Record<string, SessionGitFileMeta> | null;
+  worktrees?: SessionGitDiffWorktreeScope[];
+  selectedWorktreeTaskId?: string | null;
+  onSelectWorktree?: (taskId: string | null) => void;
   gitActionsDisabled?: boolean;
   onRefresh?: () => Promise<void> | void;
   isRefreshing?: boolean;
@@ -545,6 +549,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   onChangeDiffScope,
   diffError = null,
   fileMeta = null,
+  worktrees = [],
+  selectedWorktreeTaskId = null,
+  onSelectWorktree,
   gitActionsDisabled = false,
   onRefresh,
   isRefreshing = false,
@@ -1001,6 +1008,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
   const resolvedScope = diffScope === "branch" ? "branch" : "workingTree";
   const fileMetaMap = fileMeta ?? null;
+  const activeWorktreesWithChanges = worktrees.filter(
+    (wt) => wt.changedFiles > 0,
+  );
+  const showActiveWorktreeEmptyState =
+    changes.length === 0 &&
+    !selectedWorktreeTaskId &&
+    activeWorktreesWithChanges.length > 0;
   const allEntriesCommittedOnly =
     filteredChanges.length > 0 &&
     filteredChanges.every((entry) => {
@@ -1013,6 +1027,73 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     branch && baseBranch && mergeBase && onChangeDiffScope,
   );
   const showBranchContext = Boolean(branch || diffError);
+  const worktreeScopes =
+    worktrees.length > 0 ? (
+      <div
+        data-testid="diff-worktree-scopes"
+        className="rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 md:py-1.5"
+      >
+        <div className="flex items-center flex-wrap gap-1">
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground mr-0.5 shrink-0">
+            <GitBranch className="h-3 w-3" aria-hidden="true" />
+            {t("diffReview.worktrees.label")}
+          </span>
+          <button
+            type="button"
+            data-testid="diff-worktree-scope-integration"
+            aria-pressed={selectedWorktreeTaskId === null}
+            disabled={isRefreshing}
+            onClick={() => onSelectWorktree?.(null)}
+            className={cn(
+              "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              selectedWorktreeTaskId === null
+                ? "border-primary/40 bg-primary/15 text-primary font-medium"
+                : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span>{t("diffReview.worktrees.integration")}</span>
+          </button>
+          {worktrees.map((wt) => (
+            <button
+              key={wt.taskId}
+              type="button"
+              data-testid={`diff-worktree-scope-${wt.taskId}`}
+              aria-pressed={selectedWorktreeTaskId === wt.taskId}
+              disabled={isRefreshing}
+              title={
+                wt.title ||
+                t("diffReview.worktrees.taskFallback", {
+                  taskKey: wt.taskKey,
+                })
+              }
+              onClick={() => onSelectWorktree?.(wt.taskId)}
+              className={cn(
+                "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors disabled:opacity-50 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                selectedWorktreeTaskId === wt.taskId
+                  ? "border-primary/40 bg-primary/15 text-primary font-medium"
+                  : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span className="font-mono truncate max-w-[200px]">
+                {wt.branch}
+              </span>
+              {wt.inProgress && (
+                <span className="shrink-0">
+                  · {t("diffReview.worktrees.inProgress")}
+                </span>
+              )}
+              <span className="shrink-0">
+                ·{" "}
+                {t("diffReview.worktrees.filesChanged", {
+                  count: wt.changedFiles,
+                })}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : null;
   const branchContext = showBranchContext ? (
     <div className="space-y-1.5" data-testid="diff-branch-context">
       {branch && (
@@ -1099,6 +1180,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
         </div>
       )}
+      {worktreeScopes}
       {diffError && (
         <div
           role="alert"
@@ -1277,7 +1359,57 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             <Loader2 className="h-5 w-5 animate-spin" />
             <p>{t("diffReview.loading")}</p>
           </div>
-        ) : diffError ? null : (
+        ) : diffError ? null : showActiveWorktreeEmptyState ? (
+          <div
+            data-testid="diff-active-worktree-empty"
+            className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground"
+          >
+            <GitBranch className="h-6 w-6 opacity-50" />
+            {activeWorktreesWithChanges.map((wt) => (
+              <div
+                key={wt.taskId}
+                data-testid={`diff-active-worktree-${wt.taskId}`}
+                className="flex flex-col items-center gap-1.5"
+              >
+                <p>
+                  {t("diffReview.worktrees.emptyIntegrationWithActive", {
+                    branch: wt.branch,
+                    count: wt.changedFiles,
+                  })}
+                </p>
+                {onSelectWorktree && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isRefreshing}
+                    data-testid={`diff-view-worktree-${wt.taskId}`}
+                    onClick={() => onSelectWorktree(wt.taskId)}
+                    className="gap-1.5"
+                  >
+                    <GitBranch className="h-3 w-3" aria-hidden="true" />
+                    <span>{t("diffReview.worktrees.viewWorktreeDiff")}</span>
+                  </Button>
+                )}
+              </div>
+            ))}
+            {onRefresh && !remoteWorkerName && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="mt-1 gap-1.5"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+                <span>{t("diffReview.refreshDiff")}</span>
+              </Button>
+            )}
+          </div>
+        ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
             <FileDiff className="h-6 w-6 opacity-50" />
             <p>{resolvedEmptyMessage}</p>
@@ -1916,6 +2048,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             )}
           </div>
         </div>
+
+        {worktreeScopes}
 
         {/* Row 2: Sticky File Switcher + All/Single Focus + Diff View Controls */}
         <div className="flex items-center justify-between gap-2 flex-wrap">

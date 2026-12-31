@@ -547,6 +547,7 @@ fn diff_scope_parsing_and_serialization_roundtrip() {
         has_worktree: true,
         is_git: true,
         file_meta: std::collections::BTreeMap::new(),
+        worktrees: Vec::new(),
         files: Vec::new(),
     };
     let json = serde_json::to_value(&view).unwrap();
@@ -1403,5 +1404,196 @@ async fn get_session_git_file_diff_loads_large_skipped_file_and_caps_gigantic_fi
     assert_eq!(
         huge_loaded.diff_omitted_reason.as_deref(),
         Some("File too large (> 5 MB)")
+    );
+}
+
+#[tokio::test]
+async fn clean_integration_worktree_reports_dirty_active_task_worktree_scope() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-task-worktree-diff");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo, "main");
+    write_file(&repo, "src/app.ts", "line1\n");
+    commit_all(&repo, "initial");
+
+    let worktrees_dir = tmp.path().join("worktrees");
+    fs::create_dir_all(&worktrees_dir).unwrap();
+    let integration_wt = worktrees_dir.join("integration");
+    let task_wt = worktrees_dir.join("task-fix-1");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "helix/tw-test",
+            integration_wt.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "helix/tw-test-fix-1",
+            task_wt.to_str().unwrap(),
+            "helix/tw-test",
+        ],
+    );
+
+    // Integration worktree stays clean; the loop optimizer's task worktree has in-flight edits.
+    write_file(&task_wt, "src/app.ts", "line1\nfixer line\n");
+    write_file(&task_wt, "src/new.ts", "export const x = 1;\n");
+
+    let (project, session) = create_project_and_session(&db, &repo, "Workflow run").await;
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339();
+    sqlx::query("UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?")
+        .bind(integration_wt.to_string_lossy().to_string())
+        .bind("helix/tw-test")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, integration_worktree_path, integration_branch, started_at, completed_at, created_at, updated_at) VALUES (?, ?, NULL, 'Fix loop', 'running', '{}', ?, ?, ?, NULL, ?, ?)",
+    )
+    .bind("run-task-wt")
+    .bind(&session.id)
+    .bind(integration_wt.to_string_lossy().to_string())
+    .bind("helix/tw-test")
+    .bind(&now_str)
+    .bind(&now_str)
+    .bind(&now_str)
+    .execute(&db)
+    .await
+    .unwrap();
+    let worker = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Fixer worker".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?")
+        .bind(task_wt.to_string_lossy().to_string())
+        .bind("helix/tw-test-fix-1")
+        .bind(&worker.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_tasks (id, run_id, task_key, title, status, use_worktree, worker_session_id, worktree_branch, worktree_merged, created_at, updated_at) VALUES (?, ?, ?, ?, 'in_progress', 1, ?, ?, 0, ?, ?)",
+    )
+    .bind("task-fix-1")
+    .bind("run-task-wt")
+    .bind("ux_review_loop")
+    .bind("UX Review Loop")
+    .bind(&worker.id)
+    .bind("helix/tw-test-fix-1")
+    .bind(&now_str)
+    .bind(&now_str)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let integration_view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert!(
+        integration_view.files.is_empty(),
+        "integration worktree should be clean, got: {:?}",
+        integration_view.files
+    );
+    assert_eq!(
+        integration_view.branch.as_deref(),
+        Some("helix/tw-test")
+    );
+    assert_eq!(
+        integration_view.worktrees.len(),
+        1,
+        "expected one active task worktree scope, got: {:?}",
+        integration_view.worktrees
+    );
+    let scope = &integration_view.worktrees[0];
+    assert_eq!(scope.task_id, "task-fix-1");
+    assert_eq!(scope.task_key, "ux_review_loop");
+    assert_eq!(scope.branch, "helix/tw-test-fix-1");
+    assert!(scope.in_progress);
+    assert_eq!(scope.changed_files, 2);
+    assert_eq!(scope.worker_session_id.as_deref(), Some(worker.id.as_str()));
+
+    // Selecting the task worktree surfaces its real diff.
+    let task_view = service::get_session_worktree_git_diff_view_with_base(
+        &db,
+        &acp,
+        session.id.clone(),
+        "task-fix-1".to_string(),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_view.branch.as_deref(), Some("helix/tw-test-fix-1"));
+    let changed = file_in(&task_view, "src/app.ts").expect("modified file in task worktree diff");
+    assert!(changed.diff.contains("+fixer line"), "diff: {}", changed.diff);
+    assert!(file_in(&task_view, "src/new.ts").is_some());
+    assert_eq!(task_view.worktrees.len(), 1);
+
+    // Working-tree scope resolves against the selected task worktree.
+    let task_working_view = service::get_session_worktree_git_diff_view_with_base(
+        &db,
+        &acp,
+        session.id.clone(),
+        "task-fix-1".to_string(),
+        Some("workingTree".to_string()),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_working_view.scope, SessionGitDiffScope::WorkingTree);
+    assert_eq!(
+        task_working_view.branch.as_deref(),
+        Some("helix/tw-test-fix-1")
+    );
+    assert!(file_in(&task_working_view, "src/app.ts").is_some());
+
+    // Selecting a single-file diff also resolves against the task worktree.
+    let task_file = service::get_session_worktree_git_file_diff_with_base(
+        &db,
+        &acp,
+        session.id.clone(),
+        "task-fix-1".to_string(),
+        "src/app.ts".to_string(),
+        Some("workingTree".to_string()),
+        None,
+        true,
+    )
+    .await
+    .unwrap()
+    .expect("task worktree file diff");
+    assert!(task_file.diff.contains("+fixer line"));
+
+    // Completed/merged task worktrees are no longer advertised as active scopes.
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', worktree_merged = 1 WHERE id = ?")
+        .bind("task-fix-1")
+        .execute(&db)
+        .await
+        .unwrap();
+    let after_merge = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert!(
+        after_merge.worktrees.is_empty(),
+        "completed/merged task worktree must not be listed, got: {:?}",
+        after_merge.worktrees
     );
 }

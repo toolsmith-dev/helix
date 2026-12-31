@@ -142,6 +142,17 @@ export function createAppApiMock() {
       isGit: true,
       files: [],
     }),
+    getSessionWorktreeGitDiffView: vi.fn().mockResolvedValue({
+      scope: "workingTree",
+      branch: null,
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: true,
+      isGit: true,
+      files: [],
+      worktrees: [],
+    }),
+    getSessionWorktreeGitFileDiff: vi.fn().mockResolvedValue(null),
     listActiveSessions: vi.fn().mockResolvedValue(null),
     listInterruptedSessions: vi.fn().mockResolvedValue([]),
     resumeInterruptedSessions: vi.fn().mockResolvedValue({

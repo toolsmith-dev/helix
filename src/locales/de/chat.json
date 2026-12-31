@@ -208,5 +208,12 @@
     "dismiss": "Verwerfen",
     "dismissAria": "Fehlgeschlagene Nachricht verwerfen",
     "requestFailed": "Anfrage fehlgeschlagen"
+  },
+  "inlineImage": {
+    "preview": "Bildvorschau",
+    "expand": "Bildvorschau erweitern",
+    "collapse": "Bildvorschau reduzieren",
+    "open": "Öffnen",
+    "loadFailed": "Bild konnte nicht geladen werden"
   }
 }

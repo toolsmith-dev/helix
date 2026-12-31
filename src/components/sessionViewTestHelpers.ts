@@ -146,6 +146,17 @@ export function createSessionViewApiMock() {
       files: [],
     }),
     getSessionGitFileDiff: vi.fn().mockResolvedValue(null),
+    getSessionWorktreeGitDiffView: vi.fn().mockResolvedValue({
+      scope: "workingTree",
+      branch: null,
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: true,
+      isGit: true,
+      files: [],
+      worktrees: [],
+    }),
+    getSessionWorktreeGitFileDiff: vi.fn().mockResolvedValue(null),
     getSessionLiveState: vi.fn().mockResolvedValue(null),
     getSessionStats: vi.fn(),
     handoffSessionWorker: vi.fn(),
@@ -275,6 +286,25 @@ export function resetSessionViewMocks(
     files: [],
   });
   vi.mocked(api.getSessionGitFileDiff).mockReset().mockResolvedValue(null);
+  if (api.getSessionWorktreeGitDiffView) {
+    vi.mocked(api.getSessionWorktreeGitDiffView)
+      .mockReset()
+      .mockResolvedValue({
+        scope: "workingTree",
+        branch: null,
+        baseBranch: null,
+        mergeBase: null,
+        hasWorktree: true,
+        isGit: true,
+        files: [],
+        worktrees: [],
+      });
+  }
+  if (api.getSessionWorktreeGitFileDiff) {
+    vi.mocked(api.getSessionWorktreeGitFileDiff)
+      .mockReset()
+      .mockResolvedValue(null);
+  }
   vi.mocked(api.getPendingMessages).mockReset();
   vi.mocked(api.enqueuePendingMessage).mockReset();
   vi.mocked(api.removePendingMessage).mockReset();

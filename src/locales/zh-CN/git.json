@@ -301,6 +301,16 @@
       "workingTreeScope": "工作区",
       "mergeBase": "合并基点 {{sha}}"
     },
+    "worktrees": {
+      "label": "工作树范围",
+      "integration": "集成分支",
+      "inProgress": "进行中",
+      "filesChanged_one": "{{count}} 个已更改文件",
+      "filesChanged_other": "{{count}} 个已更改文件",
+      "emptyIntegrationWithActive": "集成分支上还没有更改 — 活动任务工作树 {{branch}} 有 {{count}} 个已更改文件。",
+      "viewWorktreeDiff": "查看工作树差异",
+      "taskFallback": "任务 {{taskKey}}"
+    },
     "refreshGitDiffAriaLabel": "刷新 Git 差异",
     "refreshDiff": "刷新差异",
     "summary": {

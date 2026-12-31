@@ -208,5 +208,12 @@
     "dismiss": "Ignorer",
     "dismissAria": "Ignorer le message échoué",
     "requestFailed": "Échec de la requête"
+  },
+  "inlineImage": {
+    "preview": "Aperçu de l'image",
+    "expand": "Développer l'aperçu de l'image",
+    "collapse": "Réduire l'aperçu de l'image",
+    "open": "Ouvrir",
+    "loadFailed": "Impossible de charger l'image"
   }
 }

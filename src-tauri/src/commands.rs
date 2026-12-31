@@ -3178,6 +3178,50 @@ pub async fn get_session_git_diff_view(
 }
 
 #[tauri::command]
+pub async fn get_session_worktree_git_diff_view(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    task_id: String,
+    scope: Option<String>,
+    ignore_whitespace: Option<bool>,
+) -> Result<service::SessionGitDiffView, String> {
+    service::get_session_worktree_git_diff_view_with_base(
+        &db,
+        &acp_manager,
+        session_id,
+        task_id,
+        scope,
+        None,
+        ignore_whitespace.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_session_worktree_git_file_diff(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    task_id: String,
+    file_path: String,
+    scope: Option<String>,
+    ignore_whitespace: Option<bool>,
+) -> Result<Option<service::FileChangeEntry>, String> {
+    service::get_session_worktree_git_file_diff_with_base(
+        &db,
+        &acp_manager,
+        session_id,
+        task_id,
+        file_path,
+        scope,
+        None,
+        ignore_whitespace.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn get_session_git_file_diff(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

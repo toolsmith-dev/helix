@@ -592,6 +592,8 @@ import {
   getSessionGitBranch,
   getSessionGitDiffView,
   getSessionGitFileDiff,
+  getSessionWorktreeGitDiffView,
+  getSessionWorktreeGitFileDiff,
   getSessionLiveState,
   getCaptainLiveState,
   resumeCaptainMonitoring,
@@ -3119,30 +3121,57 @@ export default function SessionView({
   );
   const [reviewDiffScope, setReviewDiffScope] =
     useState<SessionGitDiffScope>("auto");
+  const [selectedReviewWorktreeTaskId, setSelectedReviewWorktreeTaskId] =
+    useState<string | null>(null);
   const [reviewDiffError, setReviewDiffError] = useState<string | null>(null);
   const [isRefreshingDiff, setIsRefreshingDiff] = useState(false);
   const diffFetchSeqRef = useRef(0);
   const reviewPanelActiveRef = useRef(false);
   const reviewDiffScopeRef = useRef<SessionGitDiffScope>("auto");
   reviewDiffScopeRef.current = reviewDiffScope;
+  const selectedReviewWorktreeTaskIdRef = useRef<string | null>(null);
+  selectedReviewWorktreeTaskIdRef.current = selectedReviewWorktreeTaskId;
   const turnScopedChangesRef = useRef<FileChangeEntry[]>([]);
 
   const refreshSessionDiff = useCallback(
     async (
       targetSessionId: string = session.id,
       requestedScope?: SessionGitDiffScope,
-      options?: { preserveTurnChanges?: boolean },
+      options?: {
+        preserveTurnChanges?: boolean;
+        worktreeTaskId?: string | null;
+      },
     ): Promise<SessionGitDiffView | null> => {
       const scope = requestedScope ?? reviewDiffScopeRef.current;
+      const worktreeTaskId =
+        options && "worktreeTaskId" in options
+          ? (options.worktreeTaskId ?? null)
+          : selectedReviewWorktreeTaskIdRef.current;
       const seq = ++diffFetchSeqRef.current;
       setIsRefreshingDiff(true);
       try {
         if (typeof getSessionGitDiffView !== "function") {
           throw new Error("Git diff view is unavailable");
         }
-        const view = loadHideWhitespace()
-          ? await getSessionGitDiffView(targetSessionId, scope)
-          : await getSessionGitDiffView(targetSessionId, scope, false);
+        const ignoreWhitespaceLoaded = loadHideWhitespace();
+        const view =
+          worktreeTaskId &&
+          typeof getSessionWorktreeGitDiffView === "function"
+            ? ignoreWhitespaceLoaded
+              ? await getSessionWorktreeGitDiffView(
+                  targetSessionId,
+                  worktreeTaskId,
+                  scope,
+                )
+              : await getSessionWorktreeGitDiffView(
+                  targetSessionId,
+                  worktreeTaskId,
+                  scope,
+                  false,
+                )
+            : ignoreWhitespaceLoaded
+              ? await getSessionGitDiffView(targetSessionId, scope)
+              : await getSessionGitDiffView(targetSessionId, scope, false);
         if (!view || typeof view !== "object" || !Array.isArray(view.files)) {
           throw new Error("Git diff view returned an invalid response");
         }
@@ -3192,6 +3221,34 @@ export default function SessionView({
     },
     [session.id],
   );
+  const selectReviewWorktree = useCallback(
+    (taskId: string | null) => {
+      selectedReviewWorktreeTaskIdRef.current = taskId;
+      setSelectedReviewWorktreeTaskId(taskId);
+      turnScopedChangesRef.current = [];
+      void refreshSessionDiffRef.current(
+        session.id,
+        reviewDiffScopeRef.current,
+        { preserveTurnChanges: false, worktreeTaskId: taskId },
+      );
+    },
+    [session.id],
+  );
+  useEffect(() => {
+    if (!selectedReviewWorktreeTaskId) return;
+    const worktrees = reviewDiffView?.worktrees;
+    if (!worktrees) return;
+    if (worktrees.some((wt) => wt.taskId === selectedReviewWorktreeTaskId)) {
+      return;
+    }
+    selectedReviewWorktreeTaskIdRef.current = null;
+    setSelectedReviewWorktreeTaskId(null);
+    turnScopedChangesRef.current = [];
+    void refreshSessionDiffRef.current(session.id, reviewDiffScopeRef.current, {
+      preserveTurnChanges: false,
+      worktreeTaskId: null,
+    });
+  }, [reviewDiffView, selectedReviewWorktreeTaskId, session.id]);
 
   useEffect(() => {
     diffFetchSeqRef.current += 1;
@@ -3199,6 +3256,8 @@ export default function SessionView({
     setReviewDiffView(null);
     reviewDiffScopeRef.current = "auto";
     setReviewDiffScope("auto");
+    selectedReviewWorktreeTaskIdRef.current = null;
+    setSelectedReviewWorktreeTaskId(null);
     setReviewDiffError(null);
     setIsRefreshingDiff(false);
     turnScopedChangesRef.current = [];
@@ -7090,6 +7149,9 @@ export default function SessionView({
     session.remote_working_dir,
     session.worktree_path,
     session.worktree_branch,
+    teamworkTasks,
+    activeTeamworkRun?.id,
+    activeTeamworkRun?.status,
   ]);
 
   useEffect(() => {
@@ -7758,17 +7820,20 @@ export default function SessionView({
         };
       }
       const run = await startWorkflowRun(effectivePayload);
+      const launchedInChildSession = Boolean(spawnedChildSessionId);
       if (spawnedChildSessionId) {
         onOpenSession?.(spawnedChildSessionId);
       }
       setWorkflowPreflight(null);
-      setActiveTeamworkRun(run);
-      setTeamworkTasks([]);
-      setTeamworkNotes([]);
-      setTeamworkStats(null);
-      setTeamworkArtifacts([]);
-      setTeamworkDrawerTab("board");
-      setShowTeamworkDrawer(true);
+      if (!launchedInChildSession) {
+        setActiveTeamworkRun(run);
+        setTeamworkTasks([]);
+        setTeamworkNotes([]);
+        setTeamworkStats(null);
+        setTeamworkArtifacts([]);
+        setTeamworkDrawerTab("board");
+        setShowTeamworkDrawer(true);
+      }
       setComposerNotice({
         message: t("workflows:composer.launchStarted", {
           name: selectedWorkflow?.name ?? launchPayload.workflowId,
@@ -7797,19 +7862,21 @@ export default function SessionView({
         setOpenMenu(null);
       }
       onTeamworkStarted?.();
-      getTeamworkRunSnapshot?.(run.id)
-        ?.then((snap) => {
-          if (!mountedRef.current || sessionIdRef.current !== session.id) {
-            return;
-          }
-          setActiveTeamworkRun(snap.run);
-          setTeamworkTasks(snap.tasks);
-          setTeamworkNotes(snap.notes);
-          setTeamworkStats(snap.stats ?? null);
-          setTeamworkArtifacts(snap.artifacts ?? []);
-        })
-        .catch(() => {});
-      void loadMessages();
+      if (!launchedInChildSession) {
+        getTeamworkRunSnapshot?.(run.id)
+          ?.then((snap) => {
+            if (!mountedRef.current || sessionIdRef.current !== session.id) {
+              return;
+            }
+            setActiveTeamworkRun(snap.run);
+            setTeamworkTasks(snap.tasks);
+            setTeamworkNotes(snap.notes);
+            setTeamworkStats(snap.stats ?? null);
+            setTeamworkArtifacts(snap.artifacts ?? []);
+          })
+          .catch(() => {});
+        void loadMessages();
+      }
       return true;
     } catch (err) {
       setError(
@@ -19280,7 +19347,11 @@ export default function SessionView({
                   }}
                   diffError={reviewDiffError}
                   fileMeta={reviewDiffView?.fileMeta ?? null}
+                  worktrees={reviewDiffView?.worktrees ?? []}
+                  selectedWorktreeTaskId={selectedReviewWorktreeTaskId}
+                  onSelectWorktree={selectReviewWorktree}
                   gitActionsDisabled={
+                    selectedReviewWorktreeTaskId !== null ||
                     reviewDiffView?.isGit === false ||
                     (reviewDiffView != null &&
                       reviewDiffView.files.length === 0 &&
@@ -19306,14 +19377,29 @@ export default function SessionView({
                     });
                   }}
                   onLoadLargeFileDiff={
-                    typeof getSessionGitFileDiff === "function"
+                    typeof getSessionGitFileDiff === "function" ||
+                    typeof getSessionWorktreeGitFileDiff === "function"
                       ? async (filePath) => {
-                          const loaded = await getSessionGitFileDiff(
-                            session.id,
-                            filePath,
-                            reviewDiffScopeRef.current,
-                            loadHideWhitespace(),
-                          );
+                          const worktreeTaskId =
+                            selectedReviewWorktreeTaskIdRef.current;
+                          const loaded =
+                            worktreeTaskId &&
+                            typeof getSessionWorktreeGitFileDiff === "function"
+                              ? await getSessionWorktreeGitFileDiff(
+                                  session.id,
+                                  worktreeTaskId,
+                                  filePath,
+                                  reviewDiffScopeRef.current,
+                                  loadHideWhitespace(),
+                                )
+                              : typeof getSessionGitFileDiff === "function"
+                                ? await getSessionGitFileDiff(
+                                    session.id,
+                                    filePath,
+                                    reviewDiffScopeRef.current,
+                                    loadHideWhitespace(),
+                                  )
+                                : null;
                           if (!loaded) return null;
                           setReviewChanges((prev) =>
                             prev.map((item) =>

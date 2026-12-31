@@ -301,6 +301,16 @@
       "workingTreeScope": "Working tree",
       "mergeBase": "merge base {{sha}}"
     },
+    "worktrees": {
+      "label": "Worktree scope",
+      "integration": "Integration branch",
+      "inProgress": "in progress",
+      "filesChanged_one": "{{count}} changed file",
+      "filesChanged_other": "{{count}} changed files",
+      "emptyIntegrationWithActive": "No changes on the integration branch yet — active task worktree {{branch}} has {{count}} changed files.",
+      "viewWorktreeDiff": "View worktree diff",
+      "taskFallback": "Task {{taskKey}}"
+    },
     "refreshGitDiffAriaLabel": "Refresh git diff",
     "refreshDiff": "Refresh diff",
     "summary": {

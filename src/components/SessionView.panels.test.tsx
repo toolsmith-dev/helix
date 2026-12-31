@@ -2147,6 +2147,134 @@ describe("SessionView (panels, browser & git)", () => {
     });
   });
 
+  it("surfaces active task worktree scopes, switches to the task worktree diff, and resolves working-tree scope against it", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-task-wt",
+      worktree_path: "C:/repo/.helix-worktrees/helix-tw-9b10afb3",
+      worktree_branch: "helix/tw-9b10afb3",
+    };
+    const worktreeScopes = [
+      {
+        taskId: "task-fix-1",
+        taskKey: "ux_review_loop",
+        title: "UX Review Loop",
+        status: "in_progress",
+        branch: "helix/tw-9b10afb3-ux-review-loop-fix-1",
+        workerSessionId: "ws-opt-1",
+        inProgress: true,
+        changedFiles: 2,
+      },
+    ];
+    const integrationView: SessionGitDiffView = {
+      scope: "branch",
+      branch: "helix/tw-9b10afb3",
+      baseBranch: "main",
+      mergeBase: "550ac72a",
+      hasWorktree: true,
+      isGit: true,
+      files: [],
+      worktrees: worktreeScopes,
+    };
+    const branchTaskView: SessionGitDiffView = {
+      scope: "branch",
+      branch: "helix/tw-9b10afb3-ux-review-loop-fix-1",
+      baseBranch: "main",
+      mergeBase: "550ac72a",
+      hasWorktree: true,
+      isGit: true,
+      files: [
+        {
+          path: "src/fix.ts",
+          status: "modified",
+          added: 2,
+          removed: 0,
+          diff: "@@ -0,0 +1,2 @@\n+fix one\n+fix two",
+        },
+        {
+          path: "src/other.ts",
+          status: "modified",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+other",
+        },
+      ],
+      worktrees: worktreeScopes,
+    };
+    const workingTaskView: SessionGitDiffView = {
+      ...branchTaskView,
+      scope: "workingTree",
+      files: [
+        {
+          path: "src/wip.ts",
+          status: "modified",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+wip",
+        },
+      ],
+    };
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue(integrationView);
+    vi.mocked(api.getSessionWorktreeGitDiffView).mockImplementation(
+      async (_sid, _taskId, scope) =>
+        scope === "workingTree" ? workingTaskView : branchTaskView,
+    );
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("diff-active-worktree-empty"),
+      ).toHaveTextContent(
+        "No changes on the integration branch yet — active task worktree helix/tw-9b10afb3-ux-review-loop-fix-1 has 2 changed files.",
+      );
+    });
+    expect(
+      screen.queryByText("No changes compared to main yet."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("diff-worktree-scope-task-fix-1"),
+    ).toHaveTextContent("2 changed files");
+
+    await user.click(screen.getByTestId("diff-view-worktree-task-fix-1"));
+    await waitFor(() => {
+      expect(api.getSessionWorktreeGitDiffView).toHaveBeenCalledWith(
+        "s-task-wt",
+        "task-fix-1",
+        "auto",
+      );
+      expect(screen.getByText("Changes (2)")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("fix.ts"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId("diff-worktree-scope-task-fix-1"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByTestId("diff-scope-working-tree"));
+    await waitFor(() => {
+      expect(api.getSessionWorktreeGitDiffView).toHaveBeenLastCalledWith(
+        "s-task-wt",
+        "task-fix-1",
+        "workingTree",
+      );
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("wip.ts"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId("diff-worktree-scope-integration"));
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith(
+        "s-task-wt",
+        "workingTree",
+      );
+    });
+  });
+
   it("refreshes the session diff on turn completion and fileChanges events", async () => {
     const user = userEvent.setup();
     const listeners = new Map<string, (event: { payload: unknown }) => void>();

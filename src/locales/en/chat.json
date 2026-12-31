@@ -208,5 +208,12 @@
     "dismiss": "Dismiss",
     "dismissAria": "Dismiss failed message",
     "requestFailed": "Request failed"
+  },
+  "inlineImage": {
+    "preview": "Image preview",
+    "expand": "Expand image preview",
+    "collapse": "Collapse image preview",
+    "open": "Open",
+    "loadFailed": "Couldn't load image"
   }
 }
