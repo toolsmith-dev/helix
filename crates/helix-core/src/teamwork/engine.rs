@@ -4096,6 +4096,28 @@ fn effective_check_on_fail_action(task: &TeamworkTask) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
+fn effective_loop_on_exhausted_policy(task: &TeamworkTask) -> LoopExhaustedPolicy {
+    parse_workflow_node_config(task.node_config_json.as_deref())
+        .and_then(|cfg| cfg.on_exhausted)
+        .unwrap_or(LoopExhaustedPolicy::HumanGate)
+}
+
+/// True when a loop task ended `failed` due to exhausted `maxIterations` under
+/// `onExhausted: fail`. Runtime substep/config failures keep the Retry/Skip pause path.
+fn loop_failed_by_exhausted_fail_policy(task: &TeamworkTask) -> bool {
+    if task.status != "failed" || task.node_kind != "loop" {
+        return false;
+    }
+    if effective_loop_on_exhausted_policy(task) != LoopExhaustedPolicy::Fail {
+        return false;
+    }
+    task.outputs_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.get("exhausted").and_then(Value::as_bool))
+        == Some(true)
+}
+
 fn build_check_failed_gate_payload(
     run: &TeamworkRun,
     task: &TeamworkTask,
@@ -8165,28 +8187,59 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                             && effective_check_on_fail_action(t).as_deref() == Some("fail")
                     })
                     .collect();
-                if !explicit_failed_checks.is_empty() {
+                let explicit_failed_loops: Vec<&TeamworkTask> = tasks_after
+                    .iter()
+                    .filter(|t| loop_failed_by_exhausted_fail_policy(t))
+                    .collect();
+                if !explicit_failed_checks.is_empty() || !explicit_failed_loops.is_empty() {
                     let check_keys: Vec<String> = explicit_failed_checks
                         .iter()
                         .map(|t| t.task_key.clone())
                         .collect();
-                    let check_details: Vec<String> = explicit_failed_checks
+                    let loop_keys: Vec<String> = explicit_failed_loops
                         .iter()
-                        .map(|t| {
-                            t.rework_feedback
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .or(t.result_summary.as_deref())
-                                .unwrap_or("Shell Check failed")
-                                .trim()
-                                .to_string()
-                        })
+                        .map(|t| t.task_key.clone())
                         .collect();
-                    let fail_err = format!(
-                        "Shell Check failed on {} (onFail.action=fail).\n\n{}",
-                        check_keys.join(", "),
-                        check_details.join("\n\n")
-                    );
+                    let mut failure_sections: Vec<String> = Vec::new();
+                    if !explicit_failed_checks.is_empty() {
+                        let check_details: Vec<String> = explicit_failed_checks
+                            .iter()
+                            .map(|t| {
+                                t.rework_feedback
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or(t.result_summary.as_deref())
+                                    .unwrap_or("Shell Check failed")
+                                    .trim()
+                                    .to_string()
+                            })
+                            .collect();
+                        failure_sections.push(format!(
+                            "Shell Check failed on {} (onFail.action=fail).\n\n{}",
+                            check_keys.join(", "),
+                            check_details.join("\n\n")
+                        ));
+                    }
+                    if !explicit_failed_loops.is_empty() {
+                        let loop_details: Vec<String> = explicit_failed_loops
+                            .iter()
+                            .map(|t| {
+                                t.rework_feedback
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or(t.result_summary.as_deref())
+                                    .unwrap_or("Review ⇄ Fix Loop exhausted")
+                                    .trim()
+                                    .to_string()
+                            })
+                            .collect();
+                        failure_sections.push(format!(
+                            "Review ⇄ Fix Loop exhausted on {} (onExhausted=fail).\n\n{}",
+                            loop_keys.join(", "),
+                            loop_details.join("\n\n")
+                        ));
+                    }
+                    let fail_err = failure_sections.join("\n\n");
                     if let Ok(failed_run) = set_terminal_run_status(
                         &db,
                         sink.as_ref(),
@@ -8213,6 +8266,7 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                                 "error": fail_err,
                                 "failedTaskKeys": failed_task_keys,
                                 "failedCheckKeys": check_keys,
+                                "failedLoopKeys": loop_keys,
                             }),
                         );
                     }
