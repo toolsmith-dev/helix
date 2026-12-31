@@ -21,8 +21,8 @@ use helix_core::service::{
     get_pending_messages, get_session, list_messages_for_session, record_session_completion,
     send_prompt, set_session_config_option, switch_session_context,
     switch_session_context_with_replay, validate_handoff_summary, AcpSessionManager,
-    CachedAcpSession, FileChangeEntry, PersistedCompaction, TargetSummaryTimeouts,
-    DEGRADED_HANDOFF_SUMMARY_HEADER, HANDOFF_REPLAY_PROMPT_PREFIX,
+    CachedAcpSession, FileChangeEntry, PersistedCompaction, SessionOpenPostInsertGate,
+    TargetSummaryTimeouts, DEGRADED_HANDOFF_SUMMARY_HEADER, HANDOFF_REPLAY_PROMPT_PREFIX,
 };
 use serde_json::{json, Value};
 
@@ -65,6 +65,7 @@ struct MockTransferTransport {
     emit_compaction_error: Option<String>,
     compaction_status_override: Option<String>,
     fail_prompt: bool,
+    fail_session_new: bool,
     prompt_delay_ms: u64,
     initialize_calls: AtomicUsize,
     session_new_calls: AtomicUsize,
@@ -106,6 +107,7 @@ impl MockTransferTransport {
             emit_compaction_error: emit_compaction_error.map(ToString::to_string),
             compaction_status_override: compaction_status_override.map(ToString::to_string),
             fail_prompt,
+            fail_session_new: false,
             prompt_delay_ms: 0,
             initialize_calls: AtomicUsize::new(0),
             session_new_calls: AtomicUsize::new(0),
@@ -123,6 +125,7 @@ impl MockTransferTransport {
             emit_compaction_error: None,
             compaction_status_override: None,
             fail_prompt: false,
+            fail_session_new: false,
             prompt_delay_ms,
             initialize_calls: AtomicUsize::new(0),
             session_new_calls: AtomicUsize::new(0),
@@ -170,6 +173,20 @@ impl MockTransferTransport {
 
     fn failing_prompt(reply_text: &str) -> Arc<Self> {
         Self::build(reply_text, "end_turn", None, None, true)
+    }
+
+    fn failing_session_new(reply_text: &str, stop_reason: &str) -> Arc<Self> {
+        let mut transport = Arc::try_unwrap(Self::build(
+            reply_text,
+            stop_reason,
+            None,
+            None,
+            false,
+        ))
+        .ok()
+        .expect("unique transport");
+        transport.fail_session_new = true;
+        Arc::new(transport)
     }
 
     fn extract_prompt_text(request: &str) -> String {
@@ -268,6 +285,14 @@ impl Transport for MockTransferTransport {
         }
         if method == "session/new" {
             self.session_new_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_session_new {
+                return Ok(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "mock session/new failure" }
+                })
+                .to_string());
+            }
             // Must match the `sessionId` emitted on session/update notifications so the
             // prompt envelope handlers treat streamed content as the root session.
             return Ok(json!({
@@ -3587,63 +3612,173 @@ async fn switch_session_context_replays_pending_request_once_and_manual_resend_d
 }
 
 #[tokio::test]
-async fn switch_session_context_does_not_replay_already_replayed_pending_request_again() {
+async fn switch_session_context_replay_prompt_failure_clears_marker_and_allows_retry() {
     let db = init_memory_db().await.expect("init db");
     let acp_manager = Arc::new(AcpSessionManager::default());
     let (agent_a, agent_b) = create_replay_agents(&db).await;
-    let agent_c = create_agent_connection(
-        &db,
-        "Third Agent".to_string(),
-        "stdio".to_string(),
-        json!({ "command": "mock-c" }).to_string(),
-        None,
-    )
-    .await
-    .expect("create agent C");
-    for agent_id in [&agent_b, &agent_c.id] {
-        acp_manager
-            .probed_options
-            .lock()
-            .await
-            .insert(agent_id.clone(), Vec::new());
-    }
-
-    let poison = "⚠ Your AI credits balance is too low to continue.";
-    let pending = "Pending workflows feature request from the user";
-    let session = create_session(
-        &db,
-        None,
-        "Replay marker idempotency".to_string(),
-        Some(agent_a.clone()),
-    )
-    .await
-    .expect("create session");
-    let pending_id = seed_message(&db, &session.id, "user", pending).await;
-    seed_message(&db, &session.id, "assistant", poison).await;
-
-    let source_transport = MockTransferTransport::failing_prompt("unused");
-    acp_manager.sessions.lock().await.insert(
-        session.id.clone(),
-        make_cached_session(agent_a.clone(), source_transport.clone(), true, Vec::new()),
-    );
+    let agent_c = create_replay_agent(&db, &acp_manager, "Third Agent", "mock-c").await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let (session_id, pending_id, _pending, source_transport) =
+        seed_pending_replay_session(&db, &acp_manager, &agent_a, "Replay prompt failure").await;
     acp_manager
         .target_summary_transports
         .lock()
         .await
         .insert(agent_b.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
-    // First replay attempt fails at the transport prompt so the pending request stays
-    // unanswered and the durable replay-once marker is the only thing preventing repeats.
+    let replay_b = MockTransferTransport::failing_prompt("unused");
     acp_manager
         .session_test_transports
         .lock()
         .await
-        .insert(agent_b.clone(), MockTransferTransport::failing_prompt("unused"));
+        .insert(agent_b.clone(), replay_b.clone());
 
     let first = switch_session_context_with_replay(
         None,
         &db,
         &acp_manager,
-        session.id.clone(),
+        session_id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        None,
+    )
+    .await
+    .expect("first switch");
+    assert!(first.pending_request_detected);
+    assert_eq!(
+        first.pending_request_message_id.as_deref(),
+        Some(pending_id.as_str())
+    );
+    assert!(first.pending_request_replayed);
+    assert!(
+        first
+            .pending_request_replay_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("dispatched")
+    );
+
+    wait_for_replay_idle(&acp_manager, &session_id).await;
+    assert!(
+        handoff_replay_marker(&db, &session_id, &pending_id)
+            .await
+            .is_none(),
+        "failed replay must clear the durable replay-once marker"
+    );
+    let notifications = helix_core::notifications::list_notifications(
+        &db,
+        helix_core::notifications::ListNotificationsFilter {
+            session_id: Some(session_id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("list notifications");
+    assert!(
+        notifications.iter().any(|n| {
+            n.kind == helix_core::notifications::NOTIFICATION_KIND_ERROR
+                && n.title.contains("Pending request replay failed")
+        }),
+        "replay failure must surface an error notification: {notifications:?}"
+    );
+    let msgs = list_messages_for_session(&db, session_id.clone())
+        .await
+        .unwrap_or_default();
+    assert!(
+        msgs.iter().any(|m| m.role == "error"),
+        "replay failure must persist an error message in the session"
+    );
+
+    // Retry to another agent is allowed because the durable marker was cleared.
+    let replay_c = MockTransferTransport::new("Retried answer.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_c.clone(), replay_c.clone());
+    let second = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        Some(agent_c.clone()),
+        None,
+        None,
+        ContextTransferMode::Recent,
+        None,
+        None,
+    )
+    .await
+    .expect("retry switch");
+    assert!(second.pending_request_detected);
+    assert_eq!(
+        second.pending_request_message_id.as_deref(),
+        Some(pending_id.as_str())
+    );
+    assert!(
+        second.pending_request_replayed,
+        "retry must be dispatched after failure, reason: {:?}",
+        second.pending_request_replay_reason
+    );
+    let second_reason = second.pending_request_replay_reason.as_deref().unwrap_or("");
+    assert!(
+        second_reason.contains("dispatched") && !second_reason.contains("already"),
+        "reason: {second_reason}"
+    );
+    wait_for_message(&db, &session_id, "assistant", "Retried answer.").await;
+    wait_for_replay_idle(&acp_manager, &session_id).await;
+    let marker = handoff_replay_marker(&db, &session_id, &pending_id)
+        .await
+        .expect("successful replay records the marker");
+    assert_eq!(
+        marker.get("targetAgentConnectionId").and_then(Value::as_str),
+        Some(agent_c.as_str())
+    );
+    assert_eq!(
+        marker.get("handoffMessageId").and_then(Value::as_str),
+        Some(second.handoff_message.id.as_str())
+    );
+    assert_eq!(replay_c.prompts_received.lock().unwrap().len(), 1);
+    assert!(replay_b.prompts_received.lock().unwrap().is_empty());
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn switch_session_context_replay_connect_failure_leaves_marker_unset_and_allows_retry() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    let agent_c = create_replay_agent(&db, &acp_manager, "Connect Retry Agent", "mock-c").await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let (session_id, pending_id, _pending, source_transport) =
+        seed_pending_replay_session(&db, &acp_manager, &agent_a, "Replay connect failure").await;
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
+    let replay_b = MockTransferTransport::failing_session_new("unused", "end_turn");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_b.clone());
+
+    let first = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session_id.clone(),
         Some(agent_b.clone()),
         None,
         None,
@@ -3660,42 +3795,106 @@ async fn switch_session_context_does_not_replay_already_replayed_pending_request
     );
     assert!(first.pending_request_replayed);
 
-    // Wait for the failed replay turn to record its error and release the prompt lock.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let msgs = list_messages_for_session(&db, session.id.clone())
+    wait_for_replay_idle(&acp_manager, &session_id).await;
+    assert!(
+        handoff_replay_marker(&db, &session_id, &pending_id)
             .await
-            .unwrap_or_default();
-        if msgs.iter().any(|m| m.role == "error") {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for failed replay error message"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+            .is_none(),
+        "dispatch failure before turn start must not write the replay marker"
+    );
+    let notifications = helix_core::notifications::list_notifications(
+        &db,
+        helix_core::notifications::ListNotificationsFilter {
+            session_id: Some(session_id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("list notifications");
+    assert!(
+        notifications.iter().any(|n| {
+            n.kind == helix_core::notifications::NOTIFICATION_KIND_ERROR
+                && n.title.contains("Pending request replay failed")
+        }),
+        "replay connect failure must surface an error notification: {notifications:?}"
+    );
 
-    // Second switch to yet another agent: the request is still unanswered but must not be
-    // auto-replayed again because the original user message is durably marked replayed.
-    acp_manager
-        .target_summary_transports
-        .lock()
-        .await
-        .insert(agent_c.id.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
-    let agent_c_replay = MockTransferTransport::new("Must not be replayed.");
+    let replay_c = MockTransferTransport::new("Connect retry answer.");
     acp_manager
         .session_test_transports
         .lock()
         .await
-        .insert(agent_c.id.clone(), agent_c_replay.clone());
-
+        .insert(agent_c.clone(), replay_c.clone());
     let second = switch_session_context_with_replay(
         None,
         &db,
         &acp_manager,
-        session.id.clone(),
-        Some(agent_c.id.clone()),
+        session_id.clone(),
+        Some(agent_c.clone()),
+        None,
+        None,
+        ContextTransferMode::Recent,
+        None,
+        None,
+    )
+    .await
+    .expect("retry switch");
+    assert!(second.pending_request_detected);
+    assert_eq!(
+        second.pending_request_message_id.as_deref(),
+        Some(pending_id.as_str())
+    );
+    assert!(
+        second.pending_request_replayed,
+        "retry must be allowed after connect failure, reason: {:?}",
+        second.pending_request_replay_reason
+    );
+    wait_for_message(&db, &session_id, "assistant", "Connect retry answer.").await;
+    wait_for_replay_idle(&acp_manager, &session_id).await;
+    let marker = handoff_replay_marker(&db, &session_id, &pending_id)
+        .await
+        .expect("retry success records the marker");
+    assert_eq!(
+        marker.get("targetAgentConnectionId").and_then(Value::as_str),
+        Some(agent_c.as_str())
+    );
+    assert_eq!(replay_c.prompts_received.lock().unwrap().len(), 1);
+    assert!(replay_b.prompts_received.lock().unwrap().is_empty());
+    assert!(source_transport.prompts_received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn switch_session_context_concurrent_double_replay_is_guarded() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let (session_id, pending_id, _pending, _source_transport) =
+        seed_pending_replay_session(&db, &acp_manager, &agent_a, "Concurrent double replay").await;
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
+    let replay_b = MockTransferTransport::new("Replayed once.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_b.clone());
+    let gate = Arc::new(SessionOpenPostInsertGate::new());
+    *acp_manager.pending_replay_start_gate.lock().await = Some(Arc::clone(&gate));
+
+    let first = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        Some(agent_b.clone()),
         None,
         None,
         ContextTransferMode::Compacted,
@@ -3703,28 +3902,132 @@ async fn switch_session_context_does_not_replay_already_replayed_pending_request
         None,
     )
     .await
+    .expect("first switch");
+    assert!(first.pending_request_detected);
+    assert!(first.pending_request_replayed);
+    assert!(acp_manager.is_pending_request_replay_in_flight(&session_id));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        gate.entered.notified(),
+    )
+    .await
+    .expect("replay task reached the start gate");
+
+    // A concurrent switch while the replay is in flight must not dispatch a second
+    // replay; the durable marker is not written until the turn actually starts.
+    let second = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Recent,
+        None,
+        None,
+    )
+    .await
     .expect("second switch");
     assert!(second.pending_request_detected);
-    assert_eq!(
-        second.pending_request_message_id.as_deref(),
-        Some(pending_id.as_str())
-    );
     assert!(!second.pending_request_replayed);
     let reason = second
         .pending_request_replay_reason
         .as_deref()
+        .unwrap_or("");
+    assert!(reason.contains("in flight"), "reason: {reason}");
+    assert!(
+        handoff_replay_marker(&db, &session_id, &pending_id)
+            .await
+            .is_none(),
+        "marker must not be written before the replay turn starts"
+    );
+
+    gate.release.notify_one();
+    wait_for_message(&db, &session_id, "assistant", "Replayed once.").await;
+    wait_for_replay_idle(&acp_manager, &session_id).await;
+    assert_eq!(replay_b.prompts_received.lock().unwrap().len(), 1);
+    let marker = handoff_replay_marker(&db, &session_id, &pending_id)
+        .await
+        .expect("marker recorded once");
+    assert_eq!(
+        marker.get("handoffMessageId").and_then(Value::as_str),
+        Some(first.handoff_message.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn switch_session_context_does_not_replay_durably_marked_pending_request() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let (agent_a, agent_b) = create_replay_agents(&db).await;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.clone(), Vec::new());
+    let (session_id, pending_id, pending, source_transport) =
+        seed_pending_replay_session(&db, &acp_manager, &agent_a, "Durable marker skip").await;
+    sqlx::query("UPDATE messages SET metadata_json = ? WHERE id = ?")
+        .bind(
+            json!({
+                "handoffReplay": {
+                    "handoffMessageId": "h-durable",
+                    "replayedAt": "2026-01-01T00:00:00Z",
+                    "targetAgentConnectionId": agent_b.clone(),
+                }
+            })
+            .to_string(),
+        )
+        .bind(&pending_id)
+        .execute(&db)
+        .await
+        .expect("seed durable replay marker");
+    acp_manager
+        .target_summary_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), MockTransferTransport::new(VALID_TARGET_SUMMARY));
+    let replay_b = MockTransferTransport::new("Must not be replayed.");
+    acp_manager
+        .session_test_transports
+        .lock()
+        .await
+        .insert(agent_b.clone(), replay_b.clone());
+
+    let switch_res = switch_session_context_with_replay(
+        None,
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        Some(agent_b.clone()),
+        None,
+        None,
+        ContextTransferMode::Compacted,
+        None,
+        None,
+    )
+    .await
+    .expect("switch");
+    assert!(switch_res.pending_request_detected);
+    assert_eq!(
+        switch_res.pending_request_message_id.as_deref(),
+        Some(pending_id.as_str())
+    );
+    assert!(!switch_res.pending_request_replayed);
+    let reason = switch_res
+        .pending_request_replay_reason
+        .as_deref()
         .expect("replay reason");
-    assert!(reason.contains("already replayed"), "reason: {}", reason);
-    // Context still carries the unanswered request.
-    let payload = second
+    assert!(reason.contains("already replayed"), "reason: {reason}");
+    let payload = switch_res
         .session
         .pending_context_payload
         .as_deref()
         .expect("pending payload");
     assert!(payload.contains(&format!("[Pending User Request]\n{}", pending)));
-
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    assert!(agent_c_replay.prompts_received.lock().unwrap().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(replay_b.prompts_received.lock().unwrap().is_empty());
     assert!(source_transport.prompts_received.lock().unwrap().is_empty());
 }
 
@@ -5763,4 +6066,91 @@ async fn switch_session_context_ask_question_with_failed_state_is_not_pending() 
     assert_eq!(target_transport.prompts_received.lock().unwrap().len(), 1);
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert!(replay_transport.prompts_received.lock().unwrap().is_empty());
+}
+
+async fn create_replay_agent(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    name: &str,
+    command: &str,
+) -> String {
+    let id = create_agent_connection(
+        db,
+        name.to_string(),
+        "stdio".to_string(),
+        json!({ "command": command }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent")
+    .id;
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(id.clone(), Vec::new());
+    id
+}
+
+async fn seed_pending_replay_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_a: &str,
+    title: &str,
+) -> (String, String, String, Arc<MockTransferTransport>) {
+    let poison = "⚠ Your AI credits balance is too low to continue.";
+    let pending = "Pending workflows feature request from the user";
+    let session = create_session(
+        db,
+        None,
+        title.to_string(),
+        Some(agent_a.to_string()),
+    )
+    .await
+    .expect("create session");
+    let pending_id = seed_message(db, &session.id, "user", pending).await;
+    seed_message(db, &session.id, "assistant", poison).await;
+    let source_transport = MockTransferTransport::failing_prompt("unused");
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        make_cached_session(
+            agent_a.to_string(),
+            source_transport.clone(),
+            true,
+            Vec::new(),
+        ),
+    );
+    (
+        session.id,
+        pending_id,
+        pending.to_string(),
+        source_transport,
+    )
+}
+
+async fn wait_for_replay_idle(acp_manager: &AcpSessionManager, session_id: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if !acp_manager.is_pending_request_replay_in_flight(session_id) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pending request replay to finish"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+async fn handoff_replay_marker(db: &Db, session_id: &str, message_id: &str) -> Option<Value> {
+    let msgs = list_messages_for_session(db, session_id.to_string())
+        .await
+        .unwrap_or_default();
+    let msg = msgs.into_iter().find(|m| m.id == message_id)?;
+    let raw = msg.metadata_json?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    value
+        .get("handoffReplay")
+        .cloned()
+        .filter(|marker| !marker.is_null())
 }

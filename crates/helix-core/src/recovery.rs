@@ -434,6 +434,40 @@ pub async fn dismiss_interrupted_sessions(
     Ok(dismissed)
 }
 
+/// Restore the durable `interrupted` marker after a resume dispatch failed before
+/// the turn started, and clear any failure/skipped diagnostics recorded during the
+/// failed attempt so the session stays recoverable on the next startup.
+async fn restore_interrupted_after_dispatch_failure(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    completion_error: &str,
+) {
+    let _ = service::clear_session_fallback_skipped(sink, db, session_id).await;
+    service::record_session_completion(
+        acp_manager,
+        db,
+        session_id,
+        SESSION_COMPLETION_STATE_INTERRUPTED,
+        Some(completion_error),
+        Some("interrupted"),
+    )
+    .await;
+    let _ = query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+        .bind(Utc::now())
+        .bind(session_id)
+        .execute(db)
+        .await;
+    if let Ok(updated) = service::get_session(db, session_id.to_string()).await {
+        if let Some(s) = sink {
+            if let Ok(payload) = serde_json::to_value(&updated) {
+                s.emit("session-updated", payload);
+            }
+        }
+    }
+}
+
 /// Resume all (when `session_ids` is `None`) or selected interrupted sessions with a safe
 /// continuation nudge, respecting `LocalWorkstreamGovernor` concurrency/resource limits
 /// and avoiding duplicate in-flight turns.
@@ -569,30 +603,16 @@ pub async fn resume_interrupted_sessions(
             .await
         {
             Ok(SubmitWorkstreamOutcome::Admitted { bypassed_governor }) => {
-                // Transition out of `interrupted` while preserving `interrupted_turn_count`
-                // so crash-loop detection remains accurate if the resumed turn also crashes.
-                let now = Utc::now();
-                let _ = query(
-                    "UPDATE sessions
-                     SET completion_state = NULL,
-                         completion_error = NULL,
-                         failure_category = NULL,
-                         updated_at = ?
-                     WHERE id = ? AND completion_state = 'interrupted'",
-                )
-                .bind(now)
-                .bind(&sid)
-                .execute(db)
-                .await;
-                if let Ok(mut map) = acp_manager.session_completion_state.lock() {
-                    if map
-                        .get(&sid)
-                        .is_some_and(|r| r.state == SESSION_COMPLETION_STATE_INTERRUPTED)
-                    {
-                        map.remove(&sid);
-                    }
-                }
-
+                // Keep the persisted `interrupted` state until `send_prompt` records
+                // turn start (`completion_state = 'running'`, `active_turn_started_at`
+                // set). Clearing it before the spawned turn starts would make a crash
+                // or dispatch failure in the gap invisible to
+                // `reconcile_interrupted_sessions`.
+                let original_error = session
+                    .completion_error
+                    .clone()
+                    .filter(|e| !e.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_INTERRUPTED_ERROR.to_string());
                 let gov = Arc::clone(&acp_manager.workstream_governor);
                 let db_bg = db.clone();
                 let acp_bg = Arc::clone(acp_manager);
@@ -604,6 +624,13 @@ pub async fn resume_interrupted_sessions(
                     .eq_ignore_ascii_case(crate::models::SESSION_KIND_HELPER);
 
                 if let Some(launcher) = launcher_override {
+                    // Test-only launcher hook: persist in-flight turn metadata before
+                    // spawning so the admitted session leaves `interrupted`, duplicate
+                    // resume admission is rejected, and a crash before the launcher
+                    // runs is still caught by `reconcile_interrupted_sessions`.
+                    let now = Utc::now();
+                    service::mark_session_turn_started_at(acp_manager.as_ref(), db, &sid, now)
+                        .await;
                     let entry = QueuedWorkstreamEntry {
                         id: uuid::Uuid::new_v4().to_string(),
                         session_id: sid.clone(),
@@ -634,7 +661,15 @@ pub async fn resume_interrupted_sessions(
                         drop(_helper_guard);
                         gov.trigger_drain(sink_bg, db_bg, acp_bg);
                     });
+                    resumed_count += 1;
+                    items.push(ResumeInterruptedSessionItem {
+                        session_id: sid,
+                        status: "resumed".to_string(),
+                        detail: None,
+                    });
                 } else {
+                    let (turn_started_tx, turn_started_rx) =
+                        tokio::sync::oneshot::channel::<Result<(), String>>();
                     tokio::spawn(async move {
                         let _flight_guard = if !bypassed_governor {
                             Some(gov.track_in_flight(sid_bg.clone()))
@@ -646,27 +681,67 @@ pub async fn resume_interrupted_sessions(
                         } else {
                             None
                         };
-                        let _ = service::send_prompt(
+                        let _ = service::send_prompt_with_turn_start_signal(
                             sink_bg.clone(),
                             &db_bg,
                             &acp_bg,
                             sid_bg,
                             CONTINUATION_NUDGE_PROMPT.to_string(),
                             None,
+                            turn_started_tx,
                         )
                         .await;
                         drop(_flight_guard);
                         drop(_helper_guard);
                         gov.trigger_drain(sink_bg, db_bg, acp_bg);
                     });
+                    // Wait only until the turn is durably running or dispatch fails
+                    // before turn start; the spawned task continues the turn itself.
+                    match turn_started_rx.await {
+                        Ok(Ok(())) => {
+                            resumed_count += 1;
+                            items.push(ResumeInterruptedSessionItem {
+                                session_id: sid,
+                                status: "resumed".to_string(),
+                                detail: None,
+                            });
+                        }
+                        Ok(Err(err)) => {
+                            restore_interrupted_after_dispatch_failure(
+                                sink.as_ref(),
+                                db,
+                                acp_manager,
+                                &sid,
+                                &original_error,
+                            )
+                            .await;
+                            skipped_count += 1;
+                            items.push(ResumeInterruptedSessionItem {
+                                session_id: sid,
+                                status: "error".to_string(),
+                                detail: Some(err),
+                            });
+                        }
+                        Err(_) => {
+                            let err =
+                                "Resume dispatch task ended before the turn started".to_string();
+                            restore_interrupted_after_dispatch_failure(
+                                sink.as_ref(),
+                                db,
+                                acp_manager,
+                                &sid,
+                                &original_error,
+                            )
+                            .await;
+                            skipped_count += 1;
+                            items.push(ResumeInterruptedSessionItem {
+                                session_id: sid,
+                                status: "error".to_string(),
+                                detail: Some(err),
+                            });
+                        }
+                    }
                 }
-
-                resumed_count += 1;
-                items.push(ResumeInterruptedSessionItem {
-                    session_id: sid,
-                    status: "resumed".to_string(),
-                    detail: None,
-                });
             }
             Ok(SubmitWorkstreamOutcome::Queued(summary)) => {
                 // Leave the persisted `interrupted` state (and crash-loop counter) intact

@@ -64,6 +64,8 @@ struct MockWakeupTransport {
     prompts_received: StdMutex<Vec<String>>,
     closed: AtomicBool,
     fail_next_prompts: AtomicUsize,
+    fail_session_new: AtomicBool,
+    prompt_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl MockWakeupTransport {
@@ -72,11 +74,23 @@ impl MockWakeupTransport {
             prompts_received: StdMutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             fail_next_prompts: AtomicUsize::new(0),
+            fail_session_new: AtomicBool::new(false),
+            prompt_gate: StdMutex::new(None),
         })
     }
 
     fn fail_next_prompts(&self, count: usize) {
         self.fail_next_prompts.store(count, Ordering::SeqCst);
+    }
+
+    fn fail_session_new(&self) {
+        self.fail_session_new.store(true, Ordering::SeqCst);
+    }
+
+    fn gate_prompts(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.prompt_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
     }
 
     fn prompts(&self) -> Vec<String> {
@@ -147,6 +161,34 @@ impl Transport for MockWakeupTransport {
     ) -> TransportResult<String> {
         let id = Self::extract_id(&request);
         let method = Self::extract_method(&request);
+        if method == "initialize" {
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": { "name": "mock", "version": "1" },
+                    "agentCapabilities": {}
+                }
+            })
+            .to_string());
+        }
+        if method == "session/new" {
+            if self.fail_session_new.load(Ordering::SeqCst) {
+                return Ok(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "simulated session/new failure" }
+                })
+                .to_string());
+            }
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "sessionId": "acp-wakeup", "configOptions": [] }
+            })
+            .to_string());
+        }
         if method == "session/prompt" {
             let prompt = Self::extract_prompt_text(&request);
             self.prompts_received.lock().unwrap().push(prompt);
@@ -160,6 +202,10 @@ impl Transport for MockWakeupTransport {
                 return Err(TransportError::Agent(
                     "simulated transient wakeup failure".to_string(),
                 ));
+            }
+            let gate = self.prompt_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
             }
             return Ok(json!({
                 "jsonrpc": "2.0",
@@ -893,7 +939,8 @@ async fn resume_dismiss_auto_resume_crash_loop_guardrail_and_governor_throttling
     assert_eq!(auto_result.skipped_count, 1);
 
     // A queued resume keeps its persisted `interrupted` state (so a crash while queued is
-    // still recoverable) while the admitted resume clears it immediately.
+    // still recoverable). The test launcher override persists in-flight turn metadata
+    // before spawning; real resume keeps `interrupted` until `send_prompt` records turn start.
     let queued_item = auto_result
         .items
         .iter()
@@ -915,7 +962,11 @@ async fn resume_dismiss_auto_resume_crash_loop_guardrail_and_governor_throttling
     let admitted_session = service::get_session(&db, admitted_item.session_id.clone())
         .await
         .expect("fetch admitted session");
-    assert!(admitted_session.completion_state.is_none());
+    assert_eq!(
+        admitted_session.completion_state.as_deref(),
+        Some(SESSION_COMPLETION_STATE_RUNNING)
+    );
+    assert!(admitted_session.active_turn_started_at.is_some());
 
     let s3_item = auto_result
         .items
@@ -1618,4 +1669,245 @@ fn interrupted_selection_requires_explicit_ids_or_all() {
             .expect("explicit ids"),
         Some(vec!["s-1".to_string()])
     );
+}
+
+#[tokio::test]
+async fn resume_interrupted_dispatch_failure_restores_interrupted_state_and_reports_error() {
+    let db = init_memory_db().await.expect("init db");
+    let (agent_id, project_id) = seed_agent_and_project(&db).await;
+    seed_session(
+        &db,
+        "s-dispatch-fail",
+        "Dispatch Failure",
+        Some(&project_id),
+        &agent_id,
+        None,
+        SESSION_KIND_STANDARD,
+    )
+    .await;
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE sessions
+         SET completion_state = 'interrupted',
+             completion_error = ?,
+             failure_category = 'interrupted',
+             interrupted_turn_count = 1,
+             last_interrupted_at = ?,
+             updated_at = ?
+         WHERE id = 's-dispatch-fail'",
+    )
+    .bind(DEFAULT_INTERRUPTED_ERROR)
+    .bind(now)
+    .bind(now)
+    .execute(&db)
+    .await
+    .expect("seed interrupted");
+
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.workstream_governor.set_metrics_override(Some(calm_metrics()));
+    let transport = MockWakeupTransport::new();
+    transport.fail_session_new();
+    acp.session_test_transports
+        .lock()
+        .await
+        .insert(agent_id.clone(), transport.clone());
+
+    let res = resume_interrupted_sessions(
+        None,
+        &db,
+        &acp,
+        Some(vec!["s-dispatch-fail".to_string()]),
+        false,
+    )
+    .await
+    .expect("resume call");
+
+    assert_eq!(res.resumed_count, 0, "dispatch failure must not report resumed");
+    assert_eq!(res.skipped_count, 1);
+    assert_eq!(res.queued_count, 0);
+    assert_eq!(res.items.len(), 1);
+    let item = &res.items[0];
+    assert_eq!(item.status, "error");
+    let detail = item.detail.as_deref().expect("dispatch error detail");
+    assert!(
+        detail.contains("simulated session/new failure"),
+        "unexpected dispatch error detail: {detail}"
+    );
+
+    let s = service::get_session(&db, "s-dispatch-fail".to_string())
+        .await
+        .expect("session");
+    assert_eq!(
+        s.completion_state.as_deref(),
+        Some(SESSION_COMPLETION_STATE_INTERRUPTED),
+        "dispatch failure must restore interrupted state"
+    );
+    assert_eq!(s.failure_category.as_deref(), Some("interrupted"));
+    assert_eq!(
+        s.completion_error.as_deref(),
+        Some(DEFAULT_INTERRUPTED_ERROR)
+    );
+    assert!(s.active_turn_started_at.is_none());
+    assert_eq!(
+        s.interrupted_turn_count, 1,
+        "dispatch failure must not bump the crash-loop counter"
+    );
+    let listed = list_interrupted_sessions(&db).await.expect("list interrupted");
+    assert!(
+        listed.iter().any(|i| i.session_id == "s-dispatch-fail"),
+        "session must remain recoverable after dispatch failure: {listed:?}"
+    );
+    assert!(transport.prompts().is_empty());
+
+    // Let the spawned dispatch task finish releasing its in-flight slot.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while acp.workstream_governor.is_in_flight("s-dispatch-fail") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "resume dispatch task never released its in-flight slot"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn resume_interrupted_keeps_interrupted_state_until_turn_starts_then_clears() {
+    let db = init_memory_db().await.expect("init db");
+    let (agent_id, project_id) = seed_agent_and_project(&db).await;
+    seed_session(
+        &db,
+        "s-gap",
+        "Crash Gap",
+        Some(&project_id),
+        &agent_id,
+        None,
+        SESSION_KIND_STANDARD,
+    )
+    .await;
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE sessions
+         SET completion_state = 'interrupted',
+             completion_error = ?,
+             failure_category = 'interrupted',
+             interrupted_turn_count = 1,
+             last_interrupted_at = ?,
+             updated_at = ?
+         WHERE id = 's-gap'",
+    )
+    .bind(DEFAULT_INTERRUPTED_ERROR)
+    .bind(now)
+    .bind(now)
+    .execute(&db)
+    .await
+    .expect("seed interrupted");
+
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.workstream_governor.set_metrics_override(Some(calm_metrics()));
+    let transport = MockWakeupTransport::new();
+    let prompt_gate = transport.gate_prompts();
+    acp.sessions.lock().await.insert(
+        "s-gap".to_string(),
+        make_cached_session(
+            transport.clone(),
+            &agent_id,
+            "/nonexistent-durable-recovery-test-cwd",
+        ),
+    );
+
+    // Hold the session prompt lock so the spawned resume turn cannot record turn
+    // start yet (this is the crash gap that must still read as `interrupted`).
+    let prompt_lock = Arc::new(tokio::sync::Mutex::new(()));
+    acp.session_prompt_locks
+        .lock()
+        .await
+        .insert("s-gap".to_string(), Arc::clone(&prompt_lock));
+    let held_guard = prompt_lock.lock().await;
+
+    let db_bg = db.clone();
+    let acp_bg = Arc::clone(&acp);
+    let resume_task = tokio::spawn(async move {
+        resume_interrupted_sessions(
+            None,
+            &db_bg,
+            &acp_bg,
+            Some(vec!["s-gap".to_string()]),
+            false,
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !acp.workstream_governor.is_in_flight("s-gap") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "resume task never became in-flight"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Crash-gap state: persisted as interrupted and still recoverable.
+    let gap_session = service::get_session(&db, "s-gap".to_string())
+        .await
+        .expect("gap session");
+    assert_eq!(
+        gap_session.completion_state.as_deref(),
+        Some(SESSION_COMPLETION_STATE_INTERRUPTED),
+        "resume must not clear interrupted before the turn starts"
+    );
+    assert!(gap_session.active_turn_started_at.is_none());
+    let listed = list_interrupted_sessions(&db).await.expect("list interrupted");
+    assert!(
+        listed.iter().any(|i| i.session_id == "s-gap"),
+        "crash-gap session must still be recognized as interrupted: {listed:?}"
+    );
+
+    drop(held_guard);
+    let res = resume_task
+        .await
+        .expect("resume task join")
+        .expect("resume result");
+    assert_eq!(res.resumed_count, 1, "result: {res:?}");
+    assert_eq!(res.items[0].status, "resumed");
+
+    // Turn start is recorded before the resume call returns: the session is now
+    // `running` with an active turn while the gated prompt is still in flight.
+    let running = service::get_session(&db, "s-gap".to_string())
+        .await
+        .expect("running session");
+    assert_eq!(
+        running.completion_state.as_deref(),
+        Some(SESSION_COMPLETION_STATE_RUNNING),
+        "turn start must replace interrupted once the turn begins"
+    );
+    assert!(running.active_turn_started_at.is_some());
+    assert!(acp.has_active_turn("s-gap"));
+    let prompts = transport.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].ends_with(CONTINUATION_NUDGE_PROMPT),
+        "prompt: {}",
+        prompts[0]
+    );
+
+    prompt_gate.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = service::get_session(&db, "s-gap".to_string())
+            .await
+            .expect("session");
+        if current.completion_state.as_deref() == Some("completed")
+            && current.active_turn_started_at.is_none()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for resumed turn completion: state={:?} active={:?}",
+            current.completion_state,
+            current.active_turn_started_at
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
