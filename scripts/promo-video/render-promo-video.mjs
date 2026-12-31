@@ -57,6 +57,7 @@ export const DEFAULT_INTRO_SECONDS = 3.5;
 export const DEFAULT_OUTRO_SECONDS = 3.5;
 export const DEFAULT_VOICEOVER = "none";
 export const DEFAULT_VOICE = DEFAULT_NARRATION_VOICE;
+export const DEFAULT_NARRATION_RETRIES = 4;
 const MAX_SCENES = 12;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -114,6 +115,8 @@ Options:
                             scenes, and outro and ducks music under speech
   --voice <id>              Edge TTS voice ID used with --voiceover edge
                             (default: ${DEFAULT_VOICE})
+  --narration-retries <n>   Edge TTS retries per clip with --voiceover edge;
+                            total attempts = 1 + n (default: ${DEFAULT_NARRATION_RETRIES})
   --review-dir <dir>        Write metadata.json, frames/, and contact-sheet.png for review
   --fps <n>                 Frames per second (default: ${DEFAULT_FPS})
   --width <n>               Output width in pixels (default: ${DEFAULT_WIDTH})
@@ -132,6 +135,7 @@ export function parseArgs(argv) {
     music: "auto",
     voiceover: DEFAULT_VOICEOVER,
     voice: DEFAULT_VOICE,
+    narrationRetries: DEFAULT_NARRATION_RETRIES,
     reviewDir: null,
     fps: DEFAULT_FPS,
     width: DEFAULT_WIDTH,
@@ -187,6 +191,17 @@ export function parseArgs(argv) {
       case "--voice":
         opts.voice = nextVal();
         break;
+      case "--narration-retries": {
+        const raw = nextVal();
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0) {
+          throw new Error(
+            `Invalid value for --narration-retries: "${raw}" (expected a non-negative integer)`,
+          );
+        }
+        opts.narrationRetries = n;
+        break;
+      }
       case "--review-dir":
         opts.reviewDir = nextVal();
         break;
@@ -1571,6 +1586,7 @@ async function main(argv) {
       voice: opts.voice,
       rate: DEFAULT_NARRATION_RATE,
       cacheDir,
+      retries: opts.narrationRetries,
       log: (line) => console.log(line),
     });
     narrated = computeNarratedTimeline(storyboard, narration.clips);

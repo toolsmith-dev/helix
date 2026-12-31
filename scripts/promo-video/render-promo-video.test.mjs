@@ -75,7 +75,30 @@ describe("render-promo-video parseArgs", () => {
     expect(opts.music).toBe("auto");
     expect(opts.voiceover).toBe("none");
     expect(opts.voice).toBe("en-US-AndrewNeural");
+    expect(opts.narrationRetries).toBe(4);
     expect(opts.reviewDir).toBeNull();
+  });
+
+  it("parses --narration-retries and validates it as a non-negative integer", () => {
+    expect(
+      parseArgs(["--storyboard", "story.json", "--narration-retries", "6"]).narrationRetries,
+    ).toBe(6);
+    expect(
+      parseArgs(["--storyboard", "story.json", "--narration-retries=0"]).narrationRetries,
+    ).toBe(0);
+    expect(parseArgs(["--storyboard", "story.json"]).narrationRetries).toBe(4);
+    expect(() =>
+      parseArgs(["--storyboard", "story.json", "--narration-retries", "-1"]),
+    ).toThrow(/Invalid value for --narration-retries/);
+    expect(() =>
+      parseArgs(["--storyboard", "story.json", "--narration-retries", "1.5"]),
+    ).toThrow(/Invalid value for --narration-retries/);
+    expect(() =>
+      parseArgs(["--storyboard", "story.json", "--narration-retries", "abc"]),
+    ).toThrow(/Invalid value for --narration-retries/);
+    expect(() => parseArgs(["--storyboard", "story.json", "--narration-retries"])).toThrow(
+      /Missing value for --narration-retries/,
+    );
   });
 
   it("parses --voiceover/--voice and validates them against the none|edge enum", () => {

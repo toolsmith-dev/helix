@@ -16,6 +16,7 @@ import {
   probeAudioDuration,
   readPcmWav,
   resolvePython,
+  retryBackoffMs,
   runCli,
   synthesizeNarration,
   validateVoiceId,
@@ -68,6 +69,7 @@ function writeWav(filePath, options) {
 function makeFakeRun({
   wavSeconds = 1,
   synthFailures = 0,
+  emptySynthOutputs = 0,
   pythonAvailable = true,
   python3Only = false,
 } = {}) {
@@ -100,6 +102,10 @@ function makeFakeRun({
         const outIdx = args.indexOf("--write-media");
         const outPath = args[outIdx + 1];
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        if (state.synthCalls <= synthFailures + emptySynthOutputs) {
+          fs.writeFileSync(outPath, Buffer.alloc(0));
+          return { status: 0, stdout: "", stderr: "" };
+        }
         fs.writeFileSync(outPath, Buffer.from("fake-mp3-bytes"));
         return { status: 0, stdout: "", stderr: "" };
       }
@@ -123,6 +129,16 @@ function makeFakeRun({
     return { status: 1, stdout: "", stderr: `unexpected command: ${command}` };
   };
   return { run, state };
+}
+
+function makeFakeSleep() {
+  const delays = [];
+  return {
+    delays,
+    sleep: (ms) => {
+      delays.push(ms);
+    },
+  };
 }
 
 describe("validateVoiceId / narrationCacheKey", () => {
@@ -298,15 +314,20 @@ describe("synthesizeNarration cache and retry behavior", () => {
     expect(second.clips.map((clip) => clip.cacheKey)).toEqual(first.clips.map((clip) => clip.cacheKey));
   });
 
-  it("retries transient synthesis failures once", () => {
+  it("retries transient synthesis failures once with a backoff sleep", () => {
     const dir = makeTempDir();
     const fake = makeFakeRun({ synthFailures: 1, wavSeconds: 0.5 });
+    const fakeSleep = makeFakeSleep();
     const result = synthesizeNarration({
       segments: [{ id: "intro", kind: "intro", text: "Retry me." }],
       cacheDir: path.join(dir, "cache"),
       run: fake.run,
+      sleep: fakeSleep.sleep,
     });
     expect(fake.state.synthCalls).toBe(2);
+    expect(fakeSleep.delays).toHaveLength(1);
+    expect(fakeSleep.delays[0]).toBeGreaterThanOrEqual(1500);
+    expect(fakeSleep.delays[0]).toBeLessThanOrEqual(1800);
     expect(result.clips[0].cacheHit).toBe(false);
     expect(result.clips[0].synthesized).toBe(true);
     expect(result.clips[0].durationSeconds).toBeCloseTo(0.5, 6);
@@ -315,14 +336,89 @@ describe("synthesizeNarration cache and retry behavior", () => {
   it("throws after exhausting the single retry", () => {
     const dir = makeTempDir();
     const fake = makeFakeRun({ synthFailures: 2 });
+    const fakeSleep = makeFakeSleep();
     expect(() =>
       synthesizeNarration({
         segments: [{ id: "intro", kind: "intro", text: "Always fails." }],
         cacheDir: path.join(dir, "cache"),
         run: fake.run,
+        sleep: fakeSleep.sleep,
       }),
     ).toThrow(/after 2 attempts/);
     expect(fake.state.synthCalls).toBe(2);
+    expect(fakeSleep.delays).toHaveLength(1);
+  });
+
+  it("waits with growing exponential backoff between attempts and succeeds on the last one", () => {
+    const dir = makeTempDir();
+    const fake = makeFakeRun({ synthFailures: 4, wavSeconds: 0.5 });
+    const fakeSleep = makeFakeSleep();
+    const result = synthesizeNarration({
+      segments: [{ id: "scene-a", kind: "scene", text: "Fifth time lucky." }],
+      cacheDir: path.join(dir, "cache"),
+      run: fake.run,
+      retries: 4,
+      sleep: fakeSleep.sleep,
+    });
+    expect(fake.state.synthCalls).toBe(5);
+    expect(fakeSleep.delays).toHaveLength(4);
+    expect(fakeSleep.delays[0]).toBeGreaterThanOrEqual(1500);
+    expect(fakeSleep.delays[0]).toBeLessThanOrEqual(1800);
+    expect(fakeSleep.delays[1]).toBeGreaterThanOrEqual(3000);
+    expect(fakeSleep.delays[1]).toBeLessThanOrEqual(3600);
+    expect(fakeSleep.delays[2]).toBeGreaterThanOrEqual(6000);
+    expect(fakeSleep.delays[2]).toBeLessThanOrEqual(7200);
+    expect(fakeSleep.delays[3]).toBe(8000);
+    for (let i = 1; i < fakeSleep.delays.length; i += 1) {
+      expect(fakeSleep.delays[i]).toBeGreaterThan(fakeSleep.delays[i - 1]);
+    }
+    expect(result.clips[0].cacheHit).toBe(false);
+    expect(result.clips[0].synthesized).toBe(true);
+    expect(result.clips[0].durationSeconds).toBeCloseTo(0.5, 6);
+    expect(fs.statSync(result.clips[0].mp3Path).size).toBeGreaterThan(0);
+  });
+
+  it("throws after exhausting the configured retry budget without sleeping after the last attempt", () => {
+    const dir = makeTempDir();
+    const fake = makeFakeRun({ synthFailures: 5 });
+    const fakeSleep = makeFakeSleep();
+    expect(() =>
+      synthesizeNarration({
+        segments: [{ id: "intro", kind: "intro", text: "Always fails." }],
+        cacheDir: path.join(dir, "cache"),
+        run: fake.run,
+        retries: 4,
+        sleep: fakeSleep.sleep,
+      }),
+    ).toThrow(/after 5 attempts/);
+    expect(fake.state.synthCalls).toBe(5);
+    expect(fakeSleep.delays).toHaveLength(4);
+  });
+
+  it("treats exit-0 empty synthesis output as a retryable failure", () => {
+    const dir = makeTempDir();
+    const fake = makeFakeRun({ emptySynthOutputs: 2, wavSeconds: 0.5 });
+    const fakeSleep = makeFakeSleep();
+    const result = synthesizeNarration({
+      segments: [{ id: "intro", kind: "intro", text: "Empty first." }],
+      cacheDir: path.join(dir, "cache"),
+      run: fake.run,
+      retries: 2,
+      sleep: fakeSleep.sleep,
+    });
+    expect(fake.state.synthCalls).toBe(3);
+    expect(fakeSleep.delays).toHaveLength(2);
+    expect(result.clips[0].synthesized).toBe(true);
+    expect(fs.statSync(result.clips[0].mp3Path).size).toBeGreaterThan(0);
+  });
+
+  it("computes capped exponential backoff with bounded jitter", () => {
+    expect(retryBackoffMs(1, { jitter: () => 0 })).toBe(1500);
+    expect(retryBackoffMs(1, { jitter: () => 1 })).toBe(1800);
+    expect(retryBackoffMs(2, { jitter: () => 0 })).toBe(3000);
+    expect(retryBackoffMs(3, { jitter: () => 0 })).toBe(6000);
+    expect(retryBackoffMs(4, { jitter: () => 0 })).toBe(8000);
+    expect(retryBackoffMs(10, { jitter: () => 1 })).toBe(8000);
   });
 
   it("rejects malformed voices before invoking Python", () => {

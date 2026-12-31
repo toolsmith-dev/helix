@@ -30,6 +30,9 @@ export const DEFAULT_CHANNELS = 2;
 export const DEFAULT_LEAD_IN_SECONDS = 0.25;
 export const DEFAULT_TAIL_SECONDS = 0.35;
 export const MAX_NARRATION_TOTAL_SECONDS = 240;
+export const RETRY_BACKOFF_BASE_MS = 1500;
+export const RETRY_BACKOFF_MAX_MS = 8000;
+const RETRY_BACKOFF_JITTER = 0.2;
 
 const VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}-(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*Neural$/;
 const RATE_RE = /^[+-]\d{1,3}%$/;
@@ -97,6 +100,30 @@ function defaultRun(command, args, options = {}) {
 
 function commandMissing(result) {
   return Boolean(result?.error);
+}
+
+/** Synchronous sleep used between TTS attempts (the surrounding pipeline is spawnSync). */
+export function defaultSleep(ms) {
+  const delay = Number(ms);
+  if (!Number.isFinite(delay) || delay <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.round(delay));
+}
+
+/**
+ * Delay before retrying after failed attempt `attempt` (1-based): 1.5s base,
+ * doubling each attempt, with 0-20% jitter, capped at 8s.
+ */
+export function retryBackoffMs(
+  attempt,
+  {
+    baseMs = RETRY_BACKOFF_BASE_MS,
+    maxMs = RETRY_BACKOFF_MAX_MS,
+    jitter = Math.random,
+  } = {},
+) {
+  const exponent = Math.max(0, Number(attempt) - 1);
+  const raw = baseMs * 2 ** exponent * (1 + jitter() * RETRY_BACKOFF_JITTER);
+  return Math.min(maxMs, Math.round(raw));
 }
 
 function failureDetail(result) {
@@ -222,6 +249,7 @@ function synthesizeClipToFile({
   outputPath,
   run,
   retries = 1,
+  sleep = defaultSleep,
   label = "segment",
 }) {
   const attempts = Math.max(1, 1 + (Number.isInteger(retries) ? retries : 1));
@@ -262,6 +290,9 @@ function synthesizeClipToFile({
       try {
         fs.rmSync(tempPath, { force: true });
       } catch {}
+    }
+    if (attempt < attempts) {
+      sleep(retryBackoffMs(attempt));
     }
   }
   throw new Error(
@@ -556,6 +587,7 @@ export function synthesizeNarration({
   pythonCommand = null,
   run = defaultRun,
   retries = 1,
+  sleep = defaultSleep,
   log = () => {},
 }) {
   const normalizedVoice = validateVoiceId(voice);
@@ -597,6 +629,7 @@ export function synthesizeNarration({
         outputPath: paths.mp3Path,
         run,
         retries,
+        sleep,
         label: `${segment.kind ?? "segment"} "${segment.id ?? "unknown"}"`,
       });
       synthesized = true;
@@ -677,6 +710,7 @@ export function synthesizeStoryboardNarration({
   ffprobe = "ffprobe",
   run = defaultRun,
   retries = 1,
+  sleep = defaultSleep,
   log = () => {},
 }) {
   const collected = collectNarrationSegments(storyboard, { requireAll: true });
@@ -689,6 +723,7 @@ export function synthesizeStoryboardNarration({
     ffprobe,
     run,
     retries,
+    sleep,
     log,
   });
   let cursor = 0;
