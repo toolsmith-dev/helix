@@ -11,8 +11,26 @@ use crate::teamwork::{TeamworkRun, TeamworkTask};
 use super::compiler::parse_workflow_node_config;
 use super::schema::{
     LoopExhaustedPolicy, WorkflowDefinition, WorkflowInputType, WorkflowOutputField,
-    WorkflowOutputType, CHECK_HUMAN_GATE_OUTPUT_FIELDS,
+    WorkflowOutputType, CHECK_HUMAN_GATE_OUTPUT_FIELDS, LOOP_BUILTIN_OUTPUT_FIELDS,
 };
+
+fn seed_loop_output_defaults(
+    map: &mut BTreeMap<String, Value>,
+    gates_on_exhausted: bool,
+    evaluator_output_keys: &[String],
+) {
+    for key in LOOP_BUILTIN_OUTPUT_FIELDS {
+        map.entry(key.to_string()).or_insert(Value::Null);
+    }
+    for key in evaluator_output_keys {
+        map.entry(key.clone()).or_insert(Value::Null);
+    }
+    if gates_on_exhausted {
+        for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+            map.entry(key.to_string()).or_insert(Value::Null);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -135,11 +153,29 @@ impl TemplateContext {
                 .output_schema_json
                 .as_deref()
                 .and_then(|raw| parse_output_schema_json(raw).ok());
+            let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
             let check_gates_on_fail = task.node_kind == "check"
-                && parse_workflow_node_config(task.node_config_json.as_deref())
-                    .and_then(|cfg| cfg.on_fail)
-                    .and_then(|on_fail| on_fail.action)
+                && node_cfg
+                    .as_ref()
+                    .and_then(|cfg| cfg.on_fail.as_ref())
+                    .and_then(|on_fail| on_fail.action.as_deref())
                     .is_some_and(|action| action.trim() == "human_gate");
+            let loop_gates_on_exhausted = task.node_kind == "loop"
+                && node_cfg
+                    .as_ref()
+                    .and_then(|cfg| cfg.on_exhausted)
+                    .unwrap_or(LoopExhaustedPolicy::HumanGate)
+                    == LoopExhaustedPolicy::HumanGate;
+            let loop_evaluator_output_keys: Vec<String> = if task.node_kind == "loop" {
+                node_cfg
+                    .as_ref()
+                    .and_then(|cfg| cfg.evaluator.as_ref())
+                    .map(|ev| ev.outputs.keys().cloned().collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let seed_all_schema_fields = task.node_kind == "loop";
 
             if task.status == "skipped" {
                 // Seed all declared schema fields (both required and optional) as Null, and for
@@ -169,32 +205,11 @@ impl TemplateContext {
                         }
                     }
                 } else if task.node_kind == "loop" {
-                    for key in [
-                        "verdict",
-                        "passed",
-                        "exhausted",
-                        "findings",
-                        "iterations",
-                        "iterationsUsed",
-                        "iterations_used",
-                        "maxIterations",
-                        "history",
-                        "telemetry",
-                        "totalDurationMs",
-                        "lastPostFixCheck",
-                    ] {
-                        seeded.entry(key.to_string()).or_insert(Value::Null);
-                    }
-                    let loop_gates_on_exhausted =
-                        parse_workflow_node_config(task.node_config_json.as_deref())
-                            .and_then(|cfg| cfg.on_exhausted)
-                            .unwrap_or(LoopExhaustedPolicy::HumanGate)
-                            == LoopExhaustedPolicy::HumanGate;
-                    if loop_gates_on_exhausted {
-                        for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
-                            seeded.entry(key.to_string()).or_insert(Value::Null);
-                        }
-                    }
+                    seed_loop_output_defaults(
+                        &mut seeded,
+                        loop_gates_on_exhausted,
+                        &loop_evaluator_output_keys,
+                    );
                 }
                 if task.node_kind == "human_gate" {
                     for key in ["decision", "note", "resolvedAt"] {
@@ -215,7 +230,7 @@ impl TemplateContext {
                         .unwrap_or_default();
                     if let Some(schema) = parsed_schema {
                         for (field_name, field_spec) in schema {
-                            if !field_spec.required {
+                            if seed_all_schema_fields || !field_spec.required {
                                 map.entry(field_name).or_insert(Value::Null);
                             }
                         }
@@ -224,6 +239,13 @@ impl TemplateContext {
                         for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
                             map.entry(key.to_string()).or_insert(Value::Null);
                         }
+                    }
+                    if task.node_kind == "loop" {
+                        seed_loop_output_defaults(
+                            &mut map,
+                            loop_gates_on_exhausted,
+                            &loop_evaluator_output_keys,
+                        );
                     }
                     if !map.is_empty() || val.is_object() {
                         ctx.steps.insert(task.task_key.clone(), map);
@@ -235,16 +257,23 @@ impl TemplateContext {
             // Completed steps whose schema only has optional fields (or omitted optional fields
             // without an `outputs_json` blob) still expose those optional fields as Null.
             if task.status == "completed" {
+                let mut seeded = BTreeMap::new();
                 if let Some(schema) = parsed_schema {
-                    let mut optional_nulls = BTreeMap::new();
                     for (field_name, field_spec) in schema {
-                        if !field_spec.required {
-                            optional_nulls.insert(field_name, Value::Null);
+                        if seed_all_schema_fields || !field_spec.required {
+                            seeded.insert(field_name, Value::Null);
                         }
                     }
-                    if !optional_nulls.is_empty() {
-                        ctx.steps.insert(task.task_key.clone(), optional_nulls);
-                    }
+                }
+                if task.node_kind == "loop" {
+                    seed_loop_output_defaults(
+                        &mut seeded,
+                        loop_gates_on_exhausted,
+                        &loop_evaluator_output_keys,
+                    );
+                }
+                if !seeded.is_empty() {
+                    ctx.steps.insert(task.task_key.clone(), seeded);
                 }
             }
         }
@@ -1252,6 +1281,10 @@ fn traverse_nested_value<'a>(
                     )
                 })?;
             }
+            // Optional object outputs (e.g. `lastPostFixCheck` when no post-fix check ran)
+            // resolve to `null`; nested field access on `null` stays `null` instead of
+            // failing interpolation for guarded/optional references.
+            Value::Null => return Ok(Value::Null),
             _ => {
                 return Err(format!(
                     "Unresolved template reference '{}': cannot access field '{}' on {}",

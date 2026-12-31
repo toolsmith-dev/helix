@@ -25,7 +25,7 @@ use super::schema::{
     WorkflowFormat, WorkflowInputType, WorkflowOutputField, WorkflowOutputType,
     WorkflowRoleBinding, WorkflowSourceKind, WorkflowStep, WorkflowStepKind, WorkflowTargetScope,
     WorkflowValidationDiagnostic, WorkflowValidationResult, CHECK_HUMAN_GATE_OUTPUT_FIELDS,
-    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
+    LOOP_BUILTIN_OUTPUT_FIELDS, MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
 
 pub fn validate_workflow(
@@ -1120,20 +1120,7 @@ fn compute_allowed_step_outputs(step: &WorkflowStep) -> HashSet<String> {
             }
         }
         WorkflowStepKind::Loop => {
-            for builtin in [
-                "verdict",
-                "passed",
-                "exhausted",
-                "findings",
-                "iterations",
-                "iterationsUsed",
-                "iterations_used",
-                "maxIterations",
-                "history",
-                "telemetry",
-                "totalDurationMs",
-                "lastPostFixCheck",
-            ] {
+            for builtin in LOOP_BUILTIN_OUTPUT_FIELDS {
                 set.insert(builtin.to_string());
             }
             if let Some(ref ev) = step.evaluator {

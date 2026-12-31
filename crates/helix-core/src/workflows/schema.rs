@@ -23,6 +23,23 @@ pub const DEFAULT_LOOP_ITERATIONS: u32 = 3;
 pub(crate) const CHECK_HUMAN_GATE_OUTPUT_FIELDS: [&str; 4] =
     ["decision", "note", "resolvedAt", "approvedByHuman"];
 
+/// Built-in output keys exposed by every loop step (mirrored by runtime
+/// `build_loop_outputs_value`, validator allowed outputs, and template seeding).
+pub(crate) const LOOP_BUILTIN_OUTPUT_FIELDS: [&str; 12] = [
+    "verdict",
+    "passed",
+    "exhausted",
+    "findings",
+    "iterations",
+    "iterationsUsed",
+    "iterations_used",
+    "maxIterations",
+    "history",
+    "telemetry",
+    "totalDurationMs",
+    "lastPostFixCheck",
+];
+
 pub fn validate_workflow_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() {
         return Err("Workflow slug cannot be empty".to_string());

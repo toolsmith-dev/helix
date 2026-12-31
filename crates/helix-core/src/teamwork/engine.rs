@@ -5803,9 +5803,10 @@ fn build_loop_outputs_value(
     map.insert("history".to_string(), json!(history));
     map.insert("telemetry".to_string(), json!(telemetry));
     map.insert("totalDurationMs".to_string(), json!(total_duration_ms));
-    if let Some(check) = last_post_fix_check {
-        map.insert("lastPostFixCheck".to_string(), json!(check));
-    }
+    // Always expose `lastPostFixCheck`: validator and template seeding allow it for every
+    // loop step, so a loop that never ran a post-fix check must resolve to `null` instead
+    // of leaving downstream `${{ steps.<loop>.outputs.lastPostFixCheck }}` unresolved.
+    map.insert("lastPostFixCheck".to_string(), json!(last_post_fix_check));
     Value::Object(map)
 }
 
@@ -5890,9 +5891,13 @@ fn build_loop_exhausted_gate_payload(
     upstream_outputs.insert("findings".to_string(), json!(remaining_findings));
     upstream_outputs.insert("iterationsUsed".to_string(), json!(iterations_used));
     upstream_outputs.insert("maxIterations".to_string(), json!(max_iterations));
-    if let Some(ref check) = last_post_fix_check {
-        upstream_outputs.insert("lastPostFixCheck".to_string(), json!(check));
-    }
+    upstream_outputs.insert(
+        "lastPostFixCheck".to_string(),
+        match &last_post_fix_check {
+            Some(check) => json!(check),
+            None => Value::Null,
+        },
+    );
 
     let mut summary_pills = vec![json!({
         "stepId": task.task_key,

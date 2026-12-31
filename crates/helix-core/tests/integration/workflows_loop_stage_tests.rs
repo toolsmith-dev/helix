@@ -2865,3 +2865,510 @@ stages:
             && i.id == format!("workflow_gate:{}", abort_loop_task.id)
     }));
 }
+
+// ---------------------------------------------------------------------------
+// 10. Loop `lastPostFixCheck` Output Parity (null when absent, object when run)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_exhausted_max_iterations_one_without_postfix_check_emits_null_and_interpolates_after_approve()
+{
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-max1-no-pfc");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "MaxOneNoPfc").await;
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-max1-no-pfc
+name: Loop Max1 No PostFixCheck
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Single Iteration Review Loop
+        maxIterations: 1
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+  - id: ship
+    name: Ship
+    steps:
+      - id: downstream_check
+        kind: check
+        title: Downstream Check
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#,
+        downstream_cmd = cmd_echo_stdout(
+            "PFC=[${{ steps.review_loop.outputs.lastPostFixCheck }}] PFC_PASSED=[${{ steps.review_loop.outputs.lastPostFixCheck.passed }}] VERDICT=${{ steps.review_loop.outputs.verdict }} PASSED=${{ steps.review_loop.outputs.passed }} EXHAUSTED=${{ steps.review_loop.outputs.exhausted }} MAX=${{ steps.review_loop.outputs.maxIterations }} DECISION=${{ steps.review_loop.outputs.decision }} APPROVED=${{ steps.review_loop.outputs.approvedByHuman }}"
+        )
+    );
+
+    let validation = validate_workflow(&wf_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        validation.valid,
+        "workflow must validate: {:?}",
+        validation.diagnostics
+    );
+    assert!(
+        !validation
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "UNKNOWN_OUTPUT_REFERENCE"),
+        "lastPostFixCheck reference must be allowed: {:?}",
+        validation.diagnostics
+    );
+
+    let (run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+
+    let runner = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            "Still failing on sole iteration",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": ["remaining-finding"]
+            })),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        LoopSubstepPhase::Optimizer => {
+            panic!("optimizer must not run when maxIterations is 1 and the sole evaluation needs fix")
+        }
+    });
+
+    let sink = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let acp = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    assert_eq!(runner.evaluator_calls().len(), 1);
+    assert_eq!(runner.optimizer_calls().len(), 0);
+
+    let snap_paused = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("paused snapshot");
+    assert_eq!(snap_paused.run.status, "awaiting_gate");
+    let loop_task = snap_paused
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_loop")
+        .expect("loop task");
+    assert_eq!(loop_task.status, "awaiting_gate");
+    let loop_task_id = loop_task.id.clone();
+
+    let outputs: Value =
+        serde_json::from_str(loop_task.outputs_json.as_deref().expect("loop outputs_json"))
+            .expect("parse loop outputs");
+    for key in [
+        "verdict",
+        "passed",
+        "exhausted",
+        "findings",
+        "iterations",
+        "iterationsUsed",
+        "iterations_used",
+        "maxIterations",
+        "history",
+        "telemetry",
+        "totalDurationMs",
+    ] {
+        assert!(
+            outputs.get(key).is_some(),
+            "loop outputs missing built-in key '{}': {}",
+            key,
+            outputs
+        );
+    }
+    assert_eq!(
+        outputs.get("lastPostFixCheck"),
+        Some(&Value::Null),
+        "lastPostFixCheck key must be present as null when no post-fix check ran: {}",
+        outputs
+    );
+
+    let gate_payload: Value = serde_json::from_str(
+        loop_task
+            .gate_payload_json
+            .as_deref()
+            .expect("gate_payload_json"),
+    )
+    .expect("parse gate payload");
+    assert_eq!(gate_payload.get("lastPostFixCheck"), Some(&Value::Null));
+    assert_eq!(
+        gate_payload["upstreamOutputs"].get("lastPostFixCheck"),
+        Some(&Value::Null)
+    );
+
+    let approve_res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run.id.clone(),
+            task_id: loop_task_id,
+            decision: "approve".to_string(),
+            note: Some("Ship as-is".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("resolve_workflow_gate approve");
+    assert!(!approve_res.already_resolved);
+    assert_eq!(approve_res.decision, "approve");
+    assert_eq!(approve_res.task_status, "completed");
+    assert_eq!(approve_res.run_status, "running");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let cur = get_teamwork_run(&db, &run.id).await.unwrap();
+        if cur.status == "completed" {
+            break;
+        }
+        assert!(
+            matches!(cur.status.as_str(), "running" | "synthesizing"),
+            "approved run stopped before completing: status={} error={:?}",
+            cur.status,
+            cur.error
+        );
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for approved loop run to complete (status={})",
+            cur.status
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let snap_done = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("completed snapshot");
+    assert_eq!(snap_done.run.status, "completed");
+    let approved_loop_task = snap_done
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_loop")
+        .expect("approved loop task");
+    let approved_outputs: Value =
+        serde_json::from_str(approved_loop_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(approved_outputs.get("lastPostFixCheck"), Some(&Value::Null));
+    assert_eq!(approved_outputs["decision"], "approve");
+    assert_eq!(approved_outputs["approvedByHuman"], true);
+
+    let downstream = snap_done
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream task");
+    assert_eq!(downstream.status, "completed");
+    let downstream_out: Value =
+        serde_json::from_str(downstream.outputs_json.as_deref().unwrap()).unwrap();
+    let stdout = downstream_out["stdout_tail"].as_str().unwrap_or_default();
+    assert!(
+        stdout.contains("PFC=[]")
+            && stdout.contains("PFC_PASSED=[]")
+            && stdout.contains("VERDICT=NEEDS_FIX")
+            && stdout.contains("PASSED=false")
+            && stdout.contains("EXHAUSTED=true")
+            && stdout.contains("MAX=1")
+            && stdout.contains("DECISION=approve")
+            && stdout.contains("APPROVED=true"),
+        "downstream check must interpolate null lastPostFixCheck cleanly, got stdout: {} (error: {:?})",
+        stdout,
+        downstream_out["error"]
+    );
+    assert!(
+        !stdout.contains("Unresolved template reference") && !stdout.contains("${{"),
+        "downstream output must not contain unresolved template errors: {}",
+        stdout
+    );
+}
+
+#[tokio::test]
+async fn loop_configured_postfix_check_never_run_still_emits_null_key() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-max1-pfc-never-run");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "MaxOnePfcNeverRun").await;
+
+    let wf_yaml = r#"apiVersion: helix.workflow/v1
+id: loop-max1-pfc-never-run
+name: Loop Max1 Configured PostFixCheck Never Run
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Single Iteration Review Loop With PostFixCheck
+        maxIterations: 1
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{ loop.iteration }}/${{ loop.maxIterations }}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{ loop.previousFindings }}"
+        postFixCheck:
+          title: Never Run Post Fix Check
+          command: "echo SHOULD_NEVER_RUN"
+          expect: exit_0
+          timeoutSeconds: 30
+"#;
+
+    let validation = validate_workflow(wf_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        validation.valid,
+        "workflow must validate: {:?}",
+        validation.diagnostics
+    );
+
+    let (run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, wf_yaml, BTreeMap::new()).await;
+
+    let runner = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            "Still failing on sole iteration",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": ["remaining-finding"]
+            })),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        LoopSubstepPhase::Optimizer => {
+            panic!("optimizer and its postFixCheck must not run when maxIterations is 1")
+        }
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    assert_eq!(runner.evaluator_calls().len(), 1);
+    assert_eq!(runner.optimizer_calls().len(), 0);
+
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("paused snapshot");
+    assert_eq!(snap.run.status, "awaiting_gate");
+    let loop_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_loop")
+        .expect("loop task");
+    assert_eq!(loop_task.status, "awaiting_gate");
+
+    let outputs: Value =
+        serde_json::from_str(loop_task.outputs_json.as_deref().expect("loop outputs_json"))
+            .expect("parse loop outputs");
+    assert_eq!(
+        outputs.get("lastPostFixCheck"),
+        Some(&Value::Null),
+        "configured-but-never-run postFixCheck must still expose lastPostFixCheck as null: {}",
+        outputs
+    );
+    let history = outputs["history"].as_array().expect("history array");
+    assert_eq!(history.len(), 1);
+    assert!(
+        history[0].get("postFixCheck").map(Value::is_null).unwrap_or(true),
+        "sole iteration must not record a postFixCheck: {}",
+        history[0]
+    );
+}
+
+#[tokio::test]
+async fn loop_with_actual_postfix_check_preserves_object_and_interpolates_downstream() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-real-pfc");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "RealPfc").await;
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-real-postfix-object
+name: Loop Real PostFixCheck Object
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Two Iteration Review Loop With PostFixCheck
+        maxIterations: 2
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+        postFixCheck:
+          title: Real Post Fix Check
+          command: "echo PFC_REAL_OK"
+          expect: exit_0
+          timeoutSeconds: 30
+  - id: ship
+    name: Ship
+    steps:
+      - id: downstream_check
+        kind: check
+        title: Downstream Check
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#,
+        downstream_cmd = cmd_echo_stdout(
+            "PFC_PASSED=${{ steps.review_loop.outputs.lastPostFixCheck.passed }} PFC_EXIT=${{ steps.review_loop.outputs.lastPostFixCheck.exitCode }} PFC_CMD=${{ steps.review_loop.outputs.lastPostFixCheck.command }}"
+        )
+    );
+
+    let validation = validate_workflow(&wf_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        validation.valid,
+        "workflow must validate: {:?}",
+        validation.diagnostics
+    );
+
+    let (run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+
+    let runner = ScriptedLoopRunner::new(|req| match (req.phase.clone(), req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "Needs a fix",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": ["fix-me"]
+            })),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => Ok(ok_substep_result(
+            "Applied fix",
+            None,
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        (LoopSubstepPhase::Evaluator, 2) => Ok(ok_substep_result(
+            "Looks good now",
+            Some(json!({
+                "verdict": "APPROVE",
+                "findings": []
+            })),
+            LoopSubstepTelemetry::default(),
+            10,
+        )),
+        other => panic!("unexpected substep call: {:?}", other),
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    assert_eq!(runner.evaluator_calls().len(), 2);
+    assert_eq!(runner.optimizer_calls().len(), 1);
+
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("completed snapshot");
+    assert_eq!(snap.run.status, "completed");
+    let loop_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_loop")
+        .expect("loop task");
+    assert_eq!(loop_task.status, "completed");
+    let outputs: Value =
+        serde_json::from_str(loop_task.outputs_json.as_deref().expect("loop outputs_json"))
+            .expect("parse loop outputs");
+    let pfc = &outputs["lastPostFixCheck"];
+    assert!(
+        pfc.is_object(),
+        "real post-fix record must remain an object, got: {}",
+        pfc
+    );
+    assert_eq!(pfc["command"], "echo PFC_REAL_OK");
+    assert_eq!(pfc["passed"], true);
+    assert_eq!(pfc["exitCode"], 0);
+    assert!(pfc["stdoutTail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("PFC_REAL_OK"));
+
+    let downstream = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "downstream_check")
+        .expect("downstream task");
+    assert_eq!(downstream.status, "completed");
+    let downstream_out: Value =
+        serde_json::from_str(downstream.outputs_json.as_deref().unwrap()).unwrap();
+    let stdout = downstream_out["stdout_tail"].as_str().unwrap_or_default();
+    assert!(
+        stdout.contains("PFC_PASSED=true")
+            && stdout.contains("PFC_EXIT=0")
+            && stdout.contains("PFC_CMD=echo PFC_REAL_OK"),
+        "downstream check must interpolate real lastPostFixCheck object fields, got: {}",
+        stdout
+    );
+}
