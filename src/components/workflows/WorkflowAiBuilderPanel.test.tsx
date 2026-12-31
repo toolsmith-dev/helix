@@ -15,6 +15,7 @@ import type {
   WorkflowDefinition,
   WorkflowValidationDiagnostic,
 } from "../../types";
+import AppTooltipLayer from "../AppTooltipLayer";
 import WorkflowAiBuilderPanel, {
   type WorkflowAiBuilderPanelProps,
 } from "./WorkflowAiBuilderPanel";
@@ -612,5 +613,207 @@ describe("WorkflowAiBuilderPanel", () => {
       "Applied to editor",
     );
     expect(textarea.value).toBe("");
+  });
+
+  it("defaults the Ask me first switch to ON and sends clarifyFirst accordingly", async () => {
+    generateWorkflowWithAiMock.mockResolvedValue(makeResult());
+    renderPanel();
+
+    const toggle = screen.getByTestId("workflow-ai-clarify-toggle");
+    expect(toggle).toHaveAttribute("role", "switch");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(toggle).toHaveAttribute(
+      "title",
+      "Grill me — answer a couple of quick questions before generating.",
+    );
+    expect(toggle).toHaveTextContent("Ask me first");
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Build a CI workflow" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    await screen.findByTestId("workflow-ai-result-card");
+    expect(generateWorkflowWithAiMock.mock.calls[0][0]).toMatchObject({
+      prompt: "Build a CI workflow",
+      clarifyFirst: true,
+    });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.change(textarea, { target: { value: "Add a lint check" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    });
+    expect(generateWorkflowWithAiMock.mock.calls[1][0]).toMatchObject({
+      prompt: "Add a lint check",
+      clarifyFirst: false,
+    });
+  });
+
+  it("renders clarifying questions from a needsInput result and sends formatted answers as a forced-draft follow-up", async () => {
+    generateWorkflowWithAiMock.mockResolvedValueOnce(
+      makeResult({
+        rawContent: "",
+        definition: null,
+        valid: false,
+        summary: "A few details are needed before drafting this workflow.",
+        outcome: "needsInput",
+        questions: [
+          {
+            header: "Deploy target",
+            question: "Where should the release be deployed?",
+            options: [
+              { label: "Staging", description: "Deploy to staging first" },
+              { label: "Production", description: "Deploy straight to production" },
+            ],
+            multiSelect: false,
+          },
+        ],
+      }),
+    );
+    renderPanel();
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Build a deploy workflow" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    const questionsCard = await screen.findByTestId(
+      "workflow-ai-questions-card",
+    );
+    expect(screen.getByText("A few quick questions")).toBeInTheDocument();
+    expect(within(questionsCard).getByText("Deploy target")).toBeInTheDocument();
+    expect(
+      within(questionsCard).getByText(
+        "Where should the release be deployed?",
+      ),
+    ).toBeInTheDocument();
+    expect(within(questionsCard).getByText("Staging")).toBeInTheDocument();
+    expect(
+      within(questionsCard).getByText("Deploy to staging first"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-result-card"),
+    ).not.toBeInTheDocument();
+    expect(textarea.value).toBe("");
+
+    const openQuestionRequest = generateWorkflowWithAiMock.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(openQuestionRequest.clarifyFirst).toBe(true);
+
+    generateWorkflowWithAiMock.mockResolvedValueOnce(
+      makeResult({ summary: "Built the staging deploy workflow." }),
+    );
+    fireEvent.click(within(questionsCard).getByRole("button", { name: /Staging/i }));
+    const submitAnswer = within(questionsCard).getByRole("button", {
+      name: "Submit answer",
+    });
+    expect(submitAnswer).toBeEnabled();
+    fireEvent.click(submitAnswer);
+
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    });
+    const answerRequest = generateWorkflowWithAiMock.mock.calls[1][0] as Record<
+      string,
+      unknown
+    >;
+    expect(answerRequest).toMatchObject({
+      clarifyFirst: false,
+      history: [
+        { role: "user", content: "Build a deploy workflow" },
+        {
+          role: "assistant",
+          content: "1. Where should the release be deployed?",
+        },
+      ],
+    });
+    expect(answerRequest.prompt).toContain(
+      "Where should the release be deployed?",
+    );
+    expect(answerRequest.prompt).toContain("Staging");
+
+    await screen.findByTestId("workflow-ai-result-card");
+    // The answered questions card remains visible but is disabled.
+    const persistedQuestionsCard = screen.getByTestId(
+      "workflow-ai-questions-card",
+    );
+    expect(
+      within(persistedQuestionsCard).getByRole("button", {
+        name: "Submit answer",
+      }),
+    ).toBeDisabled();
+  });
+
+  it("shows a localized project chip only when a project name is attached and exposes the Captain tip tooltip", () => {
+    renderPanel({ projectName: "Helix Workspace" });
+    const chip = screen.getByTestId("workflow-ai-project-chip");
+    expect(chip).toHaveTextContent("Project: Helix Workspace");
+    expect(chip).toHaveAttribute(
+      "title",
+      "Using project context from Helix Workspace",
+    );
+
+    const tip = screen.getByTestId("workflow-ai-captain-tip");
+    expect(tip).toHaveAccessibleName("Tip: create workflows with Captain");
+    expect(tip).toHaveAccessibleDescription(
+      "Simpler option: ask Captain in chat to create a workflow for you. Captain builds it and tests it for you.",
+    );
+    expect(tip).toHaveAttribute(
+      "title",
+      "Simpler option: ask Captain in chat to create a workflow for you. Captain builds it and tests it for you.",
+    );
+  });
+
+  it("hides the project chip when no project name is available", () => {
+    renderPanel({ projectName: null });
+    expect(
+      screen.queryByTestId("workflow-ai-project-chip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a single Captain tip tooltip on hover and focus with Escape dismissal", async () => {
+    renderPanel({ projectName: "Helix Workspace" });
+    render(<AppTooltipLayer />);
+
+    const tip = screen.getByTestId("workflow-ai-captain-tip");
+    const tipCopy =
+      "Simpler option: ask Captain in chat to create a workflow for you. Captain builds it and tests it for you.";
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(tip).toHaveAccessibleName("Tip: create workflows with Captain");
+    expect(tip).toHaveAccessibleDescription(tipCopy);
+
+    // Hover shows exactly one tooltip after the AppTooltipLayer delay.
+    fireEvent.mouseOver(tip);
+    await waitFor(() => {
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent(tipCopy);
+    });
+
+    fireEvent.mouseOut(tip, { relatedTarget: document.body });
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+
+    // Keyboard focus shows the tooltip immediately.
+    fireEvent.focusIn(tip);
+    await waitFor(() => {
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0]).toHaveTextContent(tipCopy);
+    });
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+    fireEvent.focusOut(tip);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 });

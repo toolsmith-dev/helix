@@ -581,7 +581,7 @@ fn insert_core_and_workflow_paths(paths: &mut serde_json::Map<String, Value>) {
             "Workflows",
             "generateWorkflowWithAi",
             "Generate or refine a workflow with AI",
-            "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands, and up to 3 automatic validation-driven repair passes. Impossible requests return an `unsupported` outcome with a friendly explanation and alternatives instead of an error. Progress is broadcast on the `workflow-ai-progress` event.",
+            "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands and bounded project context, and up to 3 automatic validation-driven repair passes. When `clarifyFirst` is true, missing material details may produce a `needsInput` outcome with one round of clarifying questions; after answers are supplied the draft is forced. Impossible requests return an `unsupported` outcome with a friendly explanation and alternatives instead of an error. Progress is broadcast on the `workflow-ai-progress` event.",
             json!({
                 "type": "object",
                 "required": ["input"],
@@ -1148,7 +1148,39 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 "history": {
                     "type": ["array", "null"],
                     "items": { "$ref": "#/components/schemas/WorkflowAiConversationTurn" }
+                },
+                "clarifyFirst": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, the model may ask one round of clarifying questions before drafting. Follow-up requests after answers must set this to false to force a draft."
                 }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowAiQuestionOption".to_string(),
+        json!({
+            "type": "object",
+            "required": ["label"],
+            "properties": {
+                "label": { "type": "string" },
+                "description": { "type": ["string", "null"] }
+            }
+        }),
+    );
+    schemas.insert(
+        "WorkflowAiQuestion".to_string(),
+        json!({
+            "type": "object",
+            "required": ["question", "options", "multiSelect"],
+            "properties": {
+                "header": { "type": ["string", "null"] },
+                "question": { "type": "string" },
+                "options": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/WorkflowAiQuestionOption" }
+                },
+                "multiSelect": { "type": "boolean" }
             }
         }),
     );
@@ -1208,8 +1240,8 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                 },
                 "outcome": {
                     "type": "string",
-                    "enum": ["generated", "invalid", "unsupported"],
-                    "description": "`generated` = valid draft, `invalid` = still has validation errors after all repair attempts, `unsupported` = request cannot be expressed as a Helix workflow."
+                    "enum": ["generated", "invalid", "unsupported", "needsInput"],
+                    "description": "`generated` = valid draft, `invalid` = still has validation errors after all repair attempts, `unsupported` = request cannot be expressed as a Helix workflow, `needsInput` = clarifying questions are required before drafting."
                 },
                 "assistantMessage": {
                     "type": ["string", "null"],
@@ -1219,6 +1251,11 @@ fn insert_workflow_schemas(schemas: &mut serde_json::Map<String, Value>) {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Concrete alternative workflow requests for unsupported outcomes."
+                },
+                "questions": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/WorkflowAiQuestion" },
+                    "description": "Clarifying questions for `needsInput` outcomes; omitted otherwise."
                 }
             }
         }),

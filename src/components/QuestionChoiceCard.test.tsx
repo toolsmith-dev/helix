@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import i18n from "../i18n";
 import {
   AnsweredQuestionCard,
   doesUserReplyAnswerQuestions,
@@ -326,6 +327,35 @@ describe("QuestionChoiceCard", () => {
     } finally {
       openSpy.mockRestore();
     }
+  });
+
+  it("localizes reusable labels across locales and renders folded option descriptions separately", async () => {
+    await i18n.changeLanguage("de");
+    render(
+      <QuestionChoiceCard
+        questions={[
+          {
+            question: "Zielumgebung?",
+            isMultiSelect: false,
+            options: [
+              "Staging — Kurze Beschreibung für Staging",
+              "Produktion — Direkt live",
+            ],
+          },
+        ]}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Eine auswählen")).toBeInTheDocument();
+    expect(screen.getByText("Staging")).toBeInTheDocument();
+    expect(
+      screen.getByText("Kurze Beschreibung für Staging"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Antwort absenden" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Eigene Antwort/i })).toBeInTheDocument();
   });
 });
 

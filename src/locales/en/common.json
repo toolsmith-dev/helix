@@ -67,5 +67,22 @@
     "dismissOne": "Dismiss",
     "resumeFailed": "Failed to resume interrupted sessions.",
     "dismissFailed": "Failed to dismiss interrupted sessions."
+  },
+  "questionCard": {
+    "defaultQuestionTitle": "Choose an option",
+    "selectOne": "Select one",
+    "selectMultiple": "Select multiple",
+    "recommended": "Recommended",
+    "customAnswer": "Custom answer",
+    "customAnswerAria": "Custom answer for {{question}}",
+    "customAnswerPlaceholder": "Type your custom answer...",
+    "replyPlaceholder": "Type your reply...",
+    "submitAnswer": "Submit answer",
+    "sendAnswer": "Send answer",
+    "answered": "Answered",
+    "unanswered": "Unanswered",
+    "custom": "Custom",
+    "showAllOptions": "Show all {{count}} options",
+    "hideOtherOptions": "Hide other options"
   }
 }

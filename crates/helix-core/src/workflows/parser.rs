@@ -755,6 +755,20 @@ fn inspect_raw_yaml_schema(
                                     ),
                                 });
                             }
+                        } else if !max_iter_val.is_u64() {
+                            diags.push(WorkflowValidationDiagnostic {
+                                path: format!("{}.maxIterations", step_path),
+                                line: line_map
+                                    .get(&format!("{}.maxIterations", step_path))
+                                    .or_else(|| line_map.get(&step_path))
+                                    .copied(),
+                                severity: WorkflowDiagnosticSeverity::Error,
+                                code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                                message: format!(
+                                    "Loop maxIterations must be a literal integer {}..={}; templates are not allowed",
+                                    MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS
+                                ),
+                            });
                         }
                     }
 
@@ -777,6 +791,21 @@ fn inspect_raw_yaml_schema(
                                         ),
                                     });
                                 }
+                            } else if !max_iter_val.is_u64() {
+                                diags.push(WorkflowValidationDiagnostic {
+                                    path: format!("{}.onFail.maxIterations", step_path),
+                                    line: line_map
+                                        .get(&format!("{}.onFail.maxIterations", step_path))
+                                        .or_else(|| line_map.get(&format!("{}.onFail", step_path)))
+                                        .or_else(|| line_map.get(&step_path))
+                                        .copied(),
+                                    severity: WorkflowDiagnosticSeverity::Error,
+                                    code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                                    message: format!(
+                                        "Step onFail.maxIterations must be a literal integer {}..={}; templates are not allowed",
+                                        MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS
+                                    ),
+                                });
                             }
                         }
                     }
@@ -2040,8 +2069,30 @@ fn parse_markdown_step(
                         ),
                     }]);
                 }
+                max_iterations = u32::try_from(n).ok();
+            } else if v.is_u64() {
+                return Err(vec![WorkflowValidationDiagnostic {
+                    path: format!("{}.maxIterations", step_path),
+                    line: line_map.get(&format!("{}.maxIterations", step_path)).copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                    message: format!(
+                        "Loop step '{}' maxIterations must be between {} and {} (got {:?})",
+                        id, MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, v
+                    ),
+                }]);
+            } else {
+                return Err(vec![WorkflowValidationDiagnostic {
+                    path: format!("{}.maxIterations", step_path),
+                    line: line_map.get(&format!("{}.maxIterations", step_path)).copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                    message: format!(
+                        "Loop step '{}' maxIterations must be a literal integer {}..={}; templates are not allowed",
+                        id, MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS
+                    ),
+                }]);
             }
-            max_iterations = v.as_u64().and_then(|n| u32::try_from(n).ok());
         }
         if let Some(v) = yaml_get(&val, "passWhen").or_else(|| yaml_get(&val, "pass_when")) {
             pass_when = v.as_str().map(str::to_string);

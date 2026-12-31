@@ -9275,6 +9275,11 @@ function App() {
         initialSlug={workflowEditorState.initialSlug}
         initialTitle={workflowEditorState.initialTitle}
         projectId={workflowEditorState.projectId}
+        projectName={
+          (workflowEditorState.projectId
+            ? projects.find((p) => p.id === workflowEditorState.projectId)?.name
+            : null) ?? null
+        }
         hasGitProject={Boolean(
           workflowEditorState.projectId &&
             projects

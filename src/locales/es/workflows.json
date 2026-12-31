@@ -576,7 +576,15 @@
       "userMessageAria": "Tu solicitud",
       "assistantMessageAria": "Respuesta del asistente",
       "followUpPlaceholder": "Pide un refinamiento o describe otro flujo…",
-      "composerHint": "Ctrl/Cmd + Enter para enviar · Esc para cerrar"
+      "composerHint": "Ctrl/Cmd + Enter para enviar · Esc para cerrar",
+      "projectChip": "Proyecto: {{name}}",
+      "projectChipTitle": "Usando el contexto del proyecto {{name}}",
+      "clarifyLabel": "Pregúntame primero",
+      "clarifyTooltip": "Interrógame — responde un par de preguntas rápidas antes de generar.",
+      "captainTip": "Opción más sencilla: pide a Captain en el chat que cree un flujo de trabajo para ti. Captain lo crea y lo prueba por ti.",
+      "captainTipAria": "Consejo: crea flujos de trabajo con Captain",
+      "questionsTitle": "Unas preguntas rápidas",
+      "questionsSubtitle": "Responde estas y redactaré el workflow."
     }
   },
   "liveRun": {

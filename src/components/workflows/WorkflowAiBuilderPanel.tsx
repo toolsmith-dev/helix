@@ -20,6 +20,7 @@ import type {
   WorkflowAiConversationTurn,
   WorkflowAiOutcome,
   WorkflowAiProgressEvent,
+  WorkflowAiQuestion,
   WorkflowDefinition,
   WorkflowFormat,
   WorkflowStepKind,
@@ -30,6 +31,10 @@ import {
   onWorkflowAiProgress,
 } from "../../api";
 import { cn } from "../../lib/utils";
+import {
+  QuestionChoiceCard,
+  type ParsedQuestion,
+} from "../QuestionChoiceCard";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
@@ -38,6 +43,8 @@ export interface WorkflowAiBuilderPanelProps {
   open: boolean;
   onCollapse: () => void;
   projectId?: string | null;
+  /** Display name of the attached project, shown as a header chip when present. */
+  projectName?: string | null;
   currentYaml: string;
   workflowFormat: WorkflowFormat;
   /** True when refining an existing or modified workflow draft rather than creating from scratch. */
@@ -69,11 +76,18 @@ export interface WorkflowAiCollapsedBannerProps {
 interface AiChatTurn {
   id: string;
   prompt: string;
-  status: "pending" | "result" | "unsupported" | "invalid" | "error";
+  status:
+    | "pending"
+    | "result"
+    | "unsupported"
+    | "invalid"
+    | "error"
+    | "questions";
   progress: WorkflowAiProgressEvent | null;
   result: GeneratedWorkflowResult | null;
   errorMessage: string | null;
   applied: boolean;
+  questionsAnswered?: boolean;
 }
 
 interface DraftCounts {
@@ -110,11 +124,65 @@ function resolveOutcome(result: GeneratedWorkflowResult): WorkflowAiOutcome {
   if (
     result.outcome === "unsupported" ||
     result.outcome === "invalid" ||
-    result.outcome === "generated"
+    result.outcome === "generated" ||
+    result.outcome === "needsInput"
   ) {
     return result.outcome;
   }
   return result.valid ? "generated" : "invalid";
+}
+
+function resolveQuestions(result: GeneratedWorkflowResult): WorkflowAiQuestion[] {
+  if (!Array.isArray(result.questions)) return [];
+  return result.questions.filter(
+    (question): question is WorkflowAiQuestion =>
+      Boolean(question) &&
+      typeof question.question === "string" &&
+      question.question.trim().length > 0,
+  );
+}
+
+function mapQuestionsToParsed(
+  questions: WorkflowAiQuestion[],
+): ParsedQuestion[] {
+  return questions.map((question) => {
+    const options = (Array.isArray(question.options) ? question.options : [])
+      .map((option) => {
+        if (!option || typeof option.label !== "string") return "";
+        const label = option.label.trim();
+        const description =
+          typeof option.description === "string"
+            ? option.description.trim()
+            : "";
+        if (!label) return "";
+        return description ? `${label} — ${description}` : label;
+      })
+      .filter((option) => option.length > 0);
+    const header =
+      typeof question.header === "string" ? question.header.trim() : "";
+    return {
+      ...(header ? { header } : {}),
+      question: question.question,
+      options,
+      isMultiSelect: Boolean(question.multiSelect),
+    };
+  });
+}
+
+function buildClarificationFollowUpPrompt(
+  questions: ParsedQuestion[],
+  answer: string,
+): string {
+  if (questions.length === 1) {
+    return `Answers to your clarifying question:\n${questions[0].question.trim()}: ${answer}`;
+  }
+  return `Answers to your clarifying questions:\n${answer}`;
+}
+
+function formatQuestionsForHistory(questions: WorkflowAiQuestion[]): string {
+  return questions
+    .map((question, index) => `${index + 1}. ${question.question.trim()}`)
+    .join("\n");
 }
 
 function resolveSuggestions(result: GeneratedWorkflowResult): string[] {
@@ -177,6 +245,7 @@ export function WorkflowAiBuilderPanel({
   open,
   onCollapse,
   projectId = null,
+  projectName = null,
   currentYaml,
   workflowFormat,
   isRefineMode,
@@ -204,6 +273,7 @@ export function WorkflowAiBuilderPanel({
   const [turns, setTurns] = useState<AiChatTurn[]>([]);
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
+  const [clarifyFirst, setClarifyFirst] = useState(true);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const promptRef = useRef("");
@@ -362,6 +432,13 @@ export function WorkflowAiBuilderPanel({
             ""
           ).trim();
           if (text) history.push({ role: "assistant", content: text });
+        } else if (turn.status === "questions") {
+          const questions = resolveQuestions(turn.result);
+          const text =
+            questions.length > 0
+              ? formatQuestionsForHistory(questions)
+              : (turn.result.summary?.trim() || "");
+          if (text) history.push({ role: "assistant", content: text });
         }
       }
       return history.slice(-MAX_HISTORY_TURNS);
@@ -374,7 +451,11 @@ export function WorkflowAiBuilderPanel({
       turnId: string,
       trimmedPrompt: string,
       baseTurns: AiChatTurn[],
-      options: { existingTurn: boolean; clearPromptOnSuccess: boolean },
+      options: {
+        existingTurn: boolean;
+        clearPromptOnSuccess: boolean;
+        forceDraft?: boolean;
+      },
     ) => {
       const seq = requestSeqRef.current + 1;
       requestSeqRef.current = seq;
@@ -435,6 +516,7 @@ export function WorkflowAiBuilderPanel({
             format: workflowFormat,
             agentConnectionId: effectiveAgentId,
             requestId,
+            clarifyFirst: options.forceDraft ? false : clarifyFirst,
             ...(history.length > 0 ? { history } : {}),
           });
 
@@ -442,12 +524,17 @@ export function WorkflowAiBuilderPanel({
             return;
           }
           const outcome = resolveOutcome(result);
+          const questionCount = resolveQuestions(result).length;
           const nextStatus: AiChatTurn["status"] =
             outcome === "unsupported"
               ? "unsupported"
               : outcome === "invalid"
                 ? "invalid"
-                : "result";
+                : outcome === "needsInput"
+                  ? questionCount > 0
+                    ? "questions"
+                    : "invalid"
+                  : "result";
           if (nextStatus === "result") {
             setPendingDraft(
               result.rawContent.trim() ? result.rawContent : null,
@@ -500,6 +587,7 @@ export function WorkflowAiBuilderPanel({
     },
     [
       buildConversationHistory,
+      clarifyFirst,
       currentYaml,
       defaultAgentConnectionId,
       isRefineMode,
@@ -552,6 +640,35 @@ export function WorkflowAiBuilderPanel({
   const handleCancel = useCallback(() => {
     cancelPendingTurn();
   }, [cancelPendingTurn]);
+
+  const handleQuestionAnswers = useCallback(
+    (turn: AiChatTurn, rawAnswer: string) => {
+      if (isGenerating) return;
+      const answer = rawAnswer.trim();
+      if (!answer) return;
+      const questions = mapQuestionsToParsed(
+        turn.result ? resolveQuestions(turn.result) : [],
+      );
+      const followUpPrompt = buildClarificationFollowUpPrompt(
+        questions,
+        answer,
+      );
+      const turnId = `ai-turn-${requestSeqRef.current + 1}-${Date.now()}`;
+      setTurns((prev) =>
+        prev.map((existing) =>
+          existing.id === turn.id
+            ? { ...existing, questionsAnswered: true }
+            : existing,
+        ),
+      );
+      startTurn(turnId, followUpPrompt, turns, {
+        existingTurn: false,
+        clearPromptOnSuccess: false,
+        forceDraft: true,
+      });
+    },
+    [isGenerating, startTurn, turns],
+  );
 
   const handleClear = useCallback(() => {
     requestSeqRef.current += 1;
@@ -894,6 +1011,10 @@ export function WorkflowAiBuilderPanel({
   );
 
   const renderTurn = (turn: AiChatTurn) => {
+    const parsedQuestions =
+      turn.status === "questions" && turn.result
+        ? mapQuestionsToParsed(resolveQuestions(turn.result))
+        : [];
     const progress =
       turn.progress ??
       ({
@@ -1066,6 +1187,33 @@ export function WorkflowAiBuilderPanel({
               </div>
             )}
 
+            {turn.status === "questions" && turn.result && (
+              <div
+                data-testid="workflow-ai-assistant-message"
+                className="min-w-0 space-y-2"
+              >
+                <div className="rounded-xl border border-loop/30 bg-loop/10 px-3 py-2 text-xs text-foreground min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                    <Sparkles
+                      className="h-3.5 w-3.5 shrink-0 text-loop"
+                      aria-hidden="true"
+                    />
+                    <span>{t("editor.aiBuilder.questionsTitle")}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    {t("editor.aiBuilder.questionsSubtitle")}
+                  </p>
+                </div>
+                <div data-testid="workflow-ai-questions-card" className="min-w-0">
+                  <QuestionChoiceCard
+                    questions={parsedQuestions}
+                    disabled={isGenerating || Boolean(turn.questionsAnswered)}
+                    onSubmit={(answer) => handleQuestionAnswers(turn, answer)}
+                  />
+                </div>
+              </div>
+            )}
+
             {turn.status === "result" && turn.result && (
               <div
                 data-testid="workflow-ai-assistant-message"
@@ -1110,14 +1258,27 @@ export function WorkflowAiBuilderPanel({
     >
       <header className="shrink-0 space-y-2 border-b border-border bg-card px-3 py-2.5">
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-loop/30 bg-loop/10 text-loop">
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="truncate text-xs font-bold text-foreground">
+                <span className="min-w-0 flex-1 truncate text-xs font-bold text-foreground">
                   {t("editor.aiBuilder.title")}
+                </span>
+                <button
+                  type="button"
+                  data-testid="workflow-ai-captain-tip"
+                  aria-label={t("editor.aiBuilder.captainTipAria")}
+                  aria-describedby="workflow-ai-captain-tip-desc"
+                  title={t("editor.aiBuilder.captainTip")}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <span id="workflow-ai-captain-tip-desc" className="sr-only">
+                  {t("editor.aiBuilder.captainTip")}
                 </span>
                 <span
                   data-testid="workflow-ai-mode-badge"
@@ -1132,6 +1293,21 @@ export function WorkflowAiBuilderPanel({
                     ? t("editor.aiBuilder.modeRefine")
                     : t("editor.aiBuilder.modeGenerate")}
                 </span>
+                {projectName?.trim() && (
+                  <span
+                    data-testid="workflow-ai-project-chip"
+                    title={t("editor.aiBuilder.projectChipTitle", {
+                      name: projectName.trim(),
+                    })}
+                    className="inline-flex h-5 max-w-[110px] min-w-0 shrink items-center overflow-hidden rounded-full border border-border bg-muted/50 px-2 text-[10px] font-semibold text-foreground/85 whitespace-nowrap"
+                  >
+                    <span className="truncate">
+                      {t("editor.aiBuilder.projectChip", {
+                        name: projectName.trim(),
+                      })}
+                    </span>
+                  </span>
+                )}
               </div>
               <div className="text-[10.5px] leading-snug text-muted-foreground">
                 {t("editor.aiBuilder.subtitle")}
@@ -1286,6 +1462,45 @@ export function WorkflowAiBuilderPanel({
       </div>
 
       <div className="shrink-0 space-y-1.5 border-t border-border bg-background/70 px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={clarifyFirst}
+            aria-label={t("editor.aiBuilder.clarifyLabel")}
+            title={t("editor.aiBuilder.clarifyTooltip")}
+            data-testid="workflow-ai-clarify-toggle"
+            disabled={isGenerating}
+            onClick={() => setClarifyFirst((prev) => !prev)}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-[11px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors",
+                clarifyFirst
+                  ? "border-loop/50 bg-loop/30"
+                  : "border-border bg-muted",
+              )}
+            >
+              <span
+                className={cn(
+                  "inline-block h-3 w-3 rounded-full bg-background shadow-sm transition-transform",
+                  clarifyFirst
+                    ? "translate-x-[13px] border border-loop/50"
+                    : "translate-x-[1px] border border-border",
+                )}
+              />
+            </span>
+            <span>{t("editor.aiBuilder.clarifyLabel")}</span>
+          </button>
+          <span
+            title={t("editor.aiBuilder.clarifyTooltip")}
+            className="min-w-0 truncate text-[10px] text-muted-foreground"
+          >
+            {t("editor.aiBuilder.clarifyTooltip")}
+          </span>
+        </div>
         <div className="flex items-end gap-1.5 min-w-0">
           <textarea
             ref={textareaRef}

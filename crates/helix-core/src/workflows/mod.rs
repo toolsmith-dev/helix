@@ -5,7 +5,9 @@ pub mod compiler;
 pub mod discovery;
 pub mod generator;
 pub mod parser;
+pub mod project_brief;
 pub mod schema;
+pub mod schema_contract;
 pub mod store;
 pub mod template;
 pub mod validator;
@@ -52,13 +54,23 @@ pub use discovery::{
 };
 pub use generator::{
     build_workflow_generation_prompt, build_workflow_repair_prompt, extract_model_reply,
-    generate_workflow_with_ai, generate_workflow_with_runner, inspect_repo_stack,
-    ExtractedModelReply, ExtractedWorkflowReply, GenerateWorkflowWithAiInput,
+    extract_model_reply_without_questions, generate_workflow_with_ai, generate_workflow_with_runner,
+    inspect_repo_stack, ExtractedModelReply, ExtractedWorkflowReply, GenerateWorkflowWithAiInput,
     GeneratedWorkflowResult, RepoStackContext, UnsupportedWorkflowRequest,
     WorkflowAiConversationRole, WorkflowAiConversationTurn, WorkflowAiOutcome,
-    WorkflowAiProgressEvent, WorkflowAiProgressPhase, MAX_STACK_INSPECT_FILE_BYTES,
-    MAX_WORKFLOW_AI_HISTORY_TURNS, MAX_WORKFLOW_AI_PROMPT_LEN, MAX_WORKFLOW_AI_REPAIR_ATTEMPTS,
-    WORKFLOW_AI_PROGRESS_EVENT,
+    WorkflowAiProgressEvent, WorkflowAiProgressPhase, WorkflowAiQuestion, WorkflowAiQuestionOption,
+    MAX_STACK_INSPECT_FILE_BYTES, MAX_WORKFLOW_AI_HISTORY_TURNS, MAX_WORKFLOW_AI_PROMPT_LEN,
+    MAX_WORKFLOW_AI_REPAIR_ATTEMPTS, WORKFLOW_AI_PROGRESS_EVENT,
+};
+pub use project_brief::{
+    build_project_brief, ProjectBrief, ProjectWorkflowExample, MAX_PROJECT_BRIEF_COMMANDS,
+    MAX_PROJECT_BRIEF_DESCRIPTION_CHARS, MAX_PROJECT_BRIEF_EXAMPLE_BYTES,
+    MAX_PROJECT_BRIEF_EXAMPLES, MAX_PROJECT_BRIEF_FILE_PATHS, MAX_PROJECT_BRIEF_INSTRUCTIONS_CHARS,
+    MAX_PROJECT_BRIEF_NAME_CHARS, MAX_PROJECT_BRIEF_PATH_CHARS,
+};
+pub use schema_contract::{
+    loop_bounds_label, workflow_schema_contract, CLARIFY_MAX_QUESTIONS,
+    CLARIFY_QUESTION_MAX_OPTIONS, CLARIFY_QUESTION_MIN_OPTIONS,
 };
 pub use parser::{
     detect_workflow_format, parse_workflow, parse_workflow_markdown, parse_workflow_yaml,

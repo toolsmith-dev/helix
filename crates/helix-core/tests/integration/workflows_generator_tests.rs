@@ -21,6 +21,9 @@ fn expect_workflow_reply(reply: &str, format: WorkflowFormat) -> ExtractedWorkfl
         ExtractedModelReply::Unsupported(unsupported) => {
             panic!("expected workflow reply, got unsupported: {}", unsupported.message)
         }
+        ExtractedModelReply::Questions(questions) => {
+            panic!("expected workflow reply, got questions: {:?}", questions)
+        }
     }
 }
 
@@ -34,6 +37,9 @@ fn expect_unsupported_reply(
             "expected unsupported reply, got workflow: {}",
             workflow.raw_content
         ),
+        ExtractedModelReply::Questions(questions) => {
+            panic!("expected unsupported reply, got questions: {:?}", questions)
+        }
     }
 }
 
@@ -530,6 +536,7 @@ fn prompts_embed_schema_rules_refine_context_and_zero_forbidden_jargon() {
             "cargo nextest run --workspace".to_string(),
             "pnpm test".to_string(),
         ],
+        ..Default::default()
     };
 
     let create_input = GenerateWorkflowWithAiInput {

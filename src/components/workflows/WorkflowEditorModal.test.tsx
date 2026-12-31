@@ -1326,6 +1326,7 @@ describe("WorkflowEditorModal", () => {
         format: "yaml",
         agentConnectionId: "agent-codex",
         requestId: expect.any(String),
+        clarifyFirst: true,
       });
     });
 

@@ -67,5 +67,22 @@
     "dismissOne": "Ignorer",
     "resumeFailed": "Impossible de reprendre les sessions interrompues.",
     "dismissFailed": "Impossible d'ignorer les sessions interrompues."
+  },
+  "questionCard": {
+    "defaultQuestionTitle": "Choisissez une option",
+    "selectOne": "Choisir une option",
+    "selectMultiple": "Choisir plusieurs options",
+    "recommended": "Recommandé",
+    "customAnswer": "Réponse personnalisée",
+    "customAnswerAria": "Réponse personnalisée pour {{question}}",
+    "customAnswerPlaceholder": "Saisissez votre réponse personnalisée...",
+    "replyPlaceholder": "Saisissez votre réponse...",
+    "submitAnswer": "Envoyer la réponse",
+    "sendAnswer": "Envoyer la réponse",
+    "answered": "Répondu",
+    "unanswered": "Sans réponse",
+    "custom": "Personnalisée",
+    "showAllOptions": "Afficher les {{count}} options",
+    "hideOtherOptions": "Masquer les autres options"
   }
 }

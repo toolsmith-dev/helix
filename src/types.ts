@@ -4359,9 +4359,27 @@ export interface GenerateWorkflowWithAiInput {
   requestId?: string | null;
   /** Prior chat turns for follow-up refinement requests. */
   history?: WorkflowAiConversationTurn[] | null;
+  /** When true, the model may ask one round of clarifying questions before drafting. */
+  clarifyFirst?: boolean | null;
 }
 
-export type WorkflowAiOutcome = "generated" | "invalid" | "unsupported";
+export interface WorkflowAiQuestionOption {
+  label: string;
+  description?: string | null;
+}
+
+export interface WorkflowAiQuestion {
+  header?: string | null;
+  question: string;
+  options: WorkflowAiQuestionOption[];
+  multiSelect?: boolean | null;
+}
+
+export type WorkflowAiOutcome =
+  | "generated"
+  | "invalid"
+  | "unsupported"
+  | "needsInput";
 
 export interface GeneratedWorkflowResult {
   rawContent: string;
@@ -4377,6 +4395,8 @@ export interface GeneratedWorkflowResult {
   assistantMessage?: string | null;
   /** Concrete alternative workflow requests for unsupported outcomes. */
   suggestions: string[];
+  /** Clarifying questions for `needsInput` outcomes. */
+  questions?: WorkflowAiQuestion[] | null;
 }
 
 export interface WorkflowAiProgressEvent {

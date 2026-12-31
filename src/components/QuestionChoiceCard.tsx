@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Check,
   CheckSquare,
@@ -10,6 +11,7 @@ import {
   Send,
   Square,
 } from "lucide-react";
+import i18n from "../i18n";
 import type { Message, ToolCallState } from "../types";
 import { cn } from "../lib/utils";
 import { stripMarkdown } from "../utils/stripMarkdown";
@@ -27,6 +29,35 @@ interface QuestionAnswerState {
   selected: string[];
   customEnabled: boolean;
   customText: string;
+}
+
+interface OptionDisplayParts {
+  label: string;
+  description: string;
+  isRecommended: boolean;
+}
+
+/**
+ * Splits folded `"Label — description"` option strings (used by ask_question and
+ * Workflow AI Builder clarifying questions) into a display label + description
+ * without changing the underlying option value used for selection/matching.
+ */
+function splitOptionForDisplay(opt: string): OptionDisplayParts {
+  const isRecommended = /\(Recommended\)/i.test(opt);
+  const withoutRecommended = opt.replace(/\(Recommended\)/gi, "").trim();
+  const sepIndex = withoutRecommended.indexOf(" — ");
+  if (sepIndex > 0) {
+    const label = withoutRecommended.slice(0, sepIndex).trim();
+    const description = withoutRecommended.slice(sepIndex + 3).trim();
+    if (label && description) {
+      return { label, description, isRecommended };
+    }
+  }
+  return {
+    label: withoutRecommended || opt,
+    description: "",
+    isRecommended,
+  };
 }
 
 function normalizeOption(opt: unknown): string | null {
@@ -107,7 +138,7 @@ function parseMarkdownBracketChoices(content: string): ParsedQuestion[] {
 
   if (options.length < 2) return [];
 
-  let questionTitle = "Choose an option";
+  let questionTitle = i18n.t("common:questionCard.defaultQuestionTitle");
   for (let i = optionIndices[0] - 1; i >= 0; i--) {
     const candidate = lines[i].trim();
     if (candidate) {
@@ -807,6 +838,7 @@ export function QuestionChoiceCard({
   onOpenFile,
   knownFiles,
 }: QuestionChoiceCardProps) {
+  const { t } = useTranslation("common");
   const [answers, setAnswers] = useState<Record<number, QuestionAnswerState>>(
     {},
   );
@@ -927,7 +959,9 @@ export function QuestionChoiceCard({
               </div>
               {q.options.length > 0 && (
                 <span className="text-[11px] text-muted-foreground shrink-0 mt-0.5">
-                  {q.isMultiSelect ? "Select multiple" : "Select one"}
+                  {q.isMultiSelect
+                    ? t("questionCard.selectMultiple")
+                    : t("questionCard.selectOne")}
                 </span>
               )}
             </div>
@@ -935,8 +969,11 @@ export function QuestionChoiceCard({
             <div className="space-y-1.5">
               {q.options.map((opt) => {
                 const isSelected = state.selected.includes(opt);
-                const isRecommended = opt.includes("(Recommended)");
-                const cleanLabel = opt.replace("(Recommended)", "").trim();
+                const {
+                  label: cleanLabel,
+                  description: optionDescription,
+                  isRecommended,
+                } = splitOptionForDisplay(opt);
 
                 return (
                   <div
@@ -990,19 +1027,32 @@ export function QuestionChoiceCard({
                           <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}
                       </span>
-                      <MarkdownMessage
-                        content={cleanLabel || opt}
-                        variant="inline"
-                        stopLinkPropagation
-                        sessionId={sessionId}
-                        onOpenFile={onOpenFile}
-                        knownFiles={knownFiles}
-                        className="min-w-0 leading-snug"
-                      />
+                      <span className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <MarkdownMessage
+                          content={cleanLabel || opt}
+                          variant="inline"
+                          stopLinkPropagation
+                          sessionId={sessionId}
+                          onOpenFile={onOpenFile}
+                          knownFiles={knownFiles}
+                          className="min-w-0 leading-snug"
+                        />
+                        {optionDescription && (
+                          <MarkdownMessage
+                            content={optionDescription}
+                            variant="inline"
+                            stopLinkPropagation
+                            sessionId={sessionId}
+                            onOpenFile={onOpenFile}
+                            knownFiles={knownFiles}
+                            className="min-w-0 text-[11px] leading-snug text-muted-foreground"
+                          />
+                        )}
+                      </span>
                     </span>
                     {isRecommended && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium shrink-0">
-                        Recommended
+                        {t("questionCard.recommended")}
                       </span>
                     )}
                   </div>
@@ -1035,15 +1085,17 @@ export function QuestionChoiceCard({
                   ) : (
                     <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   )}
-                  <span className="font-medium">Custom answer</span>
+                  <span className="font-medium">{t("questionCard.customAnswer")}</span>
                 </button>
 
                 {state.customEnabled && (
                   <div className="px-3 pb-2.5">
                     <input
                       type="text"
-                      aria-label={`Custom answer for ${stripMarkdown(q.question) || q.question}`}
-                      placeholder="Type your custom answer..."
+                      aria-label={t("questionCard.customAnswerAria", {
+                        question: stripMarkdown(q.question) || q.question,
+                      })}
+                      placeholder={t("questionCard.customAnswerPlaceholder")}
                       value={state.customText}
                       disabled={disabled}
                       onChange={(e) =>
@@ -1084,7 +1136,7 @@ export function QuestionChoiceCard({
           ) : (
             <Send className="h-3.5 w-3.5" />
           )}
-          Submit answer
+          {t("questionCard.submitAnswer")}
         </Button>
       </div>
     </div>
@@ -1334,6 +1386,7 @@ export function AnsweredQuestionCard({
   knownFiles,
   renderMarkdown = false,
 }: AnsweredQuestionCardProps) {
+  const { t } = useTranslation("common");
   const [showAllOptions, setShowAllOptions] = useState(false);
   const matched = matchAnsweredQuestions(questions, answerContent);
 
@@ -1378,7 +1431,7 @@ export function AnsweredQuestionCard({
               {qIdx === 0 && (
                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium shrink-0">
                   <Check className="h-3 w-3" />
-                  Answered
+                  {t("questionCard.answered")}
                 </span>
               )}
             </div>
@@ -1386,8 +1439,11 @@ export function AnsweredQuestionCard({
             <div className="space-y-1.5">
               {optionsToRender.map((opt) => {
                 const isSelected = selectedOptions.includes(opt);
-                const isRecommended = opt.includes("(Recommended)");
-                const cleanLabel = opt.replace("(Recommended)", "").trim();
+                const {
+                  label: cleanLabel,
+                  description: optionDescription,
+                  isRecommended,
+                } = splitOptionForDisplay(opt);
 
                 return (
                   <div
@@ -1413,14 +1469,26 @@ export function AnsweredQuestionCard({
                           <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}
                       </span>
-                      <MarkdownMessage
-                        content={cleanLabel || opt}
-                        variant="inline"
-                        sessionId={sessionId}
-                        onOpenFile={onOpenFile}
-                        knownFiles={knownFiles}
-                        className="min-w-0 leading-snug"
-                      />
+                      <span className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <MarkdownMessage
+                          content={cleanLabel || opt}
+                          variant="inline"
+                          sessionId={sessionId}
+                          onOpenFile={onOpenFile}
+                          knownFiles={knownFiles}
+                          className="min-w-0 leading-snug"
+                        />
+                        {optionDescription && (
+                          <MarkdownMessage
+                            content={optionDescription}
+                            variant="inline"
+                            sessionId={sessionId}
+                            onOpenFile={onOpenFile}
+                            knownFiles={knownFiles}
+                            className="min-w-0 text-[11px] leading-snug text-muted-foreground"
+                          />
+                        )}
+                      </span>
                     </span>
                     {isRecommended && (
                       <span
@@ -1431,7 +1499,7 @@ export function AnsweredQuestionCard({
                             : "bg-muted text-muted-foreground",
                         )}
                       >
-                        Recommended
+                        {t("questionCard.recommended")}
                       </span>
                     )}
                   </div>
@@ -1468,7 +1536,7 @@ export function AnsweredQuestionCard({
                     )}
                   </span>
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0">
-                    Custom
+                    {t("questionCard.custom")}
                   </span>
                 </div>
               )}
@@ -1487,12 +1555,12 @@ export function AnsweredQuestionCard({
             {showAllOptions ? (
               <>
                 <ChevronUp className="h-3 w-3" />
-                Hide other options
+                {t("questionCard.hideOtherOptions")}
               </>
             ) : (
               <>
                 <ChevronDown className="h-3 w-3" />
-                Show all {totalOptions} options
+                {t("questionCard.showAllOptions", { count: totalOptions })}
               </>
             )}
           </button>
@@ -1529,6 +1597,7 @@ export function InlineQuestionCard({
   onOpenFile,
   knownFiles,
 }: InlineQuestionCardProps) {
+  const { t } = useTranslation("common");
   const isSingleQuickSelect =
     questions.length === 1 &&
     !questions[0].isMultiSelect &&
@@ -1651,7 +1720,7 @@ export function InlineQuestionCard({
               </div>
               {qIdx === 0 && (
                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium shrink-0">
-                  Unanswered
+                  {t("questionCard.unanswered")}
                 </span>
               )}
             </div>
@@ -1659,8 +1728,11 @@ export function InlineQuestionCard({
             <div className="space-y-1.5">
               {q.options.map((opt) => {
                 const isSelected = state.selected.includes(opt);
-                const isRecommended = opt.includes("(Recommended)");
-                const cleanLabel = opt.replace("(Recommended)", "").trim();
+                const {
+                  label: cleanLabel,
+                  description: optionDescription,
+                  isRecommended,
+                } = splitOptionForDisplay(opt);
 
                 return (
                   <div
@@ -1714,19 +1786,32 @@ export function InlineQuestionCard({
                           <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}
                       </span>
-                      <MarkdownMessage
-                        content={cleanLabel || opt}
-                        variant="inline"
-                        stopLinkPropagation
-                        sessionId={sessionId}
-                        onOpenFile={onOpenFile}
-                        knownFiles={knownFiles}
-                        className="min-w-0 leading-snug"
-                      />
+                      <span className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <MarkdownMessage
+                          content={cleanLabel || opt}
+                          variant="inline"
+                          stopLinkPropagation
+                          sessionId={sessionId}
+                          onOpenFile={onOpenFile}
+                          knownFiles={knownFiles}
+                          className="min-w-0 leading-snug"
+                        />
+                        {optionDescription && (
+                          <MarkdownMessage
+                            content={optionDescription}
+                            variant="inline"
+                            stopLinkPropagation
+                            sessionId={sessionId}
+                            onOpenFile={onOpenFile}
+                            knownFiles={knownFiles}
+                            className="min-w-0 text-[11px] leading-snug text-muted-foreground"
+                          />
+                        )}
+                      </span>
                     </span>
                     {isRecommended && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium shrink-0">
-                        Recommended
+                        {t("questionCard.recommended")}
                       </span>
                     )}
                   </div>
@@ -1760,7 +1845,7 @@ export function InlineQuestionCard({
                     ) : (
                       <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     )}
-                    <span className="font-medium">Custom answer</span>
+                    <span className="font-medium">{t("questionCard.customAnswer")}</span>
                   </button>
                 )}
 
@@ -1768,8 +1853,10 @@ export function InlineQuestionCard({
                   <div className={q.options.length > 0 ? "px-3 pb-2.5" : "p-2.5"}>
                     <input
                       type="text"
-                      aria-label={`Custom answer for ${stripMarkdown(q.question) || q.question}`}
-                      placeholder="Type your reply..."
+                      aria-label={t("questionCard.customAnswerAria", {
+                        question: stripMarkdown(q.question) || q.question,
+                      })}
+                      placeholder={t("questionCard.replyPlaceholder")}
                       value={state.customText}
                       disabled={disabled}
                       onChange={(e) =>
@@ -1811,7 +1898,7 @@ export function InlineQuestionCard({
             ) : (
               <Send className="h-3.5 w-3.5" />
             )}
-            Send answer
+            {t("questionCard.sendAnswer")}
           </Button>
         </div>
       )}

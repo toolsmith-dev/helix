@@ -67,5 +67,22 @@
     "dismissOne": "忽略",
     "resumeFailed": "恢复中断会话失败。",
     "dismissFailed": "忽略中断会话失败。"
+  },
+  "questionCard": {
+    "defaultQuestionTitle": "选择一个选项",
+    "selectOne": "单选",
+    "selectMultiple": "多选",
+    "recommended": "推荐",
+    "customAnswer": "自定义回答",
+    "customAnswerAria": "{{question}} 的自定义回答",
+    "customAnswerPlaceholder": "输入自定义回答...",
+    "replyPlaceholder": "输入你的回复...",
+    "submitAnswer": "提交回答",
+    "sendAnswer": "发送回答",
+    "answered": "已回答",
+    "unanswered": "未回答",
+    "custom": "自定义",
+    "showAllOptions": "显示全部 {{count}} 个选项",
+    "hideOtherOptions": "隐藏其他选项"
   }
 }

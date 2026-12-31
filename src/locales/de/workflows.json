@@ -576,7 +576,15 @@
       "userMessageAria": "Deine Anfrage",
       "assistantMessageAria": "Antwort des Assistants",
       "followUpPlaceholder": "Bitte um eine Verfeinerung oder beschreibe einen anderen Workflow…",
-      "composerHint": "Strg/Cmd + Enter zum Senden · Esc zum Schließen"
+      "composerHint": "Strg/Cmd + Enter zum Senden · Esc zum Schließen",
+      "projectChip": "Projekt: {{name}}",
+      "projectChipTitle": "Projektkontext von {{name}} verwenden",
+      "clarifyLabel": "Erst fragen",
+      "clarifyTooltip": "Frag mich aus — beantworte ein paar kurze Fragen, bevor ich generiere.",
+      "captainTip": "Einfachere Möglichkeit: Bitte Captain im Chat, einen Workflow für dich zu erstellen. Captain baut ihn und testet ihn für dich.",
+      "captainTipAria": "Tipp: Workflows mit Captain erstellen",
+      "questionsTitle": "Ein paar kurze Fragen",
+      "questionsSubtitle": "Beantworte diese Fragen, dann entwerfe ich den Workflow."
     }
   },
   "liveRun": {

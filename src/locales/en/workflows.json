@@ -576,7 +576,15 @@
       "userMessageAria": "Your request",
       "assistantMessageAria": "Assistant response",
       "followUpPlaceholder": "Ask for a refinement, or describe another workflow…",
-      "composerHint": "Ctrl/Cmd + Enter to send · Esc to close"
+      "composerHint": "Ctrl/Cmd + Enter to send · Esc to close",
+      "projectChip": "Project: {{name}}",
+      "projectChipTitle": "Using project context from {{name}}",
+      "clarifyLabel": "Ask me first",
+      "clarifyTooltip": "Grill me — answer a couple of quick questions before generating.",
+      "captainTip": "Simpler option: ask Captain in chat to create a workflow for you. Captain builds it and tests it for you.",
+      "captainTipAria": "Tip: create workflows with Captain",
+      "questionsTitle": "A few quick questions",
+      "questionsSubtitle": "Answer these and I'll draft the workflow."
     }
   },
   "liveRun": {

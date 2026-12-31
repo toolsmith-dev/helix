@@ -15,10 +15,14 @@ use crate::secrets::SecretStore;
 use crate::service;
 
 use super::parser::{detect_workflow_format, normalize_line_endings, parse_workflow_yaml};
+use super::project_brief::{build_project_brief, ProjectBrief};
 use super::schema::{
     WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowValidationDiagnostic,
-    WorkflowValidationResult, MAX_LOOP_ITERATIONS, MAX_WORKFLOW_FILE_BYTES, MIN_LOOP_ITERATIONS,
-    WORKFLOW_API_VERSION,
+    WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES,
+};
+use super::schema_contract::{
+    workflow_schema_contract, CLARIFY_MAX_QUESTIONS, CLARIFY_QUESTION_MAX_OPTIONS,
+    CLARIFY_QUESTION_MIN_OPTIONS,
 };
 use super::validator::validate_workflow;
 
@@ -34,6 +38,10 @@ const MAX_SUMMARY_CHARS: usize = 240;
 const MAX_HISTORY_TURN_CHARS: usize = 2000;
 const MAX_UNSUPPORTED_MESSAGE_CHARS: usize = 1200;
 const MAX_UNSUPPORTED_SUGGESTIONS: usize = 6;
+const MAX_CLARIFY_HEADER_CHARS: usize = 80;
+const MAX_CLARIFY_QUESTION_CHARS: usize = 400;
+const MAX_CLARIFY_OPTION_LABEL_CHARS: usize = 120;
+const MAX_CLARIFY_OPTION_DESCRIPTION_CHARS: usize = 240;
 
 const DEFAULT_UNSUPPORTED_MESSAGE: &str = "I can't express that as a Helix workflow. Helix workflows support staged agent prompts, deterministic shell checks, human approval gates, and bounded evaluate-and-fix loops. Try describing the delivery pipeline you want to automate instead.";
 const DEFAULT_UNSUPPORTED_SUGGESTIONS: [&str; 3] = [
@@ -49,6 +57,7 @@ pub enum WorkflowAiOutcome {
     Generated,
     Invalid,
     Unsupported,
+    NeedsInput,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,6 +124,10 @@ pub struct GenerateWorkflowWithAiInput {
         deserialize_with = "deserialize_null_as_default"
     )]
     pub history: Vec<WorkflowAiConversationTurn>,
+    /// When true, the model may ask one round of clarifying questions before drafting.
+    /// Defaults to false for API compatibility; the UI enables it by default.
+    #[serde(default)]
+    pub clarify_first: bool,
 }
 
 fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -141,6 +154,33 @@ pub struct GeneratedWorkflowResult {
     pub assistant_message: Option<String>,
     #[serde(default)]
     pub suggestions: Vec<String>,
+    /// Clarifying questions when `outcome` is `needsInput`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<WorkflowAiQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAiQuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAiQuestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    pub options: Vec<WorkflowAiQuestionOption>,
+    #[serde(
+        default,
+        alias = "is_multi_select",
+        alias = "isMultiSelect",
+        alias = "multi_select"
+    )]
+    pub multi_select: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,6 +189,8 @@ pub struct RepoStackContext {
     pub project_description: Option<String>,
     pub stack_signals: Vec<String>,
     pub suggested_commands: Vec<String>,
+    /// Bounded deterministic project context (files, instructions, workflow examples).
+    pub project_brief: Option<ProjectBrief>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +209,7 @@ pub struct UnsupportedWorkflowRequest {
 pub enum ExtractedModelReply {
     Workflow(ExtractedWorkflowReply),
     Unsupported(UnsupportedWorkflowRequest),
+    Questions(Vec<WorkflowAiQuestion>),
 }
 
 fn push_unique_capped(target: &mut Vec<String>, value: impl Into<String>, cap: usize) {
@@ -183,7 +226,7 @@ fn push_unique_capped(target: &mut Vec<String>, value: impl Into<String>, cap: u
     }
 }
 
-fn safe_resolve_child_path(canonical_root: &Path, relative_path: &str) -> Option<PathBuf> {
+pub(crate) fn safe_resolve_child_path(canonical_root: &Path, relative_path: &str) -> Option<PathBuf> {
     let rel = Path::new(relative_path);
     if rel.is_absolute() {
         return None;
@@ -522,77 +565,85 @@ fn schema_rules_prompt_section(format: WorkflowFormat) -> String {
         }
     };
 
+    format!("{}\n\n{}", workflow_schema_contract(), format_note)
+}
+
+fn clarifying_questions_prompt_section() -> String {
     format!(
-        r##"## Helix Declarative Workflow Schema (`{api_version}`)
-You MUST strictly obey every rule below so the output passes Helix's static workflow validator with ZERO errors:
-
-1. Top-level fields:
-   - `apiVersion: {api_version}` (REQUIRED exact value)
-   - `id`: kebab-case slug (`^[a-z0-9]+(-[a-z0-9]+)*$`, max 64 chars, no leading/trailing `-`, no `--`)
-   - `name`: non-empty human-readable workflow title
-   - `description`: concise one-line summary of the pipeline
-   - `version`: integer >= 1 (use `1` for new workflows)
-   - `category`: e.g. `shipping`, `review`, `debugging`, `testing`, `release`, `general`
-   - `mode`: `strict` or `guided` (prefer `strict` for deterministic multi-stage pipelines)
-   - `team` (optional): `preset`, `maxParallelWorkers` (`1..=8`), `autoMergeWorktrees` (bool), `autoApproveWorkers` (bool), `maxRetries` (int)
-   - `inputs` (optional map of `<identifier>` -> object):
-     - Identifiers must start with a letter or `_` and contain only letters, digits, `_`, or `-`.
-     - `type`: one of `string`, `text`, `boolean`, `number`, `enum` (REQUIRED)
-     - Optional: `label`, `placeholder`, `description`, `default` (MUST match `type`), `required` (bool), `primary` (AT MOST ONE input may have `primary: true`), `values` (REQUIRED non-empty string list when `type: enum`).
-   - `stages`: REQUIRED non-empty array of stage objects:
-     - `id`: unique valid identifier
-     - `name`: non-empty stage display name
-     - `description` (optional)
-     - `steps`: REQUIRED non-empty array of step objects. Steps in the same stage execute in parallel unless ordered via `dependsOn`. Subsequent stages implicitly wait for earlier stages.
-
-2. Step kinds (`kind` is REQUIRED, step `id` must be globally unique across all stages, `title` is REQUIRED):
-   - `kind: agent` (AI agent worker step):
-     - REQUIRED: `prompt` (non-empty string)
-     - Optional: `role`, `skills` (array of strings — YAML 1.2 rule: ALWAYS double-quote strings starting with `@`, e.g. `skills: ["@code-review", "@testing"]`), `useWorktree` (bool), `when` (quoted template condition), `dependsOn` (list of existing step IDs without cycles), `acceptanceCriteria`, `outputs` (map of `<field>` -> `{{ type: string|number|boolean|enum|url|file_path|string_array|file_path_array|json, required?, values?, description? }}`; `enum` requires non-empty `values`).
-   - `kind: check` (deterministic shell command verification):
-     - REQUIRED: `command` (non-empty shell command), `expect` (`exit_0` | `exit_nonzero` | `output_matches`)
-     - If `expect: output_matches`, `pattern` (non-empty string) is REQUIRED.
-     - Optional: `timeoutSeconds` (> 0), `when`, `dependsOn`, `onFail: {{ routeTo?: <other_step_id>, maxIterations?: {min_iter}..={max_iter}, action?: fail|human_gate|continue }}`. `routeTo` takes precedence over `action`; combining `routeTo` with `action: fail` or `action: human_gate` is invalid (only `action: continue` or an omitted `action` may accompany `routeTo`).
-     - Built-in outputs available downstream: `exit_code`, `stdout_tail`, `stderr_tail`, `duration_ms`, `passed`. When `onFail.action: human_gate`, the resolved gate outputs `decision`, `note`, `resolvedAt`, and `approvedByHuman` are also available downstream.
-   - `kind: human_gate` (human approval checkpoint):
-     - REQUIRED: `prompt` (non-empty review summary)
-     - Optional: `previewArtifacts` (array of file paths or template refs), `timeoutHours` (> 0), `actions: {{ approve?: {{ label?, next?: continue|cancel|fail }}, rework?: {{ label?, routeTo?: <other_step_id> }}, reject?: {{ label?, next?: continue|cancel|fail }} }}`.
-     - Built-in outputs available downstream: `decision`, `note`, `resolvedAt`.
-   - `kind: loop` (bounded evaluate-and-fix cycle — use this instead of cyclic `dependsOn`):
-     - REQUIRED: `maxIterations` (integer strictly within `{min_iter}..={max_iter}`), `evaluator` (`kind: agent`, `prompt` non-empty, optional `role`, `useWorktree`, `outputs`), `optimizer` (`kind: agent`, `prompt` non-empty, optional `role`, `useWorktree`, `outputs`).
-     - Optional: `passWhen`, `onExhausted` (`human_gate` | `fail`), `postFixCheck` (`kind: check`, `command` non-empty, `expect: exit_0|exit_nonzero|output_matches`, `pattern` if `output_matches`, `timeoutSeconds` > 0).
-     - Built-in outputs available downstream: `verdict`, `passed`, `exhausted`, `findings`, `iterations`, `iterationsUsed`, `iterations_used`, `maxIterations`, `history`, `telemetry`, `totalDurationMs`, `lastPostFixCheck`, plus any outputs declared on `evaluator.outputs`. When `onExhausted` is `human_gate` (the default), the resolved gate adds `decision`, `note`, `resolvedAt`, and `approvedByHuman`.
-
-3. Template expressions (`${{{{ ... }}}}`):
-   - `${{{{ inputs.<name> }}}}`: `<name>` MUST be declared under `inputs:`.
-   - `${{{{ steps.<step_id>.outputs.<field> }}}}`: `<step_id>` MUST be strictly upstream (in an earlier stage or transitive `dependsOn`, NEVER self or an unordered sibling in the same stage), and `<field>` MUST be declared in that step's `outputs` (or be a built-in output for `check`/`human_gate`/`loop`).
-   - `${{{{ run.<field> }}}}`: ONLY `id`, `integrationBranch`, `artifactsDir`, `workingDir`, `workflowId`, `workflowSlug` are valid.
-   - Inside `kind: loop` steps ONLY: `${{{{ loop.iteration }}}}`, `${{{{ loop.maxIterations }}}}`, `${{{{ loop.previousFindings }}}}`, `${{{{ loop.previousCheckStderr }}}}`, `${{{{ loop.lastCheckStderr }}}}`, `${{{{ loop.lastCheckExitCode }}}}`, `${{{{ loop.lastEvaluatorOutputs.<field> }}}}`, `${{{{ loop.lastPostFixCheck.<field> }}}}`.
-   - Never use any other root namespace inside `${{{{ ... }}}}`.
-
-4. YAML 1.2 safety & quoting:
-   - Always double-quote strings starting with `@`, `#`, `*`, `&`, `!`, `%`, `{{`, `[`, or `?` (especially `skills: ["@skill-name"]` and placeholders like `"#412"`).
-   - Always double-quote single-line scalars containing `${{{{ ... }}}}` such as `when: "${{{{ inputs.include_ui == true }}}}"` or `command: "${{{{ inputs.test_command }}}}"`.
-   - Never create dependency cycles in `dependsOn` or stage ordering.
-
-{format_note}"##,
-        api_version = WORKFLOW_API_VERSION,
-        min_iter = MIN_LOOP_ITERATIONS,
-        max_iter = MAX_LOOP_ITERATIONS,
-        format_note = format_note,
+        r##"## Clarifying Questions (only when material details are missing)
+- If the user's request already contains enough detail to draft a sensible workflow, draft it immediately. Do NOT ask questions just to confirm details you can reasonably choose.
+- Ask at most {max_questions} short, high-value questions only when essential choices are genuinely ambiguous (for example: the intended goal/scope, which verification commands to run, which stage order or approval gate is wanted, or trigger type). Interaction is strictly one round: after the user answers, draft immediately and never ask again.
+- To ask questions, respond with ONE fenced ```json block and nothing else, exactly like:
+```json
+{{"status":"questions","questions":[{{"header":"Short topic","question":"One focused question?","options":[{{"label":"Option A","description":"Short consequence"}},{{"label":"Option B","description":"Short consequence"}}],"multiSelect":false}}]}}
+```
+- Each question has {min_options} to {max_options} options, each with a `label` and a short `description`; set `multiSelect: true` only when several choices may be selected together. Never ask more than {max_questions} questions.
+- Never put a workflow draft in a `questions` response, and never ask questions inside a repair response."##,
+        max_questions = CLARIFY_MAX_QUESTIONS,
+        min_options = CLARIFY_QUESTION_MIN_OPTIONS,
+        max_options = CLARIFY_QUESTION_MAX_OPTIONS,
     )
 }
 
-fn repo_context_prompt_section(stack: &RepoStackContext) -> String {
+fn project_brief_prompt_section(brief: &ProjectBrief) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(instructions) = &brief.instructions {
+        lines.push("- Project instructions (follow when relevant):".to_string());
+        for line in instructions.lines() {
+            lines.push(format!("  {}", line));
+        }
+    }
+    if !brief.file_paths.is_empty() {
+        lines.push(format!(
+            "- Project files ({} shown): {}",
+            brief.file_paths.len(),
+            brief.file_paths.join(", ")
+        ));
+    }
+    if !brief.examples.is_empty() {
+        lines.push("- Existing workflow examples from this repository (reference style and conventions, do not copy blindly):".to_string());
+        for example in &brief.examples {
+            lines.push(format!(
+                "  Example `{}`:\n```\n{}\n```",
+                example.path, example.content
+            ));
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n## Project Brief\n{}", lines.join("\n"))
+    }
+}
+
+fn repo_context_prompt_section(stack: &RepoStackContext, include_brief: bool) -> String {
     let mut lines = Vec::new();
-    if let Some(ref name) = stack.project_name {
-        let desc = stack
-            .project_description
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(d) = desc {
-            lines.push(format!("- Project: {} — {}", name, d));
+    let brief = stack.project_brief.as_ref();
+    let project_name = stack
+        .project_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            brief
+                .and_then(|b| b.name.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let project_description = stack
+        .project_description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            brief
+                .and_then(|b| b.description.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(name) = project_name {
+        if let Some(desc) = project_description {
+            lines.push(format!("- Project: {} — {}", name, desc));
         } else {
             lines.push(format!("- Project: {}", name));
         }
@@ -603,11 +654,15 @@ fn repo_context_prompt_section(stack: &RepoStackContext) -> String {
             stack.stack_signals.join(", ")
         ));
     }
-    if !stack.suggested_commands.is_empty() {
+    let commands: &[String] = if let Some(brief) = brief.filter(|b| !b.commands.is_empty()) {
+        &brief.commands
+    } else {
+        &stack.suggested_commands
+    };
+    if !commands.is_empty() {
         lines.push(format!(
             "- Real repository commands available for `check` / `postFixCheck` steps: {}",
-            stack
-                .suggested_commands
+            commands
                 .iter()
                 .map(|c| format!("`{}`", c))
                 .collect::<Vec<_>>()
@@ -617,11 +672,17 @@ fn repo_context_prompt_section(stack: &RepoStackContext) -> String {
             "- Prefer these real repository commands in deterministic shell check steps rather than inventing unrelated build/test tools.".to_string(),
         );
     }
-    if lines.is_empty() {
+    let mut section = if lines.is_empty() {
         String::new()
     } else {
         format!("\n\n## Repository Context\n{}", lines.join("\n"))
+    };
+    if include_brief {
+        if let Some(brief) = brief {
+            section.push_str(&project_brief_prompt_section(brief));
+        }
     }
+    section
 }
 
 fn conversation_history_prompt_section(history: &[WorkflowAiConversationTurn]) -> String {
@@ -668,8 +729,13 @@ pub fn build_workflow_generation_prompt(
     stack: &RepoStackContext,
 ) -> String {
     let schema_section = schema_rules_prompt_section(format);
-    let repo_section = repo_context_prompt_section(stack);
+    let repo_section = repo_context_prompt_section(stack, true);
     let protocol_section = response_protocol_prompt_section(format);
+    let clarify_section = if input.clarify_first {
+        clarifying_questions_prompt_section()
+    } else {
+        String::new()
+    };
     let history_section = conversation_history_prompt_section(&input.history);
     let user_prompt = input.prompt.trim();
 
@@ -694,7 +760,7 @@ pub fn build_workflow_generation_prompt(
 
     format!(
         "You are Helix's AI Workflow Builder. Design valid, deterministic declarative workflows for Helix.\n\n\
-         {schema_section}{repo_section}{protocol_section}{history_section}{current_section}\n\n\
+         {schema_section}{repo_section}{protocol_section}{clarify_section}{history_section}{current_section}\n\n\
          ## User Request\n{user_prompt}\n\n\
          Remember: use the Response Protocol above. Do not use tools or modify files."
     )
@@ -732,7 +798,7 @@ pub fn build_workflow_repair_prompt(
         WorkflowFormat::Markdown => "markdown",
     };
 
-    let repo_section = repo_context_prompt_section(stack);
+    let repo_section = repo_context_prompt_section(stack, true);
     let schema_section = schema_rules_prompt_section(format);
     let protocol_section = response_protocol_prompt_section(format);
     let history_section = conversation_history_prompt_section(&input.history);
@@ -743,7 +809,7 @@ pub fn build_workflow_repair_prompt(
          ## Previous Invalid Draft\n```{fence_lang}\n{failed_content}\n```\n\n\
          ## Original User Request\n{user_prompt}\n\n\
          {schema_section}{repo_section}{protocol_section}{history_section}\n\n\
-         Output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete repaired workflow with ZERO validation errors. If the request itself cannot be represented by Helix workflows, follow the Response Protocol and return the `unsupported` JSON object instead of another draft.",
+         Output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete repaired workflow with ZERO validation errors. Never ask clarifying questions in a repair response. If the request itself cannot be represented by Helix workflows, follow the Response Protocol and return the `unsupported` JSON object instead of another draft.",
         repair_attempt = repair_attempt,
         max_repair_attempts = max_repair_attempts,
         diagnostics = diag_lines.join("\n"),
@@ -1028,13 +1094,107 @@ fn extract_json_suggestions(obj: &serde_json::Map<String, Value>) -> Vec<String>
     }
 }
 
-fn parse_json_reply_object(obj: &serde_json::Map<String, Value>) -> Option<ExtractedModelReply> {
+fn sanitize_clarify_text(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clamped = clamp_chars(&collapsed, max_chars);
+    let trimmed = clamped.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn sanitize_question_option(raw: &Value) -> Option<WorkflowAiQuestionOption> {
+    match raw {
+        Value::String(text) => sanitize_clarify_text(text, MAX_CLARIFY_OPTION_LABEL_CHARS)
+            .map(|label| WorkflowAiQuestionOption { label, description: None }),
+        Value::Object(obj) => {
+            let label_raw = first_json_string(obj, &["label", "name", "text", "title"])?;
+            let label = sanitize_clarify_text(label_raw, MAX_CLARIFY_OPTION_LABEL_CHARS)?;
+            let description = first_json_string(obj, &["description", "detail", "help"])
+                .and_then(|d| sanitize_clarify_text(d, MAX_CLARIFY_OPTION_DESCRIPTION_CHARS));
+            Some(WorkflowAiQuestionOption { label, description })
+        }
+        _ => None,
+    }
+}
+
+fn parse_clarify_questions(value: Option<&Value>) -> Vec<WorkflowAiQuestion> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    let mut questions: Vec<WorkflowAiQuestion> = Vec::new();
+    for item in items {
+        if questions.len() >= CLARIFY_MAX_QUESTIONS {
+            break;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(question_raw) = first_json_string(obj, &["question", "prompt", "text"]) else {
+            continue;
+        };
+        let Some(question) = sanitize_clarify_text(question_raw, MAX_CLARIFY_QUESTION_CHARS) else {
+            continue;
+        };
+        let header = first_json_string(obj, &["header", "title", "topic"])
+            .and_then(|h| sanitize_clarify_text(h, MAX_CLARIFY_HEADER_CHARS));
+        let Some(raw_options) = obj.get("options").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut options: Vec<WorkflowAiQuestionOption> = Vec::new();
+        for opt in raw_options {
+            if options.len() >= CLARIFY_QUESTION_MAX_OPTIONS {
+                break;
+            }
+            if let Some(parsed) = sanitize_question_option(opt) {
+                if !options.iter().any(|existing| existing.label == parsed.label) {
+                    options.push(parsed);
+                }
+            }
+        }
+        if options.len() < CLARIFY_QUESTION_MIN_OPTIONS {
+            continue;
+        }
+        let multi_select = obj
+            .get("multiSelect")
+            .or_else(|| obj.get("is_multi_select"))
+            .or_else(|| obj.get("isMultiSelect"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        questions.push(WorkflowAiQuestion {
+            header,
+            question,
+            options,
+            multi_select,
+        });
+    }
+    questions
+}
+
+fn parse_json_reply_object(
+    obj: &serde_json::Map<String, Value>,
+    allow_questions: bool,
+) -> Option<ExtractedModelReply> {
     let status = obj
         .get("status")
         .or_else(|| obj.get("outcome"))
         .or_else(|| obj.get("kind"))
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
+    if allow_questions
+        && matches!(
+            status.as_deref(),
+            Some("questions" | "clarify" | "needs_input" | "needsinput" | "needs-input")
+        )
+    {
+        let questions = parse_clarify_questions(obj.get("questions"));
+        if !questions.is_empty() {
+            return Some(ExtractedModelReply::Questions(questions));
+        }
+        // Malformed questions envelope degrades to normal draft extraction below.
+    }
     let unsupported_flag = obj.get("unsupported").and_then(Value::as_bool) == Some(true)
         || obj.get("feasible").and_then(Value::as_bool) == Some(false)
         || matches!(
@@ -1102,13 +1262,13 @@ fn parse_json_reply_object(obj: &serde_json::Map<String, Value>) -> Option<Extra
     None
 }
 
-fn try_parse_json_reply(text: &str) -> Option<ExtractedModelReply> {
+fn try_parse_json_reply(text: &str, allow_questions: bool) -> Option<ExtractedModelReply> {
     let trimmed = text.trim();
     if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
         return None;
     }
     let parsed: Value = serde_json::from_str(trimmed).ok()?;
-    parse_json_reply_object(parsed.as_object()?)
+    parse_json_reply_object(parsed.as_object()?, allow_questions)
 }
 
 fn find_matching_brace(text: &str, start: usize) -> Option<usize> {
@@ -1145,13 +1305,13 @@ fn find_matching_brace(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-fn try_parse_embedded_json_reply(text: &str) -> Option<ExtractedModelReply> {
+fn try_parse_embedded_json_reply(text: &str, allow_questions: bool) -> Option<ExtractedModelReply> {
     let bytes = text.as_bytes();
     let mut idx = 0usize;
     while idx < bytes.len() {
         if bytes[idx] == b'{' {
             if let Some(end) = find_matching_brace(text, idx) {
-                if let Some(parsed) = try_parse_json_reply(&text[idx..=end]) {
+                if let Some(parsed) = try_parse_json_reply(&text[idx..=end], allow_questions) {
                     return Some(parsed);
                 }
                 idx = end + 1;
@@ -1350,10 +1510,29 @@ fn prose_outside_fenced_blocks(text: &str, blocks: &[FencedBlock]) -> String {
     prose
 }
 
-/// Parses a model reply into either a workflow draft or a structured unsupported-request
-/// signal. Supports direct/fenced JSON envelopes, backtick and tilde fenced YAML/Markdown
-/// blocks, raw YAML/Markdown frontmatter fallback, and plain-text `UNSUPPORTED:` refusals.
+/// Parses a model reply into either a workflow draft, a structured unsupported-request
+/// signal, or a clarifying-questions envelope. Supports direct/fenced JSON envelopes,
+/// backtick and tilde fenced YAML/Markdown blocks, raw YAML/Markdown frontmatter
+/// fallback, and plain-text `UNSUPPORTED:` refusals.
 pub fn extract_model_reply(reply: &str, format: WorkflowFormat) -> ExtractedModelReply {
+    extract_model_reply_inner(reply, format, true)
+}
+
+/// Like [`extract_model_reply`] but never recognizes clarifying questions (repair
+/// passes and forced-draft follow-ups). A `questions` envelope degrades to the normal
+/// draft fallback instead.
+pub fn extract_model_reply_without_questions(
+    reply: &str,
+    format: WorkflowFormat,
+) -> ExtractedModelReply {
+    extract_model_reply_inner(reply, format, false)
+}
+
+fn extract_model_reply_inner(
+    reply: &str,
+    format: WorkflowFormat,
+    allow_questions: bool,
+) -> ExtractedModelReply {
     let normalized = normalize_line_endings(reply);
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
@@ -1363,8 +1542,8 @@ pub fn extract_model_reply(reply: &str, format: WorkflowFormat) -> ExtractedMode
         });
     }
 
-    // 1. Direct JSON object response (workflow wrapper or unsupported envelope)
-    if let Some(parsed) = try_parse_json_reply(trimmed) {
+    // 1. Direct JSON object response (workflow wrapper, questions, or unsupported envelope)
+    if let Some(parsed) = try_parse_json_reply(trimmed, allow_questions) {
         return parsed;
     }
 
@@ -1376,7 +1555,7 @@ pub fn extract_model_reply(reply: &str, format: WorkflowFormat) -> ExtractedMode
         if block.lang != "json" && block.lang != "jsonc" {
             continue;
         }
-        if let Some(parsed) = try_parse_json_reply(&block.content) {
+        if let Some(parsed) = try_parse_json_reply(&block.content, allow_questions) {
             if let ExtractedModelReply::Workflow(mut wrapped) = parsed {
                 if wrapped.summary.is_none() {
                     let prose = format!(
@@ -1399,7 +1578,7 @@ pub fn extract_model_reply(reply: &str, format: WorkflowFormat) -> ExtractedMode
         .unwrap_or(prose_outside.as_str());
 
     // 3. JSON envelope embedded in prose without a code fence
-    if let Some(parsed) = try_parse_embedded_json_reply(prose_before_workflow) {
+    if let Some(parsed) = try_parse_embedded_json_reply(prose_before_workflow, allow_questions) {
         return parsed;
     }
 
@@ -1670,6 +1849,7 @@ fn build_unsupported_result(
         outcome: WorkflowAiOutcome::Unsupported,
         assistant_message: Some(unsupported.message),
         suggestions: unsupported.suggestions,
+        questions: Vec::new(),
     }
 }
 
@@ -1736,7 +1916,11 @@ where
     let initial_prompt = build_workflow_generation_prompt(input, target_format, &stack_context);
     let first_reply = run_prompt(initial_prompt).await?;
 
-    let mut pending = extract_model_reply(&first_reply, target_format);
+    let mut pending = if input.clarify_first {
+        extract_model_reply(&first_reply, target_format)
+    } else {
+        extract_model_reply_without_questions(&first_reply, target_format)
+    };
     let mut repair_attempts: u32 = 0;
     let mut latest_summary_hint: Option<String> = None;
     let mut last_repair_error: Option<String> = None;
@@ -1751,6 +1935,24 @@ where
                     stack_signals,
                     unsupported.clone(),
                 ));
+            }
+            ExtractedModelReply::Questions(questions) => {
+                // One clarification round per request: return immediately without
+                // validation or repair. Follow-ups force a draft instead.
+                return Ok(GeneratedWorkflowResult {
+                    raw_content: String::new(),
+                    format: target_format,
+                    definition: None,
+                    diagnostics: Vec::new(),
+                    valid: false,
+                    summary: "A few details are needed before drafting this workflow.".to_string(),
+                    repair_attempts,
+                    stack_signals,
+                    outcome: WorkflowAiOutcome::NeedsInput,
+                    assistant_message: None,
+                    suggestions: Vec::new(),
+                    questions: questions.clone(),
+                });
             }
             ExtractedModelReply::Workflow(extracted) => {
                 if let Some(summary) = extracted
@@ -1786,6 +1988,7 @@ where
                         outcome: WorkflowAiOutcome::Generated,
                         assistant_message: None,
                         suggestions: Vec::new(),
+                        questions: Vec::new(),
                     });
                 }
                 (extracted.clone(), validation)
@@ -1825,6 +2028,7 @@ where
                 outcome: WorkflowAiOutcome::Invalid,
                 assistant_message: Some(assistant_message),
                 suggestions: Vec::new(),
+                questions: Vec::new(),
             });
         }
 
@@ -1847,9 +2051,13 @@ where
         );
 
         match run_prompt(repair_prompt).await {
-            Ok(reply) => match extract_model_reply(&reply, target_format) {
+            Ok(reply) => match extract_model_reply_without_questions(&reply, target_format) {
                 ExtractedModelReply::Unsupported(unsupported) => {
                     pending = ExtractedModelReply::Unsupported(unsupported);
+                }
+                ExtractedModelReply::Questions(_) => {
+                    // Repair passes never ask clarifying questions.
+                    continue;
                 }
                 ExtractedModelReply::Workflow(mut repaired) => {
                     if repaired.raw_content.trim().is_empty() {
@@ -1905,12 +2113,22 @@ pub async fn generate_workflow_with_ai(
         .map(inspect_repo_stack)
         .unwrap_or_default();
 
-    if let Some(ref p) = project {
+    if let Some(p) = &project {
         if !p.name.trim().is_empty() {
             stack_context.project_name = Some(p.name.trim().to_string());
         }
         if !p.description.trim().is_empty() {
             stack_context.project_description = Some(p.description.trim().to_string());
+        }
+        if let Some(dir) = working_dir.as_deref() {
+            let brief = build_project_brief(
+                Path::new(dir),
+                Some(p.name.as_str()),
+                Some(p.description.as_str()),
+                Some(p.instructions.as_str()),
+                &stack_context.suggested_commands,
+            );
+            stack_context.project_brief = Some(brief);
         }
     }
 

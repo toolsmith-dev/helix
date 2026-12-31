@@ -108,6 +108,7 @@ export interface WorkflowEditorModalProps {
   initialSlug?: string | null;
   initialTitle?: string | null;
   projectId?: string | null;
+  projectName?: string | null;
   hasGitProject?: boolean;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
@@ -159,6 +160,7 @@ export function WorkflowEditorModal({
   initialSlug = null,
   initialTitle = null,
   projectId = null,
+  projectName = null,
   hasGitProject = false,
   teamPresets = EMPTY_TEAM_PRESETS,
   workerNodes = EMPTY_WORKER_NODES,
@@ -2269,6 +2271,7 @@ export function WorkflowEditorModal({
           open={aiBuilderOpen}
           onCollapse={() => setAiBuilderOpen(false)}
           projectId={projectId}
+          projectName={projectName}
           currentYaml={rawYaml}
           workflowFormat={workflowFormat}
           isRefineMode={Boolean(

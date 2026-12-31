@@ -576,7 +576,15 @@
       "userMessageAria": "Votre demande",
       "assistantMessageAria": "Réponse de l'assistant",
       "followUpPlaceholder": "Demandez un affinage ou décrivez un autre workflow…",
-      "composerHint": "Ctrl/Cmd + Entrée pour envoyer · Échap pour fermer"
+      "composerHint": "Ctrl/Cmd + Entrée pour envoyer · Échap pour fermer",
+      "projectChip": "Projet : {{name}}",
+      "projectChipTitle": "Utiliser le contexte du projet {{name}}",
+      "clarifyLabel": "Demandez-moi d'abord",
+      "clarifyTooltip": "Interrogez-moi — répondez à quelques questions rapides avant la génération.",
+      "captainTip": "Option plus simple : demandez à Captain dans le chat de créer un workflow pour vous. Captain le construit et le teste pour vous.",
+      "captainTipAria": "Astuce : créer des workflows avec Captain",
+      "questionsTitle": "Quelques questions rapides",
+      "questionsSubtitle": "Répondez-y et je rédigerai le workflow."
     }
   },
   "liveRun": {

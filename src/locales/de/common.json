@@ -67,5 +67,22 @@
     "dismissOne": "Verwerfen",
     "resumeFailed": "Unterbrochene Sitzungen konnten nicht fortgesetzt werden.",
     "dismissFailed": "Unterbrochene Sitzungen konnten nicht verworfen werden."
+  },
+  "questionCard": {
+    "defaultQuestionTitle": "Option auswählen",
+    "selectOne": "Eine auswählen",
+    "selectMultiple": "Mehrere auswählen",
+    "recommended": "Empfohlen",
+    "customAnswer": "Eigene Antwort",
+    "customAnswerAria": "Eigene Antwort für {{question}}",
+    "customAnswerPlaceholder": "Eigene Antwort eingeben...",
+    "replyPlaceholder": "Antwort eingeben...",
+    "submitAnswer": "Antwort absenden",
+    "sendAnswer": "Antwort senden",
+    "answered": "Beantwortet",
+    "unanswered": "Unbeantwortet",
+    "custom": "Eigene",
+    "showAllOptions": "Alle {{count}} Optionen anzeigen",
+    "hideOtherOptions": "Andere Optionen ausblenden"
   }
 }

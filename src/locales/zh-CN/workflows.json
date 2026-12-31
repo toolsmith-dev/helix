@@ -576,7 +576,15 @@
       "userMessageAria": "你的请求",
       "assistantMessageAria": "助手回复",
       "followUpPlaceholder": "请求进一步优化，或描述另一个工作流…",
-      "composerHint": "Ctrl/Cmd + Enter 发送 · Esc 关闭"
+      "composerHint": "Ctrl/Cmd + Enter 发送 · Esc 关闭",
+      "projectChip": "项目：{{name}}",
+      "projectChipTitle": "正在使用 {{name}} 的项目上下文",
+      "clarifyLabel": "先问我",
+      "clarifyTooltip": "先盘问我一下——生成前先回答几个简短问题。",
+      "captainTip": "更简单的方式：在聊天中请 Captain 为你创建工作流。Captain 会为你构建并测试它。",
+      "captainTipAria": "提示：让 Captain 创建工作流",
+      "questionsTitle": "几个简短问题",
+      "questionsSubtitle": "回答这些问题后，我会起草工作流。"
     }
   },
   "liveRun": {
