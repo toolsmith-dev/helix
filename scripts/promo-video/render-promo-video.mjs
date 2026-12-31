@@ -7,10 +7,11 @@
  *     the Chrome DevTools Protocol and pipes JPEG frames into ffmpeg.
  *   - Every video is structured as: Intro (Helix logo + title) -> Demo scenes
  *     (captured screenshots + captions) -> Outro (Helix logo + closing phrase).
- *   - Music: `auto` synthesizes a deterministic 2-act soundtrack via
- *     `scripts/demo-video/generate-ambient-music.mjs` (energetic intro/demo
- *     open -> warm finish timed to the intro/demo transition), a local audio
- *     path is looped/faded and muxed, or `none` renders silent.
+ *   - Music: `auto` synthesizes a deterministic tech-forward promo soundtrack
+ *     via `scripts/promo-video/generate-promo-music.mjs` (118 BPM groove driven
+ *     by the storyboard music direction: rising intro -> rhythmic groove with
+ *     a lead hook -> warm pad resolve), a local audio path is looped/faded and
+ *     muxed, or `none` renders silent.
  *   - `--review-dir` emits `metadata.json`, extracted review frames, and a
  *     labeled `contact-sheet.png` for the Hydrogen review loop.
  *
@@ -29,7 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { generateAmbientMusic } from "../demo-video/generate-ambient-music.mjs";
+import { generatePromoMusic, PROMO_MUSIC_SOURCE } from "./generate-promo-music.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -90,7 +91,8 @@ Options:
   --storyboard <path>       Storyboard JSON (required)
   --out <path>              Output MP4 (default: <storyboard dir>/<title-slug>.mp4,
                             where <title-slug> is derived from the storyboard title)
-  --music <auto|none|path>  Background music: auto synthesizes the 2-act Helix bed,
+  --music <auto|none|path>  Background music: auto synthesizes the tech-forward promo
+                            soundtrack (118 BPM groove driven by storyboard music direction),
                             none renders silent, or pass a local audio file to loop+mux
                             (default: auto)
   --review-dir <dir>        Write metadata.json, frames/, and contact-sheet.png for review
@@ -1072,6 +1074,19 @@ function killChild(child) {
   }, 1500).unref();
 }
 
+export function buildMusicMetadata(music, musicDirection) {
+  return {
+    mode: music.mode,
+    source:
+      music.mode === "auto"
+        ? PROMO_MUSIC_SOURCE
+        : music.mode === "custom"
+          ? music.trackPath
+          : null,
+    direction: musicDirection ?? null,
+  };
+}
+
 async function buildReviewArtifacts({
   cdp,
   outPath,
@@ -1148,16 +1163,7 @@ async function buildReviewArtifacts({
       endSeconds: Number(segment.endSeconds.toFixed(3)),
       durationSeconds: segment.durationSeconds,
     })),
-    music: {
-      mode: music.mode,
-      source:
-        music.mode === "auto"
-          ? "Synthesized 2-act Helix soundtrack (scripts/demo-video/generate-ambient-music.mjs) timed to the intro/demo transition"
-          : music.mode === "custom"
-            ? music.trackPath
-            : null,
-      direction: storyboard.musicDirection,
-    },
+    music: buildMusicMetadata(music, storyboard.musicDirection),
     probe,
     reviewFrames,
     contactSheet: contactSheetPath,
@@ -1228,9 +1234,14 @@ async function main(argv) {
     let musicWavPath = null;
     if (music.mode === "auto") {
       musicWavPath = path.join(tempDir, "music.wav");
-      generateAmbientMusic({
+      generatePromoMusic({
         durationSec: videoDurationSeconds + 0.5,
-        wipeAtSec: timeline.introDurationSeconds,
+        introSec: timeline.introDurationSeconds,
+        outroStartSec: Math.max(
+          timeline.introDurationSeconds,
+          timeline.totalDurationSeconds - timeline.outroDurationSeconds,
+        ),
+        musicDirection: storyboard.musicDirection,
         outputPath: musicWavPath,
       });
     }

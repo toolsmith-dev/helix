@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-promo-video
 name: Feature Promo Video
-description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized 2-act Helix bed, or pass a custom track path / none.
+description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none.
 version: 1
 category: media
 mode: strict
@@ -77,7 +77,7 @@ inputs:
     type: string
     label: Music Track or Mode
     placeholder: "auto | none | C:\\path\\to\\track.mp3"
-    description: "auto (default) synthesizes the deterministic 2-act Helix soundtrack timed to the intro/demo transition; none renders silent; or pass a local .mp3/.wav/.m4a path to loop and fade under the video (absolute path recommended)."
+    description: "auto (default) synthesizes the deterministic tech-forward promo soundtrack via scripts/promo-video/generate-promo-music.mjs (118 BPM melodic synthwave groove driven by the storyboard music direction, rhythmic drop at the intro/demo cut, warm pad resolve in the outro); none renders silent; or pass a local .mp3/.wav/.m4a path to loop and fade under the video (absolute path recommended)."
     default: auto
 
 stages:
@@ -261,9 +261,11 @@ stages:
           - Use the exact title, closing phrase, and theme inputs.
           - The renderer assembles the video as: Intro (centered Helix logo + title) -> Demo scenes (screenshots
             + captions + subtle zoom) -> Outro (centered Helix logo + closing phrase). Music defaults to the
-            built-in synthesized 2-act soundtrack (energetic intro/demo open -> warm outro) timed to the
-            intro/demo transition; your `music` block records the creative direction for that bed and for
-            swapping in a custom track.
+            built-in synthesized tech-forward promo soundtrack (`scripts/promo-video/generate-promo-music.mjs`):
+            a 118 BPM melodic synthwave groove driven by your `music` block (tempoBpm, energyArc, style,
+            instruments, notes), with the rhythmic drop at the intro/demo cut and a warm major-family pad
+            resolve in the outro; your `music` block records the creative direction for that soundtrack and
+            for swapping in a custom track.
 
           Return `storyboard_path`, `script_path`, `music_direction` (one concise paragraph), `video_filename`
           (the computed output MP4 filename), and `summary`.
@@ -330,8 +332,9 @@ stages:
               and a coherent storyline/pacing
             - Outro: Helix logo + closing phrase `${{ inputs.closing_phrase }}`
             - Video theme: `${{ inputs.theme }}`; target duration: `${{ inputs.duration_seconds }}` seconds;
-              music input mode: `${{ inputs.music }}` (`auto` = synthesized 2-act Helix bed timed to the
-              intro/demo transition, `none` = silent, otherwise a custom track)
+              music input mode: `${{ inputs.music }}` (`auto` = synthesized tech-forward promo soundtrack
+              via `scripts/promo-video/generate-promo-music.mjs`, a 118 BPM groove driven by the storyboard
+              music direction with the rhythmic drop at the intro/demo cut, `none` = silent, otherwise a custom track)
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
@@ -491,10 +494,11 @@ stages:
           - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
             resolution, fps, video/audio codecs, generated video filename
             (`${{ steps.write_storyboard.outputs.video_filename }}`), and final MP4 path
-          - Music: the planner's music direction and how the audio was produced (synthesized 2-act Helix bed via
-            `scripts/demo-video/generate-ambient-music.mjs` timed to the intro/demo transition for `auto`,
-            custom track path muxed/faded, or silent for `none`), noting that the music direction is guidance
-            for swapping in a studio track
+          - Music: the planner's music direction and how the audio was produced (synthesized tech-forward promo
+            soundtrack via `scripts/promo-video/generate-promo-music.mjs` for `auto`: a 118 BPM tech-forward
+            melodic synthwave groove driven by the storyboard music direction, with the rhythmic drop at the
+            intro/demo cut and a warm Cmaj9/Cmaj7 pad resolve in the outro; custom track path muxed/faded; or
+            silent for `none`), noting that the music direction is guidance for swapping in a studio track
           - Toolchain assumptions: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, Chrome/Edge discovered via CDP,
             storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
           - Paths to the final video (with its generated filename), storyboard, script, contact sheet, metadata,

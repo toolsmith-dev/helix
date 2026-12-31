@@ -32,7 +32,7 @@ node scripts/promo-video/render-promo-video.mjs \
 | --- | --- | --- |
 | `--storyboard <path>` | required | Storyboard JSON (schema below). |
 | `--out <path>` | `<storyboard dir>/<title-slug>.mp4` | Output MP4 (H.264 `yuv420p`, `+faststart`). When omitted, `<title-slug>` is derived from `storyboard.title` via `promoFilenameFromTitle` (lowercase kebab-case, accents stripped, non-alphanumeric runs collapsed to `-`, capped at 60 chars on a `-` boundary, fallback `helix-promo-video.mp4`). |
-| `--music <auto\|none\|path>` | `auto` | `auto` synthesizes the deterministic 2-act Helix soundtrack via `scripts/demo-video/generate-ambient-music.mjs` (energetic intro/demo open -> warm finish timed to the intro/demo transition); `none` renders silent; `<path>` loops and fades a local `.mp3`/`.wav`/`.m4a` track. |
+| `--music <auto\|none\|path>` | `auto` | `auto` synthesizes the deterministic tech-forward promo soundtrack via `scripts/promo-video/generate-promo-music.mjs` (118 BPM melodic synthwave groove driven by the storyboard music direction, with the rhythmic drop at the intro/demo cut and a warm pad resolve in the outro); `none` renders silent; `<path>` loops and fades a local `.mp3`/`.wav`/`.m4a` track. |
 | `--review-dir <dir>` | none | Writes `metadata.json` (ffprobe summary + segments + music direction), extracted `frames/*.png` (intro/demo/outro midpoints), and a labeled `contact-sheet.png` for review. |
 | `--fps <n>` | `30` | Frames per second (10-60). |
 | `--width` / `--height` | `1920` / `1080` | Output dimensions (even integers; 16:9 is rendered at native stage scale, other sizes letterbox the 1920x1080 stage). |
@@ -43,7 +43,7 @@ node scripts/promo-video/render-promo-video.mjs \
 
 There is no AI music generator in the repo; the workflow uses **Neon's music direction** as creative guidance and produces audio deterministically:
 
-- `auto` — `scripts/demo-video/generate-ambient-music.mjs` synthesizes a royalty-free stereo 16-bit WAV (Act 1 energetic pulse, transition at the intro/demo boundary, Act 2 warm major-7th finish), muxed as 192 kbps AAC.
+- `auto` — `scripts/promo-video/generate-promo-music.mjs` synthesizes a royalty-free stereo 16-bit WAV (118 BPM 4/4 tech-forward melodic synthwave driven by the storyboard's `music` direction: rising pad/arp intro with a soft downbeat hit at the intro/demo cut, continuous groove with ping-pong 16th arpeggio, soft four-on-the-floor kick + muted clap/rim, shaker hats, sub/mid bass pulse, Rhodes-style e-piano stabs, airy pad, and an 8-bar lead hook with echo; subtle lift in the final ~20s and 1-bar fills every 8 bars; warm Cmaj9 -> Cmaj7 pad/e-piano resolve with a cosine fade-out), muxed as 192 kbps AAC. The storyline syncs to the timeline automatically; the music stays swap-able via `--music <path>`.
 - custom path — the local track is looped if shorter than the video, faded in/out, and muxed as AAC.
 - `none` — video-only MP4 with no audio stream.
 

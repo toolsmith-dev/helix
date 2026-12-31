@@ -76,7 +76,7 @@ The `sections` input is primary and required. The `themes` input is an optional 
 
 Inputs: `views` (primary, required — comma-separated views/features to showcase), `title` (required), `closing_phrase` (default `Come try the workflows now`), `duration_seconds` (number, default `24`), `theme` (enum `dark` default | `light`), and `music` (`auto` default | `none` | path to a local audio file). Role/config defaults: `video_planner` = GitHub Copilot CLI + `gemini-4-neon`, `video_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, and capture/optimizer/report agents use OMP + `homelab/auto` with `video_engineer` `thinking: auto`; `bindingPolicy: fallback` applies.
 
-**Music and video toolchain assumptions:** there is no AI music generator in the repo, so Neon produces the music direction (style, mood, tempo, energy arc, instruments) and the renderer produces audio deterministically. With `music: auto`, `scripts/demo-video/generate-ambient-music.mjs` synthesizes a royalty-free 2-act stereo WAV (energetic intro/demo open -> warm major-7th finish) timed to the intro/demo transition and muxes it as AAC 192 kbps. A custom `music` path is looped/faded and muxed; `none` renders silent. Requirements: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, and Chrome/Edge installed (auto-discovered via CDP). Rendered MP4s/WAVs/review artifacts stay in the run artifacts directory and are not committed.
+**Music and video toolchain assumptions:** there is no AI music generator in the repo, so Neon produces the music direction (style, mood, tempo, energy arc, instruments) and the renderer produces audio deterministically. With `music: auto`, `scripts/promo-video/generate-promo-music.mjs` synthesizes a royalty-free tech-forward promo soundtrack stereo WAV (118 BPM 4/4 melodic synthwave groove driven by the storyboard `music` direction — rising pad/arp intro with a soft downbeat hit at the intro/demo cut, continuous 16th arp + soft kick/clap/hats + sub/mid bass + Rhodes e-piano stabs + airy pad + 8-bar lead hook with echo, subtle lift in the final ~20s, 1-bar fills every 8 bars, and a warm Cmaj9 -> Cmaj7 pad/e-piano resolve with cosine fade-out) and muxes it as AAC 192 kbps. The music stays swap-able via `--music <path>`. A custom `music` path is looped/faded and muxed; `none` renders silent. Requirements: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, and Chrome/Edge installed (auto-discovered via CDP). Rendered MP4s/WAVs/review artifacts stay in the run artifacts directory and are not committed.
 
 ## Configuring Your Agent and Model
 
@@ -141,7 +141,9 @@ Promo video renderer used by `feature-promo-video` (see `scripts/promo-video/REA
 node scripts/promo-video/render-promo-video.mjs --storyboard <storyboard.json> --out <out-dir>/<video_filename> --review-dir <review-dir> --music auto
 # Example: --out out/helix-workflows-visual-dags-portable-yaml-bounded-loops.mp4
 # Omitting --out derives <video_filename> from storyboard.title: <storyboard dir>/<title-slug>.mp4
-pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs
+# Standalone soundtrack WAV (same generator/music direction the auto mode uses):
+node scripts/promo-video/generate-promo-music.mjs --duration 85.5 --intro 3.5 --outro-start 81.5 --tempo 118 --out promo-music.wav
+pnpm exec vitest run scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/render-promo-video.test.mjs
 ```
 
 ## Regression Coverage Added by the Workflows

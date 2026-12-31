@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildFfmpegArgs,
+  buildMusicMetadata,
   buildTimeline,
   normalizeStoryboard,
   parseArgs,
@@ -263,6 +264,34 @@ describe("resolveMusicMode", () => {
     expect(() => resolveMusicMode("missing-bed.mp3", { cwd: dir, repoRoot: dir })).toThrow(
       /Custom music file not found/,
     );
+  });
+});
+
+describe("buildMusicMetadata", () => {
+  it("auto metadata references the dedicated promo soundtrack generator, not the Captain demo ambient bed", () => {
+    const direction = { style: "Modern synth-electronic", tempoBpm: 118 };
+    const auto = buildMusicMetadata({ mode: "auto", trackPath: null }, direction);
+    expect(auto.mode).toBe("auto");
+    expect(auto.source).toContain("scripts/promo-video/generate-promo-music.mjs");
+    expect(auto.source).toMatch(/tech-forward promo soundtrack/i);
+    expect(auto.source).not.toContain("generate-ambient-music");
+    expect(auto.source).not.toMatch(/2-act/i);
+    expect(auto.direction).toEqual(direction);
+
+    expect(buildMusicMetadata({ mode: "none", trackPath: null }, null)).toEqual({
+      mode: "none",
+      source: null,
+      direction: null,
+    });
+    const custom = buildMusicMetadata(
+      { mode: "custom", trackPath: "C:/tracks/bed.mp3" },
+      direction,
+    );
+    expect(custom).toEqual({
+      mode: "custom",
+      source: "C:/tracks/bed.mp3",
+      direction,
+    });
   });
 });
 

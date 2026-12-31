@@ -948,6 +948,14 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(music_input.input_type, WorkflowInputType::String);
                 assert!(!music_input.required);
                 assert_eq!(music_input.default, Some(serde_json::json!("auto")));
+                assert!(
+                    music_input
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("scripts/promo-video/generate-promo-music.mjs"),
+                    "music input description must point at the promo soundtrack generator"
+                );
 
                 let team = def.team.as_ref().expect("promo video workflow team defaults");
                 assert!(
@@ -1078,6 +1086,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(storyboard_prompt.contains("storyboard.json"));
                 assert!(storyboard_prompt.contains("story-script.md"));
                 assert!(storyboard_prompt.contains("music"));
+                assert!(storyboard_prompt.contains("generate-promo-music.mjs"));
                 assert!(storyboard_prompt.contains("video_filename"));
                 assert!(storyboard_prompt.contains("60 characters"));
                 assert!(storyboard_prompt.contains("helix-promo-video.mp4"));
@@ -1229,7 +1238,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 );
                 assert!(report_prompt.contains("promo-report.md"));
                 assert!(report_prompt.contains("${{ inputs.closing_phrase }}"));
-                assert!(report_prompt.contains("generate-ambient-music.mjs"));
+                assert!(report_prompt.contains("scripts/promo-video/generate-promo-music.mjs"));
+                assert!(
+                    !report_prompt.contains("generate-ambient-music.mjs"),
+                    "promo report prompt must not reference the Captain-demo ambient generator"
+                );
                 assert!(
                     report_prompt.contains("steps.write_storyboard.outputs.video_filename"),
                     "report prompt must mention the generated video filename"
