@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1420,5 +1421,58 @@ describe("ActionNeededCard helpers & component", () => {
         "workflow-gate-abort-cancel-workflow_gate:gate-task-pr-368",
       ),
     ).toHaveTextContent("Cancel");
+  });
+
+  it("keeps Abort confirmation open when the trigger is clicked before the card's mount effects flush", () => {
+    const gateItem: ActionNeededItem = {
+      id: "workflow_gate:gate-mount-race",
+      kind: "workflow_approval_gate",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "Ready to Merge?",
+      subtitle: null,
+      createdAt: "2026-12-29T10:00:00Z",
+      payload: {
+        runId: "run-mount-race",
+        taskId: "gate-mount-race",
+        taskKey: "merge_gate",
+        sessionId: "cap-1",
+        title: "Ready to Merge?",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: { abort: { enabled: true, label: "Abort" } },
+        createdAt: "2026-12-29T10:00:00Z",
+      },
+    };
+
+    // Click Abort during the card's mount commit — before its passive mount
+    // effects flush — mirroring an event landing between commit and effect flush.
+    function ClickAbortOnMount() {
+      const hostRef = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => {
+        hostRef.current
+          ?.querySelector<HTMLButtonElement>(
+            '[data-workflow-gate-abort-trigger="true"]',
+          )
+          ?.click();
+      }, []);
+      return (
+        <div ref={hostRef}>
+          <ActionNeededCard item={gateItem} onOpenSession={vi.fn()} />
+        </div>
+      );
+    }
+
+    render(<ClickAbortOnMount />);
+
+    expect(
+      screen.getByTestId(
+        "workflow-gate-abort-confirm-bar-workflow_gate:gate-mount-race",
+      ),
+    ).toBeInTheDocument();
   });
 });

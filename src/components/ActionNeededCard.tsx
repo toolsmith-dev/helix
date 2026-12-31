@@ -974,8 +974,14 @@ export default function ActionNeededCard({
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
   const captainActionDispatchedRef = useRef(false);
   const gateActionInFlightRef = useRef(false);
+  const prevItemIdRef = useRef(item.id);
 
   useEffect(() => {
+    // Only reset when the card is reused for a different item. Passive mount
+    // effects can flush after a user action; resetting on mount would clobber
+    // state (e.g. abortConfirming) set by a click that landed before the flush.
+    if (prevItemIdRef.current === item.id) return;
+    prevItemIdRef.current = item.id;
     captainActionDispatchedRef.current = false;
     gateActionInFlightRef.current = false;
     setExpandedArtifactPath(null);
