@@ -196,8 +196,17 @@ stages:
 
   - id: verify
     name: Deterministic Verification
-    description: Run Rust and frontend test, typecheck, and production build checks with automatic rework routing on failure.
+    description: Bootstrap Node dependencies in the run worktree, then run Rust and frontend test, typecheck, and production build checks with automatic rework routing on failure.
     steps:
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
       - id: check_backend
         kind: check
         title: Rust Core & Server Tests
@@ -213,6 +222,8 @@ stages:
         kind: check
         title: Frontend TypeScript Typecheck
         when: "${{ inputs.include_ui == true }}"
+        dependsOn:
+          - check_node_deps
         command: pnpm exec tsc --noEmit
         expect: exit_0
         timeoutSeconds: 300
