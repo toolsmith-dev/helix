@@ -23441,6 +23441,42 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+fn match_relative_workspace_file(working_dir: &str, norm_req: &str) -> Option<String> {
+    let normalized = norm_req.replace('\\', "/");
+    let req = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if req.is_empty() || req.split('/').any(|segment| segment == "..") {
+        return None;
+    }
+    let basename = req.rsplit('/').next().unwrap_or("");
+    if basename.is_empty() {
+        return None;
+    }
+    let req_lower = req.to_lowercase();
+    let suffix = format!("/{}", req);
+    let multi_segment = req.contains('/');
+    list_workspace_files(working_dir, Some(basename), 200)
+        .into_iter()
+        .filter(|rel| {
+            let rel_lower = rel.to_lowercase();
+            if multi_segment {
+                rel_lower == req_lower || rel_lower.ends_with(&format!("/{}", req_lower))
+            } else {
+                rel_lower
+                    .rsplit('/')
+                    .next()
+                    .map(|name| name == req_lower)
+                    .unwrap_or(false)
+            }
+        })
+        .min_by(|a, b| {
+            let exact = |rel: &str| if rel == req || rel.ends_with(&suffix) { 0u8 } else { 1u8 };
+            exact(a)
+                .cmp(&exact(b))
+                .then(a.len().cmp(&b.len()))
+                .then(a.cmp(b))
+        })
+}
+
 pub fn read_workspace_file_at(
     working_dir: &str,
     requested_path: &str,
@@ -23488,35 +23524,14 @@ pub fn read_workspace_file_at_with_artifact_dirs(
                 std::path::Component::Normal(_) | std::path::Component::CurDir
             )
         });
-    let mut candidate = if req_p.is_absolute() {
+    let req_is_absolute = req_p.is_absolute();
+    let mut candidate = if req_is_absolute {
         req_p
     } else {
         root.join(req_p)
     };
-    if !candidate.exists()
-        && !std::path::Path::new(&norm_req).is_absolute()
-        && !norm_req.contains('/')
-        && !norm_req.contains('\\')
-    {
-        let matches = list_workspace_files(working_dir, Some(&norm_req), 20);
-        let lower_req = norm_req.to_lowercase();
-        let best = matches
-            .into_iter()
-            .filter(|rel| {
-                std::path::Path::new(rel)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.to_lowercase() == lower_req)
-                    .unwrap_or(false)
-            })
-            .min_by_key(|rel| {
-                let exact = std::path::Path::new(rel)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    == Some(norm_req.as_str());
-                (if exact { 0 } else { 1 }, rel.len())
-            });
-        if let Some(rel) = best {
+    if !candidate.exists() && !req_is_absolute && !req_has_parent_dir {
+        if let Some(rel) = match_relative_workspace_file(working_dir, &norm_req) {
             candidate = root.join(rel);
         }
     }
@@ -24339,35 +24354,14 @@ pub fn resolve_workspace_path_at_with_artifact_dirs(
                 std::path::Component::Normal(_) | std::path::Component::CurDir
             )
         });
-    let mut candidate = if req_p.is_absolute() {
+    let req_is_absolute = req_p.is_absolute();
+    let mut candidate = if req_is_absolute {
         req_p
     } else {
         root.join(req_p)
     };
-    if !candidate.exists()
-        && !std::path::Path::new(&norm_req).is_absolute()
-        && !norm_req.contains('/')
-        && !norm_req.contains('\\')
-    {
-        let matches = list_workspace_files(working_dir, Some(&norm_req), 20);
-        let lower_req = norm_req.to_lowercase();
-        let best = matches
-            .into_iter()
-            .filter(|rel| {
-                std::path::Path::new(rel)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.to_lowercase() == lower_req)
-                    .unwrap_or(false)
-            })
-            .min_by_key(|rel| {
-                let exact = std::path::Path::new(rel)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    == Some(norm_req.as_str());
-                (if exact { 0 } else { 1 }, rel.len())
-            });
-        if let Some(rel) = best {
+    if !candidate.exists() && !req_is_absolute && !req_has_parent_dir {
+        if let Some(rel) = match_relative_workspace_file(working_dir, &norm_req) {
             candidate = root.join(rel);
         }
     }
