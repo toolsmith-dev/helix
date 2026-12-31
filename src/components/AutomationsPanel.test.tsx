@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AutomationsPanel from "./AutomationsPanel";
 import * as api from "../api";
-import type { Automation, AutomationRun, WebhookDelivery } from "../types";
+import type {
+  Automation,
+  AutomationRun,
+  SessionConfigOption,
+  WebhookDelivery,
+} from "../types";
 
 vi.mock("../backend", () => ({
   backendListen: vi.fn().mockResolvedValue(() => {}),
@@ -23,6 +28,7 @@ vi.mock("../api", () => ({
   listAutomationRuns: vi.fn(),
   triggerAutomationNow: vi.fn(),
   previewCronSchedule: vi.fn(),
+  probeAgentConfigOptions: vi.fn(),
   rotateAutomationWebhookSecret: vi.fn(),
   testAutomationWebhook: vi.fn(),
   listWebhookDeliveries: vi.fn(),
@@ -84,6 +90,32 @@ const SAMPLE_WEBHOOK_AUTO: Automation = {
   cronExpression: "",
   promptTemplate: "Review PR #{{event.number}}: {{event.title}}",
 };
+
+const SAMPLE_CONFIG_OPTIONS: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "claude-sonnet-4-5",
+    options: [
+      { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
+    ],
+  },
+  {
+    id: "thought_level",
+    name: "Thinking",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  },
+];
 
 const SAMPLE_RUN: AutomationRun = {
   id: "run-1",
@@ -178,6 +210,7 @@ describe("AutomationsPanel", () => {
     ]);
     vi.mocked(api.listTeamPresets).mockResolvedValue([]);
     vi.mocked(api.listWorkerNodes).mockResolvedValue([]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
     vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
       enabled: true,
       running: true,
@@ -457,5 +490,229 @@ describe("AutomationsPanel", () => {
         }),
       );
     });
+  });
+
+  it("creates a prompt automation with probed model and thinking config options", async () => {
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue(SAMPLE_CONFIG_OPTIONS);
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Automation/i }));
+    expect(await screen.findByText("New Scheduled Automation")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    fireEvent.change(screen.getByPlaceholderText(/Nightly Test Suite Audit/i), {
+      target: { value: "Modeled Audit" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Run tests for/i), {
+      target: { value: "Run audit with opus" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Claude Opus 4.1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Thinking level" }));
+    fireEvent.click(await screen.findByRole("option", { name: "High" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Create Automation/i }));
+    await waitFor(() => {
+      expect(api.createAutomation).toHaveBeenCalled();
+    });
+    const payload = vi.mocked(api.createAutomation).mock.calls[0][0];
+    expect(JSON.parse(payload.configOptionsJson!)).toEqual({
+      model: "claude-opus-4-1",
+      thought_level: "high",
+    });
+  });
+
+  it("hydrates existing model/thinking values and preserves unknown config keys on edit save", async () => {
+    const existing: Automation = {
+      ...SAMPLE_AUTO,
+      configOptionsJson: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        thought_level: "medium",
+        customExtra: "keep-me",
+      }),
+    };
+    vi.mocked(api.listAutomations).mockResolvedValue([existing]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue(SAMPLE_CONFIG_OPTIONS);
+    vi.mocked(api.updateAutomation).mockResolvedValue(existing);
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Nightly Test Audit" }));
+    expect(await screen.findByText("Edit Automation")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    const modelButton = screen.getByRole("button", { name: "Model" });
+    const thinkingButton = screen.getByRole("button", { name: "Thinking level" });
+    await waitFor(() => {
+      expect(modelButton).toHaveTextContent("Claude Sonnet 4.5");
+      expect(thinkingButton).toHaveTextContent("Medium");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => {
+      expect(api.updateAutomation).toHaveBeenCalled();
+    });
+    const [id, payload] = vi.mocked(api.updateAutomation).mock.calls[0];
+    expect(id).toBe("auto-1");
+    expect(JSON.parse(payload.configOptionsJson!)).toEqual({
+      model: "claude-sonnet-4-5",
+      thought_level: "medium",
+      customExtra: "keep-me",
+    });
+  });
+
+  it("hydrates legacy alias config keys and removes a cleared model/thinking key", async () => {
+    const existing: Automation = {
+      ...SAMPLE_AUTO,
+      configOptionsJson: JSON.stringify({
+        model: "claude-opus-4-1",
+        thinking: "high",
+        customExtra: "keep-me",
+      }),
+    };
+    vi.mocked(api.listAutomations).mockResolvedValue([existing]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
+      SAMPLE_CONFIG_OPTIONS[0],
+      {
+        ...SAMPLE_CONFIG_OPTIONS[1],
+        id: "effort",
+        name: "Effort",
+      },
+    ]);
+    vi.mocked(api.updateAutomation).mockResolvedValue(existing);
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Nightly Test Audit" }));
+    expect(await screen.findByText("Edit Automation")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    const modelButton = screen.getByRole("button", { name: "Model" });
+    const thinkingButton = screen.getByRole("button", { name: "Thinking level" });
+    await waitFor(() => {
+      expect(modelButton).toHaveTextContent("Claude Opus 4.1");
+      expect(thinkingButton).toHaveTextContent("High");
+    });
+
+    fireEvent.click(thinkingButton);
+    fireEvent.click(await screen.findByRole("option", { name: /Inherit/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => {
+      expect(api.updateAutomation).toHaveBeenCalled();
+    });
+    const [, payload] = vi.mocked(api.updateAutomation).mock.calls[0];
+    expect(JSON.parse(payload.configOptionsJson!)).toEqual({
+      model: "claude-opus-4-1",
+      customExtra: "keep-me",
+    });
+  });
+
+  it("re-probes agent config options when the selected agent changes", async () => {
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Claude Code",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-12-20T00:00:00Z",
+      },
+      {
+        id: "agent-2",
+        name: "Codex CLI",
+        transport: "stdio",
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "2026-12-20T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.probeAgentConfigOptions).mockImplementation(async (agentId) => {
+      if (agentId === "agent-2") {
+        return [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "gpt-5",
+            options: [{ value: "gpt-5", name: "GPT-5" }],
+          },
+        ];
+      }
+      return SAMPLE_CONFIG_OPTIONS;
+    });
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Automation/i }));
+    expect(await screen.findByText("New Scheduled Automation")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(await screen.findByText("Codex CLI"));
+
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-2");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    expect(await screen.findByRole("option", { name: "GPT-5" })).toBeInTheDocument();
+  });
+
+  it("hides model/thinking selectors for remote worker targets and preserves configOptionsJson", async () => {
+    const remoteAuto: Automation = {
+      ...SAMPLE_AUTO,
+      targetNodeId: "node-remote",
+      configOptionsJson: JSON.stringify({
+        model: "claude-opus-4-1",
+        thinking: "high",
+        foo: "bar",
+      }),
+    };
+    vi.mocked(api.listAutomations).mockResolvedValue([remoteAuto]);
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([
+      {
+        id: "node-remote",
+        name: "Build Box",
+        kind: "remote_helix",
+        url: "http://10.0.0.5:7878",
+        hasToken: true,
+        labels: [],
+        configJson: "{}",
+        enabled: true,
+        createdAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.updateAutomation).mockResolvedValue(remoteAuto);
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Nightly Test Audit" }));
+    expect(await screen.findByText("Edit Automation")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Model" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Thinking level" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => {
+      expect(api.updateAutomation).toHaveBeenCalled();
+    });
+    const [, payload] = vi.mocked(api.updateAutomation).mock.calls[0];
+    expect(payload.configOptionsJson).toBe(remoteAuto.configOptionsJson);
   });
 });
