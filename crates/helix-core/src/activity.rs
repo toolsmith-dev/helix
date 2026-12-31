@@ -284,6 +284,12 @@ struct BlockedTeamworkRow {
     title: String,
     assigned_role: String,
     task_status: String,
+    node_kind: String,
+    node_config_json: Option<String>,
+    outputs_json: Option<String>,
+    retry_count: i64,
+    max_retries: i64,
+    worktree_merged: bool,
     worker_session_id: Option<String>,
     worktree_merge_error: Option<String>,
     result_summary: Option<String>,
@@ -292,6 +298,48 @@ struct BlockedTeamworkRow {
     run_session_id: String,
     run_status: String,
     run_error: Option<String>,
+}
+
+/// Decides whether a blocked/failed Teamwork task row should surface in Inbox / Needs
+/// Attention. While a run is still active (`planning` / `running` / `synthesizing`),
+/// only fatal step failures (failed check with `onFail.action=fail`, loop exhausted
+/// under `onExhausted: fail`) and exhausted retry budgets surface immediately; retryable
+/// worker failures under budget are auto-retried and stay hidden until the run settles.
+fn blocked_teamwork_row_is_actionable(row: &BlockedTeamworkRow) -> bool {
+    let has_merge_error = !row.worktree_merged
+        && row
+            .worktree_merge_error
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if has_merge_error {
+        return true;
+    }
+    let run_active = matches!(
+        row.run_status.as_str(),
+        "planning" | "running" | "synthesizing"
+    );
+    match row.task_status.as_str() {
+        "blocked" => true,
+        "failed" => {
+            if !run_active {
+                return true;
+            }
+            (row.max_retries >= 0 && row.retry_count >= row.max_retries)
+                || crate::teamwork::engine::check_failed_by_on_fail_fail_policy(
+                    &row.task_status,
+                    &row.node_kind,
+                    row.node_config_json.as_deref(),
+                )
+                || crate::teamwork::engine::loop_failed_by_exhausted_fail_policy_fields(
+                    &row.task_status,
+                    &row.node_kind,
+                    row.node_config_json.as_deref(),
+                    row.outputs_json.as_deref(),
+                )
+        }
+        "needs_rework" => !run_active,
+        _ => false,
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -774,6 +822,12 @@ pub async fn get_inbox_summary(
             t.title AS title,
             t.assigned_role AS assigned_role,
             t.status AS task_status,
+            t.node_kind AS node_kind,
+            t.node_config_json AS node_config_json,
+            t.outputs_json AS outputs_json,
+            t.retry_count AS retry_count,
+            t.max_retries AS max_retries,
+            t.worktree_merged AS worktree_merged,
             t.worker_session_id AS worker_session_id,
             t.worktree_merge_error AS worktree_merge_error,
             t.result_summary AS result_summary,
@@ -786,18 +840,7 @@ pub async fn get_inbox_summary(
          INNER JOIN teamwork_runs r ON r.id = t.run_id
          WHERE r.status NOT IN ('completed', 'cancelled')
            AND (
-               t.status = 'blocked'
-               OR (
-                   t.status = 'failed'
-                   AND (
-                       r.status NOT IN ('planning', 'running', 'synthesizing')
-                       OR t.retry_count >= t.max_retries
-                   )
-               )
-               OR (
-                   t.status = 'needs_rework'
-                   AND r.status NOT IN ('planning', 'running', 'synthesizing')
-               )
+               t.status IN ('blocked', 'failed', 'needs_rework')
                OR (
                    t.worktree_merged = 0
                    AND t.worktree_merge_error IS NOT NULL
@@ -812,6 +855,9 @@ pub async fn get_inbox_summary(
 
     let mut runs_with_blocked_tasks: HashSet<String> = HashSet::new();
     for row in blocked_tw_rows {
+        if !blocked_teamwork_row_is_actionable(&row) {
+            continue;
+        }
         runs_with_blocked_tasks.insert(row.run_id.clone());
         if snoozed_session_ids.contains(&row.run_session_id) {
             continue;

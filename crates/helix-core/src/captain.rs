@@ -896,6 +896,7 @@ pub enum CaptainChildEventKind {
     ProjectCaptainMilestone,
     ProjectCaptainBlocker,
     ScheduledWakeup,
+    WorkflowStepFailed,
 }
 
 impl CaptainChildEventKind {
@@ -910,6 +911,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::ProjectCaptainMilestone => "project_captain_milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "project_captain_blocker",
             CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
+            CaptainChildEventKind::WorkflowStepFailed => "workflow_step_failed",
         }
     }
 
@@ -924,6 +926,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::ProjectCaptainMilestone => "milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "blocker",
             CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
+            CaptainChildEventKind::WorkflowStepFailed => "failed",
         }
     }
 }
@@ -3442,6 +3445,46 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
     )
 }
 
+struct CaptainChildTarget {
+    child: crate::models::Session,
+    parent_id: String,
+    project_name: Option<String>,
+}
+
+/// Resolves the parent Captain session for a child workstream session. Returns `None`
+/// for planning sessions, parentless sessions, and non-Captain parents.
+async fn resolve_captain_child_target(db: &Db, child_session_id: &str) -> Option<CaptainChildTarget> {
+    let Ok(child) = crate::service::get_session(db, child_session_id.to_string()).await else {
+        return None;
+    };
+    if child.session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING) {
+        return None;
+    }
+    let parent_id = child
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    if !is_captain_session(db, &parent_id).await {
+        return None;
+    }
+    let project_name = match child.project_id.as_deref() {
+        Some(pid) => sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = ?")
+            .bind(pid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    Some(CaptainChildTarget {
+        child,
+        parent_id,
+        project_name,
+    })
+}
+
 /// Notify a parent Captain session (if any) when a child Teamwork run reaches a
 /// terminal state (`completed` / `failed`), enqueueing a debounced Captain wakeup.
 pub async fn notify_captain_teamwork_run_event(
@@ -3453,32 +3496,13 @@ pub async fn notify_captain_teamwork_run_event(
     status: &str,
     summary: Option<String>,
 ) {
-    let Ok(child) = crate::service::get_session(db, child_session_id.to_string()).await else {
-        return;
-    };
-    if child.session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING) {
-        return;
-    }
-    let Some(parent_id) = child
-        .parent_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let Some(CaptainChildTarget {
+        child,
+        parent_id,
+        project_name,
+    }) = resolve_captain_child_target(db, child_session_id).await
     else {
         return;
-    };
-    if !is_captain_session(db, parent_id).await {
-        return;
-    }
-
-    let project_name = match child.project_id.as_deref() {
-        Some(pid) => sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = ?")
-            .bind(pid)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten(),
-        None => None,
     };
 
     let event_kind = if status == "failed" || status == "paused" {
@@ -3534,7 +3558,7 @@ pub async fn notify_captain_teamwork_run_event(
     emit_captain_child_event(
         sink,
         CaptainChildEventPayload {
-            captain_session_id: parent_id.to_string(),
+            captain_session_id: parent_id.clone(),
             child_session_id: child.id.clone(),
             child_title: child.title.clone(),
             project_id: child.project_id.clone(),
@@ -3553,7 +3577,134 @@ pub async fn notify_captain_teamwork_run_event(
             Arc::downgrade(acp_manager),
             sink.cloned(),
             CaptainPendingChildEvent {
-                captain_session_id: parent_id.to_string(),
+                captain_session_id: parent_id,
+                child_session_id: child.id.clone(),
+                child_title: child.title.clone(),
+                project_id: child.project_id.clone(),
+                project_name,
+                worktree_branch: child.worktree_branch.clone(),
+                event_kind,
+                summary: Some(text),
+                timestamp: now,
+                requeue_on_loop_guard: false,
+            },
+        )
+        .await;
+}
+
+/// Maximum character length of a per-step failure Captain wakeup summary.
+pub const CAPTAIN_STEP_FAILURE_SUMMARY_MAX_CHARS: usize = 1500;
+
+/// Structured facts for an immediate per-step workflow failure notification.
+pub struct CaptainStepFailure<'a> {
+    pub child_session_id: &'a str,
+    pub run_id: &'a str,
+    pub task_id: &'a str,
+    pub task_key: &'a str,
+    pub title: &'a str,
+    pub node_kind: &'a str,
+    /// Concise one-line failure headline (e.g. check summary or loop exhaustion summary).
+    pub headline: &'a str,
+    /// Full failure output / rework feedback; only a bounded tail is included.
+    pub detail: &'a str,
+    pub exit_code: Option<i32>,
+    pub retry_count: i64,
+    pub max_retries: i64,
+}
+
+fn build_step_failure_summary(failure: &CaptainStepFailure<'_>) -> String {
+    let retry_cap = if failure.max_retries < 0 {
+        format!("{}/∞", failure.retry_count)
+    } else {
+        format!("{}/{}", failure.retry_count, failure.max_retries)
+    };
+    let mut meta = vec![
+        format!("nodeKind={}", failure.node_kind),
+        format!("retries={}", retry_cap),
+    ];
+    if let Some(code) = failure.exit_code {
+        meta.push(format!("exitCode={}", code));
+    }
+    let headline = failure.headline.trim();
+    let headline = if headline.is_empty() {
+        "step failed".to_string()
+    } else {
+        truncate_preview(headline, 240)
+    };
+    let header = format!(
+        "Workflow step failed (run still active) — run_id={}, task_id={}, taskKey={} \"{}\" ({}): {}",
+        failure.run_id,
+        failure.task_id,
+        failure.task_key,
+        failure.title.trim(),
+        meta.join(", "),
+        headline
+    );
+    let header = truncate_preview(&header, CAPTAIN_STEP_FAILURE_SUMMARY_MAX_CHARS);
+    let detail = failure.detail.trim();
+    if detail.is_empty() {
+        return header;
+    }
+    let used = header.chars().count();
+    if used + 1 >= CAPTAIN_STEP_FAILURE_SUMMARY_MAX_CHARS {
+        return header;
+    }
+    let tail_budget = CAPTAIN_STEP_FAILURE_SUMMARY_MAX_CHARS - used - 1;
+    let tail = extract_tail_summary(detail, tail_budget);
+    if tail.is_empty() {
+        return header;
+    }
+    let summary = format!("{}\n{}", header, tail);
+    truncate_preview(&summary, CAPTAIN_STEP_FAILURE_SUMMARY_MAX_CHARS)
+}
+
+/// Notify a parent Captain session (if any) immediately when a workflow step fails in a
+/// way that dooms/pauses the run (fatal check `onFail.action=fail`, loop exhausted under
+/// `onExhausted: fail`, or an agent task blocked after exhausting retries), even while
+/// parallel sibling branches are still running. The later run-settle notification remains
+/// the follow-up once every branch completes.
+pub async fn notify_captain_teamwork_step_failure(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    failure: &CaptainStepFailure<'_>,
+) {
+    let Some(CaptainChildTarget {
+        child,
+        parent_id,
+        project_name,
+    }) = resolve_captain_child_target(db, failure.child_session_id).await
+    else {
+        return;
+    };
+
+    let event_kind = CaptainChildEventKind::WorkflowStepFailed;
+    let text = build_step_failure_summary(failure);
+    let now = Utc::now().to_rfc3339();
+
+    emit_captain_child_event(
+        sink,
+        CaptainChildEventPayload {
+            captain_session_id: parent_id.clone(),
+            child_session_id: child.id.clone(),
+            child_title: child.title.clone(),
+            project_id: child.project_id.clone(),
+            project_name: project_name.clone(),
+            worktree_branch: child.worktree_branch.clone(),
+            event_kind: event_kind.ui_event_kind().to_string(),
+            summary: Some(text.clone()),
+            timestamp: now.clone(),
+        },
+    );
+
+    acp_manager
+        .captain_manager
+        .enqueue_child_event_durable(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+            CaptainPendingChildEvent {
+                captain_session_id: parent_id,
                 child_session_id: child.id.clone(),
                 child_title: child.title.clone(),
                 project_id: child.project_id.clone(),
@@ -3576,6 +3727,9 @@ pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> Strin
     let has_scheduled_wakeup = events
         .iter()
         .any(|ev| ev.event_kind == CaptainChildEventKind::ScheduledWakeup);
+    let has_step_failure = events
+        .iter()
+        .any(|ev| ev.event_kind == CaptainChildEventKind::WorkflowStepFailed);
     let has_child_event = events
         .iter()
         .any(|ev| ev.event_kind != CaptainChildEventKind::ScheduledWakeup);
@@ -3642,6 +3796,15 @@ pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> Strin
          captain_post_message / captain_ask_user."
             .to_string(),
     );
+    if has_step_failure {
+        lines.push(
+            "A workflow step failure event includes run_id, task_id and taskKey — call \
+             app_manage_teamwork with action=\"retry_task\", runId and taskKey to retry the \
+             failed step immediately, or app_get_teamwork_status(runId) to inspect it. The run \
+             will also send a follow-up run failed/paused event once parallel branches settle."
+                .to_string(),
+        );
+    }
     lines.join("\n")
 }
 

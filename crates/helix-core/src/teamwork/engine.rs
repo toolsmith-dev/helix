@@ -4546,8 +4546,8 @@ fn build_check_failure_details(
     lines.join("\n")
 }
 
-fn effective_check_on_fail_action(task: &TeamworkTask) -> Option<String> {
-    let cfg = parse_workflow_node_config(task.node_config_json.as_deref())?;
+fn check_on_fail_action_from_config(node_config_json: Option<&str>) -> Option<String> {
+    let cfg = parse_workflow_node_config(node_config_json)?;
     let on_fail = cfg.on_fail?;
     if on_fail
         .route_to
@@ -4567,26 +4567,52 @@ fn effective_check_on_fail_action(task: &TeamworkTask) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn effective_loop_on_exhausted_policy(task: &TeamworkTask) -> LoopExhaustedPolicy {
-    parse_workflow_node_config(task.node_config_json.as_deref())
-        .and_then(|cfg| cfg.on_exhausted)
-        .unwrap_or(LoopExhaustedPolicy::HumanGate)
+/// True when a `failed` check task declares fatal `onFail.action: fail` (a failed step
+/// that dooms the run instead of pausing for Retry/Skip).
+pub(crate) fn check_failed_by_on_fail_fail_policy(
+    task_status: &str,
+    node_kind: &str,
+    node_config_json: Option<&str>,
+) -> bool {
+    task_status == "failed"
+        && node_kind == "check"
+        && check_on_fail_action_from_config(node_config_json).as_deref() == Some("fail")
+}
+
+fn effective_check_on_fail_action(task: &TeamworkTask) -> Option<String> {
+    check_on_fail_action_from_config(task.node_config_json.as_deref())
 }
 
 /// True when a loop task ended `failed` due to exhausted `maxIterations` under
 /// `onExhausted: fail`. Runtime substep/config failures keep the Retry/Skip pause path.
-fn loop_failed_by_exhausted_fail_policy(task: &TeamworkTask) -> bool {
-    if task.status != "failed" || task.node_kind != "loop" {
+pub(crate) fn loop_failed_by_exhausted_fail_policy_fields(
+    task_status: &str,
+    node_kind: &str,
+    node_config_json: Option<&str>,
+    outputs_json: Option<&str>,
+) -> bool {
+    if task_status != "failed" || node_kind != "loop" {
         return false;
     }
-    if effective_loop_on_exhausted_policy(task) != LoopExhaustedPolicy::Fail {
+    let policy = parse_workflow_node_config(node_config_json)
+        .and_then(|cfg| cfg.on_exhausted)
+        .unwrap_or(LoopExhaustedPolicy::HumanGate);
+    if policy != LoopExhaustedPolicy::Fail {
         return false;
     }
-    task.outputs_json
-        .as_deref()
+    outputs_json
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|v| v.get("exhausted").and_then(Value::as_bool))
         == Some(true)
+}
+
+fn loop_failed_by_exhausted_fail_policy(task: &TeamworkTask) -> bool {
+    loop_failed_by_exhausted_fail_policy_fields(
+        &task.status,
+        &task.node_kind,
+        task.node_config_json.as_deref(),
+        task.outputs_json.as_deref(),
+    )
 }
 
 fn build_check_failed_gate_payload(
@@ -5126,8 +5152,11 @@ async fn run_single_check_task(
         (summary, failure_details)
     };
 
-    let _ = query(
-        "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+    // Guard against double-notifying: only a transition into `failed` (from a non-failed
+    // status) counts as a new failed attempt. A Retry resets the row to `pending`, so a
+    // subsequent failure emits a fresh event.
+    let transitioned_to_failed = query(
+        "UPDATE teamwork_tasks SET status = 'failed', outputs_json = ?, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ? AND status != 'failed'",
     )
     .bind(&outputs_json)
     .bind(&final_summary)
@@ -5137,7 +5166,9 @@ async fn run_single_check_task(
     .bind(&now)
     .bind(&task_id)
     .execute(&db)
-    .await;
+    .await
+    .map(|res| res.rows_affected() > 0)
+    .unwrap_or(false);
     if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
         emit_task_updated(sink.as_ref(), &updated);
     }
@@ -5149,9 +5180,31 @@ async fn run_single_check_task(
         "check".to_string(),
         format!("Shell Check ({})", task.task_key),
         "status".to_string(),
-        final_failure_feedback,
+        final_failure_feedback.clone(),
     )
     .await;
+
+    if transitioned_to_failed && on_fail_action == Some("fail") {
+        crate::captain::notify_captain_teamwork_step_failure(
+            &db,
+            &acp_manager,
+            sink.as_ref(),
+            &crate::captain::CaptainStepFailure {
+                child_session_id: &run.session_id,
+                run_id: &run.id,
+                task_id: &task_id,
+                task_key: &task.task_key,
+                title: &task.title,
+                node_kind: &task.node_kind,
+                headline: &final_summary,
+                detail: &final_failure_feedback,
+                exit_code: Some(exit_code_num),
+                retry_count: task.retry_count,
+                max_retries: task.max_retries,
+            },
+        )
+        .await;
+    }
 
     task_id
 }
@@ -6423,7 +6476,10 @@ async fn trigger_loop_exhausted(
                 "Review ⇄ Fix Loop `{}` exhausted maximum iterations ({}/{}); last verdict: {}; remaining findings: {}",
                 task.task_key, iterations_used, max_iterations, last_verdict, findings_preview
             );
-            fail_loop_task(
+            let already_failed = get_teamwork_task(db, &task.id)
+                .await
+                .is_ok_and(|t| t.status == "failed");
+            let failed_task_id = fail_loop_task(
                 db,
                 sink,
                 &run.id,
@@ -6432,10 +6488,34 @@ async fn trigger_loop_exhausted(
                 iterations_used,
                 max_iterations,
                 outputs_json,
-                summary,
-                diagnostic,
+                summary.clone(),
+                diagnostic.clone(),
             )
-            .await
+            .await;
+            if !already_failed {
+                if let Some(acp) = acp_manager {
+                    crate::captain::notify_captain_teamwork_step_failure(
+                        db,
+                        acp,
+                        sink,
+                        &crate::captain::CaptainStepFailure {
+                            child_session_id: &run.session_id,
+                            run_id: &run.id,
+                            task_id: &task.id,
+                            task_key: &task.task_key,
+                            title: &task.title,
+                            node_kind: &task.node_kind,
+                            headline: &summary,
+                            detail: &diagnostic,
+                            exit_code: None,
+                            retry_count: task.retry_count,
+                            max_retries: task.max_retries,
+                        },
+                    )
+                    .await;
+                }
+            }
+            failed_task_id
         }
     }
 }
@@ -9154,6 +9234,43 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                                     }
                                 }
                                 let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
+                                // Terminal worker failure after retries are exhausted (task moved to
+                                // `blocked`, which pauses the run at settle): notify the Captain
+                                // immediately instead of waiting for sibling branches to finish.
+                                if let Ok(handled_task) = get_teamwork_task(&db, &finished_task_id).await {
+                                    if handled_task.status == "blocked" {
+                                        let headline = handled_task
+                                            .result_summary
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or("Task blocked after retries exhausted");
+                                        let detail = handled_task
+                                            .rework_feedback
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .or(handled_task.result_summary.as_deref())
+                                            .unwrap_or("");
+                                        crate::captain::notify_captain_teamwork_step_failure(
+                                            &db,
+                                            &acp_manager,
+                                            sink.as_ref(),
+                                            &crate::captain::CaptainStepFailure {
+                                                child_session_id: &run.session_id,
+                                                run_id: &run_id,
+                                                task_id: &handled_task.id,
+                                                task_key: &handled_task.task_key,
+                                                title: &handled_task.title,
+                                                node_kind: &handled_task.node_kind,
+                                                headline,
+                                                detail,
+                                                exit_code: None,
+                                                retry_count: handled_task.retry_count,
+                                                max_retries: handled_task.max_retries,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
                                 if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
                                     emit_stats_updated(sink.as_ref(), &stats);
                                 }
