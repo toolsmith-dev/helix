@@ -9,8 +9,10 @@ use sqlx::query;
 use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
 use helix_core::app_control::workspace::{call_workspace_tool, WorkspaceContext};
 use helix_core::app_control::AppControlManager;
+use helix_core::captain::list_captain_workstreams;
 use helix_core::db::{init_memory_db, Db};
-use helix_core::models::{AgentConnection, Project, Session};
+use helix_core::events::EventSink;
+use helix_core::models::{AgentConnection, Project, Session, SESSION_KIND_CAPTAIN};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::{
@@ -2894,4 +2896,380 @@ async fn fallback_unknown_model_diagnostic_is_bounded_across_validation_preview_
         body
     );
     handle.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 14. app_start_workflow: new-session rollback + deferred Captain child creation
+// ---------------------------------------------------------------------------
+
+struct RecordingEventSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingEventSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn events(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl EventSink for RecordingEventSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+async fn scalar_count(db: &Db, sql: &'static str) -> i64 {
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(db)
+        .await
+        .expect("scalar count")
+}
+
+async fn create_policy_captain(fx: &PolicyFixture) -> Session {
+    service::create_session_with_worker_and_kind(
+        &fx.db,
+        Some(fx.project.id.clone()),
+        "Policy Captain".to_string(),
+        Some(fx.claude_a.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain session")
+}
+
+#[tokio::test]
+async fn app_start_workflow_new_session_rolls_back_on_strict_binding_failure() {
+    let fx = setup_policy_fixture().await;
+    let repo_dir = fx._tmp.path.join(".helix").join("workflows");
+    std::fs::create_dir_all(&repo_dir).expect("create repo workflows dir");
+    let yaml = workflow_yaml(
+        "",
+        "  reviewer:\n    agentKind: definitely-not-installed\n",
+        &agent_step("review", Some("reviewer"), ""),
+        None,
+    )
+    .replace("id: binding-policy-test", "id: app-start-rollback-strict");
+    std::fs::write(repo_dir.join("app-start-rollback-strict.yaml"), &yaml)
+        .expect("write strict unresolved workflow");
+
+    let captain = create_policy_captain(&fx).await;
+    let acp = test_acp_manager();
+    let app_control = AppControlManager::default();
+    let sink = RecordingEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let ctx = WorkspaceContext {
+        db: &fx.db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink_dyn),
+        calling_session_id: Some(captain.id.as_str()),
+    };
+
+    let sessions_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await;
+    let runs_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM teamwork_runs").await;
+    let tasks_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM teamwork_tasks").await;
+    let messages_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM messages").await;
+
+    let args = json!({
+        "workflowId": "app-start-rollback-strict",
+        "projectId": fx.project.id.clone(),
+        "title": "Rolled Back Workflow Child",
+    });
+    let err = call_workspace_tool(&ctx, "app_start_workflow", args.as_object().unwrap())
+        .await
+        .expect_err("strict unresolved binding must fail new-session launch");
+    assert_eq!(err.code, "BINDING_UNRESOLVED");
+    assert!(
+        err.details
+            .as_ref()
+            .and_then(|d| d.as_array())
+            .is_some_and(|arr| arr.iter().any(|d| d["code"] == json!("UNKNOWN_AGENT_KIND"))),
+        "details={:?}",
+        err.details
+    );
+
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await,
+        sessions_before,
+        "failed new-session launch must not leave an orphan session"
+    );
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM teamwork_runs").await,
+        runs_before
+    );
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM teamwork_tasks").await,
+        tasks_before
+    );
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM messages").await,
+        messages_before
+    );
+    let children_left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?")
+            .bind(&captain.id)
+            .fetch_one(&fx.db)
+            .await
+            .expect("count captain children");
+    assert_eq!(children_left, 0);
+    let workstreams = list_captain_workstreams(&fx.db, &acp, &captain.id)
+        .await
+        .expect("list captain workstreams");
+    assert!(workstreams.is_empty(), "workstreams={:?}", workstreams);
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|(name, _)| name == "captain-child-event"),
+        "failed launch must not emit a Captain child event: {:?}",
+        sink.events()
+    );
+
+    // Caller-supplied sessionId behavior is unchanged: an existing session is not rolled back on failure.
+    let existing_args = json!({
+        "workflowId": "app-start-rollback-strict",
+        "sessionId": captain.id.clone(),
+        "projectId": fx.project.id.clone(),
+    });
+    let existing_err =
+        call_workspace_tool(&ctx, "app_start_workflow", existing_args.as_object().unwrap())
+            .await
+            .expect_err("strict unresolved binding must also fail for an existing session");
+    assert_eq!(existing_err.code, "BINDING_UNRESOLVED");
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await,
+        sessions_before,
+        "failed caller-supplied-session launch must not delete the existing session"
+    );
+    assert!(
+        service::get_session(&fx.db, captain.id.clone()).await.is_ok(),
+        "captain session must still exist after failed caller-supplied-session launch"
+    );
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|(name, _)| name == "captain-child-event"),
+        "failed existing-session launch must not emit a Captain child event: {:?}",
+        sink.events()
+    );
+}
+
+#[tokio::test]
+async fn app_start_workflow_new_session_emits_captain_child_event_only_after_launch() {
+    let fx = setup_policy_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: app-start-success-child
+name: App Start Success Child
+version: 1
+mode: strict
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: review_gate
+        kind: human_gate
+        title: Review Gate
+        prompt: "Review"
+"#;
+    let saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save success workflow");
+
+    let captain = create_policy_captain(&fx).await;
+    let acp = test_acp_manager();
+    let app_control = AppControlManager::default();
+    let sink = RecordingEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let ctx = WorkspaceContext {
+        db: &fx.db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink_dyn),
+        calling_session_id: Some(captain.id.as_str()),
+    };
+    let sessions_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await;
+
+    let args = json!({
+        "workflowId": saved.summary.workflow_id.clone(),
+        "projectId": fx.project.id.clone(),
+        "title": "Workflow Child Session",
+    });
+    let result = call_workspace_tool(&ctx, "app_start_workflow", args.as_object().unwrap())
+        .await
+        .expect("new-session workflow launch should succeed");
+    assert_eq!(result["ok"], json!(true));
+    let child_id = result["sessionId"].as_str().expect("sessionId").to_string();
+    let run_id = result["runId"].as_str().expect("runId").to_string();
+    assert_ne!(child_id, captain.id);
+
+    let child = service::get_session(&fx.db, child_id.clone())
+        .await
+        .expect("created child session");
+    assert_eq!(child.title, "Workflow Child Session");
+    assert_eq!(child.project_id.as_deref(), Some(fx.project.id.as_str()));
+    assert_eq!(
+        child.parent_session_id.as_deref(),
+        Some(captain.id.as_str())
+    );
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await,
+        sessions_before + 1
+    );
+
+    let run = get_teamwork_run(&fx.db, &run_id)
+        .await
+        .expect("workflow run");
+    assert_eq!(run.session_id, child_id);
+
+    let workstreams = list_captain_workstreams(&fx.db, &acp, &captain.id)
+        .await
+        .expect("list captain workstreams");
+    assert!(
+        workstreams.iter().any(|ws| ws.session_id == child_id),
+        "expected child workstream, got {:?}",
+        workstreams
+    );
+
+    let events = sink.events();
+    let run_updated_idx = events
+        .iter()
+        .position(|(name, payload)| {
+            name == "teamwork:run_updated" && payload["id"] == json!(run_id)
+        })
+        .expect("teamwork:run_updated event");
+    let created_indices: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, payload))| {
+            name == "captain-child-event"
+                && payload["eventKind"] == json!("created")
+                && payload["childSessionId"] == json!(child_id)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(created_indices.len(), 1, "events={:?}", events);
+    let created_idx = created_indices[0];
+    let (_, created_payload) = &events[created_idx];
+    assert_eq!(
+        created_payload["captainSessionId"],
+        json!(captain.id)
+    );
+    assert_eq!(
+        created_payload["childTitle"],
+        json!("Workflow Child Session")
+    );
+    assert_eq!(created_payload["projectId"], json!(fx.project.id));
+    assert!(
+        run_updated_idx < created_idx,
+        "Captain child `created` event must be deferred until after launch succeeds: {:?}",
+        events
+    );
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "app-control-changed" && payload["scope"] == json!("sessions")
+        }),
+        "expected sessions refresh event: {:?}",
+        events
+    );
+}
+
+#[tokio::test]
+async fn app_start_workflow_invalid_caller_session_id_is_unchanged() {
+    let fx = setup_policy_fixture().await;
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: app-start-invalid-session
+name: App Start Invalid Session
+version: 1
+mode: strict
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: review_gate
+        kind: human_gate
+        title: Review Gate
+        prompt: "Review"
+"#;
+    let saved = save_workflow(
+        &fx.db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(fx.project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let captain = create_policy_captain(&fx).await;
+    let acp = test_acp_manager();
+    let app_control = AppControlManager::default();
+    let sink = RecordingEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let ctx = WorkspaceContext {
+        db: &fx.db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink_dyn),
+        calling_session_id: Some(captain.id.as_str()),
+    };
+    let sessions_before = scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await;
+    let missing_id = "00000000-0000-4000-8000-000000000000";
+    let args = json!({
+        "workflowId": saved.summary.workflow_id.clone(),
+        "sessionId": missing_id,
+        "projectId": fx.project.id.clone(),
+    });
+    let err = call_workspace_tool(&ctx, "app_start_workflow", args.as_object().unwrap())
+        .await
+        .expect_err("invalid caller-supplied sessionId must fail");
+    assert_eq!(err.code, "NOT_FOUND");
+    assert!(
+        err.message.contains("Session not found"),
+        "message={}",
+        err.message
+    );
+    assert_eq!(
+        scalar_count(&fx.db, "SELECT COUNT(*) FROM sessions").await,
+        sessions_before
+    );
+    assert!(service::get_session(&fx.db, missing_id.to_string())
+        .await
+        .is_err());
+    let workstreams = list_captain_workstreams(&fx.db, &acp, &captain.id)
+        .await
+        .expect("list captain workstreams");
+    assert!(workstreams.is_empty(), "workstreams={:?}", workstreams);
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|(name, _)| name == "captain-child-event"),
+        "failed launch must not emit a Captain child event: {:?}",
+        sink.events()
+    );
 }
