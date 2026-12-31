@@ -320,6 +320,29 @@ const COMPLETION_PULSE_MS = 6000;
 const ATTENTION_JUMP_SHORTCUT_LABEL = "Ctrl+Shift+A";
 const UI_PREFERENCES_UPDATED_EVENT = "ui-preferences-updated";
 
+function isAutomationRunNotification(notif: {
+  actionPayloadJson?: string | null;
+}): boolean {
+  if (!notif.actionPayloadJson) return false;
+  try {
+    const payload = JSON.parse(notif.actionPayloadJson) as Record<
+      string,
+      unknown
+    > | null;
+    if (!payload || typeof payload !== "object") return false;
+    const automationId = payload.automationId;
+    const runId = payload.runId;
+    return (
+      typeof automationId === "string" &&
+      automationId.trim().length > 0 &&
+      typeof runId === "string" &&
+      runId.trim().length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 function computeWindowFocused(): boolean {
   if (typeof document === "undefined") return true;
   if (document.visibilityState === "hidden") return false;
@@ -1342,43 +1365,6 @@ function App() {
     },
     [clearSessionCompletion],
   );
-
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    backendListen<{
-      automationId?: string;
-      automationName?: string;
-      runId?: string;
-      status?: string;
-      sessionId?: string | null;
-      title?: string;
-      body?: string;
-    }>("automation-notification", (event) => {
-      const payload = event.payload;
-      if (!payload) return;
-      const curSettings = settingsRef.current;
-      if (!curSettings.desktopNotificationsEnabled) return;
-      showSessionNotification({
-        title: payload.title || "Automation update",
-        body: payload.body || payload.automationName || "",
-        tag: `helix-automation-${payload.runId || payload.automationId || "run"}`,
-        onClick: () => {
-          if (payload.sessionId) {
-            void getSession(payload.sessionId)
-              .then((s) => openSessionRef.current(s, "focus"))
-              .catch(() => {});
-          }
-        },
-      });
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   useEffect(() => {
     if (needsWebPairing || !hasRestoredWorkspaceRef.current) return;
@@ -5551,7 +5537,9 @@ function App() {
           }
           if (
             curSettings.desktopNotificationsEnabled &&
-            (isUnfocused || notif.urgency === "action_needed")
+            (isUnfocused ||
+              notif.urgency === "action_needed" ||
+              isAutomationRunNotification(notif))
           ) {
             showSessionNotification({
               title: notif.title || "Helix notification",
