@@ -333,6 +333,82 @@ async fn starting_teamwork_run_creates_isolated_integration_worktree_and_leaves_
 }
 
 #[tokio::test]
+async fn integration_worktree_includes_local_ahead_main_commits_missing_from_origin() {
+    let root =
+        std::env::temp_dir().join(format!("helix-tw-int-ahead-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let remote = root.join("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    run_git(&remote, &["init", "--bare"]);
+    run_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    let repo_dir = root.join("local");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    run_git(&repo_dir, &["init", "-b", "main"]);
+    run_git(&repo_dir, &["config", "user.email", "test@example.com"]);
+    run_git(&repo_dir, &["config", "user.name", "Test User"]);
+    run_git(&repo_dir, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo_dir.join(".gitignore"), ".helix-worktrees/\n").unwrap();
+    std::fs::write(repo_dir.join("README.md"), "base\n").unwrap();
+    run_git(&repo_dir, &["add", "."]);
+    run_git(&repo_dir, &["commit", "-m", "initial commit"]);
+    run_git(
+        &repo_dir,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run_git(&repo_dir, &["push", "-u", "origin", "main"]);
+    let origin_main_sha = run_git(&repo_dir, &["rev-parse", "origin/main"]);
+
+    // Unpushed local commit on main: local main is strictly ahead of origin/main.
+    std::fs::write(repo_dir.join("local-only.txt"), "unpushed local fix\n").unwrap();
+    run_git(&repo_dir, &["add", "."]);
+    run_git(&repo_dir, &["commit", "-m", "local unpushed fix"]);
+    let local_main_sha = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+    assert_ne!(local_main_sha, origin_main_sha);
+    assert_eq!(
+        run_git(&repo_dir, &["rev-parse", "origin/main"]),
+        origin_main_sha
+    );
+
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let proj = create_project(
+        &db,
+        "Local Ahead Integration Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let host_session = create_session(&db, Some(proj.id), "Host".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run(&db, &host_session.id).await;
+
+    let (wt_path, _wt_branch) = ensure_teamwork_run_integration_worktree(None, &db, &acp, &run_id)
+        .await
+        .unwrap()
+        .expect("expected integration worktree");
+
+    assert!(
+        Path::new(&wt_path).join("local-only.txt").exists(),
+        "integration worktree must include local unpushed commits"
+    );
+    assert_eq!(
+        run_git(Path::new(&wt_path), &["rev-parse", "HEAD"]),
+        local_main_sha,
+        "integration worktree HEAD must match local main, not stale origin/main"
+    );
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", &wt_path]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn stage2_task_branches_off_integration_branch_merges_into_integration_and_stage3_qa_sees_it_while_main_stays_clean()
 {
     let repo_dir = init_temp_git_repo();

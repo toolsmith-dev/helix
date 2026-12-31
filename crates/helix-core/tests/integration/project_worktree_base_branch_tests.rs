@@ -881,3 +881,301 @@ async fn session_worktree_failed_base_fetch_emits_console_warning_and_still_crea
         "console warning should not be duplicated"
     );
 }
+
+#[tokio::test]
+async fn session_worktree_uses_local_main_when_local_main_is_strictly_ahead_of_origin() {
+    let (tmp, origin_main_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Add an unpushed commit on local main (local is strictly ahead of origin/main).
+    std::fs::write(local_repo.join("local-only.txt"), "unpushed local fix\n")
+        .expect("write local-only file");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "local unpushed fix"]);
+    let local_main_sha = git(&local_repo, &["rev-parse", "HEAD"]);
+    assert_ne!(local_main_sha, origin_main_sha);
+    assert_eq!(git(&local_repo, &["rev-parse", "origin/main"]), origin_main_sha);
+
+    assert_eq!(
+        resolve_worktree_base_ref(local_repo.to_str().unwrap(), None),
+        "main",
+        "ahead local main must win over stale origin/main"
+    );
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Local Ahead Project".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = create_session(&db, Some(project.id.clone()), "Ahead".to_string(), None)
+        .await
+        .expect("create session");
+
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/local-ahead".to_string()),
+    )
+    .await
+    .expect("create session worktree");
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(
+        git(wt_path, &["rev-parse", "HEAD"]),
+        local_main_sha,
+        "worktree must include local unpushed commits"
+    );
+    assert!(wt_path.join("local-only.txt").exists());
+}
+
+#[tokio::test]
+async fn resolve_worktree_base_ref_prefers_origin_when_local_main_is_behind_remote() {
+    let (tmp, initial_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Advance origin/main from the seed repo; local main stays behind at initial_sha.
+    let seed = tmp.path().join("seed");
+    std::fs::write(seed.join("remote-only.txt"), "remote advance\n").expect("write remote file");
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "remote advance"]);
+    let remote_sha = git(&seed, &["rev-parse", "HEAD"]);
+    assert_ne!(remote_sha, initial_sha);
+    git(&seed, &["push", "origin", "main"]);
+    assert_eq!(git(&local_repo, &["rev-parse", "HEAD"]), initial_sha);
+
+    assert_eq!(
+        resolve_worktree_base_ref(local_repo.to_str().unwrap(), None),
+        "origin/main",
+        "behind local main must keep preferring origin/main"
+    );
+    assert_eq!(git(&local_repo, &["rev-parse", "origin/main"]), remote_sha);
+}
+
+#[tokio::test]
+async fn resolve_worktree_base_ref_prefers_origin_when_local_main_diverged_from_remote() {
+    let (tmp, initial_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Local main gets its own commit.
+    std::fs::write(local_repo.join("local-only.txt"), "local side\n").expect("write local file");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "local side commit"]);
+    let local_sha = git(&local_repo, &["rev-parse", "HEAD"]);
+    assert_ne!(local_sha, initial_sha);
+
+    // Remote main gets a different commit on the same base.
+    let seed = tmp.path().join("seed");
+    std::fs::write(seed.join("remote-only.txt"), "remote side\n").expect("write remote file");
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "remote side commit"]);
+    let remote_sha = git(&seed, &["rev-parse", "HEAD"]);
+    assert_ne!(remote_sha, initial_sha);
+    assert_ne!(remote_sha, local_sha);
+    git(&seed, &["push", "origin", "main"]);
+
+    assert_eq!(
+        resolve_worktree_base_ref(local_repo.to_str().unwrap(), None),
+        "origin/main",
+        "diverged local main must keep preferring origin/main"
+    );
+    assert_eq!(git(&local_repo, &["rev-parse", "origin/main"]), remote_sha);
+}
+
+#[tokio::test]
+async fn explicit_origin_main_base_branch_is_honored_when_local_main_is_ahead() {
+    let (tmp, origin_main_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Unpushed local commit on main: local main is strictly ahead of origin/main.
+    std::fs::write(local_repo.join("local-only.txt"), "unpushed local fix\n")
+        .expect("write local-only file");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "local unpushed fix"]);
+    assert_ne!(git(&local_repo, &["rev-parse", "HEAD"]), origin_main_sha);
+
+    assert_eq!(
+        resolve_worktree_base_ref(local_repo.to_str().unwrap(), Some("origin/main")),
+        "origin/main",
+        "explicit remote-prefixed base ref must not be overridden by ahead local branch"
+    );
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Explicit Origin Main Project".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    update_project_worktree_base_branch(
+        &db,
+        project.id.clone(),
+        Some("origin/main".to_string()),
+    )
+    .await
+    .expect("set worktree_base_branch");
+    let session = create_session(&db, Some(project.id.clone()), "Explicit".to_string(), None)
+        .await
+        .expect("create session");
+
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/explicit-origin-main".to_string()),
+    )
+    .await
+    .expect("create session worktree");
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(
+        git(wt_path, &["rev-parse", "HEAD"]),
+        origin_main_sha,
+        "explicit origin/main config must base the worktree on origin/main"
+    );
+    assert!(wt_path.join("main.txt").exists());
+    assert!(!wt_path.join("local-only.txt").exists());
+}
+
+#[tokio::test]
+async fn session_worktree_failed_base_fetch_with_local_main_ahead_branches_from_local_and_warns() {
+    let (tmp, origin_main_sha) = init_bare_remote_with_branch("main", "main.txt", "v1\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+
+    // Force tier 3 to use cached origin/main, then point origin at a nonexistent repo so the
+    // fetch fails fast and deterministically.
+    git(&local_repo, &["remote", "set-head", "origin", "-d"]);
+    let missing_remote = tmp.path().join("missing-remote.git");
+    let missing_remote_str = missing_remote.to_string_lossy().replace('\\', "/");
+    git(
+        &local_repo,
+        &["remote", "set-url", "origin", &missing_remote_str],
+    );
+
+    std::fs::write(local_repo.join("local-only.txt"), "unpushed local fix\n")
+        .expect("write local-only file");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "local unpushed fix"]);
+    let local_main_sha = git(&local_repo, &["rev-parse", "HEAD"]);
+    assert_ne!(local_main_sha, origin_main_sha);
+    assert_eq!(git(&local_repo, &["rev-parse", "origin/main"]), origin_main_sha);
+
+    assert_eq!(
+        resolve_worktree_base_ref(local_repo.to_str().unwrap(), None),
+        "main",
+        "ahead local branch should still win when fetch fails against cached origin/main"
+    );
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Failed Fetch Local Ahead".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = create_session(&db, Some(project.id.clone()), "Failed Ahead".to_string(), None)
+        .await
+        .expect("create session");
+
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/failed-fetch-ahead".to_string()),
+    )
+    .await
+    .expect("worktree creation should succeed from local branch despite failed fetch");
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(git(wt_path, &["rev-parse", "HEAD"]), local_main_sha);
+    assert!(wt_path.join("local-only.txt").exists());
+
+    let logs = acp.session_console_logs.lock().expect("session console logs");
+    let entries = logs.get(&session.id).expect("session console entries");
+    let base_warnings: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.title.as_deref() == Some("worktree:base"))
+        .collect();
+    assert_eq!(
+        base_warnings.len(),
+        1,
+        "expected exactly one worktree:base console warning: {:?}",
+        entries
+    );
+    assert_eq!(base_warnings[0].source, "stderr");
+    assert!(
+        base_warnings[0].text.contains(
+            "Could not fetch origin/main (timed out or failed); branching from local branch 'main'"
+        ),
+        "warning should describe the failed fetch and local branch fallback: {}",
+        base_warnings[0].text
+    );
+    assert!(
+        !base_warnings[0].text.contains("cached"),
+        "warning should not claim a cached remote ref was used: {}",
+        base_warnings[0].text
+    );
+}

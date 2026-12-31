@@ -28713,6 +28713,25 @@ fn git_ref_exists(repo_root: &str, rev: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns true only when both the local `<branch>` ref and the remote-tracking
+/// `<remote>/<branch>` ref resolve to commits, the commits differ, and the remote-tracking ref
+/// is an ancestor of the local branch — i.e. the local branch is strictly ahead of the remote.
+/// Any missing ref or git error yields false.
+fn local_branch_strictly_ahead_of_remote(repo_root: &str, remote: &str, branch: &str) -> bool {
+    let local_ref = format!("refs/heads/{}", branch);
+    let remote_ref = format!("refs/remotes/{}/{}", remote, branch);
+    let (Some(local_sha), Some(remote_sha)) = (
+        resolve_git_commit(repo_root, &local_ref),
+        resolve_git_commit(repo_root, &remote_ref),
+    ) else {
+        return false;
+    };
+    if local_sha == remote_sha {
+        return false;
+    }
+    is_git_ancestor(repo_root, &remote_sha, &local_sha)
+}
+
 fn git_list_remotes(repo_root: &str) -> Vec<String> {
     git_command(repo_root)
         .args(["remote"])
@@ -28962,6 +28981,18 @@ fn resolve_worktree_base_ref_with_warning(
                     }
                     let origin_ref = format!("origin/{}", configured);
                     if git_ref_exists(repo_root, &origin_ref) {
+                        if local_branch_strictly_ahead_of_remote(repo_root, "origin", &configured) {
+                            let warning = base_fallback_warning(
+                                if fetch_failed {
+                                    last_fetch_failure.as_ref()
+                                } else {
+                                    None
+                                },
+                                &format!("local branch '{}'", configured),
+                                false,
+                            );
+                            return (configured, warning);
+                        }
                         if fetch_failed {
                             warn_cached_worktree_base_ref(
                                 repo_root,
@@ -29032,6 +29063,18 @@ fn resolve_worktree_base_ref_with_warning(
                         }
                         let origin_ref = format!("origin/{}", branch);
                         if git_ref_exists(repo_root, &origin_ref) {
+                            if local_branch_strictly_ahead_of_remote(repo_root, "origin", &branch) {
+                                let warning = base_fallback_warning(
+                                    if fetch_failed {
+                                        last_fetch_failure.as_ref()
+                                    } else {
+                                        None
+                                    },
+                                    &format!("local branch '{}'", branch),
+                                    false,
+                                );
+                                return (branch, warning);
+                            }
                             if fetch_failed {
                                 warn_cached_worktree_base_ref(
                                     repo_root,
@@ -29079,6 +29122,18 @@ fn resolve_worktree_base_ref_with_warning(
                 if !fetched {
                     fetch_failed = true;
                     last_fetch_failure = Some(FailedWorktreeBaseFetch::new("origin", candidate));
+                }
+                if local_branch_strictly_ahead_of_remote(repo_root, "origin", candidate) {
+                    let warning = base_fallback_warning(
+                        if fetch_failed {
+                            last_fetch_failure.as_ref()
+                        } else {
+                            None
+                        },
+                        &format!("local branch '{}'", candidate),
+                        false,
+                    );
+                    return (candidate.to_string(), warning);
                 }
                 if fetch_failed {
                     warn_cached_worktree_base_ref(repo_root, &origin_ref, "origin", candidate);
