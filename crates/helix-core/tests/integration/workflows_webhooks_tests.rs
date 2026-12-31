@@ -1210,6 +1210,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1299,6 +1300,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1861,6 +1863,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -3084,6 +3087,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await

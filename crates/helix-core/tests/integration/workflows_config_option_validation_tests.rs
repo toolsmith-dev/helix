@@ -150,6 +150,7 @@ async fn compile_yaml(
         agent_connection_id: None,
         config_options,
         binding_policy_override: None,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None)?;
     compile_workflow_plan(db, &record, &input, &resolved).await
@@ -173,6 +174,7 @@ async fn compile_yaml_detailed(
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None).expect("resolve inputs");
     compile_workflow_plan_detailed(db, &record, &input, &resolved).await

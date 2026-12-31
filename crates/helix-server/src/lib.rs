@@ -5495,9 +5495,11 @@ async fn dispatch_command_extended(
             Ok(Value::Null)
         }
         "list_workflows" => {
-            let res = helix_core::workflows::list_workflows(
+            let all_projects = opt_bool_arg(args, "allProjects")?.unwrap_or(false);
+            let res = helix_core::workflows::list_workflows_with_scope(
                 db,
                 opt_str_arg(args, "projectId").as_deref(),
+                all_projects,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

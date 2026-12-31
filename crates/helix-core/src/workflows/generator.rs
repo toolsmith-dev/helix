@@ -29,6 +29,10 @@ use super::validator::validate_workflow;
 pub const MAX_WORKFLOW_AI_PROMPT_LEN: usize = 4000;
 pub const MAX_WORKFLOW_AI_REPAIR_ATTEMPTS: u32 = 3;
 pub const MAX_WORKFLOW_AI_HISTORY_TURNS: usize = 8;
+pub const MAX_WORKFLOW_AI_ATTACHMENTS: usize = 8;
+pub const MAX_WORKFLOW_AI_ATTACHMENT_NAME_CHARS: usize = 200;
+pub const MAX_WORKFLOW_AI_ATTACHMENT_TEXT_BYTES: usize = 32 * 1024;
+pub const MAX_WORKFLOW_AI_ATTACHMENT_TOTAL_TEXT_BYTES: usize = 96 * 1024;
 pub const MAX_STACK_INSPECT_FILE_BYTES: usize = 64 * 1024;
 pub const WORKFLOW_AI_GENERATION_TIMEOUT_SECS: u64 = 120;
 pub const WORKFLOW_AI_PROGRESS_EVENT: &str = "workflow-ai-progress";
@@ -100,6 +104,21 @@ pub struct WorkflowAiProgressEvent {
     pub max_repair_attempts: u32,
 }
 
+/// One file attached to an AI Builder request. The generator is text-only: `path` is
+/// reference metadata and `text` carries decoded UTF-8 content for text-like files.
+/// Binary and image files are referenced by name only (`text` absent).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAiAttachment {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateWorkflowWithAiInput {
@@ -128,6 +147,14 @@ pub struct GenerateWorkflowWithAiInput {
     /// Defaults to false for API compatibility; the UI enables it by default.
     #[serde(default)]
     pub clarify_first: bool,
+    /// Optional files attached in the AI Builder composer. Text-like files arrive with
+    /// decoded `text`; binaries/images are referenced by name and mime type only.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_as_default"
+    )]
+    pub attachments: Vec<WorkflowAiAttachment>,
 }
 
 fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -707,6 +734,54 @@ fn conversation_history_prompt_section(history: &[WorkflowAiConversationTurn]) -
     }
 }
 
+fn attachments_prompt_section(attachments: &[WorkflowAiAttachment]) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for attachment in attachments {
+        let name = attachment.name.trim();
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(mime) = attachment
+            .mime_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta.push(mime.to_string());
+        }
+        if let Some(path) = attachment
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta.push(path.to_string());
+        }
+        let suffix = if meta.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", meta.join(", "))
+        };
+        lines.push(format!("### Attached File: {}{}", name, suffix));
+        if let Some(text) = attachment
+            .text
+            .as_deref()
+            .map(str::trim_end)
+            .filter(|t| !t.trim().is_empty())
+        {
+            lines.push("```text".to_string());
+            lines.push(text.to_string());
+            lines.push("```".to_string());
+        }
+    }
+    format!(
+        "\n\n## Attached Files\nThe user attached the following files to this request. Use them as context.\n\
+         Binary and image files are referenced by name only; their contents are unavailable.\n\n{}",
+        lines.join("\n")
+    )
+}
+
 fn response_protocol_prompt_section(format: WorkflowFormat) -> String {
     let fence_lang = match format {
         WorkflowFormat::Yaml => "yaml",
@@ -737,6 +812,7 @@ pub fn build_workflow_generation_prompt(
         String::new()
     };
     let history_section = conversation_history_prompt_section(&input.history);
+    let attachments_section = attachments_prompt_section(&input.attachments);
     let user_prompt = input.prompt.trim();
 
     let current_section = match input
@@ -760,7 +836,7 @@ pub fn build_workflow_generation_prompt(
 
     format!(
         "You are Helix's AI Workflow Builder. Design valid, deterministic declarative workflows for Helix.\n\n\
-         {schema_section}{repo_section}{protocol_section}{clarify_section}{history_section}{current_section}\n\n\
+         {schema_section}{repo_section}{protocol_section}{clarify_section}{history_section}{current_section}{attachments_section}\n\n\
          ## User Request\n{user_prompt}\n\n\
          Remember: use the Response Protocol above. Do not use tools or modify files."
     )
@@ -802,13 +878,14 @@ pub fn build_workflow_repair_prompt(
     let schema_section = schema_rules_prompt_section(format);
     let protocol_section = response_protocol_prompt_section(format);
     let history_section = conversation_history_prompt_section(&input.history);
+    let attachments_section = attachments_prompt_section(&input.attachments);
 
     format!(
         "Repair attempt {repair_attempt} of {max_repair_attempts}. Your previous Helix workflow draft failed static validation. Fix EVERY error listed below while preserving the user's intent.\n\n\
          ## Validator Diagnostics\n{diagnostics}\n\n\
          ## Previous Invalid Draft\n```{fence_lang}\n{failed_content}\n```\n\n\
          ## Original User Request\n{user_prompt}\n\n\
-         {schema_section}{repo_section}{protocol_section}{history_section}\n\n\
+         {schema_section}{repo_section}{protocol_section}{history_section}{attachments_section}\n\n\
          Output `Summary: <one sentence>` followed by ONE fenced ```{fence_lang} code block containing the complete repaired workflow with ZERO validation errors. Never ask clarifying questions in a repair response. If the request itself cannot be represented by Helix workflows, follow the Response Protocol and return the `unsupported` JSON object instead of another draft.",
         repair_attempt = repair_attempt,
         max_repair_attempts = max_repair_attempts,
@@ -820,6 +897,7 @@ pub fn build_workflow_repair_prompt(
         repo_section = repo_section,
         protocol_section = protocol_section,
         history_section = history_section,
+        attachments_section = attachments_section,
     )
 }
 
@@ -1788,13 +1866,47 @@ fn validate_input(input: &GenerateWorkflowWithAiInput) -> Result<(), String> {
             MAX_WORKFLOW_AI_PROMPT_LEN
         ));
     }
-    if let Some(ref current) = input.current_yaml {
+    if let Some(current) = input.current_yaml.as_deref() {
         if current.len() as u64 > MAX_WORKFLOW_FILE_BYTES {
             return Err(format!(
                 "Current workflow content exceeds the {} byte limit.",
                 MAX_WORKFLOW_FILE_BYTES
             ));
         }
+    }
+    if input.attachments.len() > MAX_WORKFLOW_AI_ATTACHMENTS {
+        return Err(format!(
+            "Workflow AI requests support at most {} attachments.",
+            MAX_WORKFLOW_AI_ATTACHMENTS
+        ));
+    }
+    let mut total_text_bytes: usize = 0;
+    for attachment in &input.attachments {
+        let name = attachment.name.trim();
+        if name.is_empty() {
+            return Err("Attachment name cannot be empty.".to_string());
+        }
+        if name.chars().count() > MAX_WORKFLOW_AI_ATTACHMENT_NAME_CHARS {
+            return Err(format!(
+                "Attachment name must be {} characters or fewer.",
+                MAX_WORKFLOW_AI_ATTACHMENT_NAME_CHARS
+            ));
+        }
+        if let Some(text) = attachment.text.as_deref() {
+            if text.len() > MAX_WORKFLOW_AI_ATTACHMENT_TEXT_BYTES {
+                return Err(format!(
+                    "Attachment '{}' text exceeds the {} byte limit.",
+                    name, MAX_WORKFLOW_AI_ATTACHMENT_TEXT_BYTES
+                ));
+            }
+            total_text_bytes = total_text_bytes.saturating_add(text.len());
+        }
+    }
+    if total_text_bytes > MAX_WORKFLOW_AI_ATTACHMENT_TOTAL_TEXT_BYTES {
+        return Err(format!(
+            "Attachment text exceeds the {} byte total limit.",
+            MAX_WORKFLOW_AI_ATTACHMENT_TOTAL_TEXT_BYTES
+        ));
     }
     Ok(())
 }

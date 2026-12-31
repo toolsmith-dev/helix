@@ -1658,6 +1658,7 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "WorkflowRecord",
         "WorkflowValidationResult",
         "GenerateWorkflowWithAiInput",
+        "WorkflowAiAttachment",
         "WorkflowAiConversationTurn",
         "WorkflowAiProgressEvent",
         "GeneratedWorkflowResult",
@@ -1854,6 +1855,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "configOptions",
         "requestId",
         "history",
+        "clarifyFirst",
+        "attachments",
     ] {
         assert!(
             gen_in_props.contains_key(key),
@@ -1861,6 +1864,34 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
             key
         );
     }
+
+    let attachment_props = schemas["WorkflowAiAttachment"]["properties"]
+        .as_object()
+        .expect("WorkflowAiAttachment.properties");
+    for key in ["name", "mimeType", "path", "text"] {
+        assert!(
+            attachment_props.contains_key(key),
+            "WorkflowAiAttachment missing '{}'",
+            key
+        );
+    }
+
+    let start_input_props = schemas["StartWorkflowRunInput"]["properties"]
+        .as_object()
+        .expect("StartWorkflowRunInput.properties");
+    assert!(
+        start_input_props.contains_key("workingDir"),
+        "StartWorkflowRunInput missing 'workingDir'"
+    );
+
+    let list_workflows_props = spec["paths"]["/api/rpc/list_workflows"]["post"]["requestBody"]["content"]
+        ["application/json"]["schema"]["properties"]
+        .as_object()
+        .expect("list_workflows request schema properties");
+    assert!(
+        list_workflows_props.contains_key("allProjects"),
+        "list_workflows request schema missing 'allProjects'"
+    );
 
     let gen_out_props = schemas["GeneratedWorkflowResult"]["properties"]
         .as_object()

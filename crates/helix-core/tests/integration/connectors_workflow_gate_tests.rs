@@ -472,6 +472,7 @@ async fn setup_paused_gate_harness(slug: &str) -> GateHarness {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await

@@ -1661,6 +1661,7 @@ async fn setup_check_gate_check_workflow(label: &str) -> GateWorkflowFixture {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2015,6 +2016,7 @@ async fn fast_gate_approve_on_check_workflow_cleans_integration_worktree() {
                 agent_connection_id: None,
                 config_options: None,
                 binding_policy_override: None,
+                working_dir: None,
             },
         )
         .await

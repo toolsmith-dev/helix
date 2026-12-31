@@ -261,6 +261,7 @@ async fn compile_yaml(
         agent_connection_id: agent_connection_id.map(str::to_string),
         config_options,
         binding_policy_override: None,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None)?;
     compile_workflow_plan(db, &record, &input, &resolved).await

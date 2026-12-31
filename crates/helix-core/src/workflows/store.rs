@@ -10,7 +10,8 @@ use crate::models::Project;
 use crate::skills::resolve_home_dir;
 
 use super::discovery::{
-    discover_workflows, make_repo_workflow_id, make_workspace_db_workflow_id, WorkflowDbRow,
+    discover_all_workflows, discover_workflows, make_repo_workflow_id,
+    make_workspace_db_workflow_id, parse_repo_workflow_id, WorkflowDbRow,
 };
 use super::parser::{
     detect_workflow_format, normalize_line_endings, parse_workflow, rewrite_workflow_id,
@@ -76,6 +77,42 @@ pub async fn list_workflows(
     list_workflows_with_dirs(db, pid, working_dir.as_deref(), None).await
 }
 
+/// Resolves the listing scope used by the library and composer pickers.
+///
+/// - `all_projects == false`: exact legacy behavior (`list_workflows`).
+/// - `all_projects == true`: All-projects discovery (repo workflows from every non-archived
+///   project with a non-empty working directory plus workspace, home, and builtin
+///   workflows). Passing a non-empty `project_id` with `all_projects` is rejected.
+pub async fn list_workflows_with_scope(
+    db: &Db,
+    project_id: Option<&str>,
+    all_projects: bool,
+) -> Result<Vec<WorkflowSummary>, String> {
+    if !all_projects {
+        return list_workflows(db, project_id).await;
+    }
+    if project_id.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return Err("projectId cannot be combined with allProjects".to_string());
+    }
+    list_all_workflows(db).await
+}
+
+/// All-projects listing using the default home directory.
+pub async fn list_all_workflows(db: &Db) -> Result<Vec<WorkflowSummary>, String> {
+    list_all_workflows_with_dirs(db, None).await
+}
+
+/// All-projects listing with an injected home directory (tests). Repo workflows from each
+/// eligible project are refreshed with that project's own DB-aware repo-scope validation.
+pub async fn list_all_workflows_with_dirs(
+    db: &Db,
+    home_dir: Option<&Path>,
+) -> Result<Vec<WorkflowSummary>, String> {
+    let mut records = discover_all_workflows(db, home_dir).await?;
+    refresh_repo_db_validation(db, &mut records, |rec| rec.summary.project_id.clone()).await;
+    Ok(records.into_iter().map(|r| r.summary).collect())
+}
+
 pub async fn list_workflows_with_dirs(
     db: &Db,
     project_id: Option<&str>,
@@ -84,12 +121,28 @@ pub async fn list_workflows_with_dirs(
 ) -> Result<Vec<WorkflowSummary>, String> {
     let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
     let mut records = discover_workflows(db, project_id, working_dir, home_dir).await?;
-    // Repo workflows are shared across machines: refresh their validity with DB-aware,
-    // repo-scope validation so UUID-bearing/preset-dependent workflows are not listed as
-    // valid with a misleading green status. Preserve discovery diagnostics for records
-    // that are already statically invalid or declare no binding/target dependency, and
-    // keep the source line map so DB diagnostics retain their `L{line}` location.
-    for rec in &mut records {
+    let scoped_pid = pid.map(str::to_string);
+    refresh_repo_db_validation(db, &mut records, |_| scoped_pid.clone()).await;
+    Ok(records.into_iter().map(|r| r.summary).collect())
+}
+
+/// Repo workflows are shared across machines: refresh their validity with DB-aware,
+/// repo-scope validation so UUID-bearing/preset-dependent workflows are not listed as
+/// valid with a misleading green status. Preserve discovery diagnostics for records
+/// that are already statically invalid or declare no binding/target dependency, and
+/// keep the source line map so DB diagnostics retain their `L{line}` location.
+///
+/// `project_id_for` supplies the validation project scope per repo record; all-projects
+/// listings pass each record's own project so pins from one project never validate
+/// against another project's presets or default agent.
+async fn refresh_repo_db_validation<F>(
+    db: &Db,
+    records: &mut [WorkflowRecord],
+    project_id_for: F,
+) where
+    F: Fn(&WorkflowRecord) -> Option<String>,
+{
+    for rec in records {
         if rec.summary.source_kind != WorkflowSourceKind::Repo {
             continue;
         }
@@ -104,6 +157,7 @@ pub async fn list_workflows_with_dirs(
         if statically_invalid || !definition_has_binding_or_target_declarations(def) {
             continue;
         }
+        let scoped_pid = project_id_for(rec);
         let line_map = parse_workflow(&rec.raw_content, Some(rec.summary.format))
             .map(|parsed| parsed.line_map)
             .unwrap_or_default();
@@ -111,7 +165,7 @@ pub async fn list_workflows_with_dirs(
             db,
             def,
             &line_map,
-            pid,
+            scoped_pid.as_deref(),
             Some(WorkflowTargetScope::Repo),
             Some(WorkflowSourceKind::Repo),
         )
@@ -122,7 +176,6 @@ pub async fn list_workflows_with_dirs(
         rec.summary.diagnostics = diagnostics;
         rec.summary.valid = valid;
     }
-    Ok(records.into_iter().map(|r| r.summary).collect())
 }
 
 /// Cheap structural check used by repo-scope listing to skip redundant DB-aware
@@ -138,6 +191,7 @@ fn definition_has_binding_or_target_declarations(def: &WorkflowDefinition) -> bo
             || non_empty(team.default_agent_kind.as_deref())
             || non_empty(team.default_agent_name.as_deref())
             || non_empty(team.default_model.as_deref())
+            || !team.default_config_options.is_empty()
     }) {
         return true;
     }
@@ -209,6 +263,40 @@ pub async fn get_workflow_with_dirs(
         return Err("workflowId cannot be empty".to_string());
     }
 
+    // Project-qualified repo ids (`repo:<project_id>:<slug>`) resolve against the embedded
+    // project instead of the caller-supplied scope. A composite whose embedded project
+    // differs from an explicitly provided `projectId` scope is rejected so callers can never
+    // silently resolve or launch another project's same-slug workflow.
+    if let Some((Some(embedded_pid), repo_key)) = parse_repo_workflow_id(needle) {
+        let provided_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(provided) = provided_pid {
+            if provided != embedded_pid {
+                return Err(format!(
+                    "Workflow '{}' belongs to project '{}' and cannot be resolved in project '{}'",
+                    needle, embedded_pid, provided
+                ));
+            }
+        }
+        let effective_dir = match resolve_project_working_dir(db, Some(embedded_pid)).await {
+            Ok(dir) => dir.or_else(|| working_dir.map(Path::to_path_buf)),
+            Err(err) => match working_dir {
+                Some(dir) => Some(dir.to_path_buf()),
+                None => return Err(err),
+            },
+        };
+        let records = discover_workflows(
+            db,
+            Some(embedded_pid),
+            effective_dir.as_deref(),
+            home_dir,
+        )
+        .await?;
+        if let Some(found) = find_repo_record_for_key(&records, repo_key) {
+            return Ok(found);
+        }
+        return Err(format!("Workflow '{}' not found", needle));
+    }
+
     let records = discover_workflows(db, project_id, working_dir, home_dir).await?;
 
     // 1. Exact workflow_id match (e.g. "repo:feature-ship", "workspace:<uuid>", "builtin:feature-ship")
@@ -234,6 +322,32 @@ pub async fn get_workflow_with_dirs(
     }
 
     Err(format!("Workflow '{}' not found", needle))
+}
+
+/// Resolves a repo record from a single-project discovery result by parsed repo key:
+/// legacy id (`repo:<key>`), effective slug, or source path (for duplicate-extension keys).
+fn find_repo_record_for_key(records: &[WorkflowRecord], repo_key: &str) -> Option<WorkflowRecord> {
+    let legacy_id = make_repo_workflow_id(repo_key);
+    if let Some(found) = records.iter().find(|r| {
+        r.summary.source_kind == WorkflowSourceKind::Repo && r.summary.workflow_id == legacy_id
+    }) {
+        return Some(found.clone());
+    }
+    if let Some(found) = records.iter().find(|r| {
+        r.summary.source_kind == WorkflowSourceKind::Repo
+            && r.summary.slug == repo_key
+            && r.summary.shadowed_by.is_none()
+    }) {
+        return Some(found.clone());
+    }
+    let rel_path = format!(".helix/workflows/{}", repo_key);
+    records
+        .iter()
+        .find(|r| {
+            r.summary.source_kind == WorkflowSourceKind::Repo
+                && r.summary.relative_path.as_deref() == Some(rel_path.as_str())
+        })
+        .cloned()
 }
 
 fn ensure_dir_inside_base(dir: &Path, canonical_base: &Path) -> Result<PathBuf, String> {
@@ -444,15 +558,19 @@ pub async fn save_workflow_with_dirs(
             let target_file = workflows_dir.join(format!("{}.{}", slug, format.file_extension()));
             ensure_file_not_symlink_and_inside(&target_file, &canonical_root)?;
 
-            let old_path_to_remove = if let Some(ref existing_id) = input.workflow_id {
-                if let Some(old_key) = existing_id.strip_prefix("repo:") {
-                    find_existing_repo_file(&workflows_dir, &canonical_root, old_key)?
-                        .filter(|p| p != &target_file)
-                } else {
-                    None
-                }
-            } else {
-                None
+            let old_path_to_remove = match input.workflow_id.as_deref() {
+                Some(existing_id) => match parse_repo_workflow_id(existing_id) {
+                    Some((embedded_pid, old_key))
+                        if embedded_pid
+                            .map(str::trim)
+                            .map_or(true, |embedded| Some(embedded) == pid) =>
+                    {
+                        find_existing_repo_file(&workflows_dir, &canonical_root, old_key)?
+                            .filter(|p| p != &target_file)
+                    }
+                    _ => None,
+                },
+                None => None,
             };
 
             let mut to_write = normalized_content;
@@ -642,8 +760,34 @@ pub async fn delete_workflow_with_dirs(
         return Err("Built-in blueprints are read-only and cannot be deleted".to_string());
     }
 
-    if let Some(repo_key) = needle.strip_prefix("repo:") {
-        let (workflows_dir, canonical_root) = resolve_repo_workflows_root(working_dir, false)?;
+    if let Some((embedded_pid, repo_key)) = parse_repo_workflow_id(needle) {
+        let provided_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let effective_pid = match embedded_pid {
+            Some(embedded) => {
+                if let Some(provided) = provided_pid {
+                    if provided != embedded {
+                        return Err(format!(
+                            "Workflow '{}' belongs to project '{}' and cannot be deleted from project '{}'",
+                            needle, embedded, provided
+                        ));
+                    }
+                }
+                Some(embedded.to_string())
+            }
+            None => provided_pid.map(str::to_string),
+        };
+        let effective_dir = match effective_pid.as_deref() {
+            Some(pid) => match resolve_project_working_dir(db, Some(pid)).await {
+                Ok(dir) => dir.or_else(|| working_dir.map(Path::to_path_buf)),
+                Err(err) => match working_dir {
+                    Some(dir) => Some(dir.to_path_buf()),
+                    None => return Err(err),
+                },
+            },
+            None => working_dir.map(Path::to_path_buf),
+        };
+        let (workflows_dir, canonical_root) =
+            resolve_repo_workflows_root(effective_dir.as_deref(), false)?;
         let target = find_existing_repo_file(&workflows_dir, &canonical_root, repo_key)?
             .ok_or_else(|| format!("Repo workflow '{}' not found", needle))?;
         ensure_file_not_symlink_and_inside(&target, &canonical_root)?;
@@ -739,11 +883,21 @@ pub async fn fork_workflow_with_dirs(
         validate_workflow_slug(custom_slug.trim())?;
     }
 
+    // Composite repo source ids resolve against their embedded project, never against the
+    // fork target's project/working dir. Legacy ids keep the caller-provided source scope.
+    let (source_scope, source_dir): (Option<String>, Option<PathBuf>) =
+        match parse_repo_workflow_id(&input.source_workflow_id) {
+            Some((Some(embedded_pid), _)) => (Some(embedded_pid.to_string()), None),
+            _ => (
+                pid.map(str::to_string),
+                working_dir.map(Path::to_path_buf),
+            ),
+        };
     let source = get_workflow_with_dirs(
         db,
         &input.source_workflow_id,
-        pid,
-        working_dir,
+        source_scope.as_deref(),
+        source_dir.as_deref(),
         home_dir,
     )
     .await?;
