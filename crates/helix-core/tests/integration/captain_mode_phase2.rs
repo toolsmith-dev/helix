@@ -27,7 +27,7 @@ use helix_core::connectors::{
     MessagingConnector, OutboundMessage, OutboundSendResult, UpsertThreadBindingInput,
     BINDING_KIND_CAPTAIN,
 };
-use helix_core::db::init_memory_db;
+use helix_core::db::{init_memory_db, Db};
 use helix_core::events::{EventHub, EventSink};
 use helix_core::models::{Message, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN};
 use helix_core::service::{self, AcpSessionManager, CachedAcpSession};
@@ -700,6 +700,74 @@ async fn test_event_hub_captain_watcher_coalescing_and_silence_discipline() {
     );
 }
 
+const WAKEUP_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const WAKEUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+async fn wait_for_wakeup_prompts(transport: &MockWakeupTransport, expected: usize) {
+    let deadline = tokio::time::Instant::now() + WAKEUP_WAIT_TIMEOUT;
+    loop {
+        let got = transport.prompts_received.lock().unwrap().len();
+        if got >= expected {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {expected} wakeup prompt(s); got {got}");
+        }
+        tokio::time::sleep(WAKEUP_POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_loop_guard_paused(db: &Db, acp: &Arc<AcpSessionManager>, captain_id: &str) {
+    let deadline = tokio::time::Instant::now() + WAKEUP_WAIT_TIMEOUT;
+    loop {
+        let live = service::get_captain_live_state(db, acp, captain_id.to_string())
+            .await
+            .expect("captain live state");
+        if live.loop_guard_paused && live.state == CaptainState::AwaitingUser {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for loop guard to pause in AwaitingUser; last live state: {live:?}"
+            );
+        }
+        tokio::time::sleep(WAKEUP_POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_visible_message_count(db: &Db, session_id: &str, expected: usize) -> Vec<Message> {
+    let deadline = tokio::time::Instant::now() + WAKEUP_WAIT_TIMEOUT;
+    loop {
+        let visible =
+            service::list_messages_for_session_with_options(db, session_id.to_string(), false)
+                .await
+                .expect("list visible messages");
+        if visible.len() == expected {
+            return visible;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for {expected} visible message(s); got {}",
+                visible.len()
+            );
+        }
+        tokio::time::sleep(WAKEUP_POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_for_pending_wakeups_drained(acp: &AcpSessionManager, captain_id: &str) {
+    let deadline = tokio::time::Instant::now() + WAKEUP_WAIT_TIMEOUT;
+    loop {
+        if !acp.captain_manager.has_pending_wakeups(captain_id) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for pending wakeup batch to drain");
+        }
+        tokio::time::sleep(WAKEUP_POLL_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
 async fn test_autonomous_wakeup_loop_guard_cap_and_user_reset() {
     let db = init_memory_db().await.expect("init db");
@@ -736,46 +804,68 @@ async fn test_autonomous_wakeup_loop_guard_cap_and_user_reset() {
         make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
     );
 
-    // Enqueue 4 separate wakeup waves (cap = 2)
-    for i in 1..=4 {
+    let wave_event = |i: usize| CaptainPendingChildEvent {
+        captain_session_id: captain.id.clone(),
+        child_session_id: format!("child-{}", i),
+        child_title: format!("Worker {}", i),
+        project_id: None,
+        project_name: None,
+        worktree_branch: None,
+        event_kind: CaptainChildEventKind::TurnCompleted,
+        summary: Some(format!("Wave {}", i)),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        requeue_on_loop_guard: false,
+    };
+
+    // Enqueue waves 1-2 (cap = 2), waiting for each wave's wakeup turn to
+    // begin before enqueueing the next so debounced flushes cannot coalesce
+    // multiple waves into one batch.
+    for i in 1..=2 {
         acp.captain_manager.enqueue_child_event(
             db.clone(),
             Arc::downgrade(&acp),
             Some(sink.clone() as Arc<dyn EventSink>),
-            CaptainPendingChildEvent {
-                captain_session_id: captain.id.clone(),
-                child_session_id: format!("child-{}", i),
-                child_title: format!("Worker {}", i),
-                project_id: None,
-                project_name: None,
-                worktree_branch: None,
-                event_kind: CaptainChildEventKind::TurnCompleted,
-                summary: Some(format!("Wave {}", i)),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                requeue_on_loop_guard: false,
-            },
+            wave_event(i),
         );
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_wakeup_prompts(&transport, i).await;
     }
 
     // Only 2 autonomous wakeups should have executed
-    assert_eq!(transport.prompts_received.lock().unwrap().len(), 2);
+    assert_eq!(
+        transport.prompts_received.lock().unwrap().len(),
+        2,
+        "cap of 2 must allow exactly 2 autonomous wakeup turns"
+    );
 
-    // Live state must reflect loop_guard_paused
-    let live = service::get_captain_live_state(&db, &acp, captain.id.clone())
-        .await
-        .unwrap();
-    assert!(live.loop_guard_paused);
-    assert_eq!(live.state, CaptainState::AwaitingUser);
+    // Wave 3 trips the guard: live state must reflect loop_guard_paused
+    acp.captain_manager.enqueue_child_event(
+        db.clone(),
+        Arc::downgrade(&acp),
+        Some(sink.clone() as Arc<dyn EventSink>),
+        wave_event(3),
+    );
+    wait_for_loop_guard_paused(&db, &acp, &captain.id).await;
 
-    // Exactly 1 visible loop_guard alert message persisted
-    let visible = service::list_messages_for_session_with_options(&db, captain.id.clone(), false)
-        .await
-        .unwrap();
-    assert_eq!(visible.len(), 1);
+    // Exactly 1 visible loop_guard alert message persisted (written right
+    // after the guard flips in the same flush task)
+    let visible = wait_for_visible_message_count(&db, &captain.id, 1).await;
     assert!(visible[0].content.contains("paused after 2 consecutive wakeups"));
     let meta: Value = serde_json::from_str(visible[0].metadata_json.as_deref().unwrap()).unwrap();
     assert_eq!(meta["captainMessageKind"], json!("loop_guard"));
+
+    // Wave 4 while paused must be dropped without running another wakeup turn
+    acp.captain_manager.enqueue_child_event(
+        db.clone(),
+        Arc::downgrade(&acp),
+        Some(sink.clone() as Arc<dyn EventSink>),
+        wave_event(4),
+    );
+    wait_for_pending_wakeups_drained(&acp, &captain.id).await;
+    assert_eq!(
+        transport.prompts_received.lock().unwrap().len(),
+        2,
+        "paused Captains must drop subsequent wakeup waves without running a turn"
+    );
 
     // User sending a message resets loop guard and consecutive counter
     service::send_prompt(
