@@ -1078,6 +1078,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(storyboard_prompt.contains("storyboard.json"));
                 assert!(storyboard_prompt.contains("story-script.md"));
                 assert!(storyboard_prompt.contains("music"));
+                assert!(storyboard_prompt.contains("video_filename"));
+                assert!(storyboard_prompt.contains("60 characters"));
+                assert!(storyboard_prompt.contains("helix-promo-video.mp4"));
                 let storyboard_out = storyboard_step
                     .outputs
                     .get("storyboard_path")
@@ -1090,6 +1093,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .expect("storyboard step must emit script_path");
                 assert_eq!(script_out.output_type, WorkflowOutputType::FilePath);
                 assert!(script_out.required);
+                let video_filename_out = storyboard_step
+                    .outputs
+                    .get("video_filename")
+                    .expect("storyboard step must emit video_filename");
+                assert_eq!(video_filename_out.output_type, WorkflowOutputType::String);
+                assert!(video_filename_out.required);
                 let music_direction_out = storyboard_step
                     .outputs
                     .get("music_direction")
@@ -1105,6 +1114,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(render_command.contains("steps.write_storyboard.outputs.storyboard_path"));
                 assert!(render_command.contains("--review-dir"));
                 assert!(render_command.contains("--music \"${{ inputs.music }}\""));
+                assert!(
+                    render_command.contains(
+                        "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
+                    ),
+                    "render command must write the title-derived video_filename under the run artifacts dir"
+                );
+                assert!(
+                    !render_command.contains("promo-video/promo.mp4"),
+                    "render command must not hard-code promo.mp4"
+                );
                 assert!(
                     render_step
                         .depends_on
@@ -1133,7 +1152,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(evaluator_prompt.contains("steps.write_storyboard.outputs.script_path"));
                 assert!(evaluator_prompt.contains("metadata.json"));
                 assert!(evaluator_prompt.contains("contact-sheet.png"));
-                assert!(evaluator_prompt.contains("promo.mp4"));
+                assert!(
+                    evaluator_prompt.contains(
+                        "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
+                    ),
+                    "evaluator prompt must reference the canonical title-derived video path"
+                );
+                assert!(
+                    evaluator_prompt.contains("same render invocation"),
+                    "evaluator prompt must tie review artifacts to the same render invocation"
+                );
                 assert!(evaluator_prompt.contains("${{ inputs.title }}"));
                 assert!(evaluator_prompt.contains("${{ inputs.closing_phrase }}"));
                 assert!(evaluator_prompt.contains("${{ loop.previousFindings }}"));
@@ -1157,6 +1185,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(optimizer_prompt.contains("loop.lastEvaluatorOutputs.improvements"));
                 assert!(optimizer_prompt.contains("scripts/promo-video/render-promo-video.mjs"));
                 assert!(optimizer_prompt.contains("iterations/iteration-${{ loop.iteration }}"));
+                assert!(
+                    optimizer_prompt.contains(
+                        "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
+                    ),
+                    "optimizer prompt must re-render to the canonical title-derived video path"
+                );
+                assert!(
+                    !optimizer_prompt.contains("promo-video/promo.mp4"),
+                    "optimizer prompt must not reference a hard-coded promo.mp4"
+                );
                 let output_video = optimizer
                     .outputs
                     .get("output_video_path")
@@ -1172,6 +1210,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .command
                     .contains("node scripts/promo-video/render-promo-video.mjs"));
                 assert!(post_fix.command.contains("steps.write_storyboard.outputs.storyboard_path"));
+                assert!(
+                    post_fix.command.contains(
+                        "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
+                    ),
+                    "postFixCheck must render to the canonical title-derived video path"
+                );
                 assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
 
                 let report = find_step("promo_report");
@@ -1186,6 +1230,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(report_prompt.contains("promo-report.md"));
                 assert!(report_prompt.contains("${{ inputs.closing_phrase }}"));
                 assert!(report_prompt.contains("generate-ambient-music.mjs"));
+                assert!(
+                    report_prompt.contains("steps.write_storyboard.outputs.video_filename"),
+                    "report prompt must mention the generated video filename"
+                );
+                assert!(
+                    report_prompt.contains(
+                        "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
+                    ),
+                    "report prompt must reference the canonical title-derived video path"
+                );
                 let report_out = report
                     .outputs
                     .get("report_path")
@@ -1239,6 +1293,22 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         assert!(actor.target_node_id.is_none());
                     }
                 }
+
+                let raw_promo_workflow = fs::read_to_string(
+                    repo_root()
+                        .join(".helix")
+                        .join("workflows")
+                        .join("feature-promo-video.yaml"),
+                )
+                .expect("read feature-promo-video.yaml");
+                assert!(
+                    !raw_promo_workflow.contains("promo.mp4"),
+                    "promo workflow must not hard-code a static promo.mp4 filename"
+                );
+                assert!(
+                    !raw_promo_workflow.contains("promo-video/promo.mp4"),
+                    "promo workflow must not hard-code promo-video/promo.mp4"
+                );
             }
             "pr-review-fix" => {
                 // Declarative webhook trigger for GitHub PR reviews

@@ -195,6 +195,17 @@ stages:
           - Target duration: `${{ inputs.duration_seconds }}` seconds
           - Video theme: `${{ inputs.theme }}` (`dark` or `light`)
 
+          Output video filename (`video_filename`): derive it deterministically from the video title
+          `${{ inputs.title }}`; it must stay identical across loop iterations:
+          - lowercase, stripping accents/diacritics if easy (ASCII fallback is fine)
+          - replace every run of non-alphanumeric characters with `-`
+          - trim leading/trailing `-` (collapsing repeats into a single `-`)
+          - cap the slug to 60 characters (if longer, trim at the last `-` boundary within 60 chars)
+          - append `.mp4`; no path separators (`/` or `\`) or directory components
+          - if the slug is empty, fall back to `helix-promo-video.mp4`
+          Example: title "Helix Workflows — Visual DAGs, Portable YAML, Bounded Loops" ->
+          `helix-workflows-visual-dags-portable-yaml-bounded-loops.mp4`.
+
           Screenshot directory: `${{ steps.capture_screenshots.outputs.screenshot_dir }}`
           Manifest: `${{ steps.capture_screenshots.outputs.manifest_path }}`
 
@@ -254,7 +265,8 @@ stages:
             intro/demo transition; your `music` block records the creative direction for that bed and for
             swapping in a custom track.
 
-          Return `storyboard_path`, `script_path`, `music_direction` (one concise paragraph), and `summary`.
+          Return `storyboard_path`, `script_path`, `music_direction` (one concise paragraph), `video_filename`
+          (the computed output MP4 filename), and `summary`.
         outputs:
           storyboard_path:
             type: file_path
@@ -264,6 +276,10 @@ stages:
             type: file_path
             required: true
             description: Markdown transcript, storyline, shot list, and music direction
+          video_filename:
+            type: string
+            required: true
+            description: Deterministic title-derived MP4 filename (kebab-case slug of the video title plus .mp4, no path separators)
           music_direction:
             type: string
             required: true
@@ -282,7 +298,7 @@ stages:
         title: Render Promo Video (Chrome CDP + ffmpeg)
         dependsOn:
           - write_storyboard
-        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
         expect: exit_0
         timeoutSeconds: 1200
         onFail:
@@ -320,17 +336,21 @@ stages:
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
             Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
-            Rendered video: `${{ run.artifactsDir }}/promo-video/promo.mp4`
+            Rendered video (canonical output): `${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}`
             Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
             Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
             Extracted review frames: `${{ run.artifactsDir }}/promo-video/review/frames/`
+            The rendered video, review metadata, contact sheet, and extracted frames must be produced by the
+            same render invocation against the canonical `--out` and `--review-dir` paths above; if any
+            artifact is stale or inconsistent with the others, set verdict `needs work` and say so.
             Previous findings to keep resolved: ${{ loop.previousFindings }}
             Last post-fix check stderr: ${{ loop.lastCheckStderr }}
 
             Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings) and the
             storyboard/script, then visually inspect `contact-sheet.png` and every extracted frame in `frames/`
-            with your image-reading tool. Extract extra frames with ffmpeg (for example `ffmpeg -ss <t> -i
-            <promo.mp4> -frames:v 1 -update 1 <out.png>`) when you need to check transitions, captions, logo/title
+            with your image-reading tool. Extract extra frames from the rendered video with ffmpeg (for example
+            `ffmpeg -ss <t> -i "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
+            -frames:v 1 -update 1 <out.png>`) when you need to check transitions, captions, logo/title
             layout, or closing-phrase legibility between the sampled timestamps.
 
             Review against this bar:
@@ -346,6 +366,8 @@ stages:
             - Video metadata is healthy: width/height, fps, h264 yuv420p, and audio matches the music input
               (`auto`/custom must have an AAC audio track, `none` must have no audio track); music presence
               matches the direction and the intro/demo transition timestamp.
+            - The review metadata, contact sheet, and frames were produced by the same render invocation as
+              the canonical rendered video, and the video filename is `${{ steps.write_storyboard.outputs.video_filename }}`.
             - If a frame, metadata file, or audio expectation is missing or unreadable, set verdict `needs work`
               and explain what could not be reviewed.
 
@@ -400,13 +422,14 @@ stages:
             - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, or the
               captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
 
-            Re-render the canonical video and review artifacts:
+            Re-render the canonical video and review artifacts in a single invocation (keep the canonical output
+            filename `${{ steps.write_storyboard.outputs.video_filename }}` — do not rename or hard-code another):
             1. Run
-               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"`
+               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"`
                and fix any render error until it exits 0 and prints `PROMO_VIDEO_RENDERED`.
             2. Archive this iteration's inputs and outputs into
                `${{ run.artifactsDir }}/promo-video/iterations/iteration-${{ loop.iteration }}/` by copying
-               `storyboard.json`, `promo.mp4`, and the `review/` directory there. Keep the canonical paths above
+               `storyboard.json`, `${{ steps.write_storyboard.outputs.video_filename }}`, and the `review/` directory there. Keep the canonical paths above
                pointing at the newest render.
             3. Remove any temporary files you created outside the run artifacts directory.
 
@@ -428,7 +451,7 @@ stages:
         postFixCheck:
           kind: check
           title: Re-render Video After Fix
-          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
           expect: exit_0
           timeoutSeconds: 1200
 
@@ -450,8 +473,10 @@ stages:
           Closing phrase: `${{ inputs.closing_phrase }}`
           Theme: `${{ inputs.theme }}` | Target duration: `${{ inputs.duration_seconds }}`s | Music input: `${{ inputs.music }}`
 
+          Generated video filename: `${{ steps.write_storyboard.outputs.video_filename }}` (title-derived slug)
+
           Artifacts:
-          - Final video: `${{ run.artifactsDir }}/promo-video/promo.mp4`
+          - Final video: `${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}`
           - Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
           - Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
           - Music direction summary: ${{ steps.write_storyboard.outputs.music_direction }}
@@ -464,14 +489,16 @@ stages:
           `${{ run.artifactsDir }}/promo-video/promo-report.md` covering:
           - Final verdict and iterations used, with per-iteration changes and files touched
           - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
-            resolution, fps, video/audio codecs, and final MP4 path
+            resolution, fps, video/audio codecs, generated video filename
+            (`${{ steps.write_storyboard.outputs.video_filename }}`), and final MP4 path
           - Music: the planner's music direction and how the audio was produced (synthesized 2-act Helix bed via
             `scripts/demo-video/generate-ambient-music.mjs` timed to the intro/demo transition for `auto`,
             custom track path muxed/faded, or silent for `none`), noting that the music direction is guidance
             for swapping in a studio track
           - Toolchain assumptions: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, Chrome/Edge discovered via CDP,
             storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
-          - Paths to the final video, storyboard, script, contact sheet, metadata, and review frames
+          - Paths to the final video (with its generated filename), storyboard, script, contact sheet, metadata,
+            and review frames
           - Any remaining polish ideas that did not block the `looking good` verdict or anything that could
             not be captured/verified
 

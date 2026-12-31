@@ -88,7 +88,8 @@ function printUsage() {
 
 Options:
   --storyboard <path>       Storyboard JSON (required)
-  --out <path>              Output MP4 (default: <storyboard dir>/promo-video.mp4)
+  --out <path>              Output MP4 (default: <storyboard dir>/<title-slug>.mp4,
+                            where <title-slug> is derived from the storyboard title)
   --music <auto|none|path>  Background music: auto synthesizes the 2-act Helix bed,
                             none renders silent, or pass a local audio file to loop+mux
                             (default: auto)
@@ -193,6 +194,32 @@ export function sanitizeSlug(value) {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   return slug || "scene";
+}
+
+const PROMO_FILENAME_MAX_SLUG_LENGTH = 60;
+const PROMO_FILENAME_FALLBACK = "helix-promo-video.mp4";
+
+/**
+ * Derive a deterministic, filesystem-safe MP4 filename from the video title.
+ * Mirrors the `video_filename` rule in `.helix/workflows/feature-promo-video.yaml`:
+ * NFKD accent stripping -> lowercase -> runs of non-alphanumerics to `-` -> trim `-`
+ * -> cap the slug at 60 chars on a `-` boundary -> append `.mp4` (fallback when empty).
+ */
+export function promoFilenameFromTitle(title) {
+  const slug = String(title ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!slug) return PROMO_FILENAME_FALLBACK;
+  let filenameSlug = slug;
+  if (slug.length > PROMO_FILENAME_MAX_SLUG_LENGTH) {
+    const capped = slug.slice(0, PROMO_FILENAME_MAX_SLUG_LENGTH);
+    const lastDash = capped.lastIndexOf("-");
+    filenameSlug = lastDash > 0 ? capped.slice(0, lastDash) : capped;
+  }
+  return `${filenameSlug}.mp4`;
 }
 
 function requireNonEmptyString(value, label) {
@@ -1164,7 +1191,8 @@ async function main(argv) {
   const storyboard = normalizeStoryboard(rawStoryboard, storyboardPath);
   const timeline = buildTimeline(storyboard);
   const outPath = path.resolve(
-    opts.outPath ?? path.join(path.dirname(storyboardPath), "promo-video.mp4"),
+    opts.outPath ??
+      path.join(path.dirname(storyboardPath), promoFilenameFromTitle(storyboard.title)),
   );
   const reviewDir = opts.reviewDir ? path.resolve(opts.reviewDir) : null;
   const music = resolveMusicMode(opts.music);

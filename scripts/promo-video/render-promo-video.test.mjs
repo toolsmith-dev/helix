@@ -7,6 +7,7 @@ import {
   buildTimeline,
   normalizeStoryboard,
   parseArgs,
+  promoFilenameFromTitle,
   resolveMusicMode,
   summarizeFfprobe,
 } from "./render-promo-video.mjs";
@@ -62,6 +63,7 @@ describe("render-promo-video parseArgs", () => {
 
   it("defaults to 30fps 1920x1080 auto music", () => {
     const opts = parseArgs(["--storyboard", "story.json"]);
+    expect(opts.outPath).toBeNull();
     expect(opts.fps).toBe(30);
     expect(opts.width).toBe(1920);
     expect(opts.height).toBe(1080);
@@ -75,6 +77,42 @@ describe("render-promo-video parseArgs", () => {
     expect(() => parseArgs(["--fps", "0"])).toThrow(/Invalid value for --fps/);
     expect(() => parseArgs(["--width", "321"])).toThrow(/Invalid --width/);
     expect(() => parseArgs(["--height", "239"])).toThrow(/Invalid --height/);
+  });
+});
+
+describe("promoFilenameFromTitle", () => {
+  it("derives the kebab-case filename from the title", () => {
+    expect(
+      promoFilenameFromTitle(
+        "Helix Workflows — Visual DAGs, Portable YAML, Bounded Loops",
+      ),
+    ).toBe("helix-workflows-visual-dags-portable-yaml-bounded-loops.mp4");
+  });
+
+  it("strips accents, collapses punctuation and separators, and never emits path separators", () => {
+    expect(promoFilenameFromTitle("  Café / Crème: Déjà Vu!!  ")).toBe("cafe-creme-deja-vu.mp4");
+    const windowsPathTitle = promoFilenameFromTitle("C:\\Videos / My Promo -- v2");
+    expect(windowsPathTitle).toBe("c-videos-my-promo-v2.mp4");
+    expect(windowsPathTitle).not.toMatch(/[\\/]/);
+  });
+
+  it("falls back to helix-promo-video.mp4 when the title has no ASCII alphanumerics", () => {
+    expect(promoFilenameFromTitle("")).toBe("helix-promo-video.mp4");
+    expect(promoFilenameFromTitle("   —  ")).toBe("helix-promo-video.mp4");
+    expect(promoFilenameFromTitle("日本語 — ビデオ")).toBe("helix-promo-video.mp4");
+  });
+
+  it("caps the slug at 60 characters, trimming on a dash boundary when possible", () => {
+    const wordy = promoFilenameFromTitle(
+      "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee ffffffffff",
+    );
+    expect(wordy).toBe(
+      "aaaaaaaaaa-bbbbbbbbbb-cccccccccc-dddddddddd-eeeeeeeeee.mp4",
+    );
+    expect(wordy.slice(0, -4).length).toBeLessThanOrEqual(60);
+
+    const singleWord = promoFilenameFromTitle("a".repeat(70));
+    expect(singleWord).toBe(`${"a".repeat(60)}.mp4`);
   });
 });
 

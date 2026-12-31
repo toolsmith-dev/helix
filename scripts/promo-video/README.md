@@ -21,7 +21,7 @@ Frames are rendered in headless Chrome/Edge over the Chrome DevTools Protocol (n
 ```bash
 node scripts/promo-video/render-promo-video.mjs \
   --storyboard <storyboard.json> \
-  --out <promo.mp4> \
+  --out <out-dir>/<title-slug>.mp4 \
   [--music auto|none|<path>] \
   [--review-dir <dir>] \
   [--fps 30] [--width 1920] [--height 1080] \
@@ -31,7 +31,7 @@ node scripts/promo-video/render-promo-video.mjs \
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--storyboard <path>` | required | Storyboard JSON (schema below). |
-| `--out <path>` | `<storyboard dir>/promo-video.mp4` | Output MP4 (H.264 `yuv420p`, `+faststart`). |
+| `--out <path>` | `<storyboard dir>/<title-slug>.mp4` | Output MP4 (H.264 `yuv420p`, `+faststart`). When omitted, `<title-slug>` is derived from `storyboard.title` via `promoFilenameFromTitle` (lowercase kebab-case, accents stripped, non-alphanumeric runs collapsed to `-`, capped at 60 chars on a `-` boundary, fallback `helix-promo-video.mp4`). |
 | `--music <auto\|none\|path>` | `auto` | `auto` synthesizes the deterministic 2-act Helix soundtrack via `scripts/demo-video/generate-ambient-music.mjs` (energetic intro/demo open -> warm finish timed to the intro/demo transition); `none` renders silent; `<path>` loops and fades a local `.mp3`/`.wav`/`.m4a` track. |
 | `--review-dir <dir>` | none | Writes `metadata.json` (ffprobe summary + segments + music direction), extracted `frames/*.png` (intro/demo/outro midpoints), and a labeled `contact-sheet.png` for review. |
 | `--fps <n>` | `30` | Frames per second (10-60). |
