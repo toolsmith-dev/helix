@@ -7522,6 +7522,28 @@ fn workflow_launch_error_to_app_control(
     }
 }
 
+/// Best-effort, idempotent rollback for a session auto-created by
+/// `handle_start_workflow` when the workflow launch fails before returning.
+/// Only ever called with the fresh session id created by this invocation;
+/// caller-supplied sessions are never rolled back here.
+async fn rollback_created_workflow_session(
+    ctx: &WorkspaceContext<'_>,
+    created_session_id: &str,
+) {
+    if let Err(err) = service::delete_session(
+        ctx.db,
+        &ctx.acp_manager,
+        created_session_id.to_string(),
+    )
+    .await
+    {
+        eprintln!(
+            "[helix] Warning: failed to roll back workflow session '{}' after launch failure: {}",
+            created_session_id, err
+        );
+    }
+}
+
 pub async fn handle_start_workflow(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7620,6 +7642,8 @@ pub async fn handle_start_workflow(
         (None, None)
     };
 
+    let mut created_session_id: Option<String> = None;
+    let mut pending_captain_child_announcement: Option<(String, Option<String>)> = None;
     let (
         session,
         effective_project_id,
@@ -7859,6 +7883,7 @@ pub async fn handle_start_workflow(
             )
             .await
             .map_err(AppControlError::action_failed)?;
+            created_session_id = Some(created.id.clone());
 
             if !resolved_spawn.config_overrides.is_empty() {
                 service::merge_session_config_overrides(
@@ -7902,31 +7927,24 @@ pub async fn handle_start_workflow(
                 None
             };
             if let Some(parent_id) = &effective_parent {
-                sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
-                    .bind(parent_id)
-                    .bind(&created.id)
-                    .execute(ctx.db)
-                    .await
-                    .map_err(|e| AppControlError::internal(e.to_string()))?;
+                if let Err(err) =
+                    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+                        .bind(parent_id)
+                        .bind(&created.id)
+                        .execute(ctx.db)
+                        .await
+                {
+                    rollback_created_workflow_session(ctx, &created.id).await;
+                    return Err(AppControlError::internal(err.to_string()));
+                }
                 created.parent_session_id = Some(parent_id.clone());
                 if crate::captain::is_captain_session(ctx.db, parent_id).await {
-                    crate::captain::emit_captain_child_event(
-                        ctx.sink,
-                        crate::captain::CaptainChildEventPayload {
-                            captain_session_id: parent_id.clone(),
-                            child_session_id: created.id.clone(),
-                            child_title: created.title.clone(),
-                            project_id: created.project_id.clone(),
-                            project_name: resolved_project.as_ref().map(|p| p.name.clone()),
-                            worktree_branch: created.worktree_branch.clone(),
-                            event_kind: "created".to_string(),
-                            summary: None,
-                            timestamp: Utc::now().to_rfc3339(),
-                        },
-                    );
+                    pending_captain_child_announcement = Some((
+                        parent_id.clone(),
+                        resolved_project.as_ref().map(|p| p.name.clone()),
+                    ));
                 }
             }
-            emit_app_control_changed(ctx.sink, "sessions");
 
             let effective_pid = resolved_project.map(|p| p.id);
             (
@@ -7954,14 +7972,44 @@ pub async fn handle_start_workflow(
         binding_policy_override: None,
     };
 
-    let started = crate::workflows::start_workflow_run_detailed(
+    let started = match crate::workflows::start_workflow_run_detailed(
         ctx.sink.cloned(),
         ctx.db.clone(),
         Arc::clone(&ctx.acp_manager),
         input,
     )
     .await
-    .map_err(workflow_launch_error_to_app_control)?;
+    {
+        Ok(started) => started,
+        Err(err) => {
+            if let Some(created_id) = created_session_id.as_deref() {
+                rollback_created_workflow_session(ctx, created_id).await;
+            }
+            return Err(workflow_launch_error_to_app_control(err));
+        }
+    };
+    // Defer the Captain child `created` announcement and session-list refresh
+    // until the launch has succeeded, so a failed launch never tells Captain or
+    // the UI that a child workstream was spawned.
+    if let Some((parent_id, project_name)) = pending_captain_child_announcement {
+        crate::captain::emit_captain_child_event(
+            ctx.sink,
+            crate::captain::CaptainChildEventPayload {
+                captain_session_id: parent_id,
+                child_session_id: session.id.clone(),
+                child_title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name,
+                worktree_branch: session.worktree_branch.clone(),
+                event_kind: "created".to_string(),
+                summary: None,
+                timestamp: Utc::now().to_rfc3339(),
+            },
+        );
+    }
+    if created_session_id.is_some() {
+        emit_app_control_changed(ctx.sink, "sessions");
+    }
     let crate::workflows::StartedWorkflowRun {
         run,
         binding_report,
