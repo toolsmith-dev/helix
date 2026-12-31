@@ -1203,7 +1203,9 @@ stages:
           {downstream_cmd}
         expect: exit_0
 "#,
-        downstream_cmd = cmd_echo_stdout("SHOULD_NOT_RUN")
+        downstream_cmd = cmd_echo_stdout(
+            "SHOULD_NOT_RUN PASSED=${{ steps.review_gate_loop.outputs.passed }} EXHAUSTED=${{ steps.review_gate_loop.outputs.exhausted }} MAX=${{ steps.review_gate_loop.outputs.maxIterations }} TOTAL=${{ steps.review_gate_loop.outputs.totalDurationMs }} TELEMETRY=${{ steps.review_gate_loop.outputs.telemetry }} POSTFIX=${{ steps.review_gate_loop.outputs.lastPostFixCheck }} DECISION=${{ steps.review_gate_loop.outputs.decision }} NOTE=${{ steps.review_gate_loop.outputs.note }} RESOLVED=${{ steps.review_gate_loop.outputs.resolvedAt }} APPROVED=${{ steps.review_gate_loop.outputs.approvedByHuman }}"
+        )
     );
 
     let (gate_run, _) =
@@ -1267,6 +1269,17 @@ stages:
     assert_eq!(gate_loop_task.status, "awaiting_gate");
     assert_eq!(gate_loop_task.loop_iteration, 2);
     assert_eq!(gate_loop_task.loop_max_iterations, Some(2));
+
+    let gate_loop_outputs: Value =
+        serde_json::from_str(gate_loop_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(gate_loop_outputs["verdict"], "NEEDS_FIX");
+    assert_eq!(gate_loop_outputs["passed"], false);
+    assert_eq!(gate_loop_outputs["exhausted"], true);
+    assert_eq!(gate_loop_outputs["iterationsUsed"], 2);
+    assert_eq!(gate_loop_outputs["maxIterations"], 2);
+    assert!(gate_loop_outputs["telemetry"].is_object());
+    assert!(gate_loop_outputs["totalDurationMs"].is_number());
+    assert!(gate_loop_outputs["history"].is_array());
 
     let gate_payload: Value = serde_json::from_str(
         gate_loop_task
@@ -1432,7 +1445,9 @@ stages:
           {downstream_cmd}
         expect: exit_0
 "#,
-        downstream_cmd = cmd_echo_stdout("SHOULD_NOT_RUN")
+        downstream_cmd = cmd_echo_stdout(
+            "SHOULD_NOT_RUN PASSED=${{ steps.review_fail_loop.outputs.passed }} EXHAUSTED=${{ steps.review_fail_loop.outputs.exhausted }} MAX=${{ steps.review_fail_loop.outputs.maxIterations }} TOTAL=${{ steps.review_fail_loop.outputs.totalDurationMs }} TELEMETRY=${{ steps.review_fail_loop.outputs.telemetry }} POSTFIX=${{ steps.review_fail_loop.outputs.lastPostFixCheck }}"
+        )
     );
 
     let (fail_run, _) =
@@ -2574,7 +2589,7 @@ stages:
 "#,
             slug = slug,
             downstream_cmd = cmd_echo_stdout(
-                "DOWNSTREAM_VERDICT=${{ steps.review_fix.outputs.verdict }} ITERS=${{ steps.review_fix.outputs.iterationsUsed }}"
+                "DOWNSTREAM_VERDICT=${{ steps.review_fix.outputs.verdict }} ITERS=${{ steps.review_fix.outputs.iterationsUsed }} EXHAUSTED=${{ steps.review_fix.outputs.exhausted }} PASSED=${{ steps.review_fix.outputs.passed }} MAX=${{ steps.review_fix.outputs.maxIterations }} DECISION=${{ steps.review_fix.outputs.decision }} APPROVED=${{ steps.review_fix.outputs.approvedByHuman }} RESOLVED=${{ steps.review_fix.outputs.resolvedAt }}"
             )
         )
     };
@@ -2764,8 +2779,16 @@ stages:
         serde_json::from_str(downstream_task.outputs_json.as_deref().unwrap()).unwrap();
     let stdout = downstream_out["stdout_tail"].as_str().unwrap_or_default();
     assert!(
-        stdout.contains("DOWNSTREAM_VERDICT=NEEDS_FIX") && stdout.contains("ITERS=2"),
-        "expected downstream check to interpolate preserved loop outputs, got: {}",
+        stdout.contains("DOWNSTREAM_VERDICT=NEEDS_FIX")
+            && stdout.contains("ITERS=2")
+            && stdout.contains("EXHAUSTED=true")
+            && stdout.contains("PASSED=false")
+            && stdout.contains("MAX=2")
+            && stdout.contains("DECISION=approve")
+            && stdout.contains("APPROVED=true")
+            && stdout.contains("RESOLVED=")
+            && !stdout.contains("RESOLVED=${{"),
+        "expected downstream check to interpolate preserved loop + gate outputs, got: {}",
         stdout
     );
 

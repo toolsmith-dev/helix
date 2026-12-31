@@ -915,7 +915,15 @@ async fn compile_with_definition(
     };
 
     let preset_roles: Vec<TeamRoleConfig> = match preset.as_ref() {
-        Some(p) => serde_json::from_str(&p.roles_json).unwrap_or_default(),
+        Some(p) => serde_json::from_str(&p.roles_json).map_err(|e| {
+            WorkflowLaunchError::new(
+                "PRESET_ROLES_INVALID",
+                format!(
+                    "Team preset '{}' ({}) has invalid roles JSON: {}",
+                    p.name, p.id, e
+                ),
+            )
+        })?,
         None => Vec::new(),
     };
     let mut roles: Vec<TeamRoleConfig> = if preset_roles.is_empty() {

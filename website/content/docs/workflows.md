@@ -552,9 +552,9 @@ Shell checks execute directly in the shell without invoking an LLM, giving your 
 | `exit_nonzero` | Command exits with a non-zero code | Inverted TDD check proving a bug reproduction test fails before coding the fix |
 | `output_matches` | Command output matches `pattern` | Verifying specific CLI output, migration status, or version strings |
 
-- **Automatic Failure Handling (`onFail`)**: Route a failing check directly back to an upstream implementation step (`routeTo`, `maxIterations` between `1` and `10`); when the rework cap is exhausted the run pauses for Retry/Skip. Otherwise `action` selects the failure policy:
+- **Automatic Failure Handling (`onFail`)**: Route a failing check directly back to an upstream implementation step (`routeTo`, `maxIterations` between `1` and `10`); when the rework cap is exhausted the run pauses for Retry/Skip. `routeTo` takes precedence over `action`, so combining `routeTo` with `action: fail` or `action: human_gate` is rejected; only `action: continue` (or an omitted `action`) may accompany `routeTo`. Otherwise `action` selects the failure policy:
   - `fail`: marks the check failed and terminates the run with status `failed` (persisting the check output error and emitting `workflow.run.failed`; no Retry/Skip pause).
-  - `human_gate`: marks the check `awaiting_gate` and pauses the run for a durable Human Approval Gate decision (Approve & Continue or Abort).
+  - `human_gate`: marks the check `awaiting_gate` and pauses the run for a durable Human Approval Gate decision (Approve & Continue or Abort). The resolved gate adds `decision`, `note`, `resolvedAt`, and `approvedByHuman` to the check outputs.
   - `continue`: records the failed check output and continues executing downstream stages.
   - Omitted `onFail`: pauses the run with the failed check output so it can be Retried or Skipped.
 - **Built-in Check Outputs**: Downstream steps can read `${{ steps.<id>.outputs.exit_code }}`, `stdout_tail`, `stderr_tail`, `duration_ms`, and `passed`.
@@ -568,7 +568,7 @@ A `loop` step pairs an **Evaluator** agent, an **Optimizer** (alias `fixer`) age
 - **`passWhen`**: Optional guard expression; by default the loop exits cleanly when the evaluator returns `verdict: pass` (or `approve`).
 - **`onExhausted`**: Choose `human_gate` (default, escalates to a durable human approval card with full iteration history) or `fail` (marks the loop task failed and terminates the run with status `failed`, persisting the exhaustion details and emitting `workflow.run.failed`; no Retry/Skip pause).
 - **Loop Template Context**: Inside loop prompts, reference `${{ loop.iteration }}`, `${{ loop.maxIterations }}`, `${{ loop.lastEvaluatorOutputs.<field> }}`, and `${{ loop.previousCheckStderr }}`.
-- **Built-in Loop Outputs**: Downstream steps can inspect `${{ steps.<id>.outputs.verdict }}`, `findings`, `iterationsUsed`, and `history`.
+- **Built-in Loop Outputs**: Downstream steps can inspect `${{ steps.<id>.outputs.verdict }}`, `passed`, `exhausted`, `findings`, `iterations`, `iterationsUsed`, `maxIterations`, `history`, `telemetry`, `totalDurationMs`, and `lastPostFixCheck`. When `onExhausted` resolves through the default `human_gate` policy, the resolved gate adds `decision`, `note`, `resolvedAt`, and `approvedByHuman`.
 
 ### 4. Durable Human Approval Gates (`kind: human_gate`)
 
@@ -577,7 +577,7 @@ A `human_gate` pauses the workflow run in `awaiting_gate` state and persists ful
 - **Rich Review Context**: Surfaces `previewArtifacts` (Markdown specs, diffs, UI screenshots) alongside upstream shell check badges and loop verdicts in a dedicated **Human Approval Gate** card.
 - **Custom Actions**: Configure `actions.approve` (`next: continue`), `actions.rework` (`routeTo: <step_id>` to send feedback back to an earlier step), and `actions.reject` (`next: cancel` or `fail`), plus an optional `timeoutHours` limit.
 - **Multi-Surface Resolution**: Resolve gates from the Helix Desktop UI, Unified Inbox, Mobile PWA, Telegram notifications, or programmatically via `POST /api/rpc/resolve_workflow_gate` after receiving a `workflow.gate.awaiting` outbound webhook.
-- **Built-in Gate Outputs**: Downstream steps can reference `${{ steps.<id>.outputs.decision }}` and `${{ steps.<id>.outputs.note }}`.
+- **Built-in Gate Outputs**: Downstream steps can reference `${{ steps.<id>.outputs.decision }}`, `${{ steps.<id>.outputs.note }}`, and `${{ steps.<id>.outputs.resolvedAt }}`.
 
 ---
 
