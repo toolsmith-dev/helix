@@ -10,8 +10,8 @@ use crate::teamwork::{TeamworkRun, TeamworkTask};
 
 use super::compiler::parse_workflow_node_config;
 use super::schema::{
-    WorkflowDefinition, WorkflowInputType, WorkflowOutputField, WorkflowOutputType,
-    CHECK_HUMAN_GATE_OUTPUT_FIELDS,
+    LoopExhaustedPolicy, WorkflowDefinition, WorkflowInputType, WorkflowOutputField,
+    WorkflowOutputType, CHECK_HUMAN_GATE_OUTPUT_FIELDS,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -171,13 +171,29 @@ impl TemplateContext {
                 } else if task.node_kind == "loop" {
                     for key in [
                         "verdict",
+                        "passed",
+                        "exhausted",
                         "findings",
                         "iterations",
                         "iterationsUsed",
                         "iterations_used",
+                        "maxIterations",
                         "history",
+                        "telemetry",
+                        "totalDurationMs",
+                        "lastPostFixCheck",
                     ] {
                         seeded.entry(key.to_string()).or_insert(Value::Null);
+                    }
+                    let loop_gates_on_exhausted =
+                        parse_workflow_node_config(task.node_config_json.as_deref())
+                            .and_then(|cfg| cfg.on_exhausted)
+                            .unwrap_or(LoopExhaustedPolicy::HumanGate)
+                            == LoopExhaustedPolicy::HumanGate;
+                    if loop_gates_on_exhausted {
+                        for key in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+                            seeded.entry(key.to_string()).or_insert(Value::Null);
+                        }
                     }
                 }
                 if task.node_kind == "human_gate" {

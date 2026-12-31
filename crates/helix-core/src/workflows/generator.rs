@@ -552,16 +552,16 @@ You MUST strictly obey every rule below so the output passes Helix's static work
    - `kind: check` (deterministic shell command verification):
      - REQUIRED: `command` (non-empty shell command), `expect` (`exit_0` | `exit_nonzero` | `output_matches`)
      - If `expect: output_matches`, `pattern` (non-empty string) is REQUIRED.
-     - Optional: `timeoutSeconds` (> 0), `when`, `dependsOn`, `onFail: {{ routeTo?: <other_step_id>, maxIterations?: {min_iter}..={max_iter}, action?: fail|human_gate|continue }}`.
+     - Optional: `timeoutSeconds` (> 0), `when`, `dependsOn`, `onFail: {{ routeTo?: <other_step_id>, maxIterations?: {min_iter}..={max_iter}, action?: fail|human_gate|continue }}`. `routeTo` takes precedence over `action`; combining `routeTo` with `action: fail` or `action: human_gate` is invalid (only `action: continue` or an omitted `action` may accompany `routeTo`).
      - Built-in outputs available downstream: `exit_code`, `stdout_tail`, `stderr_tail`, `duration_ms`, `passed`. When `onFail.action: human_gate`, the resolved gate outputs `decision`, `note`, `resolvedAt`, and `approvedByHuman` are also available downstream.
    - `kind: human_gate` (human approval checkpoint):
      - REQUIRED: `prompt` (non-empty review summary)
      - Optional: `previewArtifacts` (array of file paths or template refs), `timeoutHours` (> 0), `actions: {{ approve?: {{ label?, next?: continue|cancel|fail }}, rework?: {{ label?, routeTo?: <other_step_id> }}, reject?: {{ label?, next?: continue|cancel|fail }} }}`.
-     - Built-in outputs available downstream: `decision`, `note`.
+     - Built-in outputs available downstream: `decision`, `note`, `resolvedAt`.
    - `kind: loop` (bounded evaluate-and-fix cycle — use this instead of cyclic `dependsOn`):
      - REQUIRED: `maxIterations` (integer strictly within `{min_iter}..={max_iter}`), `evaluator` (`kind: agent`, `prompt` non-empty, optional `role`, `useWorktree`, `outputs`), `optimizer` (`kind: agent`, `prompt` non-empty, optional `role`, `useWorktree`, `outputs`).
      - Optional: `passWhen`, `onExhausted` (`human_gate` | `fail`), `postFixCheck` (`kind: check`, `command` non-empty, `expect: exit_0|exit_nonzero|output_matches`, `pattern` if `output_matches`, `timeoutSeconds` > 0).
-     - Built-in outputs available downstream: `verdict`, `findings`, `iterations`, `iterationsUsed`, `iterations_used`, `history`, plus any outputs declared on `evaluator.outputs`.
+     - Built-in outputs available downstream: `verdict`, `passed`, `exhausted`, `findings`, `iterations`, `iterationsUsed`, `iterations_used`, `maxIterations`, `history`, `telemetry`, `totalDurationMs`, `lastPostFixCheck`, plus any outputs declared on `evaluator.outputs`. When `onExhausted` is `human_gate` (the default), the resolved gate adds `decision`, `note`, `resolvedAt`, and `approvedByHuman`.
 
 3. Template expressions (`${{{{ ... }}}}`):
    - `${{{{ inputs.<name> }}}}`: `<name>` MUST be declared under `inputs:`.

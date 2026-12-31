@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,12 +23,14 @@ use helix_core::workflows::{
     create_workflow_outbound_webhook, create_workflow_webhook_endpoint,
     delete_workflow_outbound_webhook, delete_workflow_webhook_endpoint,
     emit_workflow_outbound_event_with_retry_delay, extract_and_coerce_workflow_inputs,
-    extract_json_path, list_workflow_outbound_deliveries, list_workflow_outbound_webhooks,
+    extract_json_path, is_denied_outbound_webhook_ip, list_workflow_outbound_deliveries,
+    list_workflow_outbound_webhooks,
     list_workflow_webhook_deliveries, list_workflow_webhook_endpoints,
     process_inbound_workflow_webhook, redact_request_headers_for_log,
     replay_workflow_webhook_delivery, rotate_workflow_webhook_secret, save_workflow,
     set_outbound_retry_base_delay_ms, start_workflow_run, update_workflow_webhook_endpoint,
-    validate_workflow, CreateWorkflowOutboundWebhookInput, CreateWorkflowWebhookEndpointInput,
+    validate_outbound_webhook_resolved_ips, validate_outbound_webhook_url, validate_workflow,
+    CreateWorkflowOutboundWebhookInput, CreateWorkflowWebhookEndpointInput,
     SaveWorkflowInput, StartWorkflowRunInput, UpdateWorkflowWebhookEndpointInput, WorkflowFormat,
     WorkflowTargetScope, ALL_WORKFLOW_OUTBOUND_EVENTS, MAX_UNAUTHENTICATED_PAYLOAD_BYTES,
     OUTBOUND_DELIVERY_STATUS_DELIVERED,
@@ -2479,5 +2482,253 @@ async fn inbound_webhook_fallback_run_persists_binding_audit_and_started_event_p
             .is_some_and(|w| w.iter().any(|item| item["code"] == json!("UNKNOWN_AGENT_KIND"))),
         "payload={}",
         payload
+    );
+}
+
+#[test]
+fn outbound_webhook_url_validation_denies_ssrf_ranges_but_allows_local_targets() {
+    for raw in [
+        "http://0.0.0.0/hook",
+        "http://0.1.2.3/hook",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.1.1/hook",
+        "http://224.0.0.1/hook",
+        "http://239.255.255.250/hook",
+        "http://240.0.0.1/hook",
+        "http://255.255.255.255/hook",
+        "http://2852039166/hook",
+        "http://0xA9FEA9FE/hook",
+        "http://[::]/hook",
+        "http://[fe80::1]/hook",
+        "http://[febf::1]/hook",
+        "http://[ff02::1]/hook",
+        "http://[::ffff:169.254.169.254]/hook",
+        "http://[fd00:ec2::254]/hook",
+    ] {
+        let err = validate_outbound_webhook_url(raw)
+            .expect_err(&format!("expected denied outbound webhook URL: {}", raw));
+        assert!(
+            err.contains("denied"),
+            "url={} error should explain denied range: {}",
+            raw,
+            err
+        );
+    }
+
+    for raw in [
+        "http://127.0.0.1:8080/hook",
+        "http://localhost:4177/hook",
+        "http://10.0.0.5/hook",
+        "http://172.16.5.4/hook",
+        "http://192.168.1.20/hook",
+        "http://[::1]:8080/hook",
+        "http://[fc00::1]/hook",
+        "http://[fd12:3456::1]/hook",
+        "http://[::ffff:192.168.1.5]/hook",
+        "https://hooks.example.com/path",
+    ] {
+        let normalized = validate_outbound_webhook_url(raw)
+            .unwrap_or_else(|e| panic!("expected allowed outbound webhook URL {}: {}", raw, e));
+        assert_eq!(normalized, raw);
+    }
+}
+
+#[test]
+fn outbound_webhook_resolved_ip_classification_rejects_denied_ranges() {
+    for raw in [
+        "0.0.0.0",
+        "0.255.255.255",
+        "169.254.0.1",
+        "169.254.169.254",
+        "224.0.0.1",
+        "239.255.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:169.254.169.254",
+        "fd00:ec2::254",
+    ] {
+        let ip: IpAddr = raw.parse().expect("parse denied ip");
+        assert!(
+            is_denied_outbound_webhook_ip(ip),
+            "expected {} to be denied",
+            raw
+        );
+    }
+    for raw in [
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.2.3",
+        "192.168.1.10",
+        "8.8.8.8",
+        "::1",
+        "fc00::1",
+        "fd00::1",
+        "2606:4700::1111",
+        "::ffff:127.0.0.1",
+        "::ffff:192.168.1.10",
+    ] {
+        let ip: IpAddr = raw.parse().expect("parse allowed ip");
+        assert!(
+            !is_denied_outbound_webhook_ip(ip),
+            "expected {} to be allowed",
+            raw
+        );
+    }
+
+    let err = validate_outbound_webhook_resolved_ips(
+        "metadata.example.test",
+        &[
+            "10.0.0.1".parse().expect("parse private ip"),
+            "169.254.169.254".parse().expect("parse metadata ip"),
+        ],
+    )
+    .expect_err("resolved link-local address must be denied");
+    assert!(err.contains("metadata.example.test"), "err={}", err);
+    assert!(err.contains("169.254.169.254"), "err={}", err);
+
+    validate_outbound_webhook_resolved_ips(
+        "local.example.test",
+        &[
+            "127.0.0.1".parse().expect("parse loopback"),
+            "::1".parse().expect("parse loopback v6"),
+        ],
+    )
+    .expect("loopback resolved addresses must stay allowed");
+}
+
+#[tokio::test]
+async fn outbound_webhook_delivery_rejects_denied_target_at_validation_and_delivery() {
+    set_outbound_retry_base_delay_ms(1);
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let ws = TempDir::new("helix-wf-whk-ssrf");
+    let project = create_test_project(&db, "SSRF Webhook Project", ws.path()).await;
+
+    let denied_url = "http://169.254.169.254/latest/meta-data/";
+    let create_err = create_workflow_outbound_webhook(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowOutboundWebhookInput {
+            project_id: Some(project.id.clone()),
+            name: "Metadata Target".to_string(),
+            url: denied_url.to_string(),
+            events: vec![WORKFLOW_EVENT_RUN_COMPLETED.to_string()],
+            max_retries: Some(3),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect_err("denied metadata URL must be rejected on creation");
+    assert!(create_err.contains("denied"), "err={}", create_err);
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: ssrf-delivery-flow
+name: SSRF Delivery Flow
+version: 1
+mode: strict
+stages:
+  - id: s1
+    name: Run
+    steps:
+      - id: echo_step
+        kind: check
+        title: Echo
+        command: "{cmd}"
+        expect: exit_0
+        timeoutSeconds: 20
+"#,
+        cmd = cmd_echo_ok("SSRF_OK").replace('"', "\\\"")
+    );
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some("ssrf-delivery-flow".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: wf_yaml,
+        },
+    )
+    .await
+    .expect("save workflow");
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "SSRF Delivery Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+    let run = start_workflow_run(
+        None,
+        db.clone(),
+        Arc::clone(&acp),
+        StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("start workflow run");
+    wait_for_run_status(&db, &run.id, &["completed"], 20).await;
+
+    // Bypass create-time validation to simulate a legacy/corrupted stored endpoint row.
+    let webhook_id = "wh-ssrf-denied";
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO workflow_outbound_webhooks (
+            id, project_id, name, url, secret_ref, events_json, enabled, max_retries, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, NULL, ?, 1, 3, ?, ?)",
+    )
+    .bind(webhook_id)
+    .bind(&project.id)
+    .bind("Corrupt Metadata Receiver")
+    .bind(denied_url)
+    .bind(json!([WORKFLOW_EVENT_RUN_COMPLETED]).to_string())
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .expect("insert corrupt outbound webhook row");
+
+    let started = Instant::now();
+    let deliveries = emit_workflow_outbound_event_with_retry_delay(
+        &db,
+        &acp.secret_store,
+        WORKFLOW_EVENT_RUN_COMPLETED,
+        &run,
+        None,
+        json!({ "status": "completed" }),
+        Duration::from_millis(50),
+    )
+    .await
+    .expect("emit outbound event");
+    assert_eq!(deliveries.len(), 1);
+    let delivery = &deliveries[0];
+    assert_eq!(delivery.status, OUTBOUND_DELIVERY_STATUS_FAILED);
+    assert_eq!(delivery.attempt_count, 1, "denied target must not be retried");
+    assert!(delivery.last_http_status.is_none());
+    let last_error = delivery.last_error.as_deref().unwrap_or("");
+    assert!(
+        last_error.contains("denied") && last_error.contains("169.254.169.254"),
+        "expected clear denied-IP delivery error, got: {}",
+        last_error
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "denied delivery must fail fast without retry backoff"
     );
 }
