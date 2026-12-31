@@ -10,6 +10,7 @@ import {
 import type {
   AgentConnection,
   GeneratedWorkflowResult,
+  Project,
   SessionConfigOption,
   TeamPreset,
   WorkflowAiProgressEvent,
@@ -419,6 +420,61 @@ function chooseSelectOption(testId: string, optionText: string): void {
   fireEvent.click(within(listbox).getByText(optionText));
 }
 
+function openActorPicker(prefix: string): HTMLElement {
+  const picker = screen.getByTestId(`${prefix}-binding-picker`);
+  const trigger = within(picker).getByTestId("unified-model-picker-trigger");
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(trigger);
+  }
+  return picker;
+}
+
+function closeActorPicker(prefix: string): void {
+  const picker = screen.getByTestId(`${prefix}-binding-picker`);
+  const trigger = within(picker).getByTestId("unified-model-picker-trigger");
+  if (trigger.getAttribute("aria-expanded") === "true") {
+    fireEvent.click(trigger);
+  }
+}
+
+function getActorPickerDialog(): HTMLElement {
+  return screen.getByRole("dialog", {
+    name: /Agent and model selector/i,
+  });
+}
+
+function chooseActorAgent(prefix: string, agentName: string): void {
+  openActorPicker(prefix);
+  fireEvent.click(
+    within(getActorPickerDialog()).getByRole("button", {
+      name: `Agent ${agentName}`,
+    }),
+  );
+}
+
+function chooseActorModel(prefix: string, modelName: string): void {
+  openActorPicker(prefix);
+  const list = within(getActorPickerDialog()).getByTestId(
+    "model-picker-models-list",
+  );
+  fireEvent.click(within(list).getByText(modelName));
+}
+
+function actorTriggerTitle(prefix: string): string {
+  const picker = screen.getByTestId(`${prefix}-binding-picker`);
+  return (
+    within(picker)
+      .getByTestId("unified-model-picker-trigger")
+      .getAttribute("title") ?? ""
+  );
+}
+
+function chooseActorThinking(prefix: string, levelName: string): void {
+  openActorPicker(prefix);
+  const dialog = getActorPickerDialog();
+  fireEvent.click(within(dialog).getByRole("button", { name: levelName }));
+}
+
 function getEditorYaml(): string {
   fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
   return (screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement)
@@ -826,7 +882,7 @@ describe("WorkflowEditorModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("defaults to Workspace when hasGitProject is false and disables Repo destination", async () => {
+  it("requires an explicit project or Workspace destination before saving in All scope", () => {
     render(
       <WorkflowEditorModal
         open={true}
@@ -836,7 +892,18 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
-    expect(screen.getByTestId("workflow-save-btn")).toHaveTextContent("Save");
+    // Create flow shows the project picker with no selection and blocks repo save.
+    expect(screen.getByTestId("workflow-editor-project-select")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-editor-project-chip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
+    expect(
+      screen.getByTestId("workflow-editor-project-required-hint"),
+    ).toHaveTextContent(
+      /Select a project to save into its repository/,
+    );
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "Select a project · .helix/workflows/",
+    );
 
     fireEvent.click(screen.getByTestId("workflow-destination-select"));
     const listbox = screen.getByRole("listbox", {
@@ -846,6 +913,169 @@ describe("WorkflowEditorModal", () => {
       .getByText("Repo (.helix/workflows/)")
       .closest("button");
     expect(repoOption).toBeDisabled();
+
+    // Switching to Workspace allows saving a global workflow without a project.
+    fireEvent.click(within(listbox).getByText("Workspace"));
+    expect(screen.getByTestId("workflow-save-btn")).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("workflow-editor-project-required-hint"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "Workspace · ",
+    );
+  });
+
+  it("shows the project picker in create flow and saves into the selected project's repo path", async () => {
+    const onProjectChange = vi.fn();
+    const projects: Project[] = [
+      {
+        id: "proj-1",
+        name: "helix-acp",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-acp",
+        default_agent_connection_id: "agent-claude",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-2",
+        name: "cloud-workers",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/cloud-workers",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        projectId={null}
+        projects={projects}
+        onProjectChange={onProjectChange}
+        initialTitle="New Release Flow"
+      />,
+    );
+
+    expect(screen.getByTestId("workflow-editor-project-select")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-save-btn")).toBeDisabled();
+    expect(
+      screen.getByTestId("workflow-editor-project-required-hint"),
+    ).toBeInTheDocument();
+
+    chooseSelectOption("workflow-editor-project-select", "cloud-workers");
+
+    expect(onProjectChange).toHaveBeenCalledWith("proj-2");
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "cloud-workers · .helix/workflows/",
+    );
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      ".yaml",
+    );
+    expect(screen.getByTestId("workflow-save-btn")).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("workflow-editor-project-required-hint"),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(validateWorkflowMock).toHaveBeenCalledWith(
+        expect.any(String),
+        "yaml",
+        "proj-2",
+        "repo",
+      );
+    });
+
+    saveWorkflowMock.mockResolvedValueOnce({ ...repoRecord, summary: { ...repoRecord.summary, projectId: "proj-2" } });
+    fireEvent.click(screen.getByTestId("workflow-save-btn"));
+    await waitFor(() => {
+      expect(saveWorkflowMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetScope: "repo",
+          projectId: "proj-2",
+        }),
+      );
+    });
+  });
+
+  it("shows the preselected project and repo save target when created from a project context", () => {
+    const project: Project = {
+      id: "proj-1",
+      name: "helix-acp",
+      description: "",
+      instructions: "",
+      working_dir: "C:/dev/helix-acp",
+      default_agent_connection_id: "agent-claude",
+      default_config_options: "{}",
+      permission_policy: "ask",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        projectId="proj-1"
+        projects={[project]}
+        hasGitProject={true}
+        initialTitle="Team Release"
+      />,
+    );
+
+    expect(screen.getByTestId("workflow-editor-project-select")).toHaveTextContent(
+      "helix-acp",
+    );
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "helix-acp · .helix/workflows/",
+    );
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      ".yaml",
+    );
+    expect(screen.getByTestId("workflow-save-btn")).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("workflow-editor-project-required-hint"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the existing workflow's project locked when editing and shows its chip and save target path", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        projectId={null}
+        hasGitProject={false}
+        projects={[
+          {
+            id: "proj-1",
+            name: "helix-acp",
+            description: "",
+            instructions: "",
+            working_dir: "C:/dev/helix-acp",
+            default_agent_connection_id: null,
+            default_config_options: "{}",
+            permission_policy: "ask",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.queryByTestId("workflow-editor-project-select")).not.toBeInTheDocument();
+    const chip = screen.getByTestId("workflow-editor-project-chip");
+    expect(chip).toHaveTextContent("helix-acp");
+    expect(chip).toHaveAttribute("data-project-id", "proj-1");
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "helix-acp · .helix/workflows/feature-ship.yaml",
+    );
+    expect(screen.getByTestId("workflow-save-btn")).not.toBeDisabled();
   });
 
   it("handles read-only Built-in Blueprints by showing fork notice, hiding Delete, and saving an editable copy", async () => {
@@ -1328,7 +1558,8 @@ describe("WorkflowEditorModal", () => {
       "New Draft",
     );
     expect(screen.getByTestId("workflow-ai-empty-state")).toBeInTheDocument();
-    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveTextContent(
+    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveAttribute(
+      "aria-label",
       "Generate",
     );
 
@@ -1343,12 +1574,21 @@ describe("WorkflowEditorModal", () => {
     ).value;
     fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
 
-    // Select Codex CLI via SearchableConfigSelect
-    fireEvent.click(screen.getByTestId("workflow-ai-agent-select"));
-    const agentListbox = screen.getByRole("listbox", {
-      name: /AI Agent options/i,
+    // Select Codex CLI via the unified composer model picker.
+    const aiPickerTrigger = within(aiPanel).getByTestId(
+      "unified-model-picker-trigger",
+    );
+    fireEvent.click(aiPickerTrigger);
+    const aiPickerDialog = screen.getByRole("dialog", {
+      name: /Agent and model selector/i,
     });
-    fireEvent.click(within(agentListbox).getByText("Codex CLI"));
+    fireEvent.click(
+      within(aiPickerDialog).getByRole("button", { name: "Agent Codex CLI" }),
+    );
+    await waitFor(() => {
+      expect(within(aiPickerDialog).getByText("GPT-5 Codex")).toBeInTheDocument();
+    });
+    fireEvent.click(aiPickerTrigger);
 
     // Click quick starter chip and submit via Ctrl+Enter
     fireEvent.click(screen.getByTestId("workflow-ai-starter-ci-gate"));
@@ -1366,6 +1606,8 @@ describe("WorkflowEditorModal", () => {
         currentYaml: null,
         format: "yaml",
         agentConnectionId: "agent-codex",
+        configOptions: { model: "gpt-5-codex" },
+        attachments: [],
         requestId: expect.any(String),
         clarifyFirst: true,
       });
@@ -1486,7 +1728,8 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
       "Refining Current",
     );
-    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveTextContent(
+    expect(screen.getByTestId("workflow-ai-submit-btn")).toHaveAttribute(
+      "aria-label",
       "Refine",
     );
 
@@ -1957,14 +2200,12 @@ describe("WorkflowEditorModal", () => {
       />,
     );
 
-    expect(screen.getByTestId("inspector-agent-select")).toHaveAttribute(
-      "aria-label",
-      "Agent Connection",
-    );
-    expect(screen.getByTestId("inspector-model-select")).toHaveAttribute(
-      "aria-label",
-      "Model",
-    );
+    const inspectorPicker = screen.getByTestId("inspector-binding-picker");
+    expect(
+      within(inspectorPicker).getByTestId("unified-model-picker-trigger"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("inspector-agent-select")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("inspector-model-select")).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(
@@ -1972,13 +2213,13 @@ describe("WorkflowEditorModal", () => {
       ).not.toBeInTheDocument();
     });
 
-    chooseSelectOption("inspector-agent-select", "Claude Code");
+    chooseActorAgent("inspector", "Claude Code");
     await waitFor(() => {
       expect(
         screen.queryByTestId("inspector-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+    chooseActorModel("inspector", "Claude Opus 4.5");
 
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
@@ -2062,23 +2303,23 @@ describe("WorkflowEditorModal", () => {
     });
 
     // Evaluator tab
-    chooseSelectOption("inspector-agent-select", "Claude Code");
+    chooseActorAgent("inspector", "Claude Code");
     await waitFor(() => {
       expect(
         screen.queryByTestId("inspector-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+    chooseActorModel("inspector", "Claude Opus 4.5");
 
     // Optimizer tab
     fireEvent.click(screen.getByTestId("inspector-loop-tab-optimizer"));
-    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    chooseActorAgent("inspector", "Codex CLI");
     await waitFor(() => {
       expect(
         screen.queryByTestId("inspector-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption("inspector-model-select", "GPT-5 Codex");
+    chooseActorModel("inspector", "GPT-5 Codex");
 
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
@@ -2166,7 +2407,7 @@ describe("WorkflowEditorModal", () => {
 
     expect(screen.getByTestId("inspector-loop-parent-binding")).toBeInTheDocument();
     expect(
-      screen.queryByTestId("inspector-loop-parent-agent-select"),
+      screen.queryByTestId("inspector-loop-parent-binding-picker"),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("inspector-loop-parent-toggle"));
     await waitFor(() => {
@@ -2174,12 +2415,10 @@ describe("WorkflowEditorModal", () => {
         screen.queryByTestId("inspector-loop-parent-model-loading"),
       ).not.toBeInTheDocument();
     });
-    expect(
-      screen.getByTestId("inspector-loop-parent-agent-select"),
-    ).toHaveTextContent("Claude Code");
-    expect(
-      screen.getByTestId("inspector-loop-parent-model-select"),
-    ).toHaveTextContent("Remote Model A");
+    expect(actorTriggerTitle("inspector-loop-parent")).toContain("Claude Code");
+    expect(actorTriggerTitle("inspector-loop-parent")).toContain(
+      "Remote Model A",
+    );
 
     // Visual style change must not drop parent loop fields.
     fireEvent.change(screen.getByTestId("inspector-step-title-input"), {
@@ -2198,7 +2437,7 @@ describe("WorkflowEditorModal", () => {
 
     // Parent model picker edits the loop parent binding, not the actor overrides.
     fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
-    chooseSelectOption("inspector-loop-parent-model-select", "Remote Model B");
+    chooseActorModel("inspector-loop-parent", "Remote Model B");
     const updatedYaml = getEditorYaml();
     const updatedLoopStart = updatedYaml.indexOf("- id: review_fix");
     const updatedEvaluatorStart = updatedYaml.indexOf("evaluator:");
@@ -2288,21 +2527,17 @@ describe("WorkflowEditorModal", () => {
 
     fireEvent.click(screen.getByTestId("role-binding-expand-reviewer"));
     expect(
-      screen.getByTestId("role-binding-reviewer-agent-select"),
-    ).toHaveAttribute("aria-label", "Agent Connection");
-    expect(
-      screen.getByTestId("role-binding-reviewer-model-select"),
-    ).toHaveAttribute("aria-label", "Model");
-    chooseSelectOption("role-binding-reviewer-agent-select", "Claude Code");
+      within(screen.getByTestId("role-binding-reviewer-binding-picker")).getByTestId(
+        "unified-model-picker-trigger",
+      ),
+    ).toBeInTheDocument();
+    chooseActorAgent("role-binding-reviewer", "Claude Code");
     await waitFor(() => {
       expect(
         screen.queryByTestId("role-binding-reviewer-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption(
-      "role-binding-reviewer-model-select",
-      "Claude Opus 4.5",
-    );
+    chooseActorModel("role-binding-reviewer", "Claude Opus 4.5");
 
     fireEvent.change(
       screen.getByTestId("role-binding-option-key-input-reviewer"),
@@ -2337,19 +2572,13 @@ describe("WorkflowEditorModal", () => {
 
     // Custom role not present in any preset.
     fireEvent.click(screen.getByTestId("role-binding-expand-security_auditor"));
-    chooseSelectOption(
-      "role-binding-security_auditor-agent-select",
-      "Codex CLI",
-    );
+    chooseActorAgent("role-binding-security_auditor", "Codex CLI");
     await waitFor(() => {
       expect(
         screen.queryByTestId("role-binding-security_auditor-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption(
-      "role-binding-security_auditor-model-select",
-      "GPT-5 Codex",
-    );
+    chooseActorModel("role-binding-security_auditor", "GPT-5 Codex");
 
     let yaml = getEditorYaml();
     expect(yaml).toMatch(
@@ -2467,16 +2696,13 @@ describe("WorkflowEditorModal", () => {
     });
 
     fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
-    chooseSelectOption("workflow-meta-default-agent-select", "Codex CLI");
+    chooseActorAgent("workflow-meta-default", "Codex CLI");
     await waitFor(() => {
       expect(
         screen.queryByTestId("workflow-meta-default-model-loading"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption(
-      "workflow-meta-default-model-select",
-      "GPT-5 Codex",
-    );
+    chooseActorModel("workflow-meta-default", "GPT-5 Codex");
 
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
@@ -2798,7 +3024,7 @@ describe("WorkflowEditorModal", () => {
         screen.queryByTestId("inspector-model-error"),
       ).not.toBeInTheDocument();
     });
-    chooseSelectOption("inspector-model-select", "Claude Opus 4.5");
+    chooseActorModel("inspector", "Claude Opus 4.5");
     await waitFor(() => {
       expect(
         screen.getByTestId("inspector-effective-model"),
@@ -2882,10 +3108,8 @@ describe("WorkflowEditorModal", () => {
         screen.queryByTestId("inspector-model-loading"),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
-      "Claude Code",
-    );
-    chooseSelectOption("inspector-model-select", "Remote Model A");
+    expect(actorTriggerTitle("inspector")).toContain("Claude Code");
+    chooseActorModel("inspector", "Remote Model A");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
         "Remote Model A",
@@ -2917,24 +3141,22 @@ describe("WorkflowEditorModal", () => {
     expect(screen.getByTestId("inspector-prompt-textarea")).toHaveValue(
       "Keep this prompt.",
     );
-    expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
-      "Claude Code",
-    );
+    expect(actorTriggerTitle("inspector")).toContain("Claude Code");
     expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
       "Runtime default",
     );
     expect(
       screen.getByTestId("inspector-agent-ref-mode"),
     ).toHaveTextContent(/Logical ref/i);
-    fireEvent.click(screen.getByTestId("inspector-model-select"));
-    const listbox = document.querySelector(
-      '[data-searchable-select-popover="true"] [role="listbox"]',
-    ) as HTMLElement;
-    expect(within(listbox).getByText("Claude Sonnet 4.5")).toBeInTheDocument();
+    openActorPicker("inspector");
+    const modelsList = within(getActorPickerDialog()).getByTestId(
+      "model-picker-models-list",
+    );
+    expect(within(modelsList).getByText("Claude Sonnet 4.5")).toBeInTheDocument();
     expect(
-      within(listbox).queryByText("Remote Model A"),
+      within(modelsList).queryByText("Remote Model A"),
     ).not.toBeInTheDocument();
-    fireEvent.mouseDown(document.body);
+    closeActorPicker("inspector");
   });
 
   it("lists worker agents for remote targets and writes logical kind/name by default with an explicit worker pin toggle", async () => {
@@ -2994,22 +3216,26 @@ describe("WorkflowEditorModal", () => {
       ).not.toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("inspector-agent-select"));
-    const listbox = document.querySelector(
-      '[data-searchable-select-popover="true"] [role="listbox"]',
-    ) as HTMLElement | null;
-    expect(listbox).not.toBeNull();
+    openActorPicker("inspector");
+    const workerDialog = getActorPickerDialog();
     // Worker agents are listed, not coordinator-local connections.
-    expect(within(listbox!).getByText("OMP (Worker)")).toBeInTheDocument();
-    expect(within(listbox!).getByText("Codex (Worker)")).toBeInTheDocument();
-    expect(within(listbox!).queryByText("Codex CLI")).not.toBeInTheDocument();
-    fireEvent.click(within(listbox!).getByText("Codex (Worker)"));
+    expect(
+      within(workerDialog).getByRole("button", { name: "Agent OMP (Worker)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(workerDialog).getByRole("button", { name: "Agent Codex (Worker)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(workerDialog).queryByRole("button", { name: "Agent Codex CLI" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(workerDialog).getByRole("button", { name: "Agent Codex (Worker)" }),
+    );
 
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-agent-select")).toHaveTextContent(
-        "Codex (Worker)",
-      );
+      expect(actorTriggerTitle("inspector")).toContain("Codex (Worker)");
     });
+    closeActorPicker("inspector");
     await waitFor(() => {
       expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
         "node-linux-1",
@@ -3106,7 +3332,7 @@ describe("WorkflowEditorModal", () => {
       ).not.toBeInTheDocument();
     });
 
-    chooseSelectOption("inspector-agent-select", "Claude Code");
+    chooseActorAgent("inspector", "Claude Code");
     await waitFor(() => {
       expect(probeWorkerAgentConfigOptionsMock).toHaveBeenCalledWith(
         "node-linux-1",
@@ -3180,12 +3406,12 @@ describe("WorkflowEditorModal", () => {
       expect(pending.get("agent-codex")?.length ?? 0).toBeGreaterThan(0);
     });
 
-    chooseSelectOption("inspector-agent-select", "Claude Code");
+    chooseActorAgent("inspector", "Claude Code");
     await waitFor(() => {
       expect(pending.get("agent-claude")?.length ?? 0).toBeGreaterThan(0);
     });
 
-    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    chooseActorAgent("inspector", "Codex CLI");
     await waitFor(() => {
       expect(pending.get("agent-codex")?.length ?? 0).toBeGreaterThan(1);
     });
@@ -3208,13 +3434,13 @@ describe("WorkflowEditorModal", () => {
       );
       await Promise.resolve();
     });
-    fireEvent.click(screen.getByTestId("inspector-model-select"));
-    const listbox = document.querySelector(
-      '[data-searchable-select-popover="true"] [role="listbox"]',
-    ) as HTMLElement;
-    expect(within(listbox).getByText("GPT-5 Codex")).toBeInTheDocument();
-    expect(within(listbox).queryByText("Stale Model")).not.toBeInTheDocument();
-    fireEvent.mouseDown(document.body);
+    openActorPicker("inspector");
+    const staleModels = within(getActorPickerDialog()).getByTestId(
+      "model-picker-models-list",
+    );
+    expect(within(staleModels).getByText("GPT-5 Codex")).toBeInTheDocument();
+    expect(within(staleModels).queryByText("Stale Model")).not.toBeInTheDocument();
+    closeActorPicker("inspector");
   });
 
   it("reconciles an explicit model when changing to an agent whose catalog lacks it", async () => {
@@ -3267,7 +3493,7 @@ describe("WorkflowEditorModal", () => {
       );
     });
 
-    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    chooseActorAgent("inspector", "Codex CLI");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-model-reconciled")).toHaveTextContent(
         /not available on Codex CLI/,
@@ -3282,7 +3508,7 @@ describe("WorkflowEditorModal", () => {
     expect(yaml).not.toContain("model: claude-opus-4-5");
 
     fireEvent.click(screen.getByTestId("workflow-mode-visual-btn"));
-    chooseSelectOption("inspector-model-select", "GPT-5 Codex");
+    chooseActorModel("inspector", "GPT-5 Codex");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-model")).toHaveTextContent(
         "GPT-5 Codex",
@@ -3351,7 +3577,7 @@ describe("WorkflowEditorModal", () => {
     );
     expect(screen.getByTestId("inspector-pin-toggle")).not.toBeChecked();
 
-    chooseSelectOption("inspector-agent-select", "Claude Code");
+    chooseActorAgent("inspector", "Claude Code");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
         "Claude Code",
@@ -3452,7 +3678,7 @@ describe("WorkflowEditorModal", () => {
     });
     expect(screen.queryByTestId("inspector-pin-toggle")).not.toBeInTheDocument();
 
-    chooseSelectOption("inspector-agent-select", "Codex CLI");
+    chooseActorAgent("inspector", "Codex CLI");
     await waitFor(() => {
       expect(screen.getByTestId("inspector-effective-agent")).toHaveTextContent(
         "Codex CLI",
@@ -3621,6 +3847,205 @@ describe("WorkflowEditorModal", () => {
       );
     });
     expect(getEditorYaml()).not.toContain("bindingPolicy:");
+  });
+
+  it("persists thinking level selections into step, role, and team default configOptions", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "thinking-bindings",
+      name: "Thinking Bindings",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      team: { defaultAgentConnectionId: "agent-claude" },
+      stages: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "review",
+              kind: "agent",
+              title: "Review",
+              role: "reviewer",
+              agentConnectionId: "agent-claude",
+              prompt: "Review changes.",
+            },
+          ],
+        },
+      ],
+    };
+    const claudeThinkingCatalog: SessionConfigOption[] = [
+      ...claudeModelCatalog,
+      {
+        id: "thinking",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    probeAgentConfigOptionsMock.mockImplementation(async () => claudeThinkingCatalog);
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    chooseActorThinking("inspector", "High");
+    await waitFor(() => {
+      expect(screen.getByTestId("inspector-effective-model")).toBeInTheDocument();
+    });
+
+    openRoleBindingsTab();
+    fireEvent.click(screen.getByTestId("role-binding-expand-reviewer"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("role-binding-reviewer-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText("Thinking"),
+    ).not.toBeInTheDocument();
+    chooseActorThinking("role-binding-reviewer", "High");
+    expect(
+      screen.queryByTestId("role-binding-option-value-reviewer-thinking"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("workflow-meta-tab-defaults"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("workflow-meta-default-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseActorThinking("workflow-meta-default", "High");
+
+    const yaml = getEditorYaml();
+    const stepConfigIdx = yaml.indexOf("configOptions:\n          thinking: high");
+    expect(stepConfigIdx).toBeGreaterThan(-1);
+    const rolesStart = yaml.indexOf("roles:");
+    const stagesStart = yaml.indexOf("stages:");
+    const rolesBlock = yaml.slice(rolesStart, stagesStart);
+    expect(rolesBlock).toContain("reviewer:");
+    expect(rolesBlock).toContain("thinking: high");
+    const teamStart = yaml.indexOf("team:");
+    expect(yaml.slice(teamStart, rolesStart)).toContain("defaultConfigOptions:");
+    expect(yaml.slice(teamStart, rolesStart)).toContain("thinking: high");
+  });
+
+  it("persists thinking selections for loop evaluator and optimizer specs", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "loop-thinking",
+      name: "Loop Thinking",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "quality",
+          name: "Quality",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review & Fix",
+              maxIterations: 3,
+              onExhausted: "human_gate",
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                prompt: "Evaluate the change.",
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                prompt: "Fix the findings.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const claudeThinkingCatalog: SessionConfigOption[] = [
+      ...claudeModelCatalog,
+      {
+        id: "thinking",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    probeAgentConfigOptionsMock.mockImplementation(
+      async () => claudeThinkingCatalog,
+    );
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    chooseActorThinking("inspector", "High");
+    fireEvent.click(screen.getByTestId("inspector-loop-tab-optimizer"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+    chooseActorThinking("inspector", "High");
+
+    const yaml = getEditorYaml();
+    const evaluatorStart = yaml.indexOf("evaluator:");
+    const optimizerStart = yaml.indexOf("optimizer:");
+    expect(evaluatorStart).toBeGreaterThan(-1);
+    expect(optimizerStart).toBeGreaterThan(evaluatorStart);
+    const evaluatorBlock = yaml.slice(evaluatorStart, optimizerStart);
+    const optimizerBlock = yaml.slice(optimizerStart);
+    expect(evaluatorBlock).toContain("configOptions:");
+    expect(evaluatorBlock).toContain("thinking: high");
+    expect(optimizerBlock).toContain("configOptions:");
+    expect(optimizerBlock).toContain("thinking: high");
   });
 
   it("renders inline agent-kind and target-node binding diagnostics", async () => {

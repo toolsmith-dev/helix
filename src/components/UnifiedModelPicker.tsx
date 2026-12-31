@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -112,10 +113,14 @@ export interface UnifiedModelPickerProps {
   emptyAgentLabel?: string;
   /** Optional description shown in the middle pane when no specific agent is selected. */
   emptyAgentDescription?: string;
+  /** Optional label for the empty/inherited model row in the model list. */
+  emptyModelLabel?: string | null;
   /** Hide the "Manage agents" footer action in the left rail. */
   hideManageAgents?: boolean;
   /** Hide the empty/local-only entry in the left rail (e.g. when a specific Cloud ACP agent must be selected). */
   hideEmptyAgentOption?: boolean;
+  /** Render the popover in a document.body portal so overflow-hidden ancestors cannot clip it. */
+  portalPopover?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -143,8 +148,10 @@ export default function UnifiedModelPicker({
   embedded = false,
   emptyAgentLabel,
   emptyAgentDescription,
+  emptyModelLabel = null,
   hideManageAgents = false,
   hideEmptyAgentOption = false,
+  portalPopover = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -155,9 +162,55 @@ export default function UnifiedModelPicker({
     loadFavoriteModels(),
   );
   const [desktopShiftX, setDesktopShiftX] = useState<number>(0);
+  const [portalStyle, setPortalStyle] = useState<{
+    left: number;
+    top: number;
+    width: number;
+  } | null>(null);
 
   useLayoutEffect(() => {
-    if (embedded || !open) {
+    if (!portalPopover || embedded || !open) {
+      setPortalStyle(null);
+      return;
+    }
+    const updatePortalPosition = () => {
+      const containerEl = containerRef.current;
+      if (!containerEl || typeof window === "undefined") return;
+      const triggerRect = containerEl.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const width = Math.min(640, Math.max(280, viewportWidth - 24));
+      const left = Math.min(
+        Math.max(triggerRect.left, 12),
+        Math.max(12, viewportWidth - 12 - width),
+      );
+      const measuredHeight = Math.min(
+        popoverRef.current?.offsetHeight || 380,
+        viewportHeight - 24,
+      );
+      const aboveTop = triggerRect.top - 8 - measuredHeight;
+      const top =
+        aboveTop >= 12
+          ? aboveTop
+          : Math.min(
+              triggerRect.bottom + 8,
+              Math.max(12, viewportHeight - 12 - measuredHeight),
+            );
+      setPortalStyle({
+        left: Math.round(left),
+        top: Math.round(top),
+        width: Math.round(width),
+      });
+    };
+    updatePortalPosition();
+    window.addEventListener("resize", updatePortalPosition);
+    return () => {
+      window.removeEventListener("resize", updatePortalPosition);
+    };
+  }, [open, portalPopover, embedded]);
+
+  useLayoutEffect(() => {
+    if (embedded || !open || portalPopover) {
       setDesktopShiftX(0);
       return;
     }
@@ -207,7 +260,7 @@ export default function UnifiedModelPicker({
     return () => {
       window.removeEventListener("resize", updateHorizontalClamp);
     };
-  }, [open, align, embedded]);
+  }, [open, align, embedded, portalPopover]);
 
   useEffect(() => {
     if (embedded) return;
@@ -229,12 +282,11 @@ export default function UnifiedModelPicker({
       ) {
         return;
       }
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        onOpenChange(false);
-      }
+      const targetNode = e.target as Node | null;
+      if (!targetNode) return;
+      if (containerRef.current?.contains(targetNode)) return;
+      if (popoverRef.current?.contains(targetNode)) return;
+      onOpenChange(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -307,9 +359,10 @@ export default function UnifiedModelPicker({
     emptyAgentLabel ?? (isRemoteWorkerMode ? "Worker default" : "Local only");
 
   const modelLabel =
-    activeModelChoice?.name ??
-    modelOpt?.currentValue ??
-    activeAgent?.name ??
+    activeModelChoice?.name ||
+    modelOpt?.currentValue ||
+    emptyModelLabel ||
+    activeAgent?.name ||
     emptyAgentFallbackLabel;
   const reasoningLabel =
     activeReasoningChoice?.name ?? reasoningOpt?.currentValue ?? null;
@@ -586,29 +639,41 @@ export default function UnifiedModelPicker({
                 : "flex-1 min-h-0",
             )}
           >
-            {!selectedAgentId ? (
-              <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                {emptyAgentDescription ??
-                  (isRemoteWorkerMode
-                    ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
-                    : "Local-only mode — select an ACP agent to choose a model.")}
-              </div>
-            ) : isBusy ? (
+            {selectedAgentId && isBusy ? (
               <div className="flex items-center gap-2 px-2.5 py-4 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>Loading models for {activeAgent?.name ?? "agent"}…</span>
               </div>
-            ) : !modelOpt || modelOpt.options.length === 0 ? (
-              <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                {activeAgent?.name ?? "This agent"} has no selectable models.
-              </div>
-            ) : filteredModels.length === 0 ? (
-              <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                {favoritesOnly
-                  ? "No starred models yet."
-                  : "No matching models."}
-              </div>
-            ) : (
+            ) : modelOpt && modelOpt.options.length > 0 ? (
+              <>
+                {emptyModelLabel && (
+                  <button
+                    type="button"
+                    data-testid="model-picker-inherit-model"
+                    onClick={() => {
+                      onChangeConfigOption(modelOpt.id, "");
+                      if (!embedded && !reasoningOpt) onOpenChange(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-2.5 md:px-2 py-2 md:py-1.5 rounded-md text-left text-sm md:text-xs transition-colors",
+                      !modelOpt.currentValue
+                        ? "bg-primary/15 text-foreground font-medium"
+                        : "text-muted-foreground hover:bg-accent/80 hover:text-foreground",
+                    )}
+                  >
+                    <span className="truncate">{emptyModelLabel}</span>
+                    {!modelOpt.currentValue && (
+                      <Check className="h-4 w-4 md:h-3.5 md:w-3.5 text-primary shrink-0" />
+                    )}
+                  </button>
+                )}
+                {filteredModels.length === 0 ? (
+                  <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                    {favoritesOnly
+                      ? "No starred models yet."
+                      : "No matching models."}
+                  </div>
+                ) : (
               filteredModels.map((choice, idx) => {
                 const prevGroup =
                   idx > 0 ? filteredModels[idx - 1]?.group : undefined;
@@ -716,6 +781,19 @@ export default function UnifiedModelPicker({
                   </div>
                 );
               })
+                )}
+              </>
+            ) : !selectedAgentId ? (
+              <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                {emptyAgentDescription ??
+                  (isRemoteWorkerMode
+                    ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
+                    : "Local-only mode — select an ACP agent to choose a model.")}
+              </div>
+            ) : (
+              <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                {activeAgent?.name ?? "This agent"} has no selectable models.
+              </div>
             )}
           </div>
         </div>
@@ -980,7 +1058,7 @@ export default function UnifiedModelPicker({
               : `${workerNodeName} — Worker default`
             : activeAgent
               ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
-              : "Local only";
+              : (emptyModelLabel ?? "Local only");
           const withRole = roleBadge ? `${roleBadge}: ${base}` : base;
           const withWarning = activeCaptainWarning
             ? `${withRole}\n⚠ ${activeCaptainWarning.title}`
@@ -1037,12 +1115,63 @@ export default function UnifiedModelPicker({
 
       {open && (
         <>
-          <div
-            aria-hidden="true"
-            data-testid="model-picker-backdrop"
-            onClick={() => onOpenChange(false)}
-            className="fixed inset-0 z-50 bg-black/50 md:hidden"
-          />
+          {!portalPopover && (
+            <div
+              aria-hidden="true"
+              data-testid="model-picker-backdrop"
+              onClick={() => onOpenChange(false)}
+              className="fixed inset-0 z-50 bg-black/50 md:hidden"
+            />
+          )}
+          {portalPopover && (
+            <>
+              <div
+                aria-hidden="true"
+                data-testid="model-picker-backdrop"
+                onClick={() => onOpenChange(false)}
+                className="fixed inset-0 z-[69] bg-black/45"
+              />
+              {createPortal(
+                <div
+                  ref={popoverRef}
+                  role="dialog"
+                  aria-label="Agent and model selector"
+                  style={
+                    portalStyle
+                      ? {
+                          left: `${portalStyle.left}px`,
+                          top: `${portalStyle.top}px`,
+                          width: `${portalStyle.width}px`,
+                        }
+                      : {
+                          left: "0px",
+                          top: "0px",
+                          width: "640px",
+                          visibility: "hidden",
+                        }
+                  }
+                  className="fixed z-[70] max-h-[min(560px,calc(100dvh-3rem))] rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col"
+                >
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
+                    <span className="text-xs font-semibold text-foreground">
+                      Select Agent &amp; Model
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Close model selector"
+                      onClick={() => onOpenChange(false)}
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {pickerBody}
+                </div>,
+                document.body,
+              )}
+            </>
+          )}
+          {!portalPopover && (
           <div
             ref={popoverRef}
             role="dialog"
@@ -1073,6 +1202,7 @@ export default function UnifiedModelPicker({
             </div>
             {pickerBody}
           </div>
+          )}
         </>
       )}
     </div>

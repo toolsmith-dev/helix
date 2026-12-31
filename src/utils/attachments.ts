@@ -3,10 +3,120 @@ import {
   getAttachmentRemoteUrl,
   uploadAttachmentFile,
 } from "../api";
-import type { PromptAttachment } from "../types";
+import type { PromptAttachment, WorkflowAiAttachment } from "../types";
 import { attachmentDataUrlCache } from "./attachmentDataUrlCache";
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+/** Per-file byte cap for inline text sent to the AI workflow generator. */
+export const AI_ATTACHMENT_TEXT_LIMIT_BYTES = 32 * 1024;
+/** Total byte cap across all inline attachment text sent to the AI generator. */
+export const AI_ATTACHMENT_TOTAL_TEXT_LIMIT_BYTES = 96 * 1024;
+
+const TEXT_ATTACHMENT_MIME_TYPES: Record<string, true> = {
+  "application/json": true,
+  "application/xml": true,
+  "application/javascript": true,
+  "application/x-yaml": true,
+  "application/yaml": true,
+  "application/toml": true,
+  "application/sql": true,
+  "application/x-sh": true,
+};
+
+const TEXT_ATTACHMENT_EXTENSIONS = [
+  ".md",
+  ".txt",
+  ".yaml",
+  ".yml",
+  ".json",
+  ".toml",
+  ".csv",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".py",
+  ".rs",
+  ".go",
+  ".java",
+  ".c",
+  ".cpp",
+  ".h",
+  ".sh",
+  ".ps1",
+  ".sql",
+  ".html",
+  ".css",
+];
+
+export function isTextLikeAttachment(att: PromptAttachment): boolean {
+  const mime = (att.mimeType ?? "").toLowerCase().split(";")[0].trim();
+  if (mime.startsWith("text/")) return true;
+  if (TEXT_ATTACHMENT_MIME_TYPES[mime]) return true;
+  const name = (att.name ?? "").toLowerCase();
+  return TEXT_ATTACHMENT_EXTENSIONS.some((ext) => name.endsWith(ext));
+}
+
+function base64ToBytes(raw: string): Uint8Array | null {
+  const data = raw.startsWith("data:")
+    ? raw.slice(raw.indexOf(",") + 1)
+    : raw;
+  if (!data) return null;
+  try {
+    const binary = globalThis.atob(data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += String.fromCharCode(bytes[i]);
+    }
+    return out;
+  }
+}
+
+/**
+ * Serialize composer attachments for the text-only AI workflow generator.
+ * Text-like files carry decoded UTF-8 text capped at 32 KiB each and 96 KiB
+ * total; images and binaries are sent as metadata-only references.
+ */
+export function serializePromptAttachmentsForAi(
+  attachments: PromptAttachment[],
+): WorkflowAiAttachment[] {
+  let remaining = AI_ATTACHMENT_TOTAL_TEXT_LIMIT_BYTES;
+  return attachments.map((att) => {
+    const name =
+      (att.name ?? "").trim() ||
+      (att.kind === "image" ? "pasted-image.png" : "attachment");
+    const mimeType = att.mimeType || "application/octet-stream";
+    const metadata: WorkflowAiAttachment = { name, mimeType };
+    if (!isTextLikeAttachment(att) || !att.data || remaining <= 0) {
+      return metadata;
+    }
+    const bytes = base64ToBytes(att.data);
+    if (!bytes || bytes.length === 0) return metadata;
+    const take = Math.min(
+      bytes.length,
+      AI_ATTACHMENT_TEXT_LIMIT_BYTES,
+      remaining,
+    );
+    remaining -= take;
+    const text = decodeUtf8(bytes.subarray(0, take));
+    return text ? { ...metadata, text } : metadata;
+  });
+}
 
 export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -86,9 +196,15 @@ export interface ProcessedAttachmentsResult {
   failedNames: string[];
 }
 
+export interface ProcessFilesToAttachmentsOptions {
+  /** Skip backend upload and embed base64 data inline (used where no session exists). */
+  inlineOnly?: boolean;
+}
+
 export async function processFilesToAttachments(
   files: FileList | File[],
-  sessionId: string,
+  sessionId: string | null | undefined,
+  options: ProcessFilesToAttachmentsOptions = {},
 ): Promise<ProcessedAttachmentsResult> {
   const list = Array.from(files);
   if (list.length === 0) {
@@ -106,13 +222,15 @@ export async function processFilesToAttachments(
   const results = await Promise.all(
     valid.map(async (file): Promise<PromptAttachment | null> => {
       const isImg = file.type.startsWith("image/");
-      try {
-        const uploaded = await uploadAttachmentFile(file, sessionId);
-        if (uploaded && (uploaded.id || uploaded.data)) {
-          return uploaded;
+      if (!options.inlineOnly && sessionId) {
+        try {
+          const uploaded = await uploadAttachmentFile(file, sessionId);
+          if (uploaded && (uploaded.id || uploaded.data)) {
+            return uploaded;
+          }
+        } catch {
+          // Fall back to inline base64 (e.g. mocked/legacy backends)
         }
-      } catch {
-        // Fall back to inline base64 (e.g. mocked/legacy backends)
       }
       try {
         return {

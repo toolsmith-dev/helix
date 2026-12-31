@@ -144,6 +144,9 @@
   "library": {
     "title": "工作流库",
     "titleWithProject": "工作流库 · {{project}}",
+    "projectFilter": {
+      "all": "全部项目"
+    },
     "subtitle": "从 .helix/workflows/、个人工作区与内置蓝图发现的版本化团队流水线。",
     "actions": {
       "generateWithAi": "AI 生成",
@@ -255,6 +258,13 @@
     }
   },
   "editor": {
+    "project": {
+      "label": "项目",
+      "selectPlaceholder": "选择项目",
+      "selectRequiredHint": "请选择项目以保存到其仓库，或将保存目标切换为工作区。",
+      "workspaceOnly": "仅工作区",
+      "blueprint": "蓝图"
+    },
     "titleNew": "新建工作流",
     "titleEdit": "编辑工作流",
     "subtitleRepo": "保存在 .helix/workflows/ 中并由 Git 版本管理。",
@@ -419,6 +429,7 @@
       "moveStageLeft": "阶段前移",
       "moveStageRight": "阶段后移",
       "noneOption": "无",
+      "actorBinding": "智能体与模型",
       "agentConnection": "智能体连接",
       "agentKindUnknown": "未知类型",
       "agentPinLabel": "固定到此机器",
@@ -578,6 +589,9 @@
       "assistantMessageAria": "助手回复",
       "followUpPlaceholder": "请求进一步优化，或描述另一个工作流…",
       "composerHint": "Ctrl/Cmd + Enter 发送 · Esc 关闭",
+      "attachmentsHint": "文本文件每个最多发送 32 KiB（共 96 KiB）。图片和二进制文件仅按名称发送。",
+      "attachmentsTooLarge": "部分文件过大，无法附加：{{names}}",
+      "attachmentsReadFailed": "无法读取文件：{{names}}",
       "projectChip": "项目：{{name}}",
       "projectChipTitle": "正在使用 {{name}} 的项目上下文",
       "clarifyLabel": "先问我",

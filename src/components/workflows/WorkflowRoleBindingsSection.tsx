@@ -16,6 +16,7 @@ import type {
   WorkflowValidationDiagnostic,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { findReasoningConfigOption } from "../../utils/workflowConfigOptions";
 import WorkflowAgentModelFields from "./WorkflowAgentModelFields";
 import { humanizeRoleLabel } from "./WorkflowEditorHelpers";
 import {
@@ -277,6 +278,10 @@ export function WorkflowRoleBindingsSection({
                 roleProbe.status === "ready"
                   ? findModelConfigOption(roleProbe.options)
                   : null;
+              const roleReasoningOption =
+                roleProbe.status === "ready"
+                  ? findReasoningConfigOption(roleProbe.options, roleModelOption)
+                  : null;
               const roleFieldDiagnostics = collectActorFieldDiagnostics(
                 diagnostics,
                 rolePath,
@@ -300,7 +305,11 @@ export function WorkflowRoleBindingsSection({
                 binding?.configOptions ?? {},
               ).filter(
                 ([key]) =>
-                  !isModelConfigOptionKey(key, roleModelOption?.id),
+                  !isModelConfigOptionKey(key, roleModelOption?.id) &&
+                  !(
+                    roleReasoningOption &&
+                    key.trim() === roleReasoningOption.id.trim()
+                  ),
               );
               const otherRoleDiagnostics = roleDiagnostics.filter(
                 (diagnostic) =>
@@ -469,6 +478,7 @@ export function WorkflowRoleBindingsSection({
                           binding,
                           roleModelOption?.id,
                         )}
+                        explicitConfigOptions={binding?.configOptions ?? null}
                         targetNodeId={null}
                         effectiveBinding={
                           roleEffective as EffectiveAgentModelBinding
@@ -491,6 +501,9 @@ export function WorkflowRoleBindingsSection({
                             value,
                             roleModelOption?.id,
                           )
+                        }
+                        onChangeConfigOption={(configId, value) =>
+                          handleRoleOptionChange(entry.key, configId, value)
                         }
                         diagnostics={roleFieldDiagnostics}
                         isReadOnly={isReadOnly || !onUpdateRoleBinding}

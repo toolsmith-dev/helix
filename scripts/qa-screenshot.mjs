@@ -7,6 +7,144 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MOCK_SERVER_SCRIPT = path.join(SCRIPT_DIR, "qa-mock-server.mjs");
 
+const SCENARIO_PRELUDE = `
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (selector, timeout = 12000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      const el = typeof selector === "function" ? selector() : document.querySelector(selector);
+      if (el) return el;
+      await sleep(80);
+    }
+    throw new Error("Scenario wait timed out: " + selector);
+  };
+  const click = (el) => {
+    if (!el) throw new Error("Missing click target");
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+  };
+  const clickText = (root, selector, text) => {
+    const nodes = Array.from(root.querySelectorAll(selector));
+    const match = nodes.find((node) => (node.textContent || "").trim().includes(text));
+    if (!match) throw new Error("Missing text target: " + text);
+    click(match);
+  };
+  const setValue = (el, value) => {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const dismissWizard = async () => {
+    await sleep(500);
+    const skip = document.querySelector('[data-testid="wizard-skip-button"]');
+    if (skip) {
+      click(skip);
+      await sleep(500);
+    }
+    const modal = document.querySelector('[data-testid="first-run-wizard-modal"]');
+    if (modal) {
+      const next = modal.querySelector('[data-testid="wizard-finish-button"]') || modal.querySelector('[data-testid="wizard-skip-project"]');
+      if (next) {
+        click(next);
+        await sleep(500);
+      }
+    }
+  };
+`;
+
+const SCENARIO_SCRIPTS = {
+  "library-all": `
+    click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
+    await waitFor('[data-testid="workflow-library-view"]');
+    await waitFor('[data-testid="workflow-card-cloud-deploy"]');
+    await waitFor('[data-testid="workflow-card-feature-ship"]');
+    await sleep(400);
+  `,
+  "editor-new-project": `
+    click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
+    await waitFor('[data-testid="workflow-library-view"]');
+    click(await waitFor('[data-testid="workflow-library-new-btn"]'));
+    await waitFor('[data-testid="workflow-editor-modal"]');
+    const projectTrigger = await waitFor('[data-testid="workflow-editor-project-select"]');
+    click(projectTrigger);
+    const projectList = await waitFor('[data-searchable-select-popover="true"] [role="listbox"]');
+    clickText(projectList, "button", "cloud-workers");
+    await sleep(700);
+  `,
+  "editor-ai-builder": `
+    click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
+    await waitFor('[data-testid="workflow-library-view"]');
+    click(await waitFor('[data-testid="workflow-library-generate-ai-btn"]'));
+    await waitFor('[data-testid="workflow-editor-modal"]');
+    await waitFor('[data-testid="workflow-ai-builder-panel"]:not([hidden])');
+    const projectTrigger = await waitFor('[data-testid="workflow-editor-project-select"]');
+    click(projectTrigger);
+    const projectList = await waitFor('[data-searchable-select-popover="true"] [role="listbox"]');
+    clickText(projectList, "button", "cloud-workers");
+    await sleep(500);
+    const aiTrigger = await waitFor('[data-testid="workflow-ai-builder-panel"] [data-testid="unified-model-picker-trigger"]');
+    click(aiTrigger);
+    await waitFor('[data-testid="model-picker-models-list"]');
+    await sleep(600);
+  `,
+  "actor-picker": `
+    click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
+    await waitFor('[data-testid="workflow-library-view"]');
+    click(await waitFor('[data-testid="workflow-edit-btn-feature-ship"]'));
+    await waitFor('[data-testid="workflow-editor-modal"]');
+    const actorTrigger = await waitFor('[data-testid="inspector-binding-picker"] [data-testid="unified-model-picker-trigger"]');
+    click(actorTrigger);
+    await waitFor('[data-testid="model-picker-models-list"]');
+    await sleep(700);
+  `,
+  "composer-picker": `
+    const sessionRow = await waitFor('[data-session-id="cap-ws-active"]');
+    click(sessionRow);
+    await waitFor('[data-testid="teamwork-composer-trigger"]');
+    await sleep(1200);
+    click(document.querySelector('[data-testid="teamwork-composer-trigger"]'));
+    await waitFor('[data-testid="orchestration-popover"]');
+    const workflowsTab = document.querySelector('[data-testid="orchestration-tab-workflows"]');
+    if (workflowsTab) click(workflowsTab);
+    await sleep(600);
+  `,
+  "slash-wf": `
+    const sessionRow = await waitFor('[data-session-id="cap-ws-active"]');
+    click(sessionRow);
+    const composerTextarea = await waitFor('textarea[data-allow-native-context-menu="true"]');
+    setValue(composerTextarea, "/wf ");
+    composerTextarea.focus();
+    await waitFor('[data-testid="slash-workflow-picker"]');
+    await sleep(600);
+  `,
+};
+
+async function runScenario(cdp, scenario) {
+  if (!scenario || scenario === "default") return;
+  const body = SCENARIO_SCRIPTS[scenario];
+  if (!body) {
+    throw new Error(
+      `Unknown scenario "${scenario}". Expected one of: default, ${Object.keys(SCENARIO_SCRIPTS).join(", ")}`,
+    );
+  }
+  const expression = `(async () => {${SCENARIO_PRELUDE}\nawait dismissWizard();\n${body}\nreturn "ok";})()`;
+  const result = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) {
+    const detail =
+      result.exceptionDetails.exception?.description ||
+      result.exceptionDetails.text ||
+      "Scenario script failed";
+    throw new Error(`Scenario "${scenario}" failed: ${detail}`);
+  }
+  await sleep(400);
+}
+
 function printUsage() {
   console.log(`Usage: node scripts/qa-screenshot.mjs [options]
 
@@ -18,6 +156,7 @@ Options:
   --theme <MODE>       Theme(s) to capture: dark | light | both (default: both)
   --viewport <WxH>     Viewport size in pixels (default: 1440x900)
   --wait-ms <MS>       Extra milliseconds to wait after load (default: 1200)
+  --scenario <NAME>    UI scenario to navigate before capture (default: default)
   --browser <PATH>     Explicit path to Chrome/Edge/Chromium executable
   -h, --help           Show this help message
 `);
@@ -31,6 +170,7 @@ export function parseArgs(argv) {
     width: 1440,
     height: 900,
     waitMs: 1200,
+    scenario: "default",
     browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
   };
 
@@ -92,6 +232,9 @@ export function parseArgs(argv) {
       }
       case "--browser":
         opts.browser = nextVal();
+        break;
+      case "--scenario":
+        opts.scenario = nextVal().trim().toLowerCase() || "default";
         break;
       default:
         throw new Error(`Unknown argument: ${arg}`);
@@ -395,7 +538,7 @@ async function fetchPageWsUrl(cdpPort) {
   return page.webSocketDebuggerUrl;
 }
 
-async function captureTheme(cdp, { url, theme, width, height, waitMs, outPath }) {
+async function captureTheme(cdp, { url, theme, width, height, waitMs, scenario, outPath }) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width,
     height,
@@ -423,6 +566,7 @@ async function captureTheme(cdp, { url, theme, width, height, waitMs, outPath })
     if (waitMs > 0) {
       await sleep(waitMs);
     }
+    await runScenario(cdp, scenario);
     const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(outPath, Buffer.from(data, "base64"));
   } finally {
@@ -499,13 +643,18 @@ async function main() {
     const themes = opts.theme === "both" ? ["dark", "light"] : [opts.theme];
     const outputs = [];
     for (const theme of themes) {
-      const outPath = path.join(opts.outDir, `qa-${theme}.png`);
+      const fileName =
+        opts.scenario && opts.scenario !== "default"
+          ? `qa-${opts.scenario}-${theme}.png`
+          : `qa-${theme}.png`;
+      const outPath = path.join(opts.outDir, fileName);
       await captureTheme(cdp, {
         url: targetUrl,
         theme,
         width: opts.width,
         height: opts.height,
         waitMs: opts.waitMs,
+        scenario: opts.scenario,
         outPath,
       });
       outputs.push(outPath);

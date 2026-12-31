@@ -443,6 +443,7 @@ export function updateWorkflowMeta(
     defaultAgentKind?: string | null;
     defaultAgentName?: string | null;
     defaultModel?: string | null;
+    defaultConfigOptions?: Record<string, string> | null;
   },
 ): WorkflowDefinition {
   const next = cloneWorkflowDefinition(def);
@@ -462,7 +463,8 @@ export function updateWorkflowMeta(
     patch.defaultAgentConnectionId !== undefined ||
     patch.defaultAgentKind !== undefined ||
     patch.defaultAgentName !== undefined ||
-    patch.defaultModel !== undefined;
+    patch.defaultModel !== undefined ||
+    patch.defaultConfigOptions !== undefined;
   if (hasTeamPatch) {
     next.team = { ...(next.team ?? {}) };
     if (patch.preset !== undefined) {
@@ -497,6 +499,21 @@ export function updateWorkflowMeta(
       const value = patch.defaultModel?.trim();
       if (value) next.team.defaultModel = value;
       else delete next.team.defaultModel;
+    }
+    if (patch.defaultConfigOptions !== undefined) {
+      const cleaned: Record<string, string> = {};
+      for (const [key, value] of Object.entries(
+        patch.defaultConfigOptions ?? {},
+      )) {
+        const trimmedKey = key.trim();
+        const trimmedValue = (value ?? "").trim();
+        if (trimmedKey && trimmedValue) cleaned[trimmedKey] = trimmedValue;
+      }
+      if (Object.keys(cleaned).length > 0) {
+        next.team.defaultConfigOptions = cleaned;
+      } else {
+        delete next.team.defaultConfigOptions;
+      }
     }
   }
   return next;

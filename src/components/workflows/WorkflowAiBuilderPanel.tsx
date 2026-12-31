@@ -17,6 +17,9 @@ import {
 import type {
   AgentConnection,
   GeneratedWorkflowResult,
+  PromptAttachment,
+  SessionConfigOption,
+  WorkflowAiAttachment,
   WorkflowAiConversationTurn,
   WorkflowAiOutcome,
   WorkflowAiProgressEvent,
@@ -32,12 +35,28 @@ import {
 } from "../../api";
 import { cn } from "../../lib/utils";
 import {
+  processFilesToAttachments,
+  serializePromptAttachmentsForAi,
+} from "../../utils/attachments";
+import {
+  extractDroppedFiles,
+  hasDraggedFiles,
+} from "../../utils/fileDrop";
+import { findReasoningConfigOption } from "../../utils/workflowConfigOptions";
+import {
   QuestionChoiceCard,
   type ParsedQuestion,
 } from "../QuestionChoiceCard";
-import SearchableConfigSelect, {
-  type SelectChoice,
-} from "../SearchableConfigSelect";
+import SessionComposer from "../SessionComposer";
+import type { UnifiedModelPickerProps } from "../UnifiedModelPicker";
+import {
+  findModelConfigOption,
+  parseAgentDefaultConfigOptions,
+} from "./workflowAgentBinding";
+import {
+  useWorkflowAgentCatalogs,
+  type CatalogProbeRequest,
+} from "./useWorkflowAgentCatalogs";
 
 export interface WorkflowAiBuilderPanelProps {
   open: boolean;
@@ -73,6 +92,12 @@ export interface WorkflowAiCollapsedBannerProps {
   onDismissRevertedNotice?: () => void;
 }
 
+interface AiTurnContext {
+  agentConnectionId: string | null;
+  configOptions: Record<string, string>;
+  attachments: WorkflowAiAttachment[];
+}
+
 interface AiChatTurn {
   id: string;
   prompt: string;
@@ -88,6 +113,7 @@ interface AiChatTurn {
   errorMessage: string | null;
   applied: boolean;
   questionsAnswered?: boolean;
+  context: AiTurnContext;
 }
 
 interface DraftCounts {
@@ -100,9 +126,20 @@ interface DraftCounts {
 }
 
 const EMPTY_AGENTS: AgentConnection[] = [];
+const EMPTY_CONFIG_OPTIONS: SessionConfigOption[] = [];
+const EMPTY_AI_ATTACHMENTS: WorkflowAiAttachment[] = [];
 const FALLBACK_REPAIR_ATTEMPT_CAP = 3;
 const MAX_HISTORY_TURNS = 8;
 const EMPTY_SUGGESTIONS: string[] = [];
+
+function resolveDefaultAiAgent(
+  agents: AgentConnection[],
+  defaultAgentConnectionId: string | null | undefined,
+): AgentConnection | null {
+  const id = (defaultAgentConnectionId ?? "").trim();
+  if (!id) return null;
+  return agents.find((agent) => agent.id === id) ?? null;
+}
 
 function formatErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -270,6 +307,21 @@ export function WorkflowAiBuilderPanel({
     }
     return "";
   });
+  const [selectedConfigOptions, setSelectedConfigOptions] = useState<
+    Record<string, string>
+  >(() => {
+    const initialAgent = resolveDefaultAiAgent(
+      agentConnections,
+      defaultAgentConnectionId,
+    );
+    return initialAgent ? parseAgentDefaultConfigOptions(initialAgent) : {};
+  });
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(
+    null,
+  );
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [turns, setTurns] = useState<AiChatTurn[]>([]);
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
@@ -277,6 +329,9 @@ export function WorkflowAiBuilderPanel({
   const [showKeyboardHints, setShowKeyboardHints] = useState(true);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const promptRef = useRef("");
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
@@ -325,6 +380,13 @@ export function WorkflowAiBuilderPanel({
       agentConnections.some((a) => a.id === defaultAgentConnectionId)
     ) {
       setSelectedAgentId(defaultAgentConnectionId);
+      const defaultAgent = resolveDefaultAiAgent(
+        agentConnections,
+        defaultAgentConnectionId,
+      );
+      setSelectedConfigOptions(
+        defaultAgent ? parseAgentDefaultConfigOptions(defaultAgent) : {},
+      );
       return;
     }
     setSelectedAgentId("");
@@ -338,16 +400,6 @@ export function WorkflowAiBuilderPanel({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusToken]);
-
-  // Auto-grow the prompt textarea up to ~5 lines as the prompt wraps.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    if (el.scrollHeight > 0) {
-      el.style.height = `${Math.min(Math.max(el.scrollHeight, 56), 112)}px`;
-    }
-  }, [prompt, open]);
 
   // Subscribe to backend generation/repair progress events for the active request.
   useEffect(() => {
@@ -402,16 +454,6 @@ export function WorkflowAiBuilderPanel({
     promptRef.current = prompt;
   }, [prompt]);
 
-  const agentChoices = useMemo<SelectChoice[]>(
-    () =>
-      agentConnections.map((agent) => ({
-        value: agent.id,
-        name: agent.name,
-        description: agent.transport || undefined,
-      })),
-    [agentConnections],
-  );
-
   const starterChips = useMemo(
     () => [
       {
@@ -436,6 +478,183 @@ export function WorkflowAiBuilderPanel({
   const isGenerating = turns.some((turn) => turn.status === "pending");
   const hasTurns = turns.length > 0;
   const effectiveRefineMode = isRefineMode || pendingDraft !== null;
+
+  const effectiveAgentId =
+    selectedAgentId.trim() || defaultAgentConnectionId?.trim() || null;
+  const probeRequests = useMemo<CatalogProbeRequest[]>(
+    () => (effectiveAgentId ? [{ agentConnectionId: effectiveAgentId }] : []),
+    [effectiveAgentId],
+  );
+  const { getProbe } = useWorkflowAgentCatalogs({
+    enabled: open,
+    requests: probeRequests,
+    defaultAgentConnectionId,
+  });
+  const aiProbe = getProbe(probeRequests[0] ?? null);
+  const probeOptions =
+    aiProbe.status === "ready" ? aiProbe.options : EMPTY_CONFIG_OPTIONS;
+  const probeModelOption = useMemo(
+    () => findModelConfigOption(probeOptions),
+    [probeOptions],
+  );
+  const probeReasoningOption = useMemo(
+    () => findReasoningConfigOption(probeOptions, probeModelOption),
+    [probeOptions, probeModelOption],
+  );
+  const pickerConfigOptions = useMemo<SessionConfigOption[]>(() => {
+    if (probeOptions.length === 0) return [];
+    return probeOptions.map((option) => {
+      const override = selectedConfigOptions[option.id];
+      return override !== undefined
+        ? { ...option, currentValue: override }
+        : option;
+    });
+  }, [probeOptions, selectedConfigOptions]);
+
+  const buildAiConfigOptions = useCallback((): Record<string, string> => {
+    const result: Record<string, string> = {};
+    const agent = effectiveAgentId
+      ? (agentConnections.find((candidate) => candidate.id === effectiveAgentId) ??
+        null)
+      : null;
+    const defaults = parseAgentDefaultConfigOptions(agent);
+    for (const [key, value] of Object.entries(defaults)) {
+      const trimmedKey = key.trim();
+      const trimmedValue = value.trim();
+      if (trimmedKey && trimmedValue) result[trimmedKey] = trimmedValue;
+    }
+    for (const [key, value] of Object.entries(selectedConfigOptions)) {
+      const trimmedKey = key.trim();
+      const trimmedValue = (value ?? "").trim();
+      if (trimmedKey && trimmedValue) result[trimmedKey] = trimmedValue;
+    }
+    if (probeModelOption && result[probeModelOption.id] === undefined) {
+      const current = probeModelOption.currentValue?.trim();
+      if (current) result[probeModelOption.id] = current;
+    }
+    if (probeReasoningOption && result[probeReasoningOption.id] === undefined) {
+      const current = probeReasoningOption.currentValue?.trim();
+      if (current) result[probeReasoningOption.id] = current;
+    }
+    return result;
+  }, [
+    agentConnections,
+    effectiveAgentId,
+    probeModelOption,
+    probeReasoningOption,
+    selectedConfigOptions,
+  ]);
+
+  const handleSelectAgent = useCallback(
+    (agentId: string) => {
+      setSelectedAgentId(agentId);
+      const targetId =
+        agentId.trim() || defaultAgentConnectionId?.trim() || "";
+      const agent = targetId
+        ? (agentConnections.find((candidate) => candidate.id === targetId) ??
+          null)
+        : null;
+      setSelectedConfigOptions(
+        agent ? parseAgentDefaultConfigOptions(agent) : {},
+      );
+    },
+    [agentConnections, defaultAgentConnectionId],
+  );
+
+  const modelPickerProps: UnifiedModelPickerProps = {
+    agents: agentConnections,
+    selectedAgentId,
+    isConnectingAgent: aiProbe.status === "loading",
+    configOptions: pickerConfigOptions,
+    disabled: isGenerating,
+    align: "left",
+    open: pickerOpen,
+    onOpenChange: setPickerOpen,
+    onSelectAgent: handleSelectAgent,
+    onChangeConfigOption: (configId, value) => {
+      setSelectedConfigOptions((prev) => {
+        const next = { ...prev };
+        if (value.trim()) next[configId] = value;
+        else delete next[configId];
+        return next;
+      });
+    },
+    onManageAgents: () => {},
+    hideManageAgents: true,
+    portalPopover: true,
+    emptyAgentLabel: t("editor.aiBuilder.agentDefault"),
+  };
+
+  const handleComposerDragEnter = useCallback(
+    (event: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFiles(true);
+    },
+    [],
+  );
+  const handleComposerDragOver = useCallback(
+    (event: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    [],
+  );
+  const handleComposerDragLeave = useCallback(
+    (event: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setIsDraggingFiles(false);
+    },
+    [],
+  );
+
+  const handleAttachFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      const result = await processFilesToAttachments(list, undefined, {
+        inlineOnly: true,
+      });
+      if (!mountedRef.current) return;
+      if (result.loaded.length > 0) {
+        setAttachments((prev) => [...prev, ...result.loaded]);
+      }
+      const notices: string[] = [];
+      if (result.oversizedNames.length > 0) {
+        notices.push(
+          t("editor.aiBuilder.attachmentsTooLarge", {
+            names: result.oversizedNames.join(", "),
+          }),
+        );
+      }
+      if (result.failedNames.length > 0) {
+        notices.push(
+          t("editor.aiBuilder.attachmentsReadFailed", {
+            names: result.failedNames.join(", "),
+          }),
+        );
+      }
+      setAttachmentNotice(notices.length > 0 ? notices.join(" ") : null);
+    },
+    [t],
+  );
+
+  const handleComposerDrop = useCallback(
+    (event: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      const { files } = extractDroppedFiles(event.dataTransfer);
+      if (files.length > 0) {
+        void handleAttachFiles(files);
+      }
+    },
+    [handleAttachFiles],
+  );
 
   const buildConversationHistory = useCallback(
     (previousTurns: AiChatTurn[]): WorkflowAiConversationTurn[] => {
@@ -476,6 +695,7 @@ export function WorkflowAiBuilderPanel({
         existingTurn: boolean;
         clearPromptOnSuccess: boolean;
         forceDraft?: boolean;
+        context: AiTurnContext;
       },
     ) => {
       const seq = requestSeqRef.current + 1;
@@ -488,8 +708,18 @@ export function WorkflowAiBuilderPanel({
       const refineSource =
         pendingDraft ??
         (isRefineMode && currentYaml.trim() ? currentYaml : null);
-      const effectiveAgentId =
-        selectedAgentId.trim() || defaultAgentConnectionId?.trim() || null;
+      const sanitizedConfigOptions: Record<string, string> = {};
+      for (const [key, value] of Object.entries(
+        options.context.configOptions ?? {},
+      )) {
+        const trimmedKey = key.trim();
+        const trimmedValue = (value ?? "").trim();
+        if (trimmedKey && trimmedValue) {
+          sanitizedConfigOptions[trimmedKey] = trimmedValue;
+        }
+      }
+      const turnAttachments =
+        options.context.attachments ?? EMPTY_AI_ATTACHMENTS;
       const initialProgress: WorkflowAiProgressEvent = {
         requestId,
         phase: "generating",
@@ -510,6 +740,7 @@ export function WorkflowAiBuilderPanel({
                   result: null,
                   errorMessage: null,
                   applied: false,
+                  context: options.context,
                 }
               : turn,
           );
@@ -524,6 +755,7 @@ export function WorkflowAiBuilderPanel({
             result: null,
             errorMessage: null,
             applied: false,
+            context: options.context,
           },
         ];
       });
@@ -535,7 +767,11 @@ export function WorkflowAiBuilderPanel({
             prompt: trimmedPrompt,
             currentYaml: refineSource,
             format: workflowFormat,
-            agentConnectionId: effectiveAgentId,
+            agentConnectionId: options.context.agentConnectionId,
+            ...(Object.keys(sanitizedConfigOptions).length > 0
+              ? { configOptions: sanitizedConfigOptions }
+              : {}),
+            attachments: turnAttachments,
             requestId,
             clarifyFirst: options.forceDraft ? false : clarifyFirst,
             ...(history.length > 0 ? { history } : {}),
@@ -581,6 +817,8 @@ export function WorkflowAiBuilderPanel({
               promptRef.current.trim() === trimmedPrompt)
           ) {
             setPrompt("");
+            setAttachments([]);
+            setAttachmentNotice(null);
           }
         } catch (err) {
           if (!mountedRef.current || seq !== requestSeqRef.current) {
@@ -610,12 +848,10 @@ export function WorkflowAiBuilderPanel({
       buildConversationHistory,
       clarifyFirst,
       currentYaml,
-      defaultAgentConnectionId,
       isRefineMode,
       onDismissRevertedNotice,
       pendingDraft,
       projectId,
-      selectedAgentId,
       workflowFormat,
     ],
   );
@@ -623,20 +859,49 @@ export function WorkflowAiBuilderPanel({
   const submitPrompt = useCallback(
     (rawPrompt: string) => {
       const trimmedPrompt = rawPrompt.trim();
-      if (!trimmedPrompt) {
+      if (!trimmedPrompt && attachments.length === 0) {
         setPromptError(t("editor.aiBuilder.emptyPromptError"));
         textareaRef.current?.focus();
         return;
       }
       if (isGenerating) return;
+      const context: AiTurnContext = {
+        agentConnectionId: effectiveAgentId,
+        configOptions: buildAiConfigOptions(),
+        attachments: serializePromptAttachmentsForAi(attachments),
+      };
       const turnId = `ai-turn-${requestSeqRef.current + 1}-${Date.now()}`;
       startTurn(turnId, trimmedPrompt, turns, {
         existingTurn: false,
         clearPromptOnSuccess: true,
+        context,
       });
     },
-    [isGenerating, startTurn, t, turns],
+    [
+      attachments,
+      buildAiConfigOptions,
+      effectiveAgentId,
+      isGenerating,
+      startTurn,
+      t,
+      turns,
+    ],
   );
+
+  const handleComposerKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      if (event.nativeEvent?.isComposing) return;
+      event.preventDefault();
+      void submitPrompt(prompt);
+    },
+    [prompt, submitPrompt],
+  );
+
+  const handleComposerClearInput = useCallback(() => {
+    setPrompt("");
+    setPromptError(null);
+  }, []);
 
   const handleRetry = useCallback(
     (turn: AiChatTurn) => {
@@ -645,7 +910,11 @@ export function WorkflowAiBuilderPanel({
         turn.id,
         turn.prompt,
         turns.filter((existing) => existing.id !== turn.id),
-        { existingTurn: true, clearPromptOnSuccess: false },
+        {
+          existingTurn: true,
+          clearPromptOnSuccess: false,
+          context: turn.context,
+        },
       );
     },
     [isGenerating, startTurn, turns],
@@ -686,6 +955,7 @@ export function WorkflowAiBuilderPanel({
         existingTurn: false,
         clearPromptOnSuccess: false,
         forceDraft: true,
+        context: turn.context,
       });
     },
     [isGenerating, startTurn, turns],
@@ -697,8 +967,11 @@ export function WorkflowAiBuilderPanel({
     activeRequestIdRef.current = null;
     setTurns([]);
     setPrompt("");
+    setAttachments([]);
+    setAttachmentNotice(null);
     setPendingDraft(null);
     setPromptError(null);
+    setPickerOpen(false);
   }, []);
 
   const handleCollapse = useCallback(() => {
@@ -712,11 +985,17 @@ export function WorkflowAiBuilderPanel({
       if (document.querySelector('[data-searchable-select-popover="true"]')) {
         return;
       }
+      if (pickerOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPickerOpen(false);
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       handleCollapse();
     },
-    [handleCollapse],
+    [handleCollapse, pickerOpen],
   );
 
   const handleApply = useCallback(
@@ -1360,23 +1639,7 @@ export function WorkflowAiBuilderPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 min-w-0">
-          {agentChoices.length > 0 && (
-            <div className="min-w-0 flex-1">
-              <SearchableConfigSelect
-                dataTestId="workflow-ai-agent-select"
-                ariaLabel={t("editor.aiBuilder.agentAria")}
-                optionName={t("editor.aiBuilder.agentOptionName")}
-                choices={agentChoices}
-                emptyOptionLabel={t("editor.aiBuilder.agentDefault")}
-                value={selectedAgentId}
-                onChange={setSelectedAgentId}
-                variant="compact"
-                disabled={isGenerating}
-                triggerClassName="h-7 rounded-md border-border bg-background text-[11px] font-medium"
-              />
-            </div>
-          )}
+        <div className="flex items-center justify-end gap-1.5 min-w-0">
           <button
             type="button"
             data-testid="workflow-ai-clear-btn"
@@ -1534,52 +1797,82 @@ export function WorkflowAiBuilderPanel({
               : t("editor.aiBuilder.clarifyHintOff")}
           </span>
         </div>
-        <div className="flex items-end gap-1.5 min-w-0">
-          <textarea
-            ref={textareaRef}
-            rows={2}
-            data-testid="workflow-ai-prompt-textarea"
-            aria-label={t("editor.aiBuilder.promptAria")}
+        <div
+          data-testid="workflow-ai-composer-dropzone"
+          onDragEnter={handleComposerDragEnter}
+          onDragOver={handleComposerDragOver}
+          onDragLeave={handleComposerDragLeave}
+          onDrop={handleComposerDrop}
+          className={cn(
+            "relative min-w-0 rounded-xl transition-all",
+            isDraggingFiles && "ring-2 ring-primary/40 rounded-xl",
+          )}
+        >
+          <SessionComposer
+            composerMenuRef={composerMenuRef}
+            textareaRef={textareaRef}
+            fileInputRef={fileInputRef}
+            textareaId="workflow-ai-prompt"
+            textareaAriaLabel={t("editor.aiBuilder.promptAria")}
+            textareaTestId="workflow-ai-prompt-textarea"
+            formTestId="workflow-ai-composer-form"
+            fileInputTestId="workflow-ai-file-input"
+            attachButtonTestId="workflow-ai-attach-btn"
+            submitButtonTestId="workflow-ai-submit-btn"
+            input={prompt}
             placeholder={placeholder}
-            value={prompt}
-            disabled={isGenerating}
-            onChange={(event) => {
-              setPrompt(event.target.value);
+            onInputChange={(next) => {
+              setPrompt(next);
               if (promptError) setPromptError(null);
             }}
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                event.preventDefault();
-                void submitPrompt(prompt);
-              }
+            onCursorChange={() => {}}
+            onKeyDown={handleComposerKeyDown}
+            onClearInput={handleComposerClearInput}
+            onSubmit={() => void submitPrompt(prompt)}
+            disabled={isGenerating}
+            isSubmitting={isGenerating}
+            canSubmit={
+              Boolean(prompt.trim() || attachments.length > 0) &&
+              !isGenerating
+            }
+            submitAriaLabel={
+              effectiveRefineMode
+                ? t("editor.aiBuilder.refineAction")
+                : t("editor.aiBuilder.generateAction")
+            }
+            submitTitle={
+              effectiveRefineMode
+                ? t("editor.aiBuilder.refineAction")
+                : t("editor.aiBuilder.generateAction")
+            }
+            hideMcp
+            hideTeamwork
+            attachments={attachments}
+            supportsImages={false}
+            onAttachFiles={(files) => {
+              void handleAttachFiles(files);
             }}
-            className="min-h-[56px] max-h-[112px] min-w-0 flex-1 resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-loop/45 disabled:opacity-60"
+            onRemoveAttachment={(index) =>
+              setAttachments((prev) =>
+                prev.filter((_, itemIndex) => itemIndex !== index),
+              )
+            }
+            voiceSupported={false}
+            modelPickerProps={modelPickerProps}
+            isDraggingFiles={isDraggingFiles}
+            submitSlot={
+              isGenerating ? (
+                <button
+                  type="button"
+                  data-testid="workflow-ai-cancel-btn"
+                  onClick={handleCancel}
+                  className="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors cursor-pointer hover:bg-accent"
+                >
+                  {t("editor.aiBuilder.cancelAction")}
+                </button>
+              ) : undefined
+            }
           />
-          {isGenerating ? (
-            <button
-              type="button"
-              data-testid="workflow-ai-cancel-btn"
-              onClick={handleCancel}
-              className="inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors cursor-pointer hover:bg-accent"
-            >
-              {t("editor.aiBuilder.cancelAction")}
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="workflow-ai-submit-btn"
-              disabled={!prompt.trim()}
-              onClick={() => void submitPrompt(prompt)}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-sm transition-colors cursor-pointer hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {effectiveRefineMode
-                  ? t("editor.aiBuilder.refineAction")
-                  : t("editor.aiBuilder.generateAction")}
-              </span>
-            </button>
-          )}
         </div>
         {promptError && (
           <p
@@ -1590,6 +1883,21 @@ export function WorkflowAiBuilderPanel({
             {promptError}
           </p>
         )}
+        {attachmentNotice && (
+          <p
+            role="status"
+            data-testid="workflow-ai-attachment-error"
+            className="text-[11px] font-medium text-danger"
+          >
+            {attachmentNotice}
+          </p>
+        )}
+        <p
+          data-testid="workflow-ai-attachments-hint"
+          className="text-[10px] leading-snug text-muted-foreground"
+        >
+          {t("editor.aiBuilder.attachmentsHint")}
+        </p>
         {showKeyboardHints && (
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="truncate text-[10.5px] text-muted-foreground">

@@ -144,6 +144,9 @@
   "library": {
     "title": "Biblioteca de flujos",
     "titleWithProject": "Biblioteca de flujos · {{project}}",
+    "projectFilter": {
+      "all": "Todos los proyectos"
+    },
     "subtitle": "Pipelines de equipo versionados descubiertos en .helix/workflows/, espacio de trabajo personal y plantillas integradas.",
     "actions": {
       "generateWithAi": "Generar con IA",
@@ -255,6 +258,13 @@
     }
   },
   "editor": {
+    "project": {
+      "label": "Proyecto",
+      "selectPlaceholder": "Selecciona un proyecto",
+      "selectRequiredHint": "Selecciona un proyecto para guardar en su repositorio o cambia el destino a Espacio de trabajo.",
+      "workspaceOnly": "Solo espacio de trabajo",
+      "blueprint": "Plano"
+    },
     "titleNew": "Nuevo flujo de trabajo",
     "titleEdit": "Editar flujo de trabajo",
     "subtitleRepo": "Guardado en .helix/workflows/ y versionado con Git.",
@@ -419,6 +429,7 @@
       "moveStageLeft": "Mover etapa antes",
       "moveStageRight": "Mover etapa después",
       "noneOption": "Ninguno",
+      "actorBinding": "Agente y modelo",
       "agentConnection": "Conexión del agente",
       "agentKindUnknown": "Tipo desconocido",
       "agentPinLabel": "Fijar a esta máquina",
@@ -578,6 +589,9 @@
       "assistantMessageAria": "Respuesta del asistente",
       "followUpPlaceholder": "Pide un refinamiento o describe otro flujo…",
       "composerHint": "Ctrl/Cmd + Enter para enviar · Esc para cerrar",
+      "attachmentsHint": "Los archivos de texto se envían hasta 32 KiB cada uno (96 KiB en total). Las imágenes y los binarios se envían solo por nombre.",
+      "attachmentsTooLarge": "Algunos archivos son demasiado grandes para adjuntar: {{names}}",
+      "attachmentsReadFailed": "No se pudieron leer los archivos: {{names}}",
       "projectChip": "Proyecto: {{name}}",
       "projectChipTitle": "Usando el contexto del proyecto {{name}}",
       "clarifyLabel": "Pregúntame primero",

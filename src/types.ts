@@ -4066,6 +4066,7 @@ export interface WorkflowTeamDefaults {
   defaultAgentKind?: string | null;
   defaultAgentName?: string | null;
   defaultModel?: string | null;
+  defaultConfigOptions?: Record<string, string> | null;
 }
 
 export interface WorkflowInputSpec {
@@ -4352,6 +4353,13 @@ export interface WorkflowAiConversationTurn {
   content: string;
 }
 
+export interface WorkflowAiAttachment {
+  name: string;
+  mimeType?: string | null;
+  path?: string | null;
+  text?: string | null;
+}
+
 export interface GenerateWorkflowWithAiInput {
   projectId?: string | null;
   prompt: string;
@@ -4365,6 +4373,8 @@ export interface GenerateWorkflowWithAiInput {
   history?: WorkflowAiConversationTurn[] | null;
   /** When true, the model may ask one round of clarifying questions before drafting. */
   clarifyFirst?: boolean | null;
+  /** Optional inline attachments (text files, or metadata-only references for binaries/images). */
+  attachments?: WorkflowAiAttachment[] | null;
 }
 
 export interface WorkflowAiQuestionOption {
@@ -4416,6 +4426,7 @@ export interface StartWorkflowRunInput {
   workflowId: string;
   inputs: Record<string, unknown>;
   projectId?: string | null;
+  workingDir?: string | null;
   presetId?: string | null;
   workerNodeId?: string | null;
   goalOverride?: string | null;
