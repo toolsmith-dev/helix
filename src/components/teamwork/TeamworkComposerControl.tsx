@@ -15,6 +15,7 @@ import {
   Bug,
   Check,
   Copy,
+  Folder,
   Layers,
   Pencil,
   Plus,
@@ -28,6 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  Project,
   TeamPreset,
   TeamRoleConfig,
   WorkflowSourceKind,
@@ -38,6 +40,7 @@ import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
 import {
   filterWorkflowsForPicker,
   formatWorkflowPipelineSummary,
+  resolveWorkflowProjectName,
 } from "../../utils/workflowComposer";
 import {
   WorkflowActiveChip,
@@ -116,6 +119,8 @@ export interface TeamworkComposerControlProps {
   tooltipText?: string;
   // Wave 2B (#370): Unified Orchestration Picker props (all optional for backward compatibility)
   workflows?: WorkflowSummary[];
+  /** Projects used to resolve repo workflow attribution badges and search. */
+  projects?: Project[];
   selectedWorkflow?: WorkflowSummary | null;
   onSelectWorkflow?: (workflow: WorkflowSummary) => void;
   onClearWorkflow?: () => void;
@@ -327,6 +332,7 @@ export default function TeamworkComposerControl({
   disabled = false,
   tooltipText,
   workflows,
+  projects,
   selectedWorkflow = null,
   onSelectWorkflow,
   onClearWorkflow,
@@ -498,8 +504,8 @@ export default function TeamworkComposerControl({
 
   const workflowList = workflows ?? [];
   const filteredWorkflows = useMemo(
-    () => filterWorkflowsForPicker(workflowList, searchQuery),
-    [workflowList, searchQuery],
+    () => filterWorkflowsForPicker(workflowList, searchQuery, projects),
+    [workflowList, searchQuery, projects],
   );
 
   const groupedWorkflows = useMemo(() => {
@@ -802,6 +808,10 @@ export default function TeamworkComposerControl({
                         selectedWorkflow?.workflowId === wf.workflowId;
                       const pipelineSummary = formatWorkflowPipelineSummary(wf);
                       const metaLine = formatWorkflowMeta(wf);
+                      const projectName = resolveWorkflowProjectName(
+                        wf,
+                        projects,
+                      );
                       return (
                         <button
                           key={wf.workflowId}
@@ -809,6 +819,7 @@ export default function TeamworkComposerControl({
                           role="menuitem"
                           data-testid={`workflow-option-${wf.slug}`}
                           data-workflow-id={wf.workflowId}
+                          data-project-id={wf.projectId ?? ""}
                           data-selected={isSelected ? "true" : "false"}
                           onClick={() => handleSelectWorkflowItem(wf)}
                           className={cn(
@@ -834,6 +845,21 @@ export default function TeamworkComposerControl({
                               >
                                 {tWf(`picker.sources.${wf.sourceKind}`)}
                               </span>
+                              {wf.sourceKind === "repo" && projectName && (
+                                <span
+                                  data-testid="workflow-project-badge"
+                                  data-project-id={wf.projectId ?? ""}
+                                  className="inline-flex items-center gap-1 h-[18px] px-1.5 rounded-full border border-border/80 bg-background/75 text-muted-foreground text-[10px] font-medium leading-none shrink-0"
+                                >
+                                  <Folder
+                                    className="h-2.5 w-2.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate max-w-[120px]">
+                                    {projectName}
+                                  </span>
+                                </span>
+                              )}
                               {!wf.valid && (
                                 <span className="inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full border border-danger/45 bg-danger/12 text-danger text-[10px] font-semibold leading-none shrink-0">
                                   <AlertTriangle className="h-2.5 w-2.5" />

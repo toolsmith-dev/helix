@@ -71,6 +71,8 @@ export interface EffectiveAgentModelBinding {
   modelSource: WorkflowBindingSource;
   /** True only for a workflow/step/role/preset/team-declared model (not runtime defaults). */
   modelExplicit: boolean;
+  /** Effective merged config options for inherited thinking/effort display. */
+  configOptions?: Record<string, string> | null;
   /** Layers skipped under `bindingPolicy: fallback` (mirrors backend BindingWarning). */
   warnings: EffectiveBindingWarning[];
   /** Strict-policy resolution failures for the winning declaration layer. */
@@ -318,6 +320,30 @@ export function withModelAssignment<
   const cleaned = stripModelConfigOptions(layer.configOptions, modelOptionId);
   if (cleaned) {
     next.configOptions = cleaned;
+  } else {
+    delete next.configOptions;
+  }
+  return next;
+}
+
+/**
+ * Set or clear one config option on a binding layer while preserving all other
+ * keys and layer fields. Removes `configOptions` entirely when the map is empty.
+ */
+export function withConfigOptionValue<
+  T extends { configOptions?: Record<string, string> },
+>(layer: T, configId: string, value: string | null): T {
+  const key = configId.trim();
+  if (!key) return layer;
+  const next = { ...layer };
+  const options: Record<string, string> = { ...(layer.configOptions ?? {}) };
+  if (typeof value === "string" && value.trim()) {
+    options[key] = value;
+  } else {
+    delete options[key];
+  }
+  if (Object.keys(options).length > 0) {
+    next.configOptions = options;
   } else {
     delete next.configOptions;
   }
@@ -800,7 +826,20 @@ function resolveBindingLayers(
     }
   }
 
-  return {
+  const mergedConfigOptions: Record<string, string> = {};
+  for (let i = layers.length - 1; i >= 0; i -= 1) {
+    const layerOptions = layers[i]?.configOptions;
+    if (!layerOptions) continue;
+    for (const [key, rawValue] of Object.entries(layerOptions)) {
+      const trimmedKey = key.trim();
+      const trimmedValue = trimmedOrNull(rawValue);
+      if (trimmedKey && trimmedValue) {
+        mergedConfigOptions[trimmedKey] = trimmedValue;
+      }
+    }
+  }
+
+  const binding: EffectiveAgentModelBinding = {
     roleKey,
     agentConnectionId: resolvedAgent?.id ?? null,
     agentRef,
@@ -818,6 +857,10 @@ function resolveBindingLayers(
     warnings,
     failures,
   };
+  if (Object.keys(mergedConfigOptions).length > 0) {
+    binding.configOptions = mergedConfigOptions;
+  }
+  return binding;
 }
 
 function pushLowerLayers(
@@ -845,7 +888,7 @@ function pushLowerLayers(
     agentKind: trimmedOrNull(context.definition.team?.defaultAgentKind),
     agentName: trimmedOrNull(context.definition.team?.defaultAgentName),
     model: trimmedOrNull(context.definition.team?.defaultModel),
-    configOptions: null,
+    configOptions: context.definition.team?.defaultConfigOptions ?? null,
   });
   layers.push(buildDefaultLayer(context));
 }
@@ -1070,7 +1113,7 @@ export function resolveTeamDefaultsEffectiveBinding(
       model: options?.ignoreModel
         ? null
         : trimmedOrNull(context.definition.team?.defaultModel),
-      configOptions: null,
+      configOptions: context.definition.team?.defaultConfigOptions ?? null,
     },
     buildDefaultLayer(context),
   ];

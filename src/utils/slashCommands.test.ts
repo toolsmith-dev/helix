@@ -644,6 +644,101 @@ describe("slashCommands", () => {
     ).toBeNull();
   });
 
+  it("matches /wf rows by project name and keeps duplicate slugs from different projects distinct", () => {
+    const projects = [
+      {
+        id: "proj-helix",
+        name: "Helix",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-acp",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-skyward",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/skyward-salvage",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const baseWorkflow: WorkflowSummary = {
+      workflowId: "repo:feature-ship",
+      slug: "feature-ship",
+      name: "Feature Ship Pipeline",
+      description: "Spec, impl, check, PR",
+      category: "shipping",
+      version: 1,
+      mode: "strict",
+      sourceKind: "repo",
+      format: "yaml",
+      isReadOnly: false,
+      projectId: "proj-helix",
+      hasUncommittedChanges: false,
+      stageCount: 3,
+      stepCount: 3,
+      agentCount: 2,
+      checkCount: 1,
+      gateCount: 0,
+      loopCount: 0,
+      valid: true,
+    };
+    const skyward: WorkflowSummary = {
+      ...baseWorkflow,
+      workflowId: "repo:proj-skyward:skyward-release",
+      slug: "skyward-release",
+      name: "Skyward Release",
+      projectId: "proj-skyward",
+    };
+    const duplicateA: WorkflowSummary = {
+      ...baseWorkflow,
+      workflowId: "repo:proj-helix:shared",
+      slug: "shared",
+      name: "Shared Pipeline",
+      projectId: "proj-helix",
+    };
+    const duplicateB: WorkflowSummary = {
+      ...baseWorkflow,
+      workflowId: "repo:proj-skyward:shared",
+      slug: "shared",
+      name: "Shared Pipeline",
+      projectId: "proj-skyward",
+    };
+    const mixed = [duplicateA, skyward, duplicateB];
+
+    expect(
+      parseSlashWorkflowAutocomplete("/wf sky", mixed, projects)
+        ?.workflows.map((w) => w.workflowId),
+    ).toEqual([
+      "repo:proj-skyward:skyward-release",
+      "repo:proj-skyward:shared",
+    ]);
+    expect(
+      parseSlashWorkflowAutocomplete("/wf shared", mixed, projects)?.workflows.map(
+        (w) => ({ workflowId: w.workflowId, projectId: w.projectId }),
+      ),
+    ).toEqual([
+      { workflowId: "repo:proj-helix:shared", projectId: "proj-helix" },
+      { workflowId: "repo:proj-skyward:shared", projectId: "proj-skyward" },
+    ]);
+    // Two-argument behavior stays identical: project names do not match, so the
+    // Skyward-owned "shared" workflow is omitted while the slug match remains.
+    expect(
+      parseSlashWorkflowAutocomplete("/wf sky", mixed)?.workflows.map(
+        (w) => w.workflowId,
+      ),
+    ).toEqual(["repo:proj-skyward:skyward-release"]);
+  });
+
   it("registers /p and /project only for Workspace Captain with helix: fallback and ranks/strips project autocomplete", () => {
     // Hidden for standard sessions and project-scoped Captain
     const standardCommands = buildSlashCommands({

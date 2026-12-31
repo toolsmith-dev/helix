@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WorkflowSummary } from "../types";
+import type { Project, WorkflowSummary } from "../types";
 import {
   buildInitialWorkflowInputs,
   collectWorkflowLaunchInputs,
@@ -7,6 +7,9 @@ import {
   findPrimaryWorkflowInput,
   formatWorkflowPipelineSummary,
   getSecondaryWorkflowInputs,
+  resolveComposerWorkflowListScope,
+  resolveWorkflowLaunchProject,
+  resolveWorkflowProjectName,
   validateWorkflowInputs,
 } from "./workflowComposer";
 
@@ -334,5 +337,199 @@ describe("workflowComposer", () => {
     ).toEqual(["feature-ship"]);
 
     expect(filterWorkflowsForPicker(workflows, "zzzz-nonexistent")).toEqual([]);
+  });
+
+  it("resolves composer workflow list scope for Workspace Captain, project Captain, and regular sessions", () => {
+    expect(
+      resolveComposerWorkflowListScope({
+        isWorkspaceCaptain: true,
+        sessionProjectId: null,
+      }),
+    ).toEqual({ projectId: null, allProjects: true });
+
+    expect(
+      resolveComposerWorkflowListScope({
+        isWorkspaceCaptain: false,
+        sessionProjectId: "proj-helix",
+      }),
+    ).toEqual({ projectId: "proj-helix", allProjects: false });
+
+    expect(
+      resolveComposerWorkflowListScope({
+        isWorkspaceCaptain: false,
+        sessionProjectId: null,
+      }),
+    ).toEqual({ projectId: null, allProjects: false });
+  });
+
+  describe("project attribution and launch resolution", () => {
+    const projects: Project[] = [
+      {
+        id: "proj-a",
+        name: "Helix",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/helix-acp",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "proj-b",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/skyward-salvage",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    it("resolves repo workflow project names and returns null for workspace/builtin/missing", () => {
+      const repoB = makeWorkflow({
+        workflowId: "repo:proj-b:skyward-release",
+        slug: "skyward-release",
+        projectId: "proj-b",
+        sourceKind: "repo",
+      });
+      expect(resolveWorkflowProjectName(repoB, projects)).toBe(
+        "Skyward Salvage",
+      );
+      expect(
+        resolveWorkflowProjectName(
+          makeWorkflow({ sourceKind: "workspace", projectId: "proj-b" }),
+          projects,
+        ),
+      ).toBeNull();
+      expect(
+        resolveWorkflowProjectName(
+          makeWorkflow({ sourceKind: "builtin", projectId: "proj-b" }),
+          projects,
+        ),
+      ).toBeNull();
+      expect(
+        resolveWorkflowProjectName(
+          makeWorkflow({
+            sourceKind: "repo",
+            projectId: "proj-unknown",
+          }),
+          projects,
+        ),
+      ).toBeNull();
+    });
+
+    it("launches repo workflows against their own project even with a dispatch override", () => {
+      const repoB = makeWorkflow({
+        workflowId: "repo:proj-b:skyward-release",
+        slug: "skyward-release",
+        projectId: "proj-b",
+        sourceKind: "repo",
+      });
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: repoB,
+          dispatchProjectId: "proj-a",
+          sessionProjectId: "proj-a",
+          projects,
+        }),
+      ).toEqual({
+        projectId: "proj-b",
+        workingDir: "C:/dev/skyward-salvage",
+        projectName: "Skyward Salvage",
+      });
+    });
+
+    it("uses dispatch then session project for builtin/workspace workflows and falls back to owning project last", () => {
+      const builtin = makeWorkflow({
+        sourceKind: "builtin",
+        projectId: null,
+      });
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: builtin,
+          dispatchProjectId: "proj-b",
+          sessionProjectId: "proj-a",
+          projects,
+        }).projectId,
+      ).toBe("proj-b");
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: builtin,
+          sessionProjectId: "proj-a",
+          projects,
+        }).projectId,
+      ).toBe("proj-a");
+
+      const workspaceScoped = makeWorkflow({
+        workflowId: "workspace:row-1",
+        sourceKind: "workspace",
+        projectId: "proj-b",
+      });
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: workspaceScoped,
+          dispatchProjectId: null,
+          sessionProjectId: null,
+          projects,
+        }),
+      ).toEqual({
+        projectId: "proj-b",
+        workingDir: "C:/dev/skyward-salvage",
+        projectName: "Skyward Salvage",
+      });
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: workspaceScoped,
+          dispatchProjectId: "proj-a",
+          sessionProjectId: null,
+          projects,
+        }).projectId,
+      ).toBe("proj-a");
+      expect(
+        resolveWorkflowLaunchProject({
+          workflow: makeWorkflow({
+            sourceKind: "repo",
+            projectId: "proj-missing",
+          }),
+          projects,
+        }),
+      ).toEqual({ projectId: "proj-missing", workingDir: null, projectName: null });
+    });
+
+    it("matches repo workflows by project name only when projects are provided", () => {
+      const workflows = [
+        makeWorkflow({
+          workflowId: "repo:proj-a:deploy",
+          slug: "deploy",
+          name: "Deploy Pipeline",
+          projectId: "proj-a",
+          description: "Generic deployment",
+        }),
+        makeWorkflow({
+          workflowId: "repo:proj-b:cloud-deploy",
+          slug: "cloud-deploy",
+          name: "Cloud Release",
+          projectId: "proj-b",
+          description: "Generic deployment",
+        }),
+      ];
+      expect(filterWorkflowsForPicker(workflows, "sky").map((w) => w.slug)).toEqual(
+        [],
+      );
+      expect(
+        filterWorkflowsForPicker(workflows, "sky", projects).map((w) => w.slug),
+      ).toEqual(["cloud-deploy"]);
+      expect(
+        filterWorkflowsForPicker(workflows, "skyward", projects).map((w) => w.slug),
+      ).toEqual(["cloud-deploy"]);
+      expect(
+        filterWorkflowsForPicker(workflows, "deploy", projects).map((w) => w.slug),
+      ).toEqual(["deploy", "cloud-deploy"]);
+    });
   });
 });

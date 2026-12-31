@@ -9,6 +9,7 @@ import {
   Code2,
   Columns2,
   Copy,
+  FolderGit2,
   Info,
   LayoutGrid,
   Loader2,
@@ -27,6 +28,7 @@ import {
 import type {
   AgentConnection,
   GeneratedWorkflowResult,
+  Project,
   TeamPreset,
   WorkflowBindingPolicy,
   WorkflowDefinition,
@@ -88,6 +90,7 @@ import {
   resolveStepEffectiveBinding,
   resolveTeamDefaultsEffectiveBinding,
   withAgentBindingPatch,
+  withConfigOptionValue,
   type AgentBindingPatch,
   type EffectiveAgentModelBinding,
 } from "./workflowAgentBinding";
@@ -99,6 +102,7 @@ import {
 const EMPTY_TEAM_PRESETS: TeamPreset[] = [];
 const EMPTY_WORKER_NODES: WorkerNode[] = [];
 const EMPTY_AGENT_CONNECTIONS: AgentConnection[] = [];
+const EMPTY_PROJECTS: Project[] = [];
 
 export interface WorkflowEditorModalProps {
   open: boolean;
@@ -110,6 +114,10 @@ export interface WorkflowEditorModalProps {
   projectId?: string | null;
   projectName?: string | null;
   hasGitProject?: boolean;
+  /** Active projects available for the create-flow project picker. */
+  projects?: Project[];
+  /** Called when the create-flow project picker selection changes. */
+  onProjectChange?: (projectId: string | null) => void;
   teamPresets?: TeamPreset[];
   workerNodes?: WorkerNode[];
   agentConnections?: AgentConnection[];
@@ -162,6 +170,8 @@ export function WorkflowEditorModal({
   projectId = null,
   projectName = null,
   hasGitProject = false,
+  projects = EMPTY_PROJECTS,
+  onProjectChange,
   teamPresets = EMPTY_TEAM_PRESETS,
   workerNodes = EMPTY_WORKER_NODES,
   agentConnections = EMPTY_AGENT_CONNECTIONS,
@@ -198,6 +208,14 @@ export function WorkflowEditorModal({
   const [targetScope, setTargetScope] = useState<WorkflowTargetScope>(
     hasGitProject ? "repo" : "workspace",
   );
+  const [createProjectId, setCreateProjectId] = useState<string | null>(() =>
+    initialRecord
+      ? (initialRecord.summary.projectId?.trim() ||
+        (initialRecord.summary.sourceKind === "builtin"
+          ? projectId?.trim() || null
+          : null))
+      : projectId?.trim() || null,
+  );
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [yamlOutOfSync, setYamlOutOfSync] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
@@ -233,6 +251,49 @@ export function WorkflowEditorModal({
   useEffect(() => {
     targetScopeRef.current = targetScope;
   }, [targetScope]);
+
+  const isEditingExisting = Boolean(initialRecord);
+  const lockedProjectId = initialRecord
+    ? initialRecord.summary.projectId?.trim() ||
+      (initialRecord.summary.sourceKind === "builtin"
+        ? projectId?.trim() || null
+        : null)
+    : null;
+  const selectedProjectId = initialRecord ? lockedProjectId : createProjectId;
+  const createProjectOptions = useMemo(
+    () =>
+      projects.filter(
+        (project) =>
+          project.lifecycle_status !== "archived" &&
+          Boolean((project.working_dir ?? "").trim()),
+      ),
+    [projects],
+  );
+  const selectedProject = useMemo(
+    () =>
+      selectedProjectId
+        ? (projects.find((project) => project.id === selectedProjectId) ??
+          null)
+        : null,
+    [projects, selectedProjectId],
+  );
+  const effectiveHasGitProject = selectedProject
+    ? Boolean((selectedProject.working_dir ?? "").trim())
+    : hasGitProject;
+  const effectiveProjectName = selectedProject?.name ?? projectName ?? null;
+  const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
+
+  useEffect(() => {
+    selectedProjectIdRef.current = selectedProjectId;
+  }, [selectedProjectId]);
+
+  // Keep the create-flow project selection in sync when App preselects or
+  // changes the editor's project context externally (e.g. reopening the modal).
+  useEffect(() => {
+    if (initialRecord) return;
+    const next = projectId?.trim() || null;
+    setCreateProjectId((prev) => (prev === next ? prev : next));
+  }, [initialRecord, projectId]);
 
   const probeRequests = useMemo<CatalogProbeRequest[]>(() => {
     if (!definition) return [];
@@ -518,7 +579,7 @@ export function WorkflowEditorModal({
         const result = await validateWorkflow(
           yamlText,
           effectiveFormat,
-          projectId ?? null,
+          selectedProjectIdRef.current ?? null,
           targetScopeRef.current,
         );
         if (!mountedRef.current || seq !== validationSeqRef.current) {
@@ -589,7 +650,7 @@ export function WorkflowEditorModal({
         return false;
       }
     },
-    [definition?.stages?.length, projectId, t],
+    [definition?.stages?.length, selectedProjectId, t],
   );
 
   const scheduleValidation = useCallback(
@@ -607,6 +668,37 @@ export function WorkflowEditorModal({
       }, VALIDATE_DEBOUNCE_MS);
     },
     [runValidation],
+  );
+
+  const handleProjectSelectChange = useCallback(
+    (rawNextId: string) => {
+      const nextId = rawNextId.trim() || null;
+      setCreateProjectId(nextId);
+      setSaveError(null);
+      setPortableNotice(null);
+      const nextProject = nextId
+        ? (projects.find((project) => project.id === nextId) ?? null)
+        : null;
+      const nextHasGit = nextProject
+        ? Boolean((nextProject.working_dir ?? "").trim())
+        : nextId
+          ? hasGitProject
+          : false;
+      const nextScope: WorkflowTargetScope = nextHasGit ? "repo" : "workspace";
+      targetScopeRef.current = nextScope;
+      setTargetScope(nextScope);
+      onProjectChange?.(nextId);
+      if (rawYaml.trim()) {
+        scheduleValidation(rawYaml, false);
+      }
+    },
+    [
+      hasGitProject,
+      onProjectChange,
+      projects,
+      rawYaml,
+      scheduleValidation,
+    ],
   );
 
   // Initialize editor state whenever the modal opens or initial input changes.
@@ -638,14 +730,33 @@ export function WorkflowEditorModal({
     setViewMode("visual");
     setMobileTab("visual");
 
+    const initialCreateId = initialRecord
+      ? initialRecord.summary.projectId?.trim() ||
+        (initialRecord.summary.sourceKind === "builtin"
+          ? projectId?.trim() || null
+          : null)
+      : projectId?.trim() || null;
+    setCreateProjectId(initialCreateId);
+    const initialProject = initialCreateId
+      ? (projects.find((project) => project.id === initialCreateId) ?? null)
+      : null;
+    const initialHasGit = initialProject
+      ? Boolean((initialProject.working_dir ?? "").trim())
+      : hasGitProject;
     const nextScope: WorkflowTargetScope = (() => {
-      if (initialRecord?.summary.sourceKind === "repo" && hasGitProject) {
-        return "repo";
+      if (initialRecord) {
+        if (initialRecord.summary.sourceKind === "repo" && initialHasGit) {
+          return "repo";
+        }
+        if (initialRecord.summary.sourceKind === "workspace") {
+          return "workspace";
+        }
+        return initialHasGit ? "repo" : "workspace";
       }
-      if (initialRecord?.summary.sourceKind === "workspace") {
-        return "workspace";
+      if (initialCreateId) {
+        return initialHasGit ? "repo" : "workspace";
       }
-      return hasGitProject ? "repo" : "workspace";
+      return "repo";
     })();
     targetScopeRef.current = nextScope;
     setTargetScope(nextScope);
@@ -1124,6 +1235,11 @@ export function WorkflowEditorModal({
       return;
     }
 
+    if (targetScope === "repo" && !selectedProjectId) {
+      setSaveError(t("editor.project.selectRequiredHint"));
+      return;
+    }
+
     if (validationTimerRef.current) {
       clearTimeout(validationTimerRef.current);
       validationTimerRef.current = null;
@@ -1156,7 +1272,7 @@ export function WorkflowEditorModal({
     try {
       const saved = await saveWorkflow({
         targetScope,
-        projectId: projectId ?? null,
+        projectId: selectedProjectId ?? null,
         slug: normalizedSlug,
         workflowId: sameScopeExistingId ?? null,
         format: workflowFormatRef.current,
@@ -1184,9 +1300,9 @@ export function WorkflowEditorModal({
     isSaving,
     onClose,
     onSaved,
-    projectId,
     rawYaml,
     runValidation,
+    selectedProjectId,
     slug,
     t,
     targetScope,
@@ -1199,7 +1315,10 @@ export function WorkflowEditorModal({
     setIsDeleting(true);
     setSaveError(null);
     try {
-      await deleteWorkflow(initialRecord.summary.workflowId, projectId ?? null);
+      await deleteWorkflow(
+        initialRecord.summary.workflowId,
+        selectedProjectId ?? null,
+      );
       if (!mountedRef.current) return;
       setIsDirty(false);
       setConfirmingDiscard(false);
@@ -1215,7 +1334,14 @@ export function WorkflowEditorModal({
         setIsDeleting(false);
       }
     }
-  }, [initialRecord, isDeleting, isReadOnlyBlueprint, onClose, onDeleted, projectId]);
+  }, [
+    initialRecord,
+    isDeleting,
+    isReadOnlyBlueprint,
+    onClose,
+    onDeleted,
+    selectedProjectId,
+  ]);
 
   const destinationChoices: SelectChoice[] = useMemo(
     () => [
@@ -1223,10 +1349,12 @@ export function WorkflowEditorModal({
         value: "repo",
         name: t("editor.destination.repo"),
         nameCompact: t("editor.destination.repoShort"),
-        description: hasGitProject
-          ? t("editor.subtitleRepo")
-          : "Requires a Git project workspace",
-        disabled: !hasGitProject,
+        description: !selectedProjectId
+          ? t("editor.project.selectRequiredHint")
+          : effectiveHasGitProject
+            ? t("editor.subtitleRepo")
+            : t("editor.project.workspaceOnly"),
+        disabled: !selectedProjectId || !effectiveHasGitProject,
       },
       {
         value: "workspace",
@@ -1234,7 +1362,7 @@ export function WorkflowEditorModal({
         description: t("editor.subtitleWorkspace"),
       },
     ],
-    [hasGitProject, t],
+    [effectiveHasGitProject, selectedProjectId, t],
   );
 
   const presetChoices: SelectChoice[] = useMemo(
@@ -1309,6 +1437,37 @@ export function WorkflowEditorModal({
   const headerPathChipText =
     targetScope === "repo"
       ? `${normalizedSlugPreview}.${pathExt}`
+      : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
+  const projectChipLabel =
+    initialRecord?.summary.sourceKind === "builtin"
+      ? t("editor.project.blueprint")
+      : selectedProjectId
+        ? (effectiveProjectName ?? selectedProjectId)
+        : t("editor.project.workspaceOnly");
+  const createProjectChoices: SelectChoice[] = [
+    { value: "", name: t("editor.project.selectPlaceholder") },
+    ...createProjectOptions.map((project) => ({
+      value: project.id,
+      name: project.name,
+      description: project.working_dir || undefined,
+    })),
+  ];
+  if (
+    createProjectId &&
+    !createProjectOptions.some((project) => project.id === createProjectId)
+  ) {
+    createProjectChoices.push({
+      value: createProjectId,
+      name: effectiveProjectName ?? createProjectId,
+    });
+  }
+  const saveTargetProjectLabel =
+    effectiveProjectName ??
+    selectedProjectId ??
+    t("editor.project.selectPlaceholder");
+  const saveTargetText =
+    targetScope === "repo"
+      ? `${saveTargetProjectLabel} · .helix/workflows/${normalizedSlugPreview}.${pathExt}`
       : `${t("editor.destination.workspace")} · ${normalizedSlugPreview}`;
   const modeLabel =
     definition?.mode === "guided"
@@ -1386,6 +1545,42 @@ export function WorkflowEditorModal({
                 <h2 className="text-sm font-bold tracking-tight truncate min-w-0 sm:max-w-[170px] xl:max-w-[280px]">
                   {displayName}
                 </h2>
+              )}
+
+              {isEditingExisting ? (
+                <span
+                  data-testid="workflow-editor-project-chip"
+                  data-project-id={selectedProjectId ?? ""}
+                  title={pathChipText}
+                  className={cn(
+                    "inline-flex items-center gap-1 h-6 px-1.5 rounded-full border text-[10.5px] font-semibold whitespace-nowrap shrink-0 max-w-[160px]",
+                    selectedProjectId
+                      ? "border-success/40 bg-success/10 text-success"
+                      : isReadOnlyBlueprint
+                        ? "border-loop/40 bg-loop/10 text-loop"
+                        : "border-agent/40 bg-agent/10 text-agent",
+                  )}
+                >
+                  <FolderGit2
+                    className="h-3 w-3 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{projectChipLabel}</span>
+                </span>
+              ) : (
+                <div className="w-[126px] sm:w-[150px] shrink-0 min-w-0">
+                  <SearchableConfigSelect
+                    dataTestId="workflow-editor-project-select"
+                    ariaLabel={t("editor.project.label")}
+                    optionName={t("editor.project.label")}
+                    choices={createProjectChoices}
+                    value={createProjectId ?? ""}
+                    variant="compact"
+                    popoverMinWidth={260}
+                    triggerClassName="h-6 rounded-full border-border bg-background text-[10.5px] font-semibold"
+                    onChange={handleProjectSelectChange}
+                  />
+                </div>
               )}
 
               <button
@@ -1589,7 +1784,12 @@ export function WorkflowEditorModal({
                   triggerClassName="h-8 rounded-lg border-border bg-background text-xs font-semibold"
                   onChange={(val) => {
                     const nextScope = val as WorkflowTargetScope;
-                    if (nextScope === "repo" && !hasGitProject) return;
+                    if (
+                      nextScope === "repo" &&
+                      (!selectedProjectId || !effectiveHasGitProject)
+                    ) {
+                      return;
+                    }
                     if (nextScope !== targetScope) {
                       setIsDirty(true);
                       setConfirmingDiscard(false);
@@ -1606,12 +1806,19 @@ export function WorkflowEditorModal({
               <button
                 type="button"
                 data-testid="workflow-save-btn"
-                disabled={isSaving || hasValidationErrors || !rawYaml.trim()}
+                disabled={
+                  isSaving ||
+                  hasValidationErrors ||
+                  !rawYaml.trim() ||
+                  (targetScope === "repo" && !selectedProjectId)
+                }
                 onClick={() => void handleSave()}
                 title={
                   hasValidationErrors
                     ? t("editor.validation.fixErrorsBeforeSave")
-                    : primarySaveLabel
+                    : targetScope === "repo" && !selectedProjectId
+                      ? t("editor.project.selectRequiredHint")
+                      : primarySaveLabel
                 }
                 className={cn(
                   "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg font-bold text-xs shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap",
@@ -1683,6 +1890,34 @@ export function WorkflowEditorModal({
             </button>
           </div>
         </header>
+
+        {/* SAVE TARGET STRIP: always shows the owning project and destination path */}
+        <div
+          data-testid="workflow-editor-save-target-bar"
+          className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-1 border-b border-border/70 bg-muted/30 text-[10.5px] text-muted-foreground shrink-0 min-w-0"
+        >
+          <span
+            data-testid="workflow-editor-save-target"
+            title={saveTargetText}
+            className={cn(
+              "inline-flex items-center gap-1.5 min-w-0 max-w-full font-medium",
+              targetScope === "repo" ? "text-success" : "text-agent",
+            )}
+          >
+            <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="break-all">{saveTargetText}</span>
+          </span>
+          {!selectedProjectId && targetScope === "repo" && (
+            <span
+              role="status"
+              data-testid="workflow-editor-project-required-hint"
+              className="inline-flex items-center gap-1 rounded-md border border-warning/35 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t("editor.project.selectRequiredHint")}</span>
+            </span>
+          )}
+        </div>
 
         {/* COLLAPSED AI BUILDER RESULT STRIP */}
         {!aiBuilderOpen && (
@@ -1951,6 +2186,9 @@ export function WorkflowEditorModal({
                         }
                         bindingScope={targetScope}
                         explicitModel={definition.team?.defaultModel ?? null}
+                        explicitConfigOptions={
+                          definition.team?.defaultConfigOptions ?? null
+                        }
                         targetNodeId={null}
                         effectiveBinding={teamDefaultsEffective}
                         inheritedAgentName={
@@ -1969,6 +2207,22 @@ export function WorkflowEditorModal({
                           applyVisualDefinition(
                             updateWorkflowMeta(definition, {
                               defaultModel: value,
+                            }),
+                          )
+                        }
+                        onChangeConfigOption={(configId, value) =>
+                          applyVisualDefinition(
+                            updateWorkflowMeta(definition, {
+                              defaultConfigOptions:
+                                withConfigOptionValue(
+                                  {
+                                    configOptions:
+                                      definition.team
+                                        ?.defaultConfigOptions ?? {},
+                                  },
+                                  configId,
+                                  value,
+                                ).configOptions ?? null,
                             }),
                           )
                         }
@@ -2274,8 +2528,8 @@ export function WorkflowEditorModal({
         <WorkflowAiBuilderPanel
           open={aiBuilderOpen}
           onCollapse={() => setAiBuilderOpen(false)}
-          projectId={projectId}
-          projectName={projectName}
+          projectId={selectedProjectId ?? null}
+          projectName={effectiveProjectName}
           currentYaml={rawYaml}
           workflowFormat={workflowFormat}
           isRefineMode={Boolean(

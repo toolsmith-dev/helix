@@ -718,6 +718,7 @@ export interface SlashWorkflowMatch {
 export function parseSlashWorkflowAutocomplete(
   input: string,
   workflows: WorkflowSummary[],
+  projects?: Project[] | null,
 ): SlashWorkflowMatch | null {
   const match = input.match(/^\/((?:helix:)?(?:wf|workflow))(?:\s+(.*))?$/i);
   if (!match) return null;
@@ -726,7 +727,7 @@ export function parseSlashWorkflowAutocomplete(
   return {
     commandName: match[1],
     query,
-    workflows: filterWorkflowsForPicker(workflows, query),
+    workflows: filterWorkflowsForPicker(workflows, query, projects),
   };
 }
 

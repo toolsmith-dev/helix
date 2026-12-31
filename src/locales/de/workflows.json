@@ -144,6 +144,9 @@
   "library": {
     "title": "Workflow-Bibliothek",
     "titleWithProject": "Workflow-Bibliothek · {{project}}",
+    "projectFilter": {
+      "all": "Alle Projekte"
+    },
     "subtitle": "Versionierte Team-Pipelines aus .helix/workflows/, persönlichem Workspace und integrierten Blaupausen.",
     "actions": {
       "generateWithAi": "Mit KI erstellen",
@@ -255,6 +258,13 @@
     }
   },
   "editor": {
+    "project": {
+      "label": "Projekt",
+      "selectPlaceholder": "Projekt auswählen",
+      "selectRequiredHint": "Wähle ein Projekt, um im Repository zu speichern, oder wechsle das Ziel auf Workspace.",
+      "workspaceOnly": "Nur Workspace",
+      "blueprint": "Blueprint"
+    },
     "titleNew": "Neuer Workflow",
     "titleEdit": "Workflow bearbeiten",
     "subtitleRepo": "Gespeichert in .helix/workflows/ und über Git versioniert.",
@@ -419,6 +429,7 @@
       "moveStageLeft": "Phase nach vorne",
       "moveStageRight": "Phase nach hinten",
       "noneOption": "Keine",
+      "actorBinding": "Agent & Modell",
       "agentConnection": "Agent-Verbindung",
       "agentKindUnknown": "Unbekannte Art",
       "agentPinLabel": "An diesen Rechner binden",
@@ -578,6 +589,9 @@
       "assistantMessageAria": "Antwort des Assistants",
       "followUpPlaceholder": "Bitte um eine Verfeinerung oder beschreibe einen anderen Workflow…",
       "composerHint": "Strg/Cmd + Enter zum Senden · Esc zum Schließen",
+      "attachmentsHint": "Textdateien werden mit bis zu 32 KiB pro Datei gesendet (insgesamt 96 KiB). Bilder und Binärdateien werden nur mit Namen gesendet.",
+      "attachmentsTooLarge": "Einige Dateien sind zu groß zum Anhängen: {{names}}",
+      "attachmentsReadFailed": "Dateien konnten nicht gelesen werden: {{names}}",
       "projectChip": "Projekt: {{name}}",
       "projectChipTitle": "Projektkontext von {{name}} verwenden",
       "clarifyLabel": "Erst fragen",

@@ -8,12 +8,15 @@ import {
 } from "lucide-react";
 import type {
   AgentConnection,
+  SessionConfigOption,
   WorkflowValidationDiagnostic,
 } from "../../types";
 import { cn } from "../../lib/utils";
-import SearchableConfigSelect, {
-  type SelectChoice,
-} from "../SearchableConfigSelect";
+import {
+  findReasoningConfigOption,
+  isModelConfigOptionKey,
+} from "../../utils/workflowConfigOptions";
+import UnifiedModelPicker from "../UnifiedModelPicker";
 import {
   agentKindOf,
   buildPortableAgentRef,
@@ -45,6 +48,8 @@ export interface WorkflowAgentModelFieldsProps {
   explicitAgentKind?: string | null;
   explicitAgentName?: string | null;
   explicitModel?: string | null;
+  /** Explicit config options declared on this actor layer (model/thinking keys). */
+  explicitConfigOptions?: Record<string, string> | null;
   targetNodeId?: string | null;
   targetNodeName?: string | null;
   /** Repo scope writes portable kind/name refs; workspace scope may keep local pins. */
@@ -60,12 +65,19 @@ export interface WorkflowAgentModelFieldsProps {
   retryCatalogProbe: (request: CatalogProbeRequest) => void;
   onChangeAgent: (selection: AgentBindingPatch | null) => void;
   onChangeModel: (model: string | null) => void;
+  /** Persists a non-model config option (e.g. thinking/effort) on this actor layer. */
+  onChangeConfigOption?: (configId: string, value: string) => void;
   /** Explicit one-click conversion of a local agent pin to kind/name. */
   onMakePortableAgent?: () => void;
   diagnostics?: ActorFieldDiagnostics;
   isReadOnly?: boolean;
   compact?: boolean;
   stacked?: boolean;
+}
+
+function trimmedValue(raw: string | null | undefined): string | null {
+  const value = (raw ?? "").trim();
+  return value.length > 0 ? value : null;
 }
 
 function DiagnosticRow({
@@ -110,6 +122,7 @@ export function WorkflowAgentModelFields({
   explicitAgentKind = null,
   explicitAgentName = null,
   explicitModel = null,
+  explicitConfigOptions = null,
   targetNodeId = null,
   targetNodeName = null,
   bindingScope = "workspace",
@@ -123,10 +136,10 @@ export function WorkflowAgentModelFields({
   retryCatalogProbe,
   onChangeAgent,
   onChangeModel,
+  onChangeConfigOption,
   onMakePortableAgent,
   diagnostics,
   isReadOnly = false,
-  compact = false,
   stacked = false,
 }: WorkflowAgentModelFieldsProps) {
   const { t } = useTranslation("workflows");
@@ -204,6 +217,19 @@ export function WorkflowAgentModelFields({
     ? buildPortableAgentRef(pinnedAgent)
     : null;
 
+  // A legacy coordinator-local pin on a remote-target actor is not in the worker's
+  // agent list; keep its resolved connection visible in the picker.
+  const pickerAgents = useMemo<AgentConnection[]>(() => {
+    if (
+      !isPinned ||
+      !pinnedAgent ||
+      availableAgents.some((agent) => agent.id === explicitAgent)
+    ) {
+      return availableAgents;
+    }
+    return [pinnedAgent, ...availableAgents];
+  }, [availableAgents, explicitAgent, isPinned, pinnedAgent]);
+
   const buildProbeRequest = (
     binding: EffectiveAgentModelBinding | null,
   ): CatalogProbeRequest => {
@@ -244,71 +270,14 @@ export function WorkflowAgentModelFields({
   const probe = getCatalogProbe(probeRequest);
   const modelOption =
     probe.status === "ready" ? findModelConfigOption(probe.options) : null;
+  const reasoningOption =
+    probe.status === "ready"
+      ? findReasoningConfigOption(probe.options, modelOption)
+      : null;
   const canonicalModelValue = explicitModelValue
     ? (resolveCatalogModelChoice(modelOption, explicitModelValue) ??
       explicitModelValue)
     : "";
-
-  const modelChoices: SelectChoice[] = useMemo(() => {
-    if (!modelOption) return [];
-    return modelOption.options.map((choice) => ({
-      value: choice.value,
-      name: choice.name,
-      description: choice.description,
-      group: choice.group,
-    }));
-  }, [modelOption]);
-
-  const agentChoices: SelectChoice[] = useMemo(
-    () =>
-      availableAgents.map((agent) => ({
-        value: agent.id,
-        name: agent.name,
-        description: [
-          agentKindOf(agent) ?? t("editor.inspector.agentKindUnknown"),
-          isRemoteTarget
-            ? t("editor.inspector.workerAgentBadge")
-            : agent.transport,
-          agent.is_default ? t("editor.inspector.sourceDefault") : null,
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      })),
-    [availableAgents, isRemoteTarget, t],
-  );
-
-  // A legacy coordinator-local pin on a remote-target actor is not in the worker's
-  // agent list; keep its resolved name visible in the picker (and offer Make portable).
-  const agentChoicesForSelect: SelectChoice[] = useMemo(() => {
-    if (
-      !isPinned ||
-      !pinnedAgent ||
-      availableAgents.some((agent) => agent.id === explicitAgent)
-    ) {
-      return agentChoices;
-    }
-    return [
-      {
-        value: explicitAgent,
-        name: pinnedAgent.name,
-        description: [
-          agentKindOf(pinnedAgent) ?? t("editor.inspector.agentKindUnknown"),
-          isRemoteTarget
-            ? t("editor.inspector.workerAgentPinLabel")
-            : t("editor.inspector.agentPinLabel"),
-        ].join(" · "),
-      },
-      ...agentChoices,
-    ];
-  }, [
-    agentChoices,
-    availableAgents,
-    explicitAgent,
-    isPinned,
-    isRemoteTarget,
-    pinnedAgent,
-    t,
-  ]);
 
   const inheritedAgentDisplay =
     inheritedAgentName?.trim() ||
@@ -341,6 +310,50 @@ export function WorkflowAgentModelFields({
       })
     : t("editor.inspector.inheritModelOption");
 
+  const inheritedConfigOptions =
+    inheritedModelBinding?.configOptions ??
+    effectiveBinding.configOptions ??
+    null;
+  const effectiveDisplayModelValue = (() => {
+    if (canonicalModelValue) return canonicalModelValue;
+    const inheritedRaw =
+      trimmedValue(inheritedModelBinding?.model) ??
+      trimmedValue(effectiveBinding.model);
+    if (!inheritedRaw) return "";
+    return resolveCatalogModelChoice(modelOption, inheritedRaw) ?? inheritedRaw;
+  })();
+
+  const pickerConfigOptions = useMemo<SessionConfigOption[]>(() => {
+    if (probe.status !== "ready") return [];
+    return probe.options.map((option) => {
+      if (option === modelOption) {
+        return { ...option, currentValue: effectiveDisplayModelValue };
+      }
+      const explicit = trimmedValue(explicitConfigOptions?.[option.id]);
+      if (explicit) return { ...option, currentValue: explicit };
+      if (option === reasoningOption) {
+        const inherited = trimmedValue(inheritedConfigOptions?.[option.id]);
+        if (inherited) return { ...option, currentValue: inherited };
+      }
+      return option;
+    });
+  }, [
+    probe.status,
+    probe.options,
+    modelOption,
+    reasoningOption,
+    effectiveDisplayModelValue,
+    explicitConfigOptions,
+    inheritedConfigOptions,
+  ]);
+
+  const emptyAgentDescription = [
+    inheritedAgentDisplay || t("editor.inspector.effectiveDefaultAgent"),
+    inheritedModelDisplay ?? inheritedModelValue ?? null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const pendingReconcileRef = useRef<Record<string, boolean>>({});
   const previousBindingRef = useRef<
     Record<string, { agent: string; target: string }>
@@ -352,6 +365,11 @@ export function WorkflowAgentModelFields({
     actorKey: string;
     message: string;
   } | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    setPickerOpen(false);
+  }, [resetKey, actorKey, isReadOnly]);
 
   useEffect(() => {
     if (lastResetKeyRef.current !== resetKey) {
@@ -514,177 +532,163 @@ export function WorkflowAgentModelFields({
     onChangeModel(value || null);
   };
 
+  const handlePickerConfigOptionChange = (configId: string, value: string) => {
+    setNotice((existing) =>
+      existing?.actorKey === actorKey ? null : existing,
+    );
+    if (isModelConfigOptionKey(configId, modelOption?.id ?? null)) {
+      handleModelChange(value);
+      return;
+    }
+    onChangeConfigOption?.(configId, value);
+  };
+
   const agentDiagnostics = diagnostics?.agent ?? [];
   const modelDiagnostics = diagnostics?.model ?? [];
   const activeNotice = notice?.actorKey === actorKey ? notice.message : null;
-
-  const triggerHeightClass = compact
-    ? "h-7 rounded-md"
-    : "h-8 rounded-lg";
 
   return (
     <div
       data-testid={`${idPrefix}-binding-fields`}
       className="flex flex-col gap-2 min-w-0"
     >
-      <div
-        className={cn(
-          "grid gap-2",
-          stacked ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2",
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+          {t("editor.inspector.actorBinding")}
+        </span>
+        {logicalByDefault && isPinned && portablePinnedAgent && (
+          <button
+            type="button"
+            data-testid={`${idPrefix}-make-portable-agent`}
+            disabled={isReadOnly}
+            onClick={handleMakePortableAgent}
+            title={t("editor.inspector.makePortableAgentAria", {
+              name: portablePinnedAgent.agentName,
+            })}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success hover:bg-success/20 disabled:opacity-50"
+          >
+            {t("editor.inspector.makePortableAgent")}
+          </button>
         )}
-      >
-        <div className="flex flex-col gap-1 min-w-0">
-          <div className="flex items-center justify-between gap-1.5 min-w-0">
-            <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
-              {t("editor.inspector.agentConnection")}
-            </span>
-            {logicalByDefault && isPinned && portablePinnedAgent && (
-              <button
-                type="button"
-                data-testid={`${idPrefix}-make-portable-agent`}
-                disabled={isReadOnly}
-                onClick={handleMakePortableAgent}
-                title={t("editor.inspector.makePortableAgentAria", {
-                  name: portablePinnedAgent.agentName,
-                })}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-success hover:bg-success/20 disabled:opacity-50"
-              >
-                {t("editor.inspector.makePortableAgent")}
-              </button>
-            )}
-          </div>
-          <SearchableConfigSelect
-            dataTestId={`${idPrefix}-agent-select`}
-            ariaLabel={t("editor.inspector.agentConnection")}
-            optionName={t("editor.inspector.agentConnection")}
-            choices={agentChoicesForSelect}
-            value={agentSelectValue}
-            emptyOptionLabel={inheritAgentLabel}
-            disabled={isReadOnly}
-            variant="form"
-            triggerClassName={cn(
-              triggerHeightClass,
-              agentSelectValue &&
-                (logicalByDefault && !isPinned
-                  ? "border-info/45 bg-info/[0.06]"
-                  : "border-agent/45 bg-agent/[0.06]"),
-            )}
-            onChange={handleAgentChange}
-          />
-          {logicalByDefault && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
-              <label className="inline-flex items-center gap-1 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  data-testid={`${idPrefix}-pin-toggle`}
-                  checked={isPinned}
-                  disabled={isReadOnly}
-                  onChange={(e) => handlePinToggle(e.target.checked)}
-                  className="rounded border-input accent-primary"
-                />
-                <span>
-                  {isRemoteTarget
-                    ? t("editor.inspector.workerAgentPinLabel")
-                    : t("editor.inspector.agentPinLabel")}
-                </span>
-              </label>
-              <span
-                data-testid={`${idPrefix}-agent-ref-mode`}
-                data-mode={isPinned ? "pin" : "logical"}
-                className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-semibold"
-              >
-                {isRemoteTarget
-                  ? isPinned
-                    ? t("editor.inspector.workerAgentPinHint")
-                    : t("editor.inspector.workerAgentLogicalHint")
-                  : isPinned
-                    ? t("editor.inspector.agentPinHint")
-                    : t("editor.inspector.agentLogicalHint")}
-              </span>
-            </div>
-          )}
-          {isRemoteTarget && workerAgents?.status === "loading" && (
-            <div
-              data-testid={`${idPrefix}-worker-agents-loading`}
-              className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground"
-            >
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              <span>{t("editor.inspector.workerAgentsLoading")}</span>
-            </div>
-          )}
-          {isRemoteTarget && workerAgents?.status === "error" && (
-            <div
-              data-testid={`${idPrefix}-worker-agents-error`}
-              role="status"
-              className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
-            >
-              <span className="min-w-0 break-words">
-                {t("editor.inspector.workerAgentsError", {
-                  error: workerAgents.error ?? "",
-                })}
-              </span>
-              {!isReadOnly && onRetryWorkerAgents && (
-                <button
-                  type="button"
-                  data-testid={`${idPrefix}-worker-agents-retry`}
-                  onClick={onRetryWorkerAgents}
-                  className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-background"
-                >
-                  <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
-                  {t("editor.inspector.workerAgentsRetry")}
-                </button>
-              )}
-            </div>
-          )}
-          {isRemoteTarget &&
-            workerAgents?.status === "ready" &&
-            workerAgents.agents.length === 0 && (
-              <div
-                data-testid={`${idPrefix}-worker-agents-empty`}
-                className="text-[10.5px] text-muted-foreground"
-              >
-                {t("editor.inspector.workerAgentsEmpty")}
-              </div>
-            )}
-          {agentDiagnostics.map((diagnostic, idx) => (
-            <DiagnosticRow
-              key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
-              diagnostic={diagnostic}
-              testId={`${idPrefix}-agent-diagnostic-${idx}`}
-            />
-          ))}
-        </div>
-
-        <div className="flex flex-col gap-1 min-w-0">
-          <span className="text-[10.5px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
-            {t("editor.inspector.model")}
-          </span>
-          <SearchableConfigSelect
-            dataTestId={`${idPrefix}-model-select`}
-            ariaLabel={t("editor.inspector.model")}
-            optionName={t("editor.inspector.model")}
-            optionId="model"
-            optionCategory="model"
-            choices={modelChoices}
-            value={canonicalModelValue}
-            emptyOptionLabel={inheritModelLabel}
-            disabled={isReadOnly}
-            variant="form"
-            triggerClassName={cn(
-              triggerHeightClass,
-              explicitModelValue && "border-success/45 bg-success/[0.06]",
-            )}
-            onChange={handleModelChange}
-          />
-          {modelDiagnostics.map((diagnostic, idx) => (
-            <DiagnosticRow
-              key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
-              diagnostic={diagnostic}
-              testId={`${idPrefix}-model-diagnostic-${idx}`}
-            />
-          ))}
-        </div>
       </div>
+
+      <div
+        data-testid={`${idPrefix}-binding-picker`}
+        className={cn("min-w-0", stacked && "w-full")}
+      >
+        <UnifiedModelPicker
+          agents={pickerAgents}
+          selectedAgentId={agentSelectValue}
+          isConnectingAgent={
+            probe.status === "loading" && Boolean(agentSelectValue)
+          }
+          configOptions={pickerConfigOptions}
+          disabled={isReadOnly}
+          align="left"
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          onSelectAgent={handleAgentChange}
+          onChangeConfigOption={handlePickerConfigOptionChange}
+          onManageAgents={() => {}}
+          hideManageAgents
+          portalPopover
+          emptyAgentLabel={inheritAgentLabel}
+          emptyAgentDescription={emptyAgentDescription}
+          emptyModelLabel={inheritModelLabel}
+        />
+      </div>
+
+      {logicalByDefault && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+          <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              data-testid={`${idPrefix}-pin-toggle`}
+              checked={isPinned}
+              disabled={isReadOnly}
+              onChange={(e) => handlePinToggle(e.target.checked)}
+              className="rounded border-input accent-primary"
+            />
+            <span>
+              {isRemoteTarget
+                ? t("editor.inspector.workerAgentPinLabel")
+                : t("editor.inspector.agentPinLabel")}
+            </span>
+          </label>
+          <span
+            data-testid={`${idPrefix}-agent-ref-mode`}
+            data-mode={isPinned ? "pin" : "logical"}
+            className="inline-flex items-center rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-semibold"
+          >
+            {isRemoteTarget
+              ? isPinned
+                ? t("editor.inspector.workerAgentPinHint")
+                : t("editor.inspector.workerAgentLogicalHint")
+              : isPinned
+                ? t("editor.inspector.agentPinHint")
+                : t("editor.inspector.agentLogicalHint")}
+          </span>
+        </div>
+      )}
+
+      {isRemoteTarget && workerAgents?.status === "loading" && (
+        <div
+          data-testid={`${idPrefix}-worker-agents-loading`}
+          className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground"
+        >
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+          <span>{t("editor.inspector.workerAgentsLoading")}</span>
+        </div>
+      )}
+      {isRemoteTarget && workerAgents?.status === "error" && (
+        <div
+          data-testid={`${idPrefix}-worker-agents-error`}
+          role="status"
+          className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning"
+        >
+          <span className="min-w-0 break-words">
+            {t("editor.inspector.workerAgentsError", {
+              error: workerAgents.error ?? "",
+            })}
+          </span>
+          {!isReadOnly && onRetryWorkerAgents && (
+            <button
+              type="button"
+              data-testid={`${idPrefix}-worker-agents-retry`}
+              onClick={onRetryWorkerAgents}
+              className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/70 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-background"
+            >
+              <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+              {t("editor.inspector.workerAgentsRetry")}
+            </button>
+          )}
+        </div>
+      )}
+      {isRemoteTarget &&
+        workerAgents?.status === "ready" &&
+        workerAgents.agents.length === 0 && (
+          <div
+            data-testid={`${idPrefix}-worker-agents-empty`}
+            className="text-[10.5px] text-muted-foreground"
+          >
+            {t("editor.inspector.workerAgentsEmpty")}
+          </div>
+        )}
+
+      {agentDiagnostics.map((diagnostic, idx) => (
+        <DiagnosticRow
+          key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+          diagnostic={diagnostic}
+          testId={`${idPrefix}-agent-diagnostic-${idx}`}
+        />
+      ))}
+      {modelDiagnostics.map((diagnostic, idx) => (
+        <DiagnosticRow
+          key={`${diagnostic.code}-${diagnostic.path}-${idx}`}
+          diagnostic={diagnostic}
+          testId={`${idPrefix}-model-diagnostic-${idx}`}
+        />
+      ))}
 
       {probe.status === "loading" && (
         <div

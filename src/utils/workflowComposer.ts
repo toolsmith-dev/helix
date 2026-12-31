@@ -1,4 +1,5 @@
 import type {
+  Project,
   WorkflowInputSpec,
   WorkflowStagePreview,
   WorkflowStepKind,
@@ -305,13 +306,108 @@ function isFuzzySubsequence(needle: string, haystack: string): boolean {
   return ni === needle.length;
 }
 
+export interface ComposerWorkflowListScope {
+  projectId: string | null;
+  allProjects: boolean;
+}
+
+/**
+ * Workspace Captain (Captain session without a project) lists workflows across
+ * all projects. Project Captain and regular sessions stay project-scoped.
+ */
+export function resolveComposerWorkflowListScope(params: {
+  isWorkspaceCaptain: boolean;
+  sessionProjectId?: string | null;
+}): ComposerWorkflowListScope {
+  if (params.isWorkspaceCaptain) {
+    return { projectId: null, allProjects: true };
+  }
+  return {
+    projectId: (params.sessionProjectId ?? "").trim() || null,
+    allProjects: false,
+  };
+}
+
+/**
+ * Resolve the display name of the project that owns a repo workflow.
+ * Returns null for workspace/builtin workflows and when no matching project exists.
+ */
+export function resolveWorkflowProjectName(
+  workflow: WorkflowSummary | null | undefined,
+  projects?: Project[] | null,
+): string | null {
+  if (!workflow || workflow.sourceKind !== "repo") return null;
+  const projectId = (workflow.projectId ?? "").trim();
+  if (!projectId || !projects || projects.length === 0) return null;
+  const project = projects.find((candidate) => candidate.id === projectId);
+  const name = (project?.name ?? "").trim();
+  return name || null;
+}
+
+export interface ResolvedWorkflowLaunchProject {
+  projectId: string | null;
+  workingDir: string | null;
+  projectName: string | null;
+}
+
+function resolveProjectContextForLaunch(
+  projectId: string | null,
+  projects?: Project[] | null,
+): ResolvedWorkflowLaunchProject {
+  const project =
+    projectId && projects
+      ? (projects.find((candidate) => candidate.id === projectId) ?? null)
+      : null;
+  return {
+    projectId,
+    workingDir: (project?.working_dir ?? "").trim() || null,
+    projectName: (project?.name ?? "").trim() || null,
+  };
+}
+
+/**
+ * Resolve the project and working directory a workflow launch should target.
+ * A repo workflow's own project wins in Workspace Captain; otherwise the
+ * dispatch target project then the session project apply. A project-scoped
+ * workspace row falls back to its owning project only when both are absent.
+ */
+export function resolveWorkflowLaunchProject(params: {
+  workflow: WorkflowSummary | null | undefined;
+  dispatchProjectId?: string | null;
+  sessionProjectId?: string | null;
+  projects?: Project[] | null;
+}): ResolvedWorkflowLaunchProject {
+  const workflow = params.workflow ?? null;
+  const workflowProjectId = (workflow?.projectId ?? "").trim() || null;
+  if (
+    workflow?.sourceKind === "repo" &&
+    workflowProjectId
+  ) {
+    return resolveProjectContextForLaunch(workflowProjectId, params.projects);
+  }
+  const dispatchProjectId = (params.dispatchProjectId ?? "").trim() || null;
+  if (dispatchProjectId) {
+    return resolveProjectContextForLaunch(dispatchProjectId, params.projects);
+  }
+  const sessionProjectId = (params.sessionProjectId ?? "").trim() || null;
+  if (sessionProjectId) {
+    return resolveProjectContextForLaunch(sessionProjectId, params.projects);
+  }
+  if (workflow?.sourceKind === "workspace" && workflowProjectId) {
+    return resolveProjectContextForLaunch(workflowProjectId, params.projects);
+  }
+  return { projectId: null, workingDir: null, projectName: null };
+}
+
 /**
  * Ranked fuzzy/prefix filter matching workflow `slug`, `name`, `category`, and `description`.
+ * When `projects` is provided, a repo workflow's project name also participates.
  * Preserves input ordering on ties.
  */
 export function filterWorkflowsForPicker(
   workflows: WorkflowSummary[],
   rawQuery: string,
+  projects?: Project[] | null,
 ): WorkflowSummary[] {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return [...workflows];
@@ -325,27 +421,42 @@ export function filterWorkflowsForPicker(
     const name = workflow.name.toLowerCase();
     const category = (workflow.category || "").toLowerCase();
     const description = (workflow.description || "").toLowerCase();
+    const projectName =
+      (resolveWorkflowProjectName(workflow, projects) ?? "").toLowerCase();
 
     let rank: number | null = null;
 
-    if (slug === query || name === query) {
+    if (slug === query || name === query || projectName === query) {
       rank = 0;
-    } else if (slug.startsWith(query) || name.startsWith(query)) {
+    } else if (
+      slug.startsWith(query) ||
+      name.startsWith(query) ||
+      projectName.startsWith(query)
+    ) {
       rank = 1;
     } else if (
       category === query ||
       tokenizeSearchTarget(slug).some((tok) => tok.startsWith(query)) ||
-      tokenizeSearchTarget(name).some((tok) => tok.startsWith(query))
+      tokenizeSearchTarget(name).some((tok) => tok.startsWith(query)) ||
+      tokenizeSearchTarget(projectName).some((tok) => tok.startsWith(query))
     ) {
       rank = 2;
-    } else if (slug.includes(query) || name.includes(query)) {
+    } else if (
+      slug.includes(query) ||
+      name.includes(query) ||
+      projectName.includes(query)
+    ) {
       rank = 3;
     } else if (category.includes(query) || description.includes(query)) {
       rank = 4;
     } else if (
       compactQuery.length >= 2 &&
       (isFuzzySubsequence(compactQuery, slug.replace(/[\s\-_]+/g, "")) ||
-        isFuzzySubsequence(compactQuery, name.replace(/[\s\-_]+/g, "")))
+        isFuzzySubsequence(compactQuery, name.replace(/[\s\-_]+/g, "")) ||
+        isFuzzySubsequence(
+          compactQuery,
+          projectName.replace(/[\s\-_]+/g, ""),
+        ))
     ) {
       rank = 5;
     }
