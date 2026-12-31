@@ -157,8 +157,10 @@ describe("SessionView planning structured questions", () => {
     expect(
       await screen.findByText("Which auth approach should we use?"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Session cookies — Server-rendered")).toBeInTheDocument();
-    expect(screen.getByText("JWT bearer — Stateless API")).toBeInTheDocument();
+    expect(screen.getByText("Session cookies")).toBeInTheDocument();
+    expect(screen.getByText("Server-rendered")).toBeInTheDocument();
+    expect(screen.getByText("JWT bearer")).toBeInTheDocument();
+    expect(screen.getByText("Stateless API")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Custom answer/i }));
     await user.type(

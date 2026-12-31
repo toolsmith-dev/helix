@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import WorkspaceFilesView from "./WorkspaceFilesView";
 import FileDownloadsTray from "./FileDownloadsTray";
 import { clearFileDownloadsForTest } from "../utils/fileDownloads";
@@ -488,6 +488,7 @@ describe("WorkspaceFilesView", () => {
     );
 
     await screen.findByText("alpha beta");
+    await act(async () => {});
 
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     const searchInput = await screen.findByRole("textbox", {
@@ -1002,6 +1003,7 @@ describe("WorkspaceFilesView", () => {
         expect(el).not.toBeNull();
         return el!;
       });
+      await act(async () => {});
 
       expect(videoEl).toHaveAttribute("controls");
       expect(videoEl).toHaveAttribute("playsinline");
@@ -1100,6 +1102,7 @@ describe("WorkspaceFilesView", () => {
         expect(el).not.toBeNull();
         return el!;
       });
+      await act(async () => {});
 
       expect(audioEl).toHaveAttribute("controls");
       expect(audioEl).toHaveAttribute("preload", "metadata");
@@ -1477,6 +1480,7 @@ describe("WorkspaceFilesView", () => {
 
     fireEvent.click(await screen.findByText("first.png"));
     await screen.findByRole("img", { name: "first.png" });
+    await act(async () => {});
 
     // Zoom and pan first.png
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
@@ -1492,12 +1496,14 @@ describe("WorkspaceFilesView", () => {
     fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
     fireEvent.click(screen.getByText("second.png"));
     await screen.findByRole("img", { name: "second.png" });
+    await act(async () => {});
     expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
     expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
 
     // Switch back to first.png tab -> zoom & pan were reset
     fireEvent.click(screen.getByRole("button", { name: "first.png" }));
     await screen.findByRole("img", { name: "first.png" });
+    await act(async () => {});
     expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
     expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
     expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-pan-x", "0");
@@ -1509,6 +1515,7 @@ describe("WorkspaceFilesView", () => {
     fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
     fireEvent.click(screen.getByText("first.png"));
     await screen.findByRole("img", { name: "first.png" });
+    await act(async () => {});
     expect(screen.getByTestId("image-zoom-readout")).toHaveTextContent("100%");
     expect(screen.getByTestId("workspace-image-stage")).toHaveAttribute("data-zoom-mode", "fit");
   });

@@ -985,9 +985,11 @@ export default function WorkspaceFilesView({
   const isImageViewerActive = Boolean(activeImageSrc);
   const canPanImage = imageZoomMode === "custom" && imageZoom >= 1;
 
+  // openFile resets synchronously, and the initial null -> dataURL image arrival must
+  // not schedule a late reset that can swallow an early Zoom-in click; tab/session changes still reset.
   useEffect(() => {
     resetImageView();
-  }, [activeTab, sessionId, activeImageSrc, resetImageView]);
+  }, [activeTab, sessionId, resetImageView]);
 
   useEffect(() => {
     if (!isImageViewerActive) return;
