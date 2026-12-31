@@ -6525,6 +6525,51 @@ pub async fn handle_list_automations(
     }))
 }
 
+fn automation_config_options_json(
+    args: &Map<String, Value>,
+) -> Result<Option<String>, AppControlError> {
+    let Some(raw) = args.get("configOptions") else {
+        return Ok(None);
+    };
+    let opts = raw.as_object().ok_or_else(|| {
+        AppControlError::invalid_params("'configOptions' must be an object of string values.")
+    })?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in opts {
+        let trimmed_key = key.trim();
+        let trimmed_val = value
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "'configOptions' keys and values must be non-empty strings.",
+                )
+            })?;
+        if trimmed_key.is_empty() {
+            return Err(AppControlError::invalid_params(
+                "'configOptions' keys and values must be non-empty strings.",
+            ));
+        }
+        if trimmed_key == "queuedTaskExecutionMode" {
+            match trimmed_val {
+                "prompt" | "teamwork" => {}
+                other => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid queuedTaskExecutionMode '{}'. Expected 'prompt' or 'teamwork'.",
+                        other
+                    )));
+                }
+            }
+        }
+        out.insert(
+            trimmed_key.to_string(),
+            Value::String(trimmed_val.to_string()),
+        );
+    }
+    Ok(Some(Value::Object(out).to_string()))
+}
+
 pub async fn handle_manage_automation(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -6577,6 +6622,7 @@ pub async fn handle_manage_automation(
                 }
                 None => "read-only".to_string(),
             };
+            let config_options_json = automation_config_options_json(args)?;
             let input = crate::automations::CreateAutomationInput {
                 name,
                 description: opt_str(args, "description").unwrap_or("").to_string(),
@@ -6586,7 +6632,8 @@ pub async fn handle_manage_automation(
                     .unwrap_or("prompt")
                     .to_string(),
                 agent_connection_id: agent_id,
-                config_options_json: "{}".to_string(),
+                config_options_json: config_options_json
+                    .unwrap_or_else(|| "{}".to_string()),
                 team_preset_id: opt_str(args, "teamPresetId").map(String::from),
                 prompt_template: prompt,
                 cron_expression: opt_str(args, "cronExpression")
@@ -6643,12 +6690,14 @@ pub async fn handle_manage_automation(
             } else {
                 None
             };
+            let config_options_json = automation_config_options_json(args)?;
             let patch = crate::automations::UpdateAutomationInput {
                 name: opt_str(args, "name").map(String::from),
                 description: opt_str(args, "description").map(String::from),
                 execution_mode: opt_str(args, "executionMode").map(String::from),
                 prompt_template: prompt_patch,
                 render_markdown: prompt_render_markdown,
+                config_options_json,
                 cron_expression: opt_str(args, "cronExpression").map(String::from),
                 timezone: opt_str(args, "timezone").map(String::from),
                 enabled: opt_bool_val(args, "enabled"),

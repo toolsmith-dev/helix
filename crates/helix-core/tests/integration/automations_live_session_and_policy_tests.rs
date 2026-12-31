@@ -377,6 +377,178 @@ async fn app_manage_automation_permission_policy_create_update_and_validation() 
 }
 
 #[tokio::test]
+async fn app_manage_automation_config_options_create_update_and_queued_mode() {
+    // 1. Schema exposes configOptions and the enqueue_task execution mode
+    let defs_val = app_control_tool_definitions_for_config(true);
+    let defs = defs_val.as_array().expect("tool definitions should be an array");
+    let manage_auto = defs
+        .iter()
+        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("app_manage_automation"))
+        .expect("app_manage_automation tool definition should exist");
+    let props = &manage_auto["inputSchema"]["properties"];
+    assert_eq!(props["configOptions"]["type"], "object");
+    assert!(props["executionMode"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("enqueue_task")));
+
+    // 2. Validator accepts configOptions and queuedTaskExecutionMode; rejects bad shapes/values
+    let ok = validate_tool_params(
+        "app_manage_automation",
+        &json!({
+            "action": "create",
+            "name": "Queued Digest",
+            "prompt": "Run digest",
+            "executionMode": "enqueue_task",
+            "projectId": "proj-1",
+            "configOptions": {
+                "model": "claude-opus-4-1",
+                "thinking": "high",
+                "queuedTaskExecutionMode": "teamwork"
+            }
+        }),
+    );
+    assert!(ok.is_ok(), "Expected configOptions to validate: {:?}", ok);
+    let bad_mode = validate_tool_params(
+        "app_manage_automation",
+        &json!({
+            "action": "create",
+            "name": "Bad Queued Mode",
+            "prompt": "Run digest",
+            "configOptions": { "queuedTaskExecutionMode": "parallel" }
+        }),
+    );
+    assert!(bad_mode.is_err());
+    let bad_shape = validate_tool_params(
+        "app_manage_automation",
+        &json!({
+            "action": "create",
+            "name": "Bad Options",
+            "prompt": "Run digest",
+            "configOptions": { "model": 42 }
+        }),
+    );
+    assert!(bad_shape.is_err());
+
+    // 3. Handler persists configOptions on create and update, preserves them when omitted
+    let db = init_memory_db().await.unwrap();
+    let project = create_project(
+        &db,
+        "Automation Config Project".to_string(),
+        String::new(),
+        String::new(),
+        std::env::temp_dir().to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp_manager),
+        app_control: &acp_manager.app_control,
+        sink: Some(&sink_dyn),
+        calling_session_id: None,
+    };
+
+    let created = handle_manage_automation(
+        &ctx,
+        json!({
+            "action": "create",
+            "name": "Queued Config Auto",
+            "prompt": "Run queued work",
+            "executionMode": "enqueue_task",
+            "projectId": project.id,
+            "configOptions": {
+                "model": "claude-opus-4-1",
+                "effort": "high",
+                "queuedTaskExecutionMode": "teamwork"
+            }
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let auto_id = created["automation"]["id"].as_str().unwrap().to_string();
+    let created_cfg: Value =
+        serde_json::from_str(created["automation"]["configOptionsJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        created_cfg,
+        json!({
+            "model": "claude-opus-4-1",
+            "effort": "high",
+            "queuedTaskExecutionMode": "teamwork"
+        })
+    );
+
+    // Update replaces configOptions
+    let updated = handle_manage_automation(
+        &ctx,
+        json!({
+            "action": "update",
+            "automationId": auto_id,
+            "configOptions": {
+                "model": "claude-sonnet-4-5",
+                "queuedTaskExecutionMode": "prompt"
+            }
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let updated_cfg: Value =
+        serde_json::from_str(updated["automation"]["configOptionsJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        updated_cfg,
+        json!({
+            "model": "claude-sonnet-4-5",
+            "queuedTaskExecutionMode": "prompt"
+        })
+    );
+    let persisted = get_automation(&db, &auto_id).await.unwrap();
+    assert_eq!(persisted.execution_mode, "enqueue_task");
+    let persisted_cfg: Value = serde_json::from_str(&persisted.config_options_json).unwrap();
+    assert_eq!(persisted_cfg, updated_cfg);
+
+    // Update without configOptions preserves existing config
+    let toggled = handle_manage_automation(
+        &ctx,
+        json!({
+            "action": "update",
+            "automationId": auto_id,
+            "enabled": false
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let preserved_cfg: Value =
+        serde_json::from_str(toggled["automation"]["configOptionsJson"].as_str().unwrap()).unwrap();
+    assert_eq!(preserved_cfg, updated_cfg);
+
+    // Invalid queuedTaskExecutionMode rejected even when the handler is called directly
+    let bad_update = handle_manage_automation(
+        &ctx,
+        json!({
+            "action": "update",
+            "automationId": auto_id,
+            "configOptions": { "queuedTaskExecutionMode": "invalid" }
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await;
+    assert!(bad_update.is_err());
+}
+
+#[tokio::test]
 async fn evaluate_prompt_run_output_marks_empty_output_as_failed_with_diagnostic() {
     let db = init_memory_db().await.unwrap();
     let session = create_session(&db, None, "[Cron] Empty Output Test".to_string(), None)
