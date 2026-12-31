@@ -12,6 +12,10 @@ use crate::service::PromptAttachment;
 /// or a queued message is dispatched by the backend auto-drain loop.
 pub const PENDING_MESSAGES_UPDATED_EVENT: &str = "pending-messages-updated";
 
+fn serde_is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingMessage {
@@ -29,6 +33,11 @@ pub struct PendingMessage {
     pub browser_comments: Vec<Value>,
     #[serde(default)]
     pub diff_comments: Vec<Value>,
+    /// Internal prompts (e.g. Captain thin-router guard reminders) are dispatched
+    /// to the session without being persisted as visible user messages or shown in
+    /// the pending-message UI.
+    #[serde(default, skip_serializing_if = "serde_is_false")]
+    pub internal: bool,
     pub created_at: i64,
 }
 
@@ -63,6 +72,8 @@ pub struct PendingMessageInput {
     pub browser_comments: Vec<Value>,
     #[serde(default)]
     pub diff_comments: Vec<Value>,
+    #[serde(default)]
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -92,15 +103,19 @@ pub struct PendingMessagesUpdatedEvent {
 impl PendingMessagesUpdatedEvent {
     pub fn from_state(
         session_id: String,
-        state: PendingQueueState,
+        mut state: PendingQueueState,
         dispatched: bool,
         dispatched_message_id: Option<String>,
     ) -> Self {
+        state.items.retain(|item| !item.internal);
+        let priority_id = state
+            .priority_id
+            .filter(|pid| state.items.iter().any(|item| &item.id == pid));
         Self {
             session_id,
             items: state.items,
             paused: state.paused,
-            priority_id: state.priority_id,
+            priority_id,
             dispatched,
             dispatched_message_id,
         }
@@ -247,6 +262,7 @@ impl PendingMessageStore {
             quoted_snippets: input.quoted_snippets,
             browser_comments: input.browser_comments,
             diff_comments: input.diff_comments,
+            internal: input.internal,
             created_at: now_ms,
         };
         let mut guard = self.inner.lock().expect("pending_messages mutex poisoned");

@@ -52,6 +52,14 @@ export const MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 1000;
 export const DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 300;
 export const MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 5;
 export const MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 86400;
+export const DEFAULT_CAPTAIN_THIN_ROUTER_GUARDRAIL_ENABLED = true;
+export const DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT = 6;
+export const MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT = 1;
+export const MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT = 100;
+export const DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT = 20;
+export const MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT = 1;
+export const MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT = 200;
+export const DEFAULT_CAPTAIN_THIN_ROUTER_DELEGATION_REMINDER_ONLY = false;
 export const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT = 85;
 export const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT = 90;
 export const DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB = 10;
@@ -87,6 +95,26 @@ function parseCaptainHeartbeatIntervalSeconds(value: unknown): number {
     );
   }
   return DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS;
+}
+
+function parseCaptainThinRouterSoftToolLimit(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(
+      MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+      Math.max(MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT, Math.round(value)),
+    );
+  }
+  return DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT;
+}
+
+function parseCaptainThinRouterHardToolLimit(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(
+      MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+      Math.max(MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT, Math.round(value)),
+    );
+  }
+  return DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT;
 }
 
 function parseResourceGuardPercent(value: unknown, fallback: number): number {
@@ -569,6 +597,10 @@ export interface AppSettings {
   maxConcurrentLocalWorkstreams: number;
   maxConsecutiveAutonomousWakeups: number;
   captainHeartbeatIntervalSeconds: number;
+  captainThinRouterGuardrailEnabled: boolean;
+  captainThinRouterSoftToolLimit: number;
+  captainThinRouterHardToolLimit: number;
+  captainThinRouterDelegationReminderOnly: boolean;
   resourceGuardMaxRamPercent: number;
   resourceGuardMaxCpuPercent: number;
   resourceGuardMinFreeDiskGb: number;
@@ -625,6 +657,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   maxConsecutiveAutonomousWakeups: DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   captainHeartbeatIntervalSeconds: DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+  captainThinRouterGuardrailEnabled: DEFAULT_CAPTAIN_THIN_ROUTER_GUARDRAIL_ENABLED,
+  captainThinRouterSoftToolLimit: DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+  captainThinRouterHardToolLimit: DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+  captainThinRouterDelegationReminderOnly:
+    DEFAULT_CAPTAIN_THIN_ROUTER_DELEGATION_REMINDER_ONLY,
   resourceGuardMaxRamPercent: DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
   resourceGuardMaxCpuPercent: DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
   resourceGuardMinFreeDiskGb: DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB,
@@ -774,6 +811,20 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     captainHeartbeatIntervalSeconds: parseCaptainHeartbeatIntervalSeconds(
       parsed.captainHeartbeatIntervalSeconds,
     ),
+    captainThinRouterGuardrailEnabled:
+      typeof parsed.captainThinRouterGuardrailEnabled === "boolean"
+        ? parsed.captainThinRouterGuardrailEnabled
+        : DEFAULT_SETTINGS.captainThinRouterGuardrailEnabled,
+    captainThinRouterSoftToolLimit: parseCaptainThinRouterSoftToolLimit(
+      parsed.captainThinRouterSoftToolLimit,
+    ),
+    captainThinRouterHardToolLimit: parseCaptainThinRouterHardToolLimit(
+      parsed.captainThinRouterHardToolLimit,
+    ),
+    captainThinRouterDelegationReminderOnly:
+      typeof parsed.captainThinRouterDelegationReminderOnly === "boolean"
+        ? parsed.captainThinRouterDelegationReminderOnly
+        : DEFAULT_SETTINGS.captainThinRouterDelegationReminderOnly,
     resourceGuardMaxRamPercent: parseResourceGuardPercent(
       parsed.resourceGuardMaxRamPercent,
       DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,

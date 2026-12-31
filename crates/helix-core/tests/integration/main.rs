@@ -34,6 +34,7 @@ mod captain_review_latency_and_priority_tests;
 mod captain_teamwork_orchestration_tests;
 mod captain_teamwork_workflow_status_tests;
 mod captain_teamwork_workstream_status_tests;
+mod captain_thin_router_guardrail_tests;
 mod captain_tool_guardrail_tests;
 mod captain_wakeups_tests;
 mod captain_workspace_file_browser_tests;

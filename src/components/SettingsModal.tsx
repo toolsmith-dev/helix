@@ -91,9 +91,13 @@ import {
   DEFAULT_WORKSPACE_SHORTCUTS,
   formatKeyboardEventAsShortcut,
   MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+  MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+  MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
   MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+  MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+  MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
   MIN_CONCURRENT_LOCAL_WORKSTREAMS,
   MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   type AppSettings,
@@ -1605,6 +1609,128 @@ export default function SettingsModal({
                         triggerClassName="w-full sm:w-64"
                       />
                     </div>
+
+                    <ToggleRow
+                      id="setting-captain-thin-router-guardrail-enabled"
+                      label={t(
+                        "settings:captain.thinRouterGuardrailEnabledLabel",
+                      )}
+                      description={t(
+                        "settings:captain.thinRouterGuardrailEnabledDescription",
+                      )}
+                      checked={settings.captainThinRouterGuardrailEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({
+                          captainThinRouterGuardrailEnabled: v,
+                        })
+                      }
+                    />
+
+                    <div
+                      data-setting-id="setting-captain-thin-router-soft-tool-limit"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-thin-router-soft-tool-limit"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.thinRouterSoftLimitLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t("settings:captain.thinRouterSoftLimitDescription")}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          id="setting-captain-thin-router-soft-tool-limit"
+                          type="number"
+                          min={MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT}
+                          max={MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT}
+                          step={1}
+                          value={settings.captainThinRouterSoftToolLimit}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              captainThinRouterSoftToolLimit: Math.min(
+                                MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+                                Math.max(
+                                  MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+                                  Math.round(parsed),
+                                ),
+                              ),
+                            });
+                          }}
+                          className="w-20 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t("settings:captain.toolCallsUnit")}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      data-setting-id="setting-captain-thin-router-hard-tool-limit"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-thin-router-hard-tool-limit"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.thinRouterHardLimitLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t("settings:captain.thinRouterHardLimitDescription")}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          id="setting-captain-thin-router-hard-tool-limit"
+                          type="number"
+                          min={MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT}
+                          max={MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT}
+                          step={1}
+                          value={settings.captainThinRouterHardToolLimit}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              captainThinRouterHardToolLimit: Math.min(
+                                MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+                                Math.max(
+                                  MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+                                  Math.round(parsed),
+                                ),
+                              ),
+                            });
+                          }}
+                          className="w-20 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t("settings:captain.toolCallsUnit")}
+                        </span>
+                      </div>
+                    </div>
+
+                    <ToggleRow
+                      id="setting-captain-thin-router-delegation-reminder-only"
+                      label={t(
+                        "settings:captain.thinRouterReminderOnlyLabel",
+                      )}
+                      description={t(
+                        "settings:captain.thinRouterReminderOnlyDescription",
+                      )}
+                      checked={
+                        settings.captainThinRouterDelegationReminderOnly
+                      }
+                      onChange={(v) =>
+                        onUpdateSettings({
+                          captainThinRouterDelegationReminderOnly: v,
+                        })
+                      }
+                    />
 
                     <div
                       id="setting-captain-prompt"

@@ -184,6 +184,14 @@ fn default_captain_delegation_preference() -> String {
     "auto".to_string()
 }
 
+fn default_captain_thin_router_soft_tool_limit() -> u32 {
+    crate::captain::DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT as u32
+}
+
+fn default_captain_thin_router_hard_tool_limit() -> u32 {
+    crate::captain::DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT as u32
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceShortcuts {
@@ -325,6 +333,19 @@ pub struct UiSettings {
     /// Global default for Captain delegation mode (`"auto"`, `"standard"`, or `"teamwork"`).
     #[serde(default = "default_captain_delegation_preference")]
     pub captain_delegation_preference: String,
+    /// Enable the Captain thin-router guardrail (soft delegation nudges and hard turn interrupts).
+    #[serde(default = "default_true")]
+    pub captain_thin_router_guardrail_enabled: bool,
+    /// Tool calls since the last user update or delegation before the thin-router guard
+    /// appends a soft reminder to the next helix-app MCP tool result.
+    #[serde(default = "default_captain_thin_router_soft_tool_limit")]
+    pub captain_thin_router_soft_tool_limit: u32,
+    /// Tool calls since the last reset before the thin-router guard interrupts the turn once.
+    #[serde(default = "default_captain_thin_router_hard_tool_limit")]
+    pub captain_thin_router_hard_tool_limit: u32,
+    /// Only append soft delegation reminders; never hard-interrupt the Captain turn.
+    #[serde(default)]
+    pub captain_thin_router_delegation_reminder_only: bool,
     #[serde(default)]
     pub voice_live_streaming: bool,
     #[serde(default)]
@@ -407,6 +428,10 @@ impl Default for UiSettings {
             captain_heartbeat_interval_seconds:
                 default_captain_heartbeat_interval_seconds(),
             captain_delegation_preference: default_captain_delegation_preference(),
+            captain_thin_router_guardrail_enabled: true,
+            captain_thin_router_soft_tool_limit: default_captain_thin_router_soft_tool_limit(),
+            captain_thin_router_hard_tool_limit: default_captain_thin_router_hard_tool_limit(),
+            captain_thin_router_delegation_reminder_only: false,
             voice_live_streaming: false,
             voice_prewarm_model: false,
             captain_default_child_agent_id: None,
@@ -466,6 +491,14 @@ impl UiSettings {
                 crate::captain_wakeups::MIN_WAKEUP_INTERVAL_SECONDS as u32,
                 crate::captain_wakeups::MAX_WAKEUP_INTERVAL_SECONDS as u32,
             );
+        self.captain_thin_router_soft_tool_limit = self.captain_thin_router_soft_tool_limit.clamp(
+            crate::captain::MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT as u32,
+            crate::captain::MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT as u32,
+        );
+        self.captain_thin_router_hard_tool_limit = self.captain_thin_router_hard_tool_limit.clamp(
+            crate::captain::MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT as u32,
+            crate::captain::MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT as u32,
+        );
         self.captain_default_child_agent_id = self
             .captain_default_child_agent_id
             .as_deref()

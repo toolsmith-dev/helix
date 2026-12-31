@@ -16703,29 +16703,39 @@ fn spawn_pending_message_drain_loop(
                 Some(msg.attachments.clone())
             };
 
-            if let Err(err) = create_message_with_store(
-                &db,
-                &acp_manager,
-                session_id.clone(),
-                "user".to_string(),
-                persisted_content,
-                attachments_opt.clone(),
-            )
-            .await
-            {
-                emit_console(
-                    sink.as_ref(),
-                    Some(&acp_manager.session_console_logs),
-                    &session_id,
-                    "stderr",
-                    None,
-                    format!("Failed to persist queued user message: {}", err),
-                );
-                let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
-                if changed {
-                    emit_pending_messages_updated(sink.as_ref(), &session_id, state, false, None);
+            let is_internal_prompt = msg.internal;
+            if !is_internal_prompt {
+                if let Err(err) = create_message_with_store(
+                    &db,
+                    &acp_manager,
+                    session_id.clone(),
+                    "user".to_string(),
+                    persisted_content,
+                    attachments_opt.clone(),
+                )
+                .await
+                {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "stderr",
+                        None,
+                        format!("Failed to persist queued user message: {}", err),
+                    );
+                    let (changed, state) =
+                        acp_manager.pending_messages.set_paused(&session_id, true);
+                    if changed {
+                        emit_pending_messages_updated(
+                            sink.as_ref(),
+                            &session_id,
+                            state,
+                            false,
+                            None,
+                        );
+                    }
+                    break;
                 }
-                break;
             }
 
             let state_after_dequeue = acp_manager.pending_messages.get(&session_id);
@@ -16737,6 +16747,14 @@ fn spawn_pending_message_drain_loop(
                 Some(msg.id.clone()),
             );
 
+            // Internal guardrail reminders are system prompts rendered in the internal
+            // log, not user turns, so they dispatch as AutoNudge (which also keeps the
+            // thin-router hard interrupt disarmed for the rest of the episode).
+            let turn_kind = if is_internal_prompt {
+                crate::captain::CaptainTurnKind::AutoNudge
+            } else {
+                crate::captain::CaptainTurnKind::UserInitiated
+            };
             let outcome = send_prompt_with_captain_policy(
                 sink.clone(),
                 &db,
@@ -16745,7 +16763,7 @@ fn spawn_pending_message_drain_loop(
                 prompt_text,
                 attachments_opt,
                 true,
-                crate::captain::CaptainTurnKind::UserInitiated,
+                turn_kind,
                 None,
                 PromptTurnHooks::default(),
             )
@@ -17150,6 +17168,51 @@ fn spawn_send_now_cancel_watchdog(
             emit_pending_messages_updated(sink.as_ref(), &session_id, cleared_state, false, None);
         }
     });
+}
+
+/// Fires the Captain thin-router hard guard for `session_id`: queues one internal
+/// priority reminder prompt and cancels the active turn via the same
+/// `send_pending_message_now` / `cancel_prompt_for_session` plumbing the user-facing
+/// "Send now" action uses. The reminder is drained once the interrupted turn settles.
+pub async fn trigger_captain_thin_router_interrupt(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+    tool_calls: usize,
+) {
+    let prompt = crate::captain::build_captain_thin_router_hard_interrupt_prompt(tool_calls);
+    let input = crate::pending_messages::PendingMessageInput {
+        text: prompt.clone(),
+        persisted_user_content: Some(prompt.clone()),
+        prompt_text: Some(prompt),
+        internal: true,
+        ..Default::default()
+    };
+    let (msg, _state) = acp_manager.pending_messages.enqueue(session_id, input);
+    if let Err(err) = send_pending_message_now(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.to_string(),
+        msg.id.clone(),
+    )
+    .await
+    {
+        // cancel_prompt_for_session clears priority on failure; re-arm it so the
+        // reminder still drains as soon as the turn settles.
+        let _ = acp_manager
+            .pending_messages
+            .set_priority(session_id, Some(&msg.id));
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            session_id,
+            "stderr",
+            None,
+            format!("Captain thin-router interrupt could not cancel turn: {}", err),
+        );
+    }
 }
 
 pub async fn send_prompt(
@@ -17928,6 +17991,10 @@ async fn send_prompt_inner_impl(
     };
     let captain_turn_id = Uuid::new_v4().to_string();
     if let Some(turn_kind) = effective_captain_turn_kind {
+        // Read persisted thin-router guardrail settings live at the start of every
+        // Captain turn so settings changes apply without requiring a restart.
+        let captain_settings = crate::ui_preferences::get_ui_settings(db).await;
+        apply_captain_thin_router_settings(acp_manager, &captain_settings);
         let active_children =
             crate::captain::count_active_captain_children(db, acp_manager, &session_id).await;
         let status = acp_manager.captain_manager.begin_turn(
@@ -18581,6 +18648,8 @@ async fn send_prompt_inner_impl(
     let captain_turn_id_cb = captain_turn_id.clone();
     let captain_turn_kind_cb = effective_captain_turn_kind;
     let is_planning_cb = is_planning;
+    let acp_guard_cb = Arc::downgrade(acp_manager);
+    let db_guard_cb = db.clone();
 
     let traffic_logger = make_session_traffic_logger(
         sink.clone(),
@@ -19475,6 +19544,8 @@ async fn send_prompt_inner_impl(
         let console_logs_cb = console_logs_cb.clone();
         let captain_manager_cb = captain_manager_cb.clone();
         let captain_turn_id_cb = captain_turn_id_cb.clone();
+        let acp_guard_cb = acp_guard_cb.clone();
+        let db_guard_cb = db_guard_cb.clone();
 
         let attempt_res = cached
             .client
@@ -19792,6 +19863,7 @@ async fn send_prompt_inner_impl(
                     } else {
                         status.clone()
                     };
+                    let mut is_new_tool_call = false;
                     if let Ok(mut calls) = turn_tool_calls_cb.lock() {
                         if skip_as_planning_ask_tool {
                             // The synthetic ask_question message is persisted by handle_planning_ask_user.
@@ -19821,6 +19893,7 @@ async fn send_prompt_inner_impl(
                                 existing.output = output.clone();
                             }
                         } else {
+                            is_new_tool_call = true;
                             calls.push(PersistedToolCall {
                                 tool_call_id: tool_call_id.clone(),
                                 title: title.clone(),
@@ -19831,6 +19904,34 @@ async fn send_prompt_inner_impl(
                                 output: output.clone(),
                                 pruned: None,
                             });
+                        }
+                    }
+                    // Count native agent tool calls for the Captain thin-router guard.
+                    // helix-app MCP tool calls are counted at the MCP server boundary
+                    // so an agent that also emits tool_call notifications for them is
+                    // not double-counted.
+                    if is_new_tool_call
+                        && captain_turn_kind_cb.is_some()
+                        && !crate::captain::is_helix_app_mcp_tool_call(name.as_deref(), &title)
+                    {
+                        let tick = captain_manager_cb.note_captain_tool_call(&session_id_cb);
+                        if tick.hard_interrupt {
+                            if let Some(acp) = acp_guard_cb.upgrade() {
+                                let sink_guard = sink_cb.clone();
+                                let db_guard = db_guard_cb.clone();
+                                let sid_guard = session_id_cb.clone();
+                                let tool_calls = tick.tool_calls;
+                                tokio::spawn(async move {
+                                    crate::service::trigger_captain_thin_router_interrupt(
+                                        sink_guard,
+                                        &db_guard,
+                                        &acp,
+                                        &sid_guard,
+                                        tool_calls,
+                                    )
+                                    .await;
+                                });
+                            }
                         }
                     }
                     let status_lower = effective_status.to_lowercase();
@@ -31826,8 +31927,25 @@ pub async fn update_ui_settings(
     crate::ui_preferences::save_ui_settings(db, settings, event_sink).await
 }
 
-/// Apply persisted UI settings that affect live backend state (currently the Captain
-/// loop-guard cap) to an [`AcpSessionManager`].
+/// Apply persisted thin-router guardrail settings to a live [`AcpSessionManager`].
+pub fn apply_captain_thin_router_settings(
+    acp_manager: &AcpSessionManager,
+    settings: &crate::ui_preferences::UiSettings,
+) {
+    let captain_manager = &acp_manager.captain_manager;
+    captain_manager
+        .set_thin_router_guardrail_enabled(settings.captain_thin_router_guardrail_enabled);
+    captain_manager
+        .set_thin_router_soft_tool_limit(settings.captain_thin_router_soft_tool_limit as usize);
+    captain_manager
+        .set_thin_router_hard_tool_limit(settings.captain_thin_router_hard_tool_limit as usize);
+    captain_manager.set_thin_router_delegation_reminder_only(
+        settings.captain_thin_router_delegation_reminder_only,
+    );
+}
+
+/// Apply persisted UI settings that affect live Captain backend state (loop-guard cap
+/// and thin-router guardrail thresholds/mode) to an [`AcpSessionManager`].
 pub fn apply_captain_loop_guard_settings(
     acp_manager: &AcpSessionManager,
     settings: &crate::ui_preferences::UiSettings,
@@ -31835,6 +31953,7 @@ pub fn apply_captain_loop_guard_settings(
     acp_manager
         .captain_manager
         .set_max_consecutive_autonomous_wakeups(settings.max_consecutive_autonomous_wakeups as usize);
+    apply_captain_thin_router_settings(acp_manager, settings);
 }
 
 /// Load persisted UI settings and apply them to the Captain loop guard on startup.

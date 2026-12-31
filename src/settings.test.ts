@@ -535,6 +535,58 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     ).toBe("teamwork");
   });
 
+  it("defaults, sanitizes, and persists Captain thin-router guardrail settings", () => {
+    expect(DEFAULT_SETTINGS.captainThinRouterGuardrailEnabled).toBe(true);
+    expect(DEFAULT_SETTINGS.captainThinRouterSoftToolLimit).toBe(6);
+    expect(DEFAULT_SETTINGS.captainThinRouterHardToolLimit).toBe(20);
+    expect(DEFAULT_SETTINGS.captainThinRouterDelegationReminderOnly).toBe(
+      false,
+    );
+
+    expect(
+      sanitizeSettings({ captainThinRouterGuardrailEnabled: "no" })
+        .captainThinRouterGuardrailEnabled,
+    ).toBe(true);
+    expect(
+      sanitizeSettings({ captainThinRouterDelegationReminderOnly: "yes" })
+        .captainThinRouterDelegationReminderOnly,
+    ).toBe(false);
+
+    expect(
+      sanitizeSettings({ captainThinRouterSoftToolLimit: 0 })
+        .captainThinRouterSoftToolLimit,
+    ).toBe(1);
+    expect(
+      sanitizeSettings({ captainThinRouterSoftToolLimit: 999 })
+        .captainThinRouterSoftToolLimit,
+    ).toBe(100);
+    expect(
+      sanitizeSettings({ captainThinRouterHardToolLimit: 0 })
+        .captainThinRouterHardToolLimit,
+    ).toBe(1);
+    expect(
+      sanitizeSettings({ captainThinRouterHardToolLimit: 999 })
+        .captainThinRouterHardToolLimit,
+    ).toBe(200);
+    expect(
+      sanitizeSettings({ captainThinRouterSoftToolLimit: "six" })
+        .captainThinRouterSoftToolLimit,
+    ).toBe(6);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      captainThinRouterGuardrailEnabled: false,
+      captainThinRouterSoftToolLimit: 8,
+      captainThinRouterHardToolLimit: 30,
+      captainThinRouterDelegationReminderOnly: true,
+    });
+    const loaded = loadSettings();
+    expect(loaded.captainThinRouterGuardrailEnabled).toBe(false);
+    expect(loaded.captainThinRouterSoftToolLimit).toBe(8);
+    expect(loaded.captainThinRouterHardToolLimit).toBe(30);
+    expect(loaded.captainThinRouterDelegationReminderOnly).toBe(true);
+  });
+
   it("defaults, sanitizes, and persists captainDefaultChildAgentId and captainDefaultChildConfigOptions", () => {
     expect(DEFAULT_SETTINGS.captainDefaultChildAgentId).toBeNull();
     expect(DEFAULT_SETTINGS.captainDefaultChildConfigOptions).toEqual({});
