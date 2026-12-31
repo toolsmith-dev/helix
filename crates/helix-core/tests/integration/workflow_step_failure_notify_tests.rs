@@ -277,17 +277,43 @@ stages:
     };
 
     // Phase 1: failing_check fails fast while slow_check is still running.
+    // Wait for the full failure-notify sequence, not just the DB status flip:
+    // engine commits status='failed' before emitting the live captain event
+    // and persisting the durable pending row, so poll for both artifacts.
     wait_for(
         Duration::from_secs(15),
-        "failing_check to fail",
+        "failing_check to fail and notify captain",
         || {
             let db = db.clone();
             let run_id = run_id.clone();
+            let sink = sink.clone();
+            let captain_id = captain.id.clone();
             async move {
                 let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
-                tasks
+                let failed = tasks
                     .iter()
-                    .any(|t| t.task_key == "failing_check" && t.status == "failed")
+                    .any(|t| t.task_key == "failing_check" && t.status == "failed");
+                if !failed {
+                    return false;
+                }
+                let live_notified = sink.events().iter().any(|(event, payload)| {
+                    event == "captain-child-event"
+                        && payload
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| {
+                                s.contains("Workflow step failed")
+                                    && s.contains("taskKey=failing_check")
+                            })
+                });
+                if !live_notified {
+                    return false;
+                }
+                list_pending_captain_events(&db, Some(&captain_id), false)
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|ev| ev.event_kind == "workflow_step_failed")
             }
         },
     )
