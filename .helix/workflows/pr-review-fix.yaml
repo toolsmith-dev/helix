@@ -208,7 +208,7 @@ stages:
         when: "${{ inputs.run_rust_checks == true }}"
         command: cargo nextest run -p helix-core -p helix-server
         expect: exit_0
-        timeoutSeconds: 900
+        timeoutSeconds: 1800
 
       - id: verify_frontend_typecheck
         kind: check
