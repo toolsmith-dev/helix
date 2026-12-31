@@ -21,9 +21,9 @@ use super::webhooks::{
 };
 use super::schema::{
     is_valid_identifier, validate_workflow_slug, CheckExpectation, LoopAgentSpec,
-    WorkflowBindingPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
-    WorkflowInputType, WorkflowOutputField, WorkflowOutputType, WorkflowRoleBinding,
-    WorkflowSourceKind, WorkflowStep, WorkflowStepKind, WorkflowTargetScope,
+    LoopExhaustedPolicy, WorkflowBindingPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity,
+    WorkflowFormat, WorkflowInputType, WorkflowOutputField, WorkflowOutputType,
+    WorkflowRoleBinding, WorkflowSourceKind, WorkflowStep, WorkflowStepKind, WorkflowTargetScope,
     WorkflowValidationDiagnostic, WorkflowValidationResult, CHECK_HUMAN_GATE_OUTPUT_FIELDS,
     MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS, WORKFLOW_API_VERSION,
 };
@@ -654,6 +654,23 @@ pub fn validate_definition_with_lines(
                                         action
                                     ),
                                 );
+                            } else if action.as_str() != "continue"
+                                && on_fail
+                                    .route_to
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(|s| !s.is_empty())
+                            {
+                                push_err(
+                                    &mut diags,
+                                    line_map,
+                                    &format!("{}.onFail.routeTo", step_path),
+                                    "CONFLICTING_ON_FAIL_ROUTE_TO_ACTION",
+                                    format!(
+                                        "Step '{}' onFail combines routeTo with action '{}'; routeTo takes precedence over action, so routeTo is only compatible with action 'continue' (or an omitted action)",
+                                        step_id, action
+                                    ),
+                                );
                             }
                         }
                     }
@@ -1098,24 +1115,39 @@ fn compute_allowed_step_outputs(step: &WorkflowStep) -> HashSet<String> {
             }
         }
         WorkflowStepKind::HumanGate => {
-            for builtin in ["decision", "note"] {
+            for builtin in ["decision", "note", "resolvedAt"] {
                 set.insert(builtin.to_string());
             }
         }
         WorkflowStepKind::Loop => {
             for builtin in [
                 "verdict",
+                "passed",
+                "exhausted",
                 "findings",
                 "iterations",
                 "iterationsUsed",
                 "iterations_used",
+                "maxIterations",
                 "history",
+                "telemetry",
+                "totalDurationMs",
+                "lastPostFixCheck",
             ] {
                 set.insert(builtin.to_string());
             }
             if let Some(ref ev) = step.evaluator {
                 for k in ev.outputs.keys() {
                     set.insert(k.clone());
+                }
+            }
+            // Runtime loop exhaustion defaults to a human gate resolution, which merges
+            // `decision`, `note`, `resolvedAt`, and `approvedByHuman` into loop outputs.
+            if step.on_exhausted.unwrap_or(LoopExhaustedPolicy::HumanGate)
+                == LoopExhaustedPolicy::HumanGate
+            {
+                for builtin in CHECK_HUMAN_GATE_OUTPUT_FIELDS {
+                    set.insert(builtin.to_string());
                 }
             }
         }
@@ -1923,8 +1955,21 @@ pub async fn validate_definition_with_db_scoped(
     if let Some(raw_preset) = preset_ref.as_deref() {
         match find_preset_by_ref(db, pid, raw_preset).await {
             Some(preset) => {
-                preset_roles = serde_json::from_str::<Vec<TeamRoleConfig>>(&preset.roles_json)
-                    .unwrap_or_default();
+                match serde_json::from_str::<Vec<TeamRoleConfig>>(&preset.roles_json) {
+                    Ok(roles) => preset_roles = roles,
+                    Err(err) => {
+                        push_err(
+                            &mut diags,
+                            line_map,
+                            "team.preset",
+                            "PRESET_ROLES_INVALID",
+                            format!(
+                                "Team preset '{}' ({}) has invalid roles JSON: {}",
+                                preset.name, preset.id, err
+                            ),
+                        );
+                    }
+                }
             }
             None => {
                 let has_agent_steps = def.stages.iter().any(|stage| {

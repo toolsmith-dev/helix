@@ -223,7 +223,7 @@ stages:
         cmd_tests = cmd_echo_stdout("TESTS_OK_${{ inputs.release_tag }}").replace('"', "\\\""),
         outside_escaped = outside_file.replace('\\', "/"),
         cmd_ship = cmd_echo_stdout(
-            "DECISION=${{ steps.approve_release.outputs.decision }} NOTE=${{ steps.approve_release.outputs.note }}"
+            "DECISION=${{ steps.approve_release.outputs.decision }} NOTE=${{ steps.approve_release.outputs.note }} RESOLVED=${{ steps.approve_release.outputs.resolvedAt }}"
         )
         .replace('"', "\\\""),
     )
@@ -681,6 +681,11 @@ async fn resolve_workflow_gate_approve_resumes_dag_and_is_idempotent() {
     assert!(
         stdout.contains("DECISION=approve NOTE=LGTM ship it"),
         "expected downstream check to interpolate gate outputs, got: {}",
+        stdout
+    );
+    assert!(
+        stdout.contains("RESOLVED=") && !stdout.contains("RESOLVED=${{"),
+        "expected downstream check to interpolate gate resolvedAt, got: {}",
         stdout
     );
 

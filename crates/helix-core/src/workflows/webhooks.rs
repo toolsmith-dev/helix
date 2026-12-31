@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{query, query_as, query_scalar};
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -365,6 +366,90 @@ pub fn normalize_outbound_max_retries(raw: Option<i64>) -> i64 {
         .clamp(0, MAX_OUTBOUND_RETRIES)
 }
 
+/// Returns `true` when `ip` is in a range that outbound workflow webhooks must never target:
+/// link-local (including cloud metadata endpoints), multicast, reserved, unspecified, the
+/// IPv4-mapped/compatible forms of those, and AWS IPv6 metadata (`fd00:ec2::/32`).
+///
+/// Loopback (`127.0.0.0/8`, `::1`), RFC1918 private networks, and IPv6 ULA (`fc00::/7`) are
+/// intentionally allowed so local QA and local workflow receivers keep working.
+pub fn is_denied_outbound_webhook_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_denied_outbound_webhook_ipv4(v4),
+        IpAddr::V6(v6) => is_denied_outbound_webhook_ipv6(v6),
+    }
+}
+
+fn is_denied_outbound_webhook_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    // 0.0.0.0/8 unspecified ("this network")
+    a == 0
+        // 169.254.0.0/16 link-local, including cloud metadata 169.254.169.254
+        || (a == 169 && b == 254)
+        // 224.0.0.0/4 multicast
+        || (a & 0xf0) == 0xe0
+        // 240.0.0.0/4 reserved (includes 255.255.255.255 limited broadcast)
+        || (a & 0xf0) == 0xf0
+}
+
+fn is_denied_outbound_webhook_ipv6(ip: Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    // `::` unspecified
+    if segments == [0; 8] {
+        return true;
+    }
+    // IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) forms inherit the
+    // embedded IPv4 restrictions; `::1` loopback is allowed.
+    let embedded = if segments[..5].iter().all(|s| *s == 0) && segments[5] == 0xffff {
+        Some(Ipv4Addr::from(
+            ((segments[6] as u32) << 16) | segments[7] as u32,
+        ))
+    } else if segments[..6].iter().all(|s| *s == 0) && !(segments[6] == 0 && segments[7] <= 1) {
+        Some(Ipv4Addr::from(
+            ((segments[6] as u32) << 16) | segments[7] as u32,
+        ))
+    } else {
+        None
+    };
+    if let Some(v4) = embedded {
+        return is_denied_outbound_webhook_ipv4(v4);
+    }
+    let first = segments[0];
+    // fe80::/10 link-local
+    (first & 0xffc0) == 0xfe80
+        // ff00::/8 multicast
+        || (first & 0xff00) == 0xff00
+        // AWS IPv6 metadata endpoint prefix fd00:ec2::/32
+        || (segments[0] == 0xfd00 && segments[1] == 0x0ec2)
+}
+
+fn denied_outbound_webhook_ip_message(host: &str, ip: &str) -> String {
+    format!(
+        "Outbound webhook host '{}' targets denied IP address {} (link-local, metadata, multicast, reserved, or unspecified range)",
+        host, ip
+    )
+}
+
+fn denied_outbound_webhook_literal_message(host: &str) -> String {
+    format!(
+        "Outbound webhook URL host '{}' is in a denied link-local, metadata, multicast, reserved, or unspecified IP range",
+        host
+    )
+}
+
+/// Validates a list of resolved addresses for an outbound webhook host, rejecting any address
+/// in a denied link-local/metadata/multicast/reserved/unspecified range.
+pub fn validate_outbound_webhook_resolved_ips(
+    host: &str,
+    resolved_ips: &[IpAddr],
+) -> Result<(), String> {
+    for ip in resolved_ips {
+        if is_denied_outbound_webhook_ip(*ip) {
+            return Err(denied_outbound_webhook_ip_message(host, &ip.to_string()));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_outbound_webhook_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -376,7 +461,49 @@ pub fn validate_outbound_webhook_url(raw: &str) -> Result<String, String> {
             "Outbound webhook URL must use http:// or https:// with a valid host".to_string(),
         );
     }
+    match parsed.host() {
+        Some(Host::Ipv4(ip)) => {
+            if is_denied_outbound_webhook_ip(IpAddr::V4(ip)) {
+                return Err(denied_outbound_webhook_literal_message(&ip.to_string()));
+            }
+        }
+        Some(Host::Ipv6(ip)) => {
+            if is_denied_outbound_webhook_ip(IpAddr::V6(ip)) {
+                return Err(denied_outbound_webhook_literal_message(&ip.to_string()));
+            }
+        }
+        Some(Host::Domain(domain)) => {
+            // Defensive: catch IP literals that `Url` kept as a domain (e.g. trailing dot).
+            if let Ok(ip) = domain.trim_end_matches('.').parse::<IpAddr>() {
+                if is_denied_outbound_webhook_ip(ip) {
+                    return Err(denied_outbound_webhook_literal_message(domain));
+                }
+            }
+        }
+        None => {}
+    }
     Ok(trimmed.to_string())
+}
+
+/// Delivery-time SSRF guard: re-validates literal hosts and, for hostnames, resolves the host
+/// (best effort) and rejects targets resolving into denied link-local/metadata/reserved ranges.
+/// Resolution failures are ignored so the HTTP client can surface ordinary network errors.
+async fn validate_outbound_webhook_delivery_target(raw: &str) -> Result<(), String> {
+    let normalized = validate_outbound_webhook_url(raw)?;
+    let parsed =
+        Url::parse(&normalized).map_err(|e| format!("Invalid outbound webhook URL: {}", e))?;
+    let Some(Host::Domain(host)) = parsed.host() else {
+        // Literal IP hosts were already classified by `validate_outbound_webhook_url`.
+        return Ok(());
+    };
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    match tokio::net::lookup_host((host, port)).await {
+        Ok(addrs) => {
+            let ips: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
+            validate_outbound_webhook_resolved_ips(host, &ips)
+        }
+        Err(_) => Ok(()),
+    }
 }
 
 pub fn normalize_outbound_events(events: &[String]) -> Result<Vec<String>, String> {
@@ -3129,6 +3256,13 @@ async fn deliver_single_outbound_webhook(
         }
 
         attempt_count = (attempt + 1) as i64;
+        // Delivery-time SSRF guard: reject literal hosts in denied ranges and hostnames that
+        // resolve into those ranges before issuing any HTTP request.
+        if let Err(reason) = validate_outbound_webhook_delivery_target(&webhook.url).await {
+            last_http_status = None;
+            last_error = Some(reason);
+            break;
+        }
         let ts_header = Utc::now().timestamp().to_string();
 
         let mut req = client

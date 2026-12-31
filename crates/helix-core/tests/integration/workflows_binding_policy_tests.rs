@@ -2895,3 +2895,74 @@ async fn fallback_unknown_model_diagnostic_is_bounded_across_validation_preview_
     );
     handle.abort();
 }
+
+#[tokio::test]
+async fn corrupt_team_preset_roles_json_is_structured_error_in_validator_and_compiler() {
+    let fx = setup_policy_fixture().await;
+    let preset = create_team_preset(
+        &fx.db,
+        TeamPresetInput {
+            name: "Corrupt Preset".to_string(),
+            description: String::new(),
+            project_id: None,
+            roles: vec![TeamRoleConfig {
+                role: "implementer".to_string(),
+                label: "Implementer".to_string(),
+                agent_connection_id: Some(fx.claude_a.id.clone()),
+                agent_kind: None,
+                agent_name: None,
+                config_options: std::collections::HashMap::new(),
+                instructions: String::new(),
+                enabled: true,
+                target_node_id: None,
+            }],
+            max_parallel_workers: 3,
+            max_retries: 10,
+            auto_run_plan: false,
+            auto_approve_workers: true,
+            auto_merge_worktrees: true,
+            is_default: false,
+        },
+    )
+    .await
+    .expect("create preset to corrupt");
+    query("UPDATE team_presets SET roles_json = ? WHERE id = ?")
+        .bind("{not-valid-json")
+        .bind(&preset.id)
+        .execute(&fx.db)
+        .await
+        .expect("corrupt team preset roles_json");
+
+    let yaml = workflow_yaml(
+        "  preset: Corrupt Preset\n",
+        "",
+        &agent_step("implement", Some("implementer"), ""),
+        None,
+    );
+
+    let result = validate_workflow_with_db(
+        &fx.db,
+        &yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&fx.project.id),
+    )
+    .await;
+    assert!(!result.valid, "corrupt preset roles must fail validation");
+    let diag = find_diag(&result, "PRESET_ROLES_INVALID").expect("PRESET_ROLES_INVALID diagnostic");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
+    assert_eq!(diag.path, "team.preset");
+    assert!(diag.line.is_some());
+    assert!(diag.message.contains("Corrupt Preset"), "message={}", diag.message);
+    assert!(diag.message.contains(&preset.id), "message={}", diag.message);
+
+    let err = compile_yaml_detailed(
+        &fx.db,
+        &yaml,
+        CompileArgs::new(&fx.session.id, Some(&fx.project.id)),
+    )
+    .await
+    .expect_err("corrupt preset roles must fail compilation instead of falling back");
+    assert_eq!(err.code, "PRESET_ROLES_INVALID");
+    assert!(err.message.contains("Corrupt Preset"), "message={}", err.message);
+    assert!(err.message.contains(&preset.id), "message={}", err.message);
+}

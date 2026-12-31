@@ -1942,6 +1942,218 @@ stages:
     assert!(unknown.iter().any(|d| d.message.contains("'note'")));
 }
 
+#[test]
+fn validator_allows_runtime_loop_and_human_gate_outputs_and_rejects_unknown_keys() {
+    let valid_yaml = r#"apiVersion: helix.workflow/v1
+id: runtime-outputs-valid
+name: Runtime Outputs Valid
+version: 1
+mode: strict
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: approve
+        kind: human_gate
+        title: Approve
+        prompt: "Approve?"
+  - id: loop
+    name: Loop
+    steps:
+      - id: review
+        kind: loop
+        title: Review Loop
+        maxIterations: 2
+        evaluator:
+          prompt: "Evaluate"
+          outputs:
+            confidence:
+              type: string
+              required: false
+        fixer:
+          prompt: "Fix"
+  - id: fail_loop
+    name: Fail Loop
+    steps:
+      - id: review_fail
+        kind: loop
+        title: Review Fail Loop
+        maxIterations: 2
+        onExhausted: fail
+        evaluator:
+          prompt: "Evaluate"
+        fixer:
+          prompt: "Fix"
+  - id: consume
+    name: Consume
+    steps:
+      - id: consume_check
+        kind: check
+        title: Consume Runtime Outputs
+        command: "echo ${{ steps.approve.outputs.decision }} ${{ steps.approve.outputs.note }} ${{ steps.approve.outputs.resolvedAt }} ${{ steps.review.outputs.verdict }} ${{ steps.review.outputs.passed }} ${{ steps.review.outputs.exhausted }} ${{ steps.review.outputs.maxIterations }} ${{ steps.review.outputs.telemetry }} ${{ steps.review.outputs.totalDurationMs }} ${{ steps.review.outputs.lastPostFixCheck }} ${{ steps.review.outputs.confidence }} ${{ steps.review.outputs.decision }} ${{ steps.review.outputs.note }} ${{ steps.review.outputs.resolvedAt }} ${{ steps.review.outputs.approvedByHuman }} ${{ steps.review_fail.outputs.exhausted }} ${{ steps.review_fail.outputs.passed }} ${{ steps.review_fail.outputs.maxIterations }} ${{ steps.review_fail.outputs.telemetry }} ${{ steps.review_fail.outputs.totalDurationMs }} ${{ steps.review_fail.outputs.lastPostFixCheck }}"
+        expect: exit_0
+"#;
+    let valid = validate_workflow(valid_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        valid.valid && valid.diagnostics.is_empty(),
+        "runtime-emitted loop/human_gate outputs must validate: {:?}",
+        valid.diagnostics
+    );
+
+    let invalid_yaml = r#"apiVersion: helix.workflow/v1
+id: runtime-outputs-invalid
+name: Runtime Outputs Invalid
+version: 1
+mode: strict
+stages:
+  - id: gate
+    name: Gate
+    steps:
+      - id: approve
+        kind: human_gate
+        title: Approve
+        prompt: "Approve?"
+  - id: loop
+    name: Loop
+    steps:
+      - id: review
+        kind: loop
+        title: Review Loop
+        maxIterations: 2
+        onExhausted: fail
+        evaluator:
+          prompt: "Evaluate"
+        fixer:
+          prompt: "Fix"
+  - id: consume
+    name: Consume
+    steps:
+      - id: consume_check
+        kind: check
+        title: Consume Unknown Outputs
+        command: "echo ${{ steps.approve.outputs.approvedByHuman }} ${{ steps.review.outputs.unknownField }} ${{ steps.review.outputs.decision }} ${{ steps.review.outputs.approvedByHuman }}"
+        expect: exit_0
+"#;
+    let invalid = validate_workflow(invalid_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!invalid.valid);
+    let unknown: Vec<_> = invalid
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "UNKNOWN_OUTPUT_REFERENCE")
+        .collect();
+    assert_eq!(
+        unknown.len(),
+        4,
+        "expected 4 UNKNOWN_OUTPUT_REFERENCE diagnostics, got: {:?}",
+        invalid.diagnostics
+    );
+    assert!(unknown
+        .iter()
+        .any(|d| d.message.contains("'approvedByHuman'") && d.message.contains("'approve'")));
+    assert!(unknown
+        .iter()
+        .any(|d| d.message.contains("'unknownField'")));
+    assert!(unknown
+        .iter()
+        .filter(|d| d.message.contains("'review'"))
+        .any(|d| d.message.contains("'decision'")));
+    assert!(unknown
+        .iter()
+        .filter(|d| d.message.contains("'review'"))
+        .any(|d| d.message.contains("'approvedByHuman'")));
+}
+
+#[test]
+fn validator_rejects_on_fail_route_to_with_fail_or_human_gate_action() {
+    let conflict_yaml = r#"apiVersion: helix.workflow/v1
+id: onfail-conflict
+name: OnFail Conflict
+version: 1
+mode: strict
+stages:
+  - id: fix
+    name: Fix
+    steps:
+      - id: prepare_fix
+        kind: check
+        title: Prepare Fix
+        command: echo fix
+        expect: exit_0
+  - id: verify
+    name: Verify
+    steps:
+      - id: verify_fail
+        kind: check
+        title: Verify Fail
+        command: echo verify
+        expect: exit_0
+        onFail:
+          routeTo: prepare_fix
+          action: fail
+      - id: verify_gate
+        kind: check
+        title: Verify Gate
+        command: echo verify
+        expect: exit_0
+        onFail:
+          routeTo: prepare_fix
+          action: human_gate
+"#;
+    let res = validate_workflow(conflict_yaml, Some(WorkflowFormat::Yaml));
+    assert!(!res.valid);
+    let conflicts: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "CONFLICTING_ON_FAIL_ROUTE_TO_ACTION")
+        .collect();
+    assert_eq!(
+        conflicts.len(),
+        2,
+        "expected both fail and human_gate combinations to be rejected: {:?}",
+        res.diagnostics
+    );
+    for d in &conflicts {
+        assert_eq!(d.severity, WorkflowDiagnosticSeverity::Error);
+        assert!(d.path.ends_with(".onFail.routeTo"), "path={}", d.path);
+        assert!(d.message.contains("routeTo"));
+    }
+    assert!(conflicts.iter().any(|d| d.message.contains("'fail'")));
+    assert!(conflicts.iter().any(|d| d.message.contains("'human_gate'")));
+
+    let continue_yaml = r#"apiVersion: helix.workflow/v1
+id: onfail-route-continue
+name: OnFail Route Continue
+version: 1
+mode: strict
+stages:
+  - id: fix
+    name: Fix
+    steps:
+      - id: prepare_fix
+        kind: check
+        title: Prepare Fix
+        command: echo fix
+        expect: exit_0
+  - id: verify
+    name: Verify
+    steps:
+      - id: verify_ok
+        kind: check
+        title: Verify OK
+        command: echo verify
+        expect: exit_0
+        onFail:
+          routeTo: prepare_fix
+          action: continue
+"#;
+    let dirs = validate_workflow(continue_yaml, Some(WorkflowFormat::Yaml));
+    assert!(
+        dirs.valid && dirs.diagnostics.is_empty(),
+        "routeTo with action: continue must stay valid: {:?}",
+        dirs.diagnostics
+    );
+}
+
 #[tokio::test]
 async fn discovery_five_tier_precedence_counts_and_untracked_first_workflow() {
     let db = init_memory_db().await.unwrap();

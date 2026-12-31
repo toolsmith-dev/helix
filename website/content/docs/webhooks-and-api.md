@@ -319,6 +319,8 @@ For no-code tools where raw-body HMAC signing is inconvenient, configure the inb
 
 Helix emits signed outbound webhook deliveries asynchronously so receiver latency or outages never block workflow execution.
 
+Outbound webhook URLs must use `http://` or `https://` and may not target link-local, metadata, multicast, reserved, or unspecified addresses (including IPv4-mapped IPv6 forms and AWS IPv6 metadata `fd00:ec2::254`). Hostnames are re-resolved at delivery time and rejected if they resolve into those ranges. Loopback (`127.0.0.0/8`, `::1`), RFC1918 private networks, and IPv6 ULA (`fc00::/7`) remain allowed intentionally so local QA and local workflow receivers keep working.
+
 ### Lifecycle Events
 
 | Event Name | Emitted When |
