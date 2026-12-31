@@ -15,8 +15,8 @@ use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::Project;
 use crate::notifications::{
-    self, CreateNotificationInput, NOTIFICATION_KIND_ERROR, NOTIFICATION_KIND_WEBHOOK_FAILURE,
-    NOTIFICATION_URGENCY_INFO,
+    self, CreateNotificationInput, NOTIFICATION_KIND_COMPLETION, NOTIFICATION_KIND_ERROR,
+    NOTIFICATION_KIND_WEBHOOK_FAILURE, NOTIFICATION_URGENCY_INFO,
 };
 use crate::secrets::SecretStore;
 use crate::service::{self, AcpSessionManager, HeadlessPermissionPolicy};
@@ -1437,6 +1437,34 @@ async fn finish_automation_run(
     .execute(db)
     .await;
 
+    if status == RUN_STATUS_COMPLETED && automation.notify_on_completion {
+        let body = output_summary
+            .clone()
+            .unwrap_or_else(|| "Completed successfully.".to_string());
+        let _ = notifications::create_notification(
+            db,
+            sink,
+            CreateNotificationInput {
+                project_id: automation.project_id.clone(),
+                session_id: session_id.map(str::to_string),
+                kind: Some(NOTIFICATION_KIND_COMPLETION.to_string()),
+                urgency: Some(NOTIFICATION_URGENCY_INFO.to_string()),
+                title: format!("Automation completed: {}", automation.name),
+                body: Some(truncate_summary(&body, 300)),
+                action_payload_json: Some(
+                    json!({
+                        "automationId": automation.id,
+                        "runId": run_id,
+                        "trigger": trigger,
+                        "webhookDeliveryId": webhook_delivery_id,
+                    })
+                    .to_string(),
+                ),
+            },
+        )
+        .await;
+    }
+
     if status == RUN_STATUS_FAILED && automation.notify_on_failure {
         let notif_kind = if trigger == RUN_TRIGGER_WEBHOOK
             || trigger == RUN_TRIGGER_SOURCE_CONTROL_EVENT
@@ -1489,23 +1517,10 @@ async fn finish_automation_run(
             }),
         );
 
-        let should_notify = (status == RUN_STATUS_COMPLETED && automation.notify_on_completion)
-            || (status == RUN_STATUS_FAILED && automation.notify_on_failure);
-        if should_notify {
-            let title = if status == RUN_STATUS_COMPLETED {
-                format!("Automation completed: {}", automation.name)
-            } else {
-                format!("Automation failed: {}", automation.name)
-            };
-            let body = if status == RUN_STATUS_COMPLETED {
-                output_summary
-                    .clone()
-                    .unwrap_or_else(|| "Completed successfully.".to_string())
-            } else {
-                error
-                    .clone()
-                    .unwrap_or_else(|| "Automation run failed.".to_string())
-            };
+        if status == RUN_STATUS_FAILED && automation.notify_on_failure {
+            let body = error
+                .clone()
+                .unwrap_or_else(|| "Automation run failed.".to_string());
             sink.emit(
                 "automation-notification",
                 json!({
@@ -1515,7 +1530,7 @@ async fn finish_automation_run(
                     "status": status,
                     "sessionId": session_id,
                     "queuedTaskId": queued_task_id,
-                    "title": title,
+                    "title": format!("Automation failed: {}", automation.name),
                     "body": truncate_summary(&body, 220),
                 }),
             );

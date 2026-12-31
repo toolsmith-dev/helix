@@ -1701,6 +1701,13 @@ stages:
         "expected structured stderr_tail rework note, got: {:?}",
         snap_recover.notes
     );
+    assert!(
+        snap_recover.notes.iter().any(|n| n
+            .content
+            .starts_with("Auto-routing verify_fix back to prepare_fix (retry 1/2):")),
+        "expected auto-routing note to use configured maxIterations cap (1/2), got: {:?}",
+        snap_recover.notes
+    );
 
     // 6B. Cap exhaustion path: check always fails -> routes exactly `maxIterations` (2) times, then fails cleanly
     let temp_exhaust = TempDir::new("helix-wf-rework-cap");
@@ -1824,6 +1831,166 @@ stages:
         .as_deref()
         .unwrap_or("")
         .contains("ERR_PERMANENT_FAILURE"));
+    assert!(
+        snap_exhaust.notes.iter().any(|n| n
+            .content
+            .starts_with("Auto-routing verify_broken back to broken_fix (retry 1/2):")),
+        "expected auto-routing note retry 1/2, got: {:?}",
+        snap_exhaust.notes
+    );
+    assert!(
+        snap_exhaust.notes.iter().any(|n| n
+            .content
+            .starts_with("Auto-routing verify_broken back to broken_fix (retry 2/2):")),
+        "expected auto-routing note retry 2/2, got: {:?}",
+        snap_exhaust.notes
+    );
+}
+
+async fn run_failing_route_to_check_workflow(
+    db: &helix_core::db::Db,
+    max_iterations: u32,
+) -> helix_core::teamwork::TeamworkRunSnapshot {
+    let temp_dir = TempDir::new(&format!("helix-wf-route-note-cap-{}", max_iterations));
+    let project = service::create_project(
+        db,
+        format!("Route Note Cap Project {}", max_iterations),
+        String::new(),
+        String::new(),
+        temp_dir.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let session = service::create_session(
+        db,
+        Some(project.id.clone()),
+        format!("Route Note Cap Session {}", max_iterations),
+        None,
+    )
+    .await
+    .expect("create session");
+    let yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: route-note-cap-{n}
+name: Route Note Cap {n}
+version: 1
+mode: strict
+stages:
+  - id: fix
+    name: Attempt Fix
+    steps:
+      - id: attempt_fix
+        kind: check
+        title: Attempt Fix
+        command: "{attempt}"
+        expect: exit_0
+  - id: verify
+    name: Verify Failure
+    steps:
+      - id: verify_failure
+        kind: check
+        title: Verify Failure
+        command: "{verify}"
+        expect: exit_0
+        onFail:
+          routeTo: attempt_fix
+          maxIterations: {n}
+"#,
+        n = max_iterations,
+        attempt = cmd_echo_stdout("NOOP_ATTEMPT").replace('"', "\\\""),
+        verify = cmd_echo_stderr_and_exit("ERR_ROUTE_NOTE_CAP", 1).replace('"', "\\\""),
+    );
+    let saved = save_workflow(
+        db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: Some(format!("route-note-cap-{}", max_iterations)),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml,
+        },
+    )
+    .await
+    .expect("save route note workflow");
+    let (run, _) = compile_and_persist_workflow_run(
+        None,
+        db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id,
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("compile route note workflow");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    execute_teamwork_dag(None, db.clone(), Arc::clone(&acp_manager), run.id.clone()).await;
+    get_teamwork_run_snapshot(db, run.id)
+        .await
+        .expect("route note snapshot")
+}
+
+#[tokio::test]
+async fn shell_check_on_fail_route_to_note_uses_configured_max_iterations() {
+    let db = init_memory_db().await.expect("init db");
+
+    for max_iters in [1u32, 3] {
+        let snap = run_failing_route_to_check_workflow(&db, max_iters).await;
+        let by_key: HashMap<&str, _> = snap
+            .tasks
+            .iter()
+            .map(|t| (t.task_key.as_str(), t))
+            .collect();
+        assert_eq!(by_key["attempt_fix"].retry_count, max_iters as i64);
+        assert_eq!(by_key["verify_failure"].status, "failed");
+        assert_eq!(by_key["verify_failure"].loop_iteration, max_iters as i64);
+
+        let auto_route_notes: Vec<&str> = snap
+            .notes
+            .iter()
+            .map(|n| n.content.as_str())
+            .filter(|c| c.starts_with("Auto-routing verify_failure back to attempt_fix "))
+            .collect();
+        assert_eq!(
+            auto_route_notes.len(),
+            max_iters as usize,
+            "expected {} auto-routing notes for maxIterations={}, got: {:?}",
+            max_iters,
+            max_iters,
+            auto_route_notes
+        );
+        for retry in 1..=max_iters {
+            let expected = format!(
+                "Auto-routing verify_failure back to attempt_fix (retry {}/{}):",
+                retry, max_iters
+            );
+            assert!(
+                auto_route_notes.iter().any(|c| c.starts_with(&expected)),
+                "expected auto-routing note '{}' for maxIterations={}, got: {:?}",
+                expected,
+                max_iters,
+                auto_route_notes
+            );
+        }
+        assert!(
+            auto_route_notes.iter().all(|c| !c.contains("/10)")),
+            "auto-routing note must use configured cap {} instead of default max_retries for maxIterations={}: {:?}",
+            max_iters,
+            max_iters,
+            auto_route_notes
+        );
+    }
 }
 
 async fn compile_shell_check_onfail_workflow(
@@ -2595,6 +2762,8 @@ stages:
         when: "${{{{ inputs.include_ui == true }}}}"
         command: "{echo_ui}"
         expect: exit_0
+        onFail:
+          action: human_gate
   - id: stage2
     name: Stage 2
     steps:
@@ -2681,6 +2850,34 @@ stages:
         &ctx_skipped
     )
     .unwrap());
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.check_frontend.outputs.decision == null && steps.check_frontend.outputs.note == null && steps.check_frontend.outputs.resolvedAt == null && steps.check_frontend.outputs.approvedByHuman == null }}",
+            &ctx_skipped
+        )
+        .unwrap()
+    );
+
+    // A completed passed onFail=human_gate check that never gated resolves gate output
+    // refs to null instead of failing template lookup.
+    let mut passed_check_tasks = tasks.clone();
+    passed_check_tasks[1].status = "completed".to_string();
+    passed_check_tasks[1].outputs_json = Some(
+        json!({
+            "exit_code": 0,
+            "passed": true,
+            "stdout_tail": "UI_CHECK",
+        })
+        .to_string(),
+    );
+    let ctx_passed = TemplateContext::from_run_and_tasks(&run, &passed_check_tasks, None);
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.check_frontend.outputs.passed == true && steps.check_frontend.outputs.decision == null && steps.check_frontend.outputs.approvedByHuman == null }}",
+            &ctx_passed
+        )
+        .unwrap()
+    );
 
     // End-to-end DAG execution: Stage 1 steps skip cleanly, Stage 2 `when:` evaluates
     // against both skipped steps' outputs without error and executes `check_after_skip`!
