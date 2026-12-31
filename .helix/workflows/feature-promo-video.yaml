@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-promo-video
 name: Feature Promo Video
-description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none.
+description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none. Optional Edge TTS voiceover (voiceover=edge) narrates the intro, scenes, and outro, fits the timeline to actual TTS durations, and ducks music under speech.
 version: 1
 category: media
 mode: strict
@@ -79,6 +79,19 @@ inputs:
     placeholder: "auto | none | C:\\path\\to\\track.mp3"
     description: "auto (default) synthesizes the deterministic tech-forward promo soundtrack via scripts/promo-video/generate-promo-music.mjs (118 BPM melodic synthwave groove driven by the storyboard music direction, rhythmic drop at the intro/demo cut, warm pad resolve in the outro); none renders silent; or pass a local .mp3/.wav/.m4a path to loop and fade under the video (absolute path recommended)."
     default: auto
+  voiceover:
+    type: enum
+    label: Voiceover
+    placeholder: "none (default) | edge"
+    description: "Optional narration: none (default) renders the video exactly as before without narration; edge synthesizes Edge TTS narration for the intro, every scene, and the outro via scripts/promo-video/generate-promo-narration.mjs (requires Python with the edge-tts package), fits the timeline to actual TTS durations, and ducks music under speech."
+    default: none
+    values: [none, edge]
+  narration_voice:
+    type: string
+    label: Narration Voice
+    placeholder: "en-US-AndrewNeural"
+    description: "Microsoft Edge TTS voice ID used when voiceover is edge (for example en-US-AndrewNeural, en-GB-SoniaNeural, en-US-EmmaMultilingualNeural). Ignored when voiceover is none."
+    default: en-US-AndrewNeural
 
 stages:
   - id: prepare
@@ -102,6 +115,18 @@ stages:
         command: ffmpeg -version
         expect: exit_0
         timeoutSeconds: 60
+        onFail:
+          action: fail
+
+      - id: check_narration_tools
+        kind: check
+        title: Verify Edge TTS Narration Toolchain
+        when: "${{ inputs.voiceover == 'edge' }}"
+        dependsOn:
+          - check_repo_root
+        command: node scripts/promo-video/generate-promo-narration.mjs --check
+        expect: exit_0
+        timeoutSeconds: 120
         onFail:
           action: fail
 
@@ -207,6 +232,8 @@ stages:
           - Closing phrase (outro, use exactly): `${{ inputs.closing_phrase }}`
           - Target duration: `${{ inputs.duration_seconds }}` seconds
           - Video theme: `${{ inputs.theme }}` (`dark` or `light`)
+          - Voiceover: `${{ inputs.voiceover }}` (`none` = no narration, `edge` = Edge TTS narration)
+          - Narration voice: `${{ inputs.narration_voice }}` (used when voiceover is `edge`)
 
           Output video filename (`video_filename`): derive it deterministically from the video title
           `${{ inputs.title }}`; it must stay identical across loop iterations:
@@ -239,18 +266,25 @@ stages:
             "title": "Video title (exact input title)",
             "closingPhrase": "Exact closing phrase input",
             "theme": "dark or light (exact input theme)",
-            "intro": { "durationSeconds": 3.5 },
+            "intro": {
+              "durationSeconds": 3.5,
+              "narration": "Spoken intro line (required when voiceover is edge)"
+            },
             "scenes": [
               {
                 "id": "short-kebab-id",
                 "view": "View / feature name shown in the header",
                 "caption": "One-sentence on-screen caption (max ~95 characters, plain text, no markdown)",
+                "narration": "Spoken narration for this scene (required when voiceover is edge)",
                 "screenshot": "/absolute/path/to/captured-screenshot.png",
                 "durationSeconds": 5.5,
                 "zoom": { "from": 1.0, "to": 1.05, "originX": 0.5, "originY": 0.5 }
               }
             ],
-            "outro": { "durationSeconds": 3.5 },
+            "outro": {
+              "durationSeconds": 3.5,
+              "narration": "Spoken outro line (required when voiceover is edge)"
+            },
             "music": {
               "style": "Music style",
               "mood": "Mood",
@@ -263,11 +297,24 @@ stages:
 
           Storyboard rules:
           - Use only screenshot paths that exist in the manifest (absolute paths).
-          - 1-12 scenes; each scene 3-10 seconds; intro 3-4 seconds; outro 3-4 seconds; total duration
-            (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}` seconds.
-          - Cover every requested view / feature at least once; if a view has multiple strong states, use
-            separate scenes for them. Order scenes so the storyline flows logically and ends on the strongest
-            feature.
+          - Voiceover `none` (default): 1-12 scenes; each scene 3-10 seconds; intro 3-4 seconds; outro
+            3-4 seconds; total duration (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}`
+            seconds. `narration` fields are optional/ignored.
+          - Voiceover `edge` (narrated mode): provide a spoken `narration` for `intro`, every scene, and
+            `outro` on top of the existing fields; for each scene also keep an independent, short on-screen
+            `caption` (≤95 chars) that complements the narration rather than repeating it (intro/outro
+            on-screen text remains the title and closing phrase).
+            Narrated scenes run 4-20 seconds; narrated intro and outro run 3-15 seconds; total duration
+            (intro + scenes + outro) must stay within 15% of `${{ inputs.duration_seconds }}` seconds (for the
+            165s narrated run, land in 150-180s). The planner sizes estimated durations; the renderer fits
+            the timeline to actual Edge TTS durations, so leave headroom and do not rely on tight timings.
+            Write narration for the ear: natural, spoken-friendly sentences; avoid ambiguous initialisms
+            like "DAG" or "OMP" (spell them out or phrase them naturally). The on-screen caption and spoken
+            narration must complement each other, not duplicate word-for-word.
+          - Cover every requested view / feature at least once and make sure all requested beats are covered
+            by both captions and (when voiceover is `edge`) narration; if a view has multiple strong states,
+            use separate scenes for them. Order scenes so the storyline flows logically and ends on the
+            strongest feature.
           - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no quotation
             marks around the caption.
           - `zoom` is optional (defaults: from 1.0, to 1.05, origin center); keep from/to between 0.9 and 1.3.
@@ -278,7 +325,9 @@ stages:
             a 118 BPM melodic synthwave groove driven by your `music` block (tempoBpm, energyArc, style,
             instruments, notes), with the rhythmic drop at the intro/demo cut and a warm major-family pad
             resolve in the outro; your `music` block records the creative direction for that soundtrack and
-            for swapping in a custom track.
+            for swapping in a custom track. When voiceover is `edge`, the renderer additionally synthesizes
+            Edge TTS narration in voice `${{ inputs.narration_voice }}`, fits segment durations to the actual
+            TTS clip length (plus lead-in/tail), and ducks the music under speech.
 
           Return `storyboard_path`, `script_path`, `music_direction` (one concise paragraph), `video_filename`
           (the computed output MP4 filename), and `summary`.
@@ -313,7 +362,7 @@ stages:
         title: Render Promo Video (Chrome CDP + ffmpeg)
         dependsOn:
           - write_storyboard
-        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
         expect: exit_0
         timeoutSeconds: 1200
         onFail:
@@ -348,6 +397,8 @@ stages:
               music input mode: `${{ inputs.music }}` (`auto` = synthesized tech-forward promo soundtrack
               via `scripts/promo-video/generate-promo-music.mjs`, a 118 BPM groove driven by the storyboard
               music direction with the rhythmic drop at the intro/demo cut, `none` = silent, otherwise a custom track)
+            - Voiceover mode: `${{ inputs.voiceover }}` (`none` = no narration; `edge` = narrated via Edge TTS
+              in voice `${{ inputs.narration_voice }}`)
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
@@ -362,8 +413,11 @@ stages:
             Previous findings to keep resolved: ${{ loop.previousFindings }}
             Last post-fix check stderr: ${{ loop.lastCheckStderr }}
 
-            Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings) and the
-            storyboard/script, then visually inspect `contact-sheet.png` and every extracted frame in `frames/`
+            Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings, and the
+            `voiceover` block when present: voice, per-segment transcript/hash, authored vs effective
+            durations, TTS durations, start/end timestamps, truncation flags, total narrated duration,
+            audio stream/loudness/peak details) and the storyboard/script, then visually inspect
+            `contact-sheet.png` and every extracted frame in `frames/`
             with your image-reading tool. Extract extra frames from the rendered video with ffmpeg (for example
             `ffmpeg -ss <t> -i "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
             -frames:v 1 -update 1 <out.png>`) when you need to check transitions, captions, logo/title
@@ -379,9 +433,19 @@ stages:
             - Intro/outro typography is centered, balanced, and readable; logo and text are not overlapping.
             - Timing is close to the target duration; pacing feels deliberate; no black/blank/broken frames,
               no flash frames, no cut-off fade.
-            - Video metadata is healthy: width/height, fps, h264 yuv420p, and audio matches the music input
-              (`auto`/custom must have an AAC audio track, `none` must have no audio track); music presence
-              matches the direction and the intro/demo transition timestamp.
+            - Video metadata is healthy: width/height, fps, h264 yuv420p, and audio matches the input modes
+              (`music: auto`/custom or `voiceover: edge` must have an AAC audio track; `music: none` with
+              `voiceover: none` must have no audio track); music presence matches the direction and the
+              intro/demo transition timestamp.
+            - When voiceover is `edge`: narration coverage is complete (the metadata `voiceover.segments`
+              has non-empty narration text/hash for the intro, every scene, and the outro), segment timings
+              are coherent (`startSeconds`/`endSeconds`, authored vs effective duration, `ttsDurationSeconds`,
+              no truncated clips: every segment has `truncated: false`), the total rendered duration lands
+              in the requested window (within 15% of `${{ inputs.duration_seconds }}`, i.e. 150-180s for the
+              165s narrated run), the audio stream is present with healthy loudness/peak metadata
+              (`voiceover.audio.stream` and `voiceover.audio.loudness`), music is ducked under speech so
+              narration stays primary, captions/frames remain legible and match the narration, and every
+              requested view/feature beat is covered by both visuals and spoken narration.
             - The review metadata, contact sheet, and frames were produced by the same render invocation as
               the canonical rendered video, and the video filename is `${{ steps.write_storyboard.outputs.video_filename }}`.
             - If a frame, metadata file, or audio expectation is missing or unreadable, set verdict `needs work`
@@ -417,6 +481,7 @@ stages:
             ${{ inputs.views }}
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Voiceover mode: `${{ inputs.voiceover }}` | Narration voice: `${{ inputs.narration_voice }}`
             Reviewer feedback:
             ${{ loop.lastEvaluatorOutputs.feedback }}
 
@@ -427,21 +492,26 @@ stages:
 
             Apply every improvement above. You may:
             - Edit the storyboard at `${{ steps.write_storyboard.outputs.storyboard_path }}` (scene order, scene
-              durations, captions, zoom/focus, music direction metadata). Keep `title` = `${{ inputs.title }}`,
+              durations, captions, zoom/focus, music direction metadata, and — when voiceover is `edge` —
+              narration text). Keep `title` = `${{ inputs.title }}`,
               `closingPhrase` = `${{ inputs.closing_phrase }}`, `theme` = `${{ inputs.theme }}`, and keep only
-              screenshots captured in the manifest. If you need a screenshot that was not captured, do not
-              fabricate one; note it in your summary so the reviewer knows.
+              screenshots captured in the manifest. When voiceover is `edge`, keep a spoken-friendly
+              `narration` on `intro`, every scene, and `outro` (avoid ambiguous initialisms like "DAG" or
+              "OMP"); you may rewrite narration lines and captions to fix coverage, wording, or timing. If you
+              need a screenshot that was not captured, do not fabricate one; note it in your summary so the
+              reviewer knows.
             - If the issue is in the renderer's visual layout, typography, logo/title/closing-pose, transitions,
-              or audio behavior, edit `scripts/promo-video/render-promo-video.mjs` and/or
-              `scripts/promo-video/render-client.js` in this worktree. Keep the renderer deterministic,
-              zero-dependency (Node builtins + Chrome/Edge CDP + ffmpeg), and Windows-compatible.
+              or audio behavior (including narration timing/ducking/loudness), edit
+              `scripts/promo-video/render-promo-video.mjs` and/or `scripts/promo-video/render-client.js` in
+              this worktree. Keep the renderer deterministic, zero-dependency (Node builtins + Chrome/Edge CDP +
+              ffmpeg + optional Python edge-tts), and Windows-compatible.
             - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, or the
               captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
 
             Re-render the canonical video and review artifacts in a single invocation (keep the canonical output
             filename `${{ steps.write_storyboard.outputs.video_filename }}` — do not rename or hard-code another):
             1. Run
-               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"`
+               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"`
                and fix any render error until it exits 0 and prints `PROMO_VIDEO_RENDERED`.
             2. Archive this iteration's inputs and outputs into
                `${{ run.artifactsDir }}/promo-video/iterations/iteration-${{ loop.iteration }}/` by copying
@@ -467,7 +537,7 @@ stages:
         postFixCheck:
           kind: check
           title: Re-render Video After Fix
-          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
           expect: exit_0
           timeoutSeconds: 1200
 
@@ -488,6 +558,7 @@ stages:
           Iterations used: ${{ steps.video_review_loop.outputs.iterationsUsed }} of ${{ steps.video_review_loop.outputs.maxIterations }}
           Closing phrase: `${{ inputs.closing_phrase }}`
           Theme: `${{ inputs.theme }}` | Target duration: `${{ inputs.duration_seconds }}`s | Music input: `${{ inputs.music }}`
+          Voiceover: `${{ inputs.voiceover }}` | Narration voice: `${{ inputs.narration_voice }}`
 
           Generated video filename: `${{ steps.write_storyboard.outputs.video_filename }}` (title-derived slug)
 
@@ -499,23 +570,31 @@ stages:
           - Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
           - Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
           - Review frames: `${{ run.artifactsDir }}/promo-video/review/frames/`
+          - Narration clip cache (when voiceover is `edge`): `${{ run.artifactsDir }}/promo-video/review/narration-cache/`
           - Iteration archive: `${{ run.artifactsDir }}/promo-video/iterations/`
 
-          Read `metadata.json` and the loop history if available, then write a concise report to
+          Read `metadata.json` (including the `voiceover` block when present), the loop history if available,
+          and the storyboard/script, then write a concise report to
           `${{ run.artifactsDir }}/promo-video/promo-report.md` covering:
-          - Final verdict and iterations used, with per-iteration changes and files touched
+          - Final verdict and iterations used, with per-iteration changes and files touched (loop history)
           - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
             resolution, fps, video/audio codecs, generated video filename
             (`${{ steps.write_storyboard.outputs.video_filename }}`), and final MP4 path
+          - Narration: voiceover mode and voice; when voiceover is `edge`, include the full narration
+            transcript, per-segment timings (authored vs effective durations, TTS duration, start/end,
+            truncation flags), total narrated duration, audio stream/loudness/peak metadata, and where the
+            narration clips are cached; when `none`, state that narration was disabled
           - Music: the planner's music direction and how the audio was produced (synthesized tech-forward promo
             soundtrack via `scripts/promo-video/generate-promo-music.mjs` for `auto`: a 118 BPM tech-forward
             melodic synthwave groove driven by the storyboard music direction, with the rhythmic drop at the
             intro/demo cut and a warm Cmaj9/Cmaj7 pad resolve in the outro; custom track path muxed/faded; or
-            silent for `none`), noting that the music direction is guidance for swapping in a studio track
+            silent for `none`), noting that the music direction is guidance for swapping in a studio track;
+            when voiceover is `edge`, note that music is ducked under narration with sidechain compression
           - Toolchain assumptions: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, Chrome/Edge discovered via CDP,
-            storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
+            Python + `edge-tts` via `scripts/promo-video/generate-promo-narration.mjs` when voiceover is
+            `edge`, storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
           - Paths to the final video (with its generated filename), storyboard, script, contact sheet, metadata,
-            and review frames
+            narration cache, and review frames
           - Any remaining polish ideas that did not block the `looking good` verdict or anything that could
             not be captured/verified
 

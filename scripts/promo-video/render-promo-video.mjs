@@ -31,6 +31,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generatePromoMusic, PROMO_MUSIC_SOURCE } from "./generate-promo-music.mjs";
+import {
+  DEFAULT_LEAD_IN_SECONDS,
+  DEFAULT_RATE as DEFAULT_NARRATION_RATE,
+  DEFAULT_TAIL_SECONDS,
+  DEFAULT_VOICE as DEFAULT_NARRATION_VOICE,
+  buildNarrationTimeline,
+  collectNarrationSegments,
+  computeEffectiveDuration,
+  defaultNarrationCacheDir,
+  synthesizeNarration,
+  validateVoiceId,
+} from "./generate-promo-narration.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,6 +55,8 @@ export const DEFAULT_WIDTH = 1920;
 export const DEFAULT_HEIGHT = 1080;
 export const DEFAULT_INTRO_SECONDS = 3.5;
 export const DEFAULT_OUTRO_SECONDS = 3.5;
+export const DEFAULT_VOICEOVER = "none";
+export const DEFAULT_VOICE = DEFAULT_NARRATION_VOICE;
 const MAX_SCENES = 12;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -95,6 +109,11 @@ Options:
                             soundtrack (118 BPM groove driven by storyboard music direction),
                             none renders silent, or pass a local audio file to loop+mux
                             (default: auto)
+  --voiceover <none|edge>   Optional Edge TTS voiceover narration: none renders without
+                            narration (default), edge synthesizes narration for intro,
+                            scenes, and outro and ducks music under speech
+  --voice <id>              Edge TTS voice ID used with --voiceover edge
+                            (default: ${DEFAULT_VOICE})
   --review-dir <dir>        Write metadata.json, frames/, and contact-sheet.png for review
   --fps <n>                 Frames per second (default: ${DEFAULT_FPS})
   --width <n>               Output width in pixels (default: ${DEFAULT_WIDTH})
@@ -111,6 +130,8 @@ export function parseArgs(argv) {
     storyboard: null,
     outPath: null,
     music: "auto",
+    voiceover: DEFAULT_VOICEOVER,
+    voice: DEFAULT_VOICE,
     reviewDir: null,
     fps: DEFAULT_FPS,
     width: DEFAULT_WIDTH,
@@ -155,6 +176,17 @@ export function parseArgs(argv) {
       case "--music":
         opts.music = nextVal();
         break;
+      case "--voiceover": {
+        const raw = nextVal().trim().toLowerCase();
+        if (raw !== "none" && raw !== "edge") {
+          throw new Error(`Invalid --voiceover "${raw}" (expected none or edge)`);
+        }
+        opts.voiceover = raw;
+        break;
+      }
+      case "--voice":
+        opts.voice = nextVal();
+        break;
       case "--review-dir":
         opts.reviewDir = nextVal();
         break;
@@ -185,6 +217,10 @@ export function parseArgs(argv) {
       default:
         throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+  opts.voice = String(opts.voice ?? DEFAULT_VOICE).trim() || DEFAULT_VOICE;
+  if (opts.voiceover === "edge") {
+    opts.voice = validateVoiceId(opts.voice);
   }
   return opts;
 }
@@ -270,6 +306,17 @@ function resolveScreenshotPath(rawPath, storyboardDir, repoRoot) {
   );
 }
 
+function readOptionalNarration(container, label) {
+  if (!container || typeof container !== "object" || Array.isArray(container)) return null;
+  const raw = container.narration ?? container.narrationText ?? container.narration_text;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new Error(`${label} narration must be a string`);
+  }
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
 /**
  * Validate + normalize a storyboard authored by the Neon planner. Accepts both
  * camelCase and snake_case keys so small LLM formatting variations do not fail
@@ -299,12 +346,14 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
   if (introDurationSeconds < 1 || introDurationSeconds > 20) {
     throw new Error(`Intro duration must be between 1 and 20 seconds (got ${introDurationSeconds})`);
   }
+  const introNarration = readOptionalNarration(raw.intro, "Intro");
 
   const outroDurationSeconds = readSegmentDuration(
     raw.outro,
     "Storyboard 'outro' duration",
     DEFAULT_OUTRO_SECONDS,
   );
+  const outroNarration = readOptionalNarration(raw.outro, "Outro");
   if (outroDurationSeconds < 1 || outroDurationSeconds > 20) {
     throw new Error(`Outro duration must be between 1 and 20 seconds (got ${outroDurationSeconds})`);
   }
@@ -343,6 +392,7 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
       scene.caption ?? scene.text ?? scene.subtitle ?? scene.description,
       `${label} caption`,
     );
+    const narration = readOptionalNarration(scene, label);
     const durationSeconds = readSegmentDuration(scene, `${label} duration`);
     if (durationSeconds < 1 || durationSeconds > 60) {
       throw new Error(`${label} duration must be between 1 and 60 seconds (got ${durationSeconds})`);
@@ -389,7 +439,7 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
     }
     usedIds.add(id);
 
-    return { id, view, caption, screenshot, durationSeconds, zoom };
+    return { id, view, caption, narration, screenshot, durationSeconds, zoom };
   });
 
   const totalDurationSeconds =
@@ -409,9 +459,9 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
     title,
     closingPhrase,
     theme: rawTheme,
-    intro: { durationSeconds: introDurationSeconds },
+    intro: { durationSeconds: introDurationSeconds, narration: introNarration },
     scenes,
-    outro: { durationSeconds: outroDurationSeconds },
+    outro: { durationSeconds: outroDurationSeconds, narration: outroNarration },
     musicDirection,
   };
 }
@@ -461,6 +511,124 @@ export function buildTimeline(storyboard) {
   };
 }
 
+export function resolveNarrationCacheDir(reviewDir) {
+  return reviewDir
+    ? path.join(reviewDir, "narration-cache")
+    : defaultNarrationCacheDir();
+}
+
+/**
+ * Fit authored storyboard durations to actual TTS clip durations:
+ * effective = max(authored, leadIn + ttsDuration + tail). Rebuilds the
+ * timeline from the effective durations and rejects totals over 240s.
+ * `clips` must be in narration order: intro, scenes..., outro.
+ */
+export function computeNarratedTimeline(
+  storyboard,
+  clips,
+  {
+    leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+    tailSeconds = DEFAULT_TAIL_SECONDS,
+  } = {},
+) {
+  const sceneCount = storyboard.scenes.length;
+  const expectedClips = sceneCount + 2;
+  if (!Array.isArray(clips) || clips.length !== expectedClips) {
+    throw new Error(
+      `Narration requires ${expectedClips} clips (intro + ${sceneCount} scene(s) + outro), ` +
+        `got ${Array.isArray(clips) ? clips.length : 0}`,
+    );
+  }
+  const introClip = clips[0];
+  const sceneClips = clips.slice(1, 1 + sceneCount);
+  const outroClip = clips[1 + sceneCount];
+
+  const introCalc = computeEffectiveDuration(
+    storyboard.intro.durationSeconds,
+    introClip.durationSeconds,
+    { leadInSeconds, tailSeconds },
+  );
+  const sceneCalcs = storyboard.scenes.map((scene, index) =>
+    computeEffectiveDuration(scene.durationSeconds, sceneClips[index].durationSeconds, {
+      leadInSeconds,
+      tailSeconds,
+    }),
+  );
+  const outroCalc = computeEffectiveDuration(
+    storyboard.outro.durationSeconds,
+    outroClip.durationSeconds,
+    { leadInSeconds, tailSeconds },
+  );
+
+  const effectiveStoryboard = {
+    ...storyboard,
+    intro: { ...storyboard.intro, durationSeconds: introCalc.effectiveDurationSeconds },
+    scenes: storyboard.scenes.map((scene, index) => ({
+      ...scene,
+      durationSeconds: sceneCalcs[index].effectiveDurationSeconds,
+    })),
+    outro: { ...storyboard.outro, durationSeconds: outroCalc.effectiveDurationSeconds },
+  };
+  const timeline = buildTimeline(effectiveStoryboard);
+  if (timeline.totalDurationSeconds > MAX_TOTAL_SECONDS) {
+    throw new Error(
+      `Effective narrated duration ${timeline.totalDurationSeconds.toFixed(1)}s exceeds the ${MAX_TOTAL_SECONDS}s limit`,
+    );
+  }
+
+  const entries = [
+    {
+      kind: "intro",
+      id: "intro",
+      calc: introCalc,
+      clip: introClip,
+      authoredDurationSeconds: storyboard.intro.durationSeconds,
+    },
+    ...storyboard.scenes.map((scene, index) => ({
+      kind: "scene",
+      id: scene.id,
+      calc: sceneCalcs[index],
+      clip: sceneClips[index],
+      authoredDurationSeconds: scene.durationSeconds,
+    })),
+    {
+      kind: "outro",
+      id: "outro",
+      calc: outroCalc,
+      clip: outroClip,
+      authoredDurationSeconds: storyboard.outro.durationSeconds,
+    },
+  ];
+
+  const segments = entries.map((entry, index) => {
+    const timelineSegment = timeline.segments[index];
+    const clipStartSeconds = timelineSegment.startSeconds + leadInSeconds;
+    const clipEndSeconds = clipStartSeconds + entry.clip.durationSeconds;
+    const trailingSilenceSeconds = timelineSegment.endSeconds - clipEndSeconds;
+    return {
+      kind: entry.kind,
+      id: entry.id,
+      text: entry.clip.text ?? null,
+      textHash: entry.clip.textHash ?? null,
+      cacheKey: entry.clip.cacheKey ?? null,
+      cacheHit: entry.clip.cacheHit ?? null,
+      authoredDurationSeconds: entry.authoredDurationSeconds,
+      ttsDurationSeconds: Number(entry.calc.ttsDurationSeconds.toFixed(3)),
+      minDurationSeconds: entry.calc.minDurationSeconds,
+      effectiveDurationSeconds: entry.calc.effectiveDurationSeconds,
+      startSeconds: Number(timelineSegment.startSeconds.toFixed(3)),
+      endSeconds: Number(timelineSegment.endSeconds.toFixed(3)),
+      clipStartSeconds: Number(clipStartSeconds.toFixed(3)),
+      clipEndSeconds: Number(clipEndSeconds.toFixed(3)),
+      trailingSilenceSeconds: Number(Math.max(0, trailingSilenceSeconds).toFixed(3)),
+      truncated: clipEndSeconds > timelineSegment.endSeconds + 0.002,
+      wavPath: entry.clip.wavPath ?? null,
+    };
+  });
+
+  return { storyboard: effectiveStoryboard, timeline, segments };
+}
+
 export function resolveMusicMode(musicArg, { cwd = process.cwd(), repoRoot = REPO_ROOT } = {}) {
   const raw = String(musicArg ?? "auto").trim();
   if (raw === "" || raw.toLowerCase() === "auto") {
@@ -489,7 +657,12 @@ export function buildFfmpegArgs({
   musicWavPath = null,
   customTrackPath = null,
   totalDurationSeconds,
+  voiceoverMode = "none",
+  narrationWavPath = null,
 }) {
+  if (voiceoverMode !== "none" && voiceoverMode !== "edge") {
+    throw new Error(`Invalid voiceoverMode "${voiceoverMode}" (expected none or edge)`);
+  }
   const args = [
     "-hide_banner",
     "-loglevel",
@@ -513,9 +686,56 @@ export function buildFfmpegArgs({
     args.push("-stream_loop", "-1", "-i", customTrackPath);
   }
 
-  args.push("-map", "0:v:0");
-  if (musicMode !== "none") args.push("-map", "1:a:0");
-  args.push(
+  if (voiceoverMode === "edge") {
+    if (!narrationWavPath) {
+      throw new Error("narrationWavPath is required for voiceover=edge");
+    }
+    args.push("-i", narrationWavPath);
+  }
+
+  if (voiceoverMode === "none") {
+    args.push("-map", "0:v:0");
+    if (musicMode !== "none") args.push("-map", "1:a:0");
+    args.push(
+      "-c:v",
+      "libx264",
+      "-preset",
+      "medium",
+      "-crf",
+      "18",
+      "-pix_fmt",
+      "yuv420p",
+      "-r",
+      String(fps),
+      "-movflags",
+      "+faststart",
+    );
+
+    if (musicMode === "auto") {
+      args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
+    } else if (musicMode === "custom") {
+      const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+      args.push(
+        "-af",
+        `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5`,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+      );
+    } else {
+      args.push("-an");
+    }
+
+    args.push(outPath);
+    return args;
+  }
+
+  // Voiceover edge: narration is the primary audio. Music (when present) is
+  // ducked under speech with sidechaincompress and restored in pauses, then
+  // the mix is loudness-normalized / peak-controlled.
+  const videoCodecArgs = [
     "-c:v",
     "libx264",
     "-preset",
@@ -528,15 +748,18 @@ export function buildFfmpegArgs({
     String(fps),
     "-movflags",
     "+faststart",
-  );
-
-  if (musicMode === "auto") {
-    args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
-  } else if (musicMode === "custom") {
-    const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+  ];
+  if (musicMode === "none") {
     args.push(
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      ...videoCodecArgs,
       "-af",
-      `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5`,
+      "loudnorm=I=-16:TP=-1.5:LRA=11",
+      "-ar",
+      "48000",
       "-c:a",
       "aac",
       "-b:a",
@@ -544,7 +767,33 @@ export function buildFfmpegArgs({
       "-shortest",
     );
   } else {
-    args.push("-an");
+    const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+    const customFade =
+      musicMode === "custom"
+        ? `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5,`
+        : "";
+    const filterComplex = [
+      `[1:a]aresample=48000,${customFade}volume=0.45[music]`,
+      "[2:a]aresample=48000,asplit=2[voice][sidechain]",
+      "[music][sidechain]sidechaincompress=threshold=0.05:ratio=12:attack=8:release=300:makeup=1[ducked]",
+      "[ducked][voice]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
+    ].join(";");
+    args.push(
+      "-filter_complex",
+      filterComplex,
+      "-map",
+      "0:v:0",
+      "-map",
+      "[aout]",
+      ...videoCodecArgs,
+      "-ar",
+      "48000",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-shortest",
+    );
   }
 
   args.push(outPath);
@@ -590,6 +839,61 @@ export function summarizeFfprobe(probe) {
         }
       : null,
   };
+}
+
+function finiteOrNull(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Parse the JSON summary printed by ffmpeg's loudnorm filter (stderr). */
+export function parseLoudnormJson(stderr) {
+  const text = String(stderr ?? "");
+  const matches = text.match(/\{[^{}]*"input_i"[^{}]*\}/g);
+  if (!matches || matches.length === 0) {
+    throw new Error("No loudnorm JSON summary found in ffmpeg output");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(matches[matches.length - 1]);
+  } catch (err) {
+    throw new Error(`Invalid loudnorm JSON summary: ${err.message}`);
+  }
+  return {
+    integratedLufs: finiteOrNull(parsed.input_i),
+    truePeakDbfs: finiteOrNull(parsed.input_tp),
+    lra: finiteOrNull(parsed.input_lra),
+    threshold: finiteOrNull(parsed.input_thresh),
+    targetOffset: finiteOrNull(parsed.target_offset),
+  };
+}
+
+/** Measure integrated loudness / true peak of the rendered audio with ffmpeg loudnorm. */
+export function measureAudioLoudness(filePath, { ffmpeg = "ffmpeg" } = {}) {
+  const res = spawnSync(
+    ffmpeg,
+    [
+      "-hide_banner",
+      "-nostats",
+      "-i",
+      filePath,
+      "-map",
+      "0:a:0",
+      "-af",
+      "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+      "-f",
+      "null",
+      "-",
+    ],
+    { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (res.error) {
+    throw new Error(`ffmpeg loudness measurement failed: ${res.error.message || res.error}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(`ffmpeg loudness measurement failed (code ${res.status}): ${res.stderr}`);
+  }
+  return parseLoudnormJson(res.stderr);
 }
 
 function mimeForImage(filePath) {
@@ -1074,6 +1378,31 @@ function killChild(child) {
   }, 1500).unref();
 }
 
+export function buildVoiceoverMetadata({
+  voice,
+  rate = DEFAULT_NARRATION_RATE,
+  leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+  tailSeconds = DEFAULT_TAIL_SECONDS,
+  cacheDir = null,
+  totalNarratedDurationSeconds = null,
+  totalDurationSeconds = null,
+  segments = [],
+  audio = null,
+}) {
+  return {
+    mode: "edge",
+    voice,
+    rate,
+    leadInSeconds,
+    tailSeconds,
+    cacheDir,
+    totalNarratedDurationSeconds,
+    totalDurationSeconds,
+    segments,
+    audio,
+  };
+}
+
 export function buildMusicMetadata(music, musicDirection) {
   return {
     mode: music.mode,
@@ -1098,6 +1427,7 @@ async function buildReviewArtifacts({
   fps,
   music,
   tempDir,
+  voiceoverMetadata = null,
 }) {
   fs.mkdirSync(reviewDir, { recursive: true });
   const framesDir = path.join(reviewDir, "frames");
@@ -1153,17 +1483,32 @@ async function buildReviewArtifacts({
       theme: storyboard.theme,
       musicDirection: storyboard.musicDirection,
     },
-    segments: timeline.segments.map((segment) => ({
-      kind: segment.kind,
-      id: segment.id,
-      view: segment.view ?? null,
-      caption: segment.caption ?? null,
-      screenshot: segment.screenshot ?? null,
-      startSeconds: Number(segment.startSeconds.toFixed(3)),
-      endSeconds: Number(segment.endSeconds.toFixed(3)),
-      durationSeconds: segment.durationSeconds,
-    })),
+    segments: timeline.segments.map((segment) => {
+      const base = {
+        kind: segment.kind,
+        id: segment.id,
+        view: segment.view ?? null,
+        caption: segment.caption ?? null,
+        screenshot: segment.screenshot ?? null,
+        startSeconds: Number(segment.startSeconds.toFixed(3)),
+        endSeconds: Number(segment.endSeconds.toFixed(3)),
+        durationSeconds: segment.durationSeconds,
+      };
+      if (voiceoverMetadata) {
+        const voiceSegment = voiceoverMetadata.segments.find(
+          (candidate) => candidate.kind === segment.kind && candidate.id === segment.id,
+        );
+        if (voiceSegment) {
+          base.authoredDurationSeconds = voiceSegment.authoredDurationSeconds;
+          base.ttsDurationSeconds = voiceSegment.ttsDurationSeconds;
+          base.effectiveDurationSeconds = voiceSegment.effectiveDurationSeconds;
+          base.narrationTruncated = voiceSegment.truncated;
+        }
+      }
+      return base;
+    }),
     music: buildMusicMetadata(music, storyboard.musicDirection),
+    ...(voiceoverMetadata ? { voiceover: voiceoverMetadata } : {}),
     probe,
     reviewFrames,
     contactSheet: contactSheetPath,
@@ -1194,8 +1539,8 @@ async function main(argv) {
     throw new Error(`Invalid storyboard JSON at ${storyboardPath}: ${err.message}`);
   }
 
-  const storyboard = normalizeStoryboard(rawStoryboard, storyboardPath);
-  const timeline = buildTimeline(storyboard);
+  let storyboard = normalizeStoryboard(rawStoryboard, storyboardPath);
+  let timeline = buildTimeline(storyboard);
   const outPath = path.resolve(
     opts.outPath ??
       path.join(path.dirname(storyboardPath), promoFilenameFromTitle(storyboard.title)),
@@ -1210,6 +1555,27 @@ async function main(argv) {
   }
   if (!fs.existsSync(CLIENT_SCRIPT_PATH)) {
     throw new Error(`Render client runtime not found: ${CLIENT_SCRIPT_PATH}`);
+  }
+
+  let narration = null;
+  let narrated = null;
+  if (opts.voiceover === "edge") {
+    const narrationSegments = collectNarrationSegments(storyboard, { requireAll: true });
+    const cacheDir = resolveNarrationCacheDir(reviewDir);
+    narration = synthesizeNarration({
+      segments: narrationSegments.map((segment) => ({
+        id: segment.id,
+        kind: segment.kind,
+        text: segment.text,
+      })),
+      voice: opts.voice,
+      rate: DEFAULT_NARRATION_RATE,
+      cacheDir,
+      log: (line) => console.log(line),
+    });
+    narrated = computeNarratedTimeline(storyboard, narration.clips);
+    storyboard = narrated.storyboard;
+    timeline = narrated.timeline;
   }
 
   const fps = opts.fps;
@@ -1231,6 +1597,26 @@ async function main(argv) {
   let ffmpeg = null;
 
   try {
+    let narrationWavPath = null;
+    let narrationTimeline = null;
+    if (opts.voiceover === "edge") {
+      narrationWavPath = path.join(tempDir, "narration.wav");
+      narrationTimeline = buildNarrationTimeline({
+        segments: narrated.segments.map((segment) => ({
+          id: segment.id,
+          kind: segment.kind,
+          text: segment.text,
+          textHash: segment.textHash,
+          startSeconds: segment.startSeconds,
+          endSeconds: segment.endSeconds,
+          durationSeconds: segment.effectiveDurationSeconds,
+          wavPath: segment.wavPath,
+        })),
+        totalDurationSeconds: timeline.totalDurationSeconds,
+        outputPath: narrationWavPath,
+      });
+    }
+
     let musicWavPath = null;
     if (music.mode === "auto") {
       musicWavPath = path.join(tempDir, "music.wav");
@@ -1293,6 +1679,8 @@ async function main(argv) {
       musicWavPath,
       customTrackPath: music.trackPath,
       totalDurationSeconds: videoDurationSeconds,
+      voiceoverMode: opts.voiceover,
+      narrationWavPath,
     });
     let stderr = "";
     ffmpeg = spawn("ffmpeg", ffmpegArgs, {
@@ -1357,6 +1745,57 @@ async function main(argv) {
       );
     }
 
+    let voiceoverMetadata = null;
+    if (opts.voiceover === "edge") {
+      let loudness = null;
+      try {
+        loudness = measureAudioLoudness(outPath);
+      } catch (err) {
+        loudness = { error: err instanceof Error ? err.message : String(err) };
+      }
+      const timelineByKey = new Map(
+        narrationTimeline.segments.map((placement) => [`${placement.kind}:${placement.id}`, placement]),
+      );
+      const voiceoverSegments = narrated.segments.map((segment) => {
+        const placement = timelineByKey.get(`${segment.kind}:${segment.id}`) ?? null;
+        return {
+          kind: segment.kind,
+          id: segment.id,
+          text: segment.text,
+          textHash: segment.textHash,
+          cacheKey: segment.cacheKey,
+          cacheHit: segment.cacheHit,
+          authoredDurationSeconds: segment.authoredDurationSeconds,
+          ttsDurationSeconds: segment.ttsDurationSeconds,
+          minDurationSeconds: segment.minDurationSeconds,
+          effectiveDurationSeconds: segment.effectiveDurationSeconds,
+          startSeconds: placement?.startSeconds ?? segment.startSeconds,
+          endSeconds: placement?.endSeconds ?? segment.endSeconds,
+          clipStartSeconds: placement?.clipStartSeconds ?? segment.clipStartSeconds,
+          clipEndSeconds: placement?.clipEndSeconds ?? segment.clipEndSeconds,
+          clipDurationSeconds: placement?.clipDurationSeconds ?? segment.ttsDurationSeconds,
+          trailingSilenceSeconds: placement?.trailingSilenceSeconds ?? segment.trailingSilenceSeconds,
+          truncated: placement?.truncated ?? segment.truncated,
+          wavPath: segment.wavPath,
+        };
+      });
+      voiceoverMetadata = buildVoiceoverMetadata({
+        voice: opts.voice,
+        rate: DEFAULT_NARRATION_RATE,
+        leadInSeconds: DEFAULT_LEAD_IN_SECONDS,
+        tailSeconds: DEFAULT_TAIL_SECONDS,
+        cacheDir: narration.cacheDir,
+        totalNarratedDurationSeconds: narration.totalClipDurationSeconds,
+        totalDurationSeconds: Number(timeline.totalDurationSeconds.toFixed(3)),
+        segments: voiceoverSegments,
+        audio: {
+          stream: probe.audio,
+          loudness,
+          narrationTimelineSeconds: narrationTimeline.durationSeconds,
+        },
+      });
+    }
+
     let review = null;
     if (reviewDir) {
       review = await buildReviewArtifacts({
@@ -1370,6 +1809,7 @@ async function main(argv) {
         fps,
         music,
         tempDir,
+        voiceoverMetadata,
       });
     }
 
@@ -1377,6 +1817,10 @@ async function main(argv) {
     console.log(`PROMO_VIDEO_DURATION_SECONDS ${Number(probe.durationSeconds).toFixed(3)}`);
     console.log(`PROMO_VIDEO_FRAMES ${totalFrames}`);
     console.log(`PROMO_VIDEO_MUSIC_MODE ${music.mode}`);
+    if (opts.voiceover === "edge") {
+      console.log(`PROMO_VIDEO_VOICEOVER_MODE edge`);
+      console.log(`PROMO_VIDEO_VOICEOVER_VOICE ${opts.voice}`);
+    }
     console.log(
       `PROMO_VIDEO_AUDIO ${probe.audio ? `${probe.audio.codec} ${probe.audio.sampleRate}Hz ${probe.audio.channels}ch` : "none"}`,
     );

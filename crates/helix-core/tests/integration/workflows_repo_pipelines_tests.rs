@@ -1036,6 +1036,29 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "music input description must point at the promo soundtrack generator"
                 );
 
+                let voiceover_input = def
+                    .inputs
+                    .get("voiceover")
+                    .expect("promo video workflow must declare a 'voiceover' input");
+                assert_eq!(voiceover_input.input_type, WorkflowInputType::Enum);
+                assert!(!voiceover_input.required);
+                assert_eq!(
+                    voiceover_input.values,
+                    vec!["none".to_string(), "edge".to_string()]
+                );
+                assert_eq!(voiceover_input.default, Some(serde_json::json!("none")));
+
+                let narration_voice_input = def
+                    .inputs
+                    .get("narration_voice")
+                    .expect("promo video workflow must declare a 'narration_voice' input");
+                assert_eq!(narration_voice_input.input_type, WorkflowInputType::String);
+                assert!(!narration_voice_input.required);
+                assert_eq!(
+                    narration_voice_input.default,
+                    Some(serde_json::json!("en-US-AndrewNeural"))
+                );
+
                 let team = def.team.as_ref().expect("promo video workflow team defaults");
                 assert!(
                     team.preset.is_none(),
@@ -1157,6 +1180,38 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_build must depend on check_node_deps"
                 );
 
+                let narration_check = find_step("check_narration_tools");
+                assert_eq!(narration_check.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    narration_check.when.as_deref(),
+                    Some("${{ inputs.voiceover == 'edge' }}"),
+                    "check_narration_tools must run only when voiceover == edge"
+                );
+                assert!(
+                    narration_check
+                        .command
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("node scripts/promo-video/generate-promo-narration.mjs --check"),
+                    "check_narration_tools must run the narration toolchain preflight helper"
+                );
+                assert_eq!(narration_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(
+                    narration_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail"),
+                    "missing edge-tts must fail fast"
+                );
+                assert!(
+                    narration_check
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "check_repo_root"),
+                    "check_narration_tools must depend on check_repo_root"
+                );
+
                 let capture = find_step("capture_screenshots");
                 assert_eq!(capture.kind, WorkflowStepKind::Agent);
                 assert_eq!(capture.role.as_deref(), Some("video_engineer"));
@@ -1206,6 +1261,21 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(storyboard_prompt.contains("video_filename"));
                 assert!(storyboard_prompt.contains("60 characters"));
                 assert!(storyboard_prompt.contains("helix-promo-video.mp4"));
+                assert!(storyboard_prompt.contains("${{ inputs.voiceover }}"));
+                assert!(storyboard_prompt.contains("${{ inputs.narration_voice }}"));
+                assert!(storyboard_prompt.contains("narration"));
+                assert!(
+                    storyboard_prompt.contains("4-20"),
+                    "storyboard prompt must state narrated scene duration range"
+                );
+                assert!(
+                    storyboard_prompt.contains("150-180"),
+                    "storyboard prompt must state the 165s narrated duration window"
+                );
+                assert!(
+                    storyboard_prompt.contains("DAG") && storyboard_prompt.contains("OMP"),
+                    "storyboard prompt must warn against ambiguous initialisms in narration"
+                );
                 let storyboard_out = storyboard_step
                     .outputs
                     .get("storyboard_path")
@@ -1239,6 +1309,14 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(render_command.contains("steps.write_storyboard.outputs.storyboard_path"));
                 assert!(render_command.contains("--review-dir"));
                 assert!(render_command.contains("--music \"${{ inputs.music }}\""));
+                assert!(
+                    render_command.contains("--voiceover \"${{ inputs.voiceover }}\""),
+                    "render command must pass the voiceover mode flag"
+                );
+                assert!(
+                    render_command.contains("--voice \"${{ inputs.narration_voice }}\""),
+                    "render command must pass the narration voice flag"
+                );
                 assert!(
                     render_command.contains(
                         "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
@@ -1290,6 +1368,24 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(evaluator_prompt.contains("${{ inputs.title }}"));
                 assert!(evaluator_prompt.contains("${{ inputs.closing_phrase }}"));
                 assert!(evaluator_prompt.contains("${{ loop.previousFindings }}"));
+                assert!(evaluator_prompt.contains("${{ inputs.voiceover }}"));
+                assert!(evaluator_prompt.contains("${{ inputs.narration_voice }}"));
+                assert!(
+                    evaluator_prompt.contains("narration coverage"),
+                    "evaluator prompt must check narration coverage"
+                );
+                assert!(
+                    evaluator_prompt.contains("truncated"),
+                    "evaluator prompt must check for truncated narration clips"
+                );
+                assert!(
+                    evaluator_prompt.contains("voiceover.audio.loudness"),
+                    "evaluator prompt must check voiceover audio/loudness metadata"
+                );
+                assert!(
+                    evaluator_prompt.contains("150-180"),
+                    "evaluator prompt must check the narrated duration window"
+                );
                 assert!(evaluator.outputs.contains_key("feedback"));
                 assert!(evaluator.outputs.contains_key("improvements"));
                 let verdict = evaluator
@@ -1310,6 +1406,17 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(optimizer_prompt.contains("loop.lastEvaluatorOutputs.improvements"));
                 assert!(optimizer_prompt.contains("scripts/promo-video/render-promo-video.mjs"));
                 assert!(optimizer_prompt.contains("iterations/iteration-${{ loop.iteration }}"));
+                assert!(optimizer_prompt.contains("${{ inputs.voiceover }}"));
+                assert!(optimizer_prompt.contains("${{ inputs.narration_voice }}"));
+                assert!(
+                    optimizer_prompt.contains("narration"),
+                    "optimizer prompt must allow editing narration text"
+                );
+                assert!(
+                    optimizer_prompt.contains("--voiceover \"${{ inputs.voiceover }}\"")
+                        && optimizer_prompt.contains("--voice \"${{ inputs.narration_voice }}\""),
+                    "optimizer render command must pass voiceover/voice flags"
+                );
                 assert!(
                     optimizer_prompt.contains(
                         "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
@@ -1341,6 +1448,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     ),
                     "postFixCheck must render to the canonical title-derived video path"
                 );
+                assert!(
+                    post_fix.command.contains("--voiceover \"${{ inputs.voiceover }}\"")
+                        && post_fix.command.contains("--voice \"${{ inputs.narration_voice }}\""),
+                    "postFixCheck render command must pass voiceover/voice flags"
+                );
                 assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
 
                 let report = find_step("promo_report");
@@ -1369,6 +1481,24 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     ),
                     "report prompt must reference the canonical title-derived video path"
                 );
+                assert!(report_prompt.contains("${{ inputs.voiceover }}"));
+                assert!(report_prompt.contains("${{ inputs.narration_voice }}"));
+                assert!(
+                    report_prompt.contains("transcript"),
+                    "report prompt must include the narration transcript when narrated"
+                );
+                assert!(
+                    report_prompt.contains("per-segment timings"),
+                    "report prompt must include per-segment narration timings"
+                );
+                assert!(
+                    report_prompt.contains("loudness"),
+                    "report prompt must include audio loudness metadata"
+                );
+                assert!(
+                    report_prompt.contains("loop history"),
+                    "report prompt must include loop history"
+                );
                 let report_out = report
                     .outputs
                     .get("report_path")
@@ -1390,12 +1520,22 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(resolved_default.get("duration_seconds"), Some(&serde_json::json!(24)));
                 assert_eq!(resolved_default.get("theme"), Some(&serde_json::json!("dark")));
                 assert_eq!(resolved_default.get("music"), Some(&serde_json::json!("auto")));
+                assert_eq!(resolved_default.get("voiceover"), Some(&serde_json::json!("none")));
+                assert_eq!(
+                    resolved_default.get("narration_voice"),
+                    Some(&serde_json::json!("en-US-AndrewNeural"))
+                );
                 inputs.insert("theme".to_string(), serde_json::json!("light"));
                 inputs.insert(
                     "closing_phrase".to_string(),
                     serde_json::json!("Try Helix today"),
                 );
                 inputs.insert("music".to_string(), serde_json::json!("none"));
+                inputs.insert("voiceover".to_string(), serde_json::json!("edge"));
+                inputs.insert(
+                    "narration_voice".to_string(),
+                    serde_json::json!("en-GB-SoniaNeural"),
+                );
                 let resolved_custom = validate_and_resolve_inputs(&def, &inputs, None)
                     .expect("promo video explicit inputs should resolve");
                 assert_eq!(resolved_custom.get("theme"), Some(&serde_json::json!("light")));
@@ -1404,6 +1544,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some(&serde_json::json!("Try Helix today"))
                 );
                 assert_eq!(resolved_custom.get("music"), Some(&serde_json::json!("none")));
+                assert_eq!(resolved_custom.get("voiceover"), Some(&serde_json::json!("edge")));
+                assert_eq!(
+                    resolved_custom.get("narration_voice"),
+                    Some(&serde_json::json!("en-GB-SoniaNeural"))
+                );
 
                 let prepare_step_idx = |step_id: &str| {
                     prepare_stage
@@ -1413,6 +1558,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .unwrap_or_else(|| panic!("step '{}' not found in prepare stage", step_id))
                 };
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_ffmpeg"));
+                assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_narration_tools"));
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_node_deps"));
                 assert!(stage_idx("check_build") < stage_idx("capture_screenshots"));
                 assert!(stage_idx("capture_screenshots") < stage_idx("write_storyboard"));

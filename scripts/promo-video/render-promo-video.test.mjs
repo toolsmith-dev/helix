@@ -6,10 +6,14 @@ import {
   buildFfmpegArgs,
   buildMusicMetadata,
   buildTimeline,
+  buildVoiceoverMetadata,
+  computeNarratedTimeline,
   normalizeStoryboard,
   parseArgs,
+  parseLoudnormJson,
   promoFilenameFromTitle,
   resolveMusicMode,
+  resolveNarrationCacheDir,
   summarizeFfprobe,
 } from "./render-promo-video.mjs";
 
@@ -69,7 +73,36 @@ describe("render-promo-video parseArgs", () => {
     expect(opts.width).toBe(1920);
     expect(opts.height).toBe(1080);
     expect(opts.music).toBe("auto");
+    expect(opts.voiceover).toBe("none");
+    expect(opts.voice).toBe("en-US-AndrewNeural");
     expect(opts.reviewDir).toBeNull();
+  });
+
+  it("parses --voiceover/--voice and validates them against the none|edge enum", () => {
+    const edge = parseArgs([
+      "--storyboard",
+      "story.json",
+      "--voiceover",
+      "EDGE",
+      "--voice",
+      "en-GB-SoniaNeural",
+    ]);
+    expect(edge.voiceover).toBe("edge");
+    expect(edge.voice).toBe("en-GB-SoniaNeural");
+
+    const none = parseArgs(["--storyboard", "story.json", "--voiceover", "none"]);
+    expect(none.voiceover).toBe("none");
+    expect(none.voice).toBe("en-US-AndrewNeural");
+
+    expect(() => parseArgs(["--storyboard", "story.json", "--voiceover", "auto"])).toThrow(
+      /Invalid --voiceover/,
+    );
+    expect(() => parseArgs(["--storyboard", "story.json", "--voiceover", "edge", "--voice", "bad"])).toThrow(
+      /Invalid Edge TTS voice ID/,
+    );
+    expect(() => parseArgs(["--storyboard", "story.json", "--voice"])).toThrow(
+      /Missing value for --voice/,
+    );
   });
 
   it("rejects unknown, invalid, and missing flag values", () => {
@@ -169,6 +202,9 @@ describe("normalizeStoryboard", () => {
       zoom: { from: 1.0, to: 1.05, originX: 0.5, originY: 0.5 },
     });
     expect(storyboard.musicDirection).toEqual({ style: "synth", tempoBpm: 118 });
+    expect(storyboard.intro.narration).toBeNull();
+    expect(storyboard.scenes[0].narration).toBeNull();
+    expect(storyboard.outro.narration).toBeNull();
 
     const timeline = buildTimeline(storyboard);
     expect(timeline.introDurationSeconds).toBe(3);
@@ -200,6 +236,43 @@ describe("normalizeStoryboard", () => {
     expect(storyboard.intro.durationSeconds).toBe(3.5);
     expect(storyboard.outro.durationSeconds).toBe(3.5);
     expect(storyboard.scenes.map((s) => s.id)).toEqual(["same-view", "same-view-2"]);
+  });
+
+  it("normalizes optional intro/scene/outro narration fields and trims whitespace", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "a.png");
+    const storyboard = normalizeStoryboard(
+      {
+        title: "T",
+        closingPhrase: "C",
+        intro: { durationSeconds: 4, narration: "  Welcome to Helix.  " },
+        scenes: [
+          {
+            view: "Workflows",
+            caption: "Launch workflows.",
+            narration_text: " Launch workflows visually. ",
+            screenshot: shot,
+            durationSeconds: 6,
+          },
+        ],
+        outro: { durationSeconds: 4, narrationText: "Try it today." },
+      },
+      path.join(dir, "storyboard.json"),
+    );
+    expect(storyboard.intro.narration).toBe("Welcome to Helix.");
+    expect(storyboard.scenes[0].narration).toBe("Launch workflows visually.");
+    expect(storyboard.outro.narration).toBe("Try it today.");
+    expect(() =>
+      normalizeStoryboard(
+        {
+          title: "T",
+          closingPhrase: "C",
+          intro: { durationSeconds: 4, narration: 42 },
+          scenes: [{ view: "V", caption: "C", screenshot: shot, durationSeconds: 4 }],
+        },
+        path.join(dir, "storyboard.json"),
+      ),
+    ).toThrow(/narration must be a string/);
   });
 
   it("rejects missing title/closing, missing screenshots, bad durations, and non-image files", () => {
@@ -295,6 +368,143 @@ describe("buildMusicMetadata", () => {
   });
 });
 
+describe("computeNarratedTimeline", () => {
+  it("fits effective durations to TTS clips and rebuilds the timeline", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "a.png");
+    const storyboard = normalizeStoryboard(
+      {
+        title: "T",
+        closingPhrase: "C",
+        intro: { durationSeconds: 3, narration: "Intro." },
+        scenes: [
+          {
+            view: "Long",
+            caption: "C",
+            narration: "A long line.",
+            screenshot: shot,
+            durationSeconds: 4,
+          },
+        ],
+        outro: { durationSeconds: 3, narration: "Outro." },
+      },
+      path.join(dir, "storyboard.json"),
+    );
+    const clips = [
+      { id: "intro", kind: "intro", text: "Intro.", textHash: "h-intro", cacheKey: "k-intro", cacheHit: false, durationSeconds: 1.2, wavPath: "intro.wav" },
+      { id: "long", kind: "scene", text: "A long line.", textHash: "h-long", cacheKey: "k-long", cacheHit: true, durationSeconds: 8.0, wavPath: "long.wav" },
+      { id: "outro", kind: "outro", text: "Outro.", textHash: "h-outro", cacheKey: "k-outro", cacheHit: true, durationSeconds: 2.0, wavPath: "outro.wav" },
+    ];
+    const result = computeNarratedTimeline(storyboard, clips);
+    // intro authored 3s vs 0.25+1.2+0.35=1.8 -> 3; scene authored 4s vs 0.25+8.0+0.35=8.6 -> 8.6; outro 3s vs 2.6 -> 3.
+    expect(result.storyboard.intro.durationSeconds).toBe(3);
+    expect(result.storyboard.scenes[0].durationSeconds).toBe(8.6);
+    expect(result.storyboard.outro.durationSeconds).toBe(3);
+    expect(result.timeline.totalDurationSeconds).toBeCloseTo(14.6, 6);
+    expect(result.timeline.segments.map((s) => [s.kind, s.startSeconds, s.endSeconds])).toEqual([
+      ["intro", 0, 3],
+      ["scene", 3, 11.6],
+      ["outro", 11.6, 14.6],
+    ]);
+    expect(result.segments[0]).toMatchObject({
+      kind: "intro",
+      id: "intro",
+      authoredDurationSeconds: 3,
+      ttsDurationSeconds: 1.2,
+      effectiveDurationSeconds: 3,
+      startSeconds: 0,
+      endSeconds: 3,
+      clipStartSeconds: 0.25,
+      clipEndSeconds: 1.45,
+      truncated: false,
+      textHash: "h-intro",
+    });
+    expect(result.segments[1]).toMatchObject({
+      kind: "scene",
+      id: "long",
+      authoredDurationSeconds: 4,
+      ttsDurationSeconds: 8,
+      effectiveDurationSeconds: 8.6,
+      startSeconds: 3,
+      endSeconds: 11.6,
+      clipStartSeconds: 3.25,
+      clipEndSeconds: 11.25,
+      truncated: false,
+      cacheHit: true,
+    });
+  });
+
+  it("rejects mismatched clip counts and effective totals over the 240s cap", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "a.png");
+    const storyboard = normalizeStoryboard(
+      {
+        title: "T",
+        closingPhrase: "C",
+        scenes: [{ view: "V", caption: "C", screenshot: shot, durationSeconds: 4 }],
+      },
+      path.join(dir, "storyboard.json"),
+    );
+    expect(() => computeNarratedTimeline(storyboard, [])).toThrow(/requires 3 clips/);
+    const longClips = [
+      { durationSeconds: 1 },
+      { durationSeconds: 250 },
+      { durationSeconds: 1 },
+    ];
+    expect(() => computeNarratedTimeline(storyboard, longClips)).toThrow(/exceeds the 240s limit/);
+  });
+});
+
+describe("buildVoiceoverMetadata", () => {
+  it("records mode, voice, timing segments, and audio details", () => {
+    const meta = buildVoiceoverMetadata({
+      voice: "en-US-AndrewNeural",
+      cacheDir: "review/narration-cache",
+      totalNarratedDurationSeconds: 12.5,
+      totalDurationSeconds: 18,
+      segments: [{ kind: "intro", id: "intro", text: "Hi", textHash: "abc", truncated: false }],
+      audio: { stream: { codec: "aac" }, loudness: { integratedLufs: -16 } },
+    });
+    expect(meta).toMatchObject({
+      mode: "edge",
+      voice: "en-US-AndrewNeural",
+      rate: "+0%",
+      leadInSeconds: 0.25,
+      tailSeconds: 0.35,
+      cacheDir: "review/narration-cache",
+      totalNarratedDurationSeconds: 12.5,
+      totalDurationSeconds: 18,
+      segments: [{ kind: "intro", id: "intro", text: "Hi", textHash: "abc", truncated: false }],
+      audio: { stream: { codec: "aac" }, loudness: { integratedLufs: -16 } },
+    });
+  });
+});
+
+describe("resolveNarrationCacheDir", () => {
+  it("uses the review dir cache when available and a temp cache otherwise", () => {
+    expect(resolveNarrationCacheDir(path.join("run", "review"))).toBe(
+      path.join("run", "review", "narration-cache"),
+    );
+    const fallback = resolveNarrationCacheDir(null);
+    expect(path.basename(fallback)).toBe("helix-promo-narration-cache");
+    expect(fallback).not.toContain("helix-acp");
+  });
+});
+
+describe("parseLoudnormJson", () => {
+  it("parses the loudnorm JSON summary from ffmpeg stderr", () => {
+    const stderr = `[Parsed_loudnorm_0 @ 000] \n{\n\t"input_i" : "-16.42",\n\t"input_tp" : "-1.08",\n\t"input_lra" : "4.20",\n\t"input_thresh" : "-26.55",\n\t"output_i" : "-16.01",\n\t"target_offset" : "0.08"\n}\n`;
+    expect(parseLoudnormJson(stderr)).toEqual({
+      integratedLufs: -16.42,
+      truePeakDbfs: -1.08,
+      lra: 4.2,
+      threshold: -26.55,
+      targetOffset: 0.08,
+    });
+    expect(() => parseLoudnormJson("no json here")).toThrow(/No loudnorm JSON/);
+  });
+});
+
 describe("buildFfmpegArgs", () => {
   it("pipes MJPEG frames into H.264 and muxes synthesized music with -shortest", () => {
     const args = buildFfmpegArgs({
@@ -353,6 +563,124 @@ describe("buildFfmpegArgs", () => {
     // Only the video stream is mapped; there is no audio input stream.
     expect(silent.filter((a) => a === "-map")).toHaveLength(1);
     expect(silent[silent.indexOf("-map") + 1]).toBe("0:v:0");
+  });
+
+  it("keeps voiceover=none byte-for-byte identical to the legacy argument list", () => {
+    const legacyAuto = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "auto",
+      musicWavPath: "music.wav",
+      totalDurationSeconds: 20,
+    });
+    const noneExplicit = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "auto",
+      musicWavPath: "music.wav",
+      totalDurationSeconds: 20,
+      voiceoverMode: "none",
+      narrationWavPath: "should-be-ignored.wav",
+    });
+    expect(noneExplicit).toEqual(legacyAuto);
+    const legacySilent = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "none",
+      totalDurationSeconds: 20,
+    });
+    const noneSilent = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "none",
+      totalDurationSeconds: 20,
+      voiceoverMode: "none",
+      narrationWavPath: "should-be-ignored.wav",
+    });
+    expect(noneSilent).toEqual(legacySilent);
+  });
+
+  it("adds narration + music as separate inputs and ducks music under speech with sidechaincompress", () => {
+    const args = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "auto",
+      musicWavPath: "music.wav",
+      totalDurationSeconds: 20,
+      voiceoverMode: "edge",
+      narrationWavPath: "narration.wav",
+    });
+    const inputs = args.flatMap((token, index) => (token === "-i" ? [args[index + 1]] : []));
+    expect(inputs).toEqual(["pipe:0", "music.wav", "narration.wav"]);
+    const filterIdx = args.indexOf("-filter_complex");
+    expect(filterIdx).toBeGreaterThan(-1);
+    const filter = args[filterIdx + 1];
+    expect(filter).toContain("[1:a]aresample=48000,volume=0.45[music]");
+    expect(filter).toContain("[2:a]aresample=48000,asplit=2[voice][sidechain]");
+    expect(filter).toContain("sidechaincompress=");
+    expect(filter).toContain("release=300");
+    expect(filter).toContain("amix=inputs=2");
+    expect(filter).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(args).toEqual(
+      expect.arrayContaining(["-map", "0:v:0", "-map", "[aout]", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-shortest"]),
+    );
+    expect(args[args.length - 1]).toBe("out.mp4");
+  });
+
+  it("supports voiceover=edge with music=none as a voice-only render", () => {
+    const args = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "none",
+      totalDurationSeconds: 20,
+      voiceoverMode: "edge",
+      narrationWavPath: "narration.wav",
+    });
+    const inputs = args.flatMap((token, index) => (token === "-i" ? [args[index + 1]] : []));
+    expect(inputs).toEqual(["pipe:0", "narration.wav"]);
+    expect(args).not.toContain("-filter_complex");
+    expect(args).not.toContain("sidechaincompress");
+    expect(args).not.toContain("-an");
+    const afIdx = args.indexOf("-af");
+    expect(afIdx).toBeGreaterThan(-1);
+    expect(args[afIdx + 1]).toBe("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(args).toEqual(
+      expect.arrayContaining(["-map", "0:v:0", "-map", "1:a:0", "-ar", "48000", "-c:a", "aac", "-shortest"]),
+    );
+  });
+
+  it("fades custom tracks before ducking them under narration", () => {
+    const args = buildFfmpegArgs({
+      fps: 30,
+      outPath: "out.mp4",
+      musicMode: "custom",
+      customTrackPath: "track.mp3",
+      totalDurationSeconds: 20,
+      voiceoverMode: "edge",
+      narrationWavPath: "narration.wav",
+    });
+    const filter = args[args.indexOf("-filter_complex") + 1];
+    expect(filter).toContain("afade=t=in:st=0:d=0.8,afade=t=out:st=18.40:d=1.5,volume=0.45[music]");
+    expect(args).toEqual(expect.arrayContaining(["-stream_loop", "-1", "-i", "track.mp3"]));
+    expect(() =>
+      buildFfmpegArgs({
+        fps: 30,
+        outPath: "out.mp4",
+        musicMode: "none",
+        totalDurationSeconds: 20,
+        voiceoverMode: "edge",
+      }),
+    ).toThrow(/narrationWavPath is required/);
+    expect(() =>
+      buildFfmpegArgs({
+        fps: 30,
+        outPath: "out.mp4",
+        musicMode: "none",
+        totalDurationSeconds: 20,
+        voiceoverMode: "auto",
+        narrationWavPath: "narration.wav",
+      }),
+    ).toThrow(/Invalid voiceoverMode/);
   });
 });
 
