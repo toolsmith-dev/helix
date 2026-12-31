@@ -1,0 +1,1395 @@
+#!/usr/bin/env node
+/**
+ * Helix Feature Promo Video Renderer
+ *
+ * Deterministic storyboard -> MP4 renderer with zero Node dependencies:
+ *   - Renders a 1920x1080 (or custom) timeline in headless Chrome/Edge over
+ *     the Chrome DevTools Protocol and pipes JPEG frames into ffmpeg.
+ *   - Every video is structured as: Intro (Helix logo + title) -> Demo scenes
+ *     (captured screenshots + captions) -> Outro (Helix logo + closing phrase).
+ *   - Music: `auto` synthesizes a deterministic 2-act soundtrack via
+ *     `scripts/demo-video/generate-ambient-music.mjs` (energetic intro/demo
+ *     open -> warm finish timed to the intro/demo transition), a local audio
+ *     path is looped/faded and muxed, or `none` renders silent.
+ *   - `--review-dir` emits `metadata.json`, extracted review frames, and a
+ *     labeled `contact-sheet.png` for the Hydrogen review loop.
+ *
+ * Requirements: Node.js 22+, ffmpeg + ffprobe in PATH, Chrome or Edge.
+ *
+ * Usage:
+ *   node scripts/promo-video/render-promo-video.mjs \
+ *     --storyboard <storyboard.json> --out <video.mp4> \
+ *     [--music auto|none|<path>] [--review-dir <dir>] [--fps 30] \
+ *     [--width 1920] [--height 1080] [--browser <path>] [--keep-temp]
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { generateAmbientMusic } from "../demo-video/generate-ambient-music.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const LOGO_SVG_PATH = path.join(REPO_ROOT, "public", "helix-icon.svg");
+const CLIENT_SCRIPT_PATH = path.join(__dirname, "render-client.js");
+
+export const DEFAULT_FPS = 30;
+export const DEFAULT_WIDTH = 1920;
+export const DEFAULT_HEIGHT = 1080;
+export const DEFAULT_INTRO_SECONDS = 3.5;
+export const DEFAULT_OUTRO_SECONDS = 3.5;
+const MAX_SCENES = 12;
+const MAX_TOTAL_SECONDS = 240;
+const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+
+export const PALETTES = {
+  dark: {
+    bg0: "#060b14",
+    bg1: "#0c1526",
+    card: "#0c111c",
+    cardBorder: "rgba(148, 163, 184, 0.26)",
+    text: "#f8fafc",
+    secondary: "#94a3b8",
+    accent: "#38bdf8",
+    accent2: "#60a5fa",
+    chip: "rgba(56, 189, 248, 0.14)",
+    chipBorder: "rgba(56, 189, 248, 0.42)",
+    glow: "rgba(56, 189, 248, 0.22)",
+    logoGlow: "rgba(56, 189, 248, 0.45)",
+    captionBg: "rgba(9, 12, 20, 0.86)",
+    grid: "rgba(148, 163, 184, 0.07)",
+    shadow: "0 32px 90px rgba(0, 0, 0, 0.5)",
+  },
+  light: {
+    bg0: "#f6f8fc",
+    bg1: "#e6ecf6",
+    card: "#ffffff",
+    cardBorder: "rgba(15, 23, 42, 0.12)",
+    text: "#0b1220",
+    secondary: "#475569",
+    accent: "#0284c7",
+    accent2: "#2563eb",
+    chip: "rgba(2, 132, 199, 0.10)",
+    chipBorder: "rgba(2, 132, 199, 0.30)",
+    glow: "rgba(2, 132, 199, 0.16)",
+    logoGlow: "rgba(2, 132, 199, 0.35)",
+    captionBg: "rgba(255, 255, 255, 0.94)",
+    grid: "rgba(15, 23, 42, 0.05)",
+    shadow: "0 24px 70px rgba(15, 23, 42, 0.14)",
+  },
+};
+
+function printUsage() {
+  console.log(`Usage: node scripts/promo-video/render-promo-video.mjs --storyboard <file.json> [options]
+
+Options:
+  --storyboard <path>       Storyboard JSON (required)
+  --out <path>              Output MP4 (default: <storyboard dir>/promo-video.mp4)
+  --music <auto|none|path>  Background music: auto synthesizes the 2-act Helix bed,
+                            none renders silent, or pass a local audio file to loop+mux
+                            (default: auto)
+  --review-dir <dir>        Write metadata.json, frames/, and contact-sheet.png for review
+  --fps <n>                 Frames per second (default: ${DEFAULT_FPS})
+  --width <n>               Output width in pixels (default: ${DEFAULT_WIDTH})
+  --height <n>              Output height in pixels (default: ${DEFAULT_HEIGHT})
+  --browser <path>          Chrome/Edge/Chromium executable (default: auto-discover
+                            or HELIX_BROWSER_PATH / CHROME_PATH)
+  --keep-temp               Keep the temporary render HTML/music/frames directory
+  -h, --help                Show this help message
+`);
+}
+
+export function parseArgs(argv) {
+  const opts = {
+    storyboard: null,
+    outPath: null,
+    music: "auto",
+    reviewDir: null,
+    fps: DEFAULT_FPS,
+    width: DEFAULT_WIDTH,
+    height: DEFAULT_HEIGHT,
+    browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
+    keepTemp: false,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    // pnpm 10 forwards the standalone `--` separator verbatim into script argv.
+    if (arg === "--") continue;
+    if (arg === "-h" || arg === "--help") {
+      opts.help = true;
+      continue;
+    }
+    const eqIdx = arg.indexOf("=");
+    const flag = eqIdx !== -1 ? arg.slice(0, eqIdx) : arg;
+    const nextVal = () => {
+      if (eqIdx !== -1) return arg.slice(eqIdx + 1);
+      i += 1;
+      if (i >= argv.length) throw new Error(`Missing value for ${flag}`);
+      return argv[i];
+    };
+    const nextPositiveInt = () => {
+      const raw = nextVal();
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(`Invalid value for ${flag}: "${raw}" (expected a positive integer)`);
+      }
+      return n;
+    };
+
+    switch (flag) {
+      case "--storyboard":
+        opts.storyboard = nextVal();
+        break;
+      case "--out":
+        opts.outPath = nextVal();
+        break;
+      case "--music":
+        opts.music = nextVal();
+        break;
+      case "--review-dir":
+        opts.reviewDir = nextVal();
+        break;
+      case "--fps":
+        opts.fps = nextPositiveInt();
+        if (opts.fps < 10 || opts.fps > 60) {
+          throw new Error(`Invalid --fps "${opts.fps}" (expected 10-60)`);
+        }
+        break;
+      case "--width":
+        opts.width = nextPositiveInt();
+        if (opts.width < 320 || opts.width % 2 !== 0) {
+          throw new Error(`Invalid --width "${opts.width}" (expected an even integer >= 320)`);
+        }
+        break;
+      case "--height":
+        opts.height = nextPositiveInt();
+        if (opts.height < 240 || opts.height % 2 !== 0) {
+          throw new Error(`Invalid --height "${opts.height}" (expected an even integer >= 240)`);
+        }
+        break;
+      case "--browser":
+        opts.browser = nextVal();
+        break;
+      case "--keep-temp":
+        opts.keepTemp = true;
+        break;
+      default:
+        throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+export function sanitizeSlug(value) {
+  const slug = String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return slug || "scene";
+}
+
+function requireNonEmptyString(value, label) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${label} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+function readSegmentDuration(raw, label, fallback) {
+  if (raw === undefined || raw === null) {
+    if (fallback !== undefined) return fallback;
+    throw new Error(`${label} must be a positive number of seconds`);
+  }
+  const container = typeof raw === "number" ? { durationSeconds: raw } : raw;
+  const value =
+    container.durationSeconds ??
+    container.duration_seconds ??
+    container.duration ??
+    container.seconds;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${label} must be a positive number of seconds`);
+  }
+  return value;
+}
+
+function readFiniteNumber(value, label, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`${label} must be a finite number`);
+  }
+  return value;
+}
+
+function resolveScreenshotPath(rawPath, storyboardDir, repoRoot) {
+  const candidates = path.isAbsolute(rawPath)
+    ? [rawPath]
+    : [path.resolve(storyboardDir, rawPath), path.resolve(repoRoot, rawPath)];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return path.resolve(candidate);
+    }
+  }
+  throw new Error(
+    `Screenshot not found: "${rawPath}" (looked in ${candidates.join(", ")})`,
+  );
+}
+
+/**
+ * Validate + normalize a storyboard authored by the Neon planner. Accepts both
+ * camelCase and snake_case keys so small LLM formatting variations do not fail
+ * the render. Returns absolute screenshot paths and clamped safe ranges.
+ */
+export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT } = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Storyboard must be a JSON object");
+  }
+  const storyboardDir = path.dirname(path.resolve(storyboardPath));
+
+  const title = requireNonEmptyString(raw.title, "Storyboard 'title'");
+  const closingPhrase = requireNonEmptyString(
+    raw.closingPhrase ?? raw.closing_phrase ?? raw.closing,
+    "Storyboard 'closingPhrase'",
+  );
+  const rawTheme = (raw.theme ?? "dark").toString().toLowerCase();
+  if (rawTheme !== "dark" && rawTheme !== "light") {
+    throw new Error(`Storyboard 'theme' must be "dark" or "light" (got "${raw.theme}")`);
+  }
+
+  const introDurationSeconds = readSegmentDuration(
+    raw.intro,
+    "Storyboard 'intro' duration",
+    DEFAULT_INTRO_SECONDS,
+  );
+  if (introDurationSeconds < 1 || introDurationSeconds > 20) {
+    throw new Error(`Intro duration must be between 1 and 20 seconds (got ${introDurationSeconds})`);
+  }
+
+  const outroDurationSeconds = readSegmentDuration(
+    raw.outro,
+    "Storyboard 'outro' duration",
+    DEFAULT_OUTRO_SECONDS,
+  );
+  if (outroDurationSeconds < 1 || outroDurationSeconds > 20) {
+    throw new Error(`Outro duration must be between 1 and 20 seconds (got ${outroDurationSeconds})`);
+  }
+
+  if (!Array.isArray(raw.scenes) || raw.scenes.length === 0) {
+    throw new Error("Storyboard 'scenes' must be a non-empty array");
+  }
+  if (raw.scenes.length > MAX_SCENES) {
+    throw new Error(`Storyboard may contain at most ${MAX_SCENES} scenes (got ${raw.scenes.length})`);
+  }
+
+  const usedIds = new Set();
+  const scenes = raw.scenes.map((scene, index) => {
+    const label = `scenes[${index}]`;
+    if (!scene || typeof scene !== "object" || Array.isArray(scene)) {
+      throw new Error(`${label} must be an object`);
+    }
+    const rawScreenshot =
+      scene.screenshot ?? scene.screenshotPath ?? scene.screenshot_path ?? scene.image ?? scene.file;
+    if (typeof rawScreenshot !== "string" || rawScreenshot.trim() === "") {
+      throw new Error(`${label} must include a 'screenshot' path`);
+    }
+    const screenshot = resolveScreenshotPath(rawScreenshot.trim(), storyboardDir, repoRoot);
+    const ext = path.extname(screenshot).toLowerCase();
+    if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+      throw new Error(
+        `${label} screenshot "${screenshot}" must be a PNG, JPEG, or WebP image (got "${ext || "no extension"}")`,
+      );
+    }
+
+    const view = requireNonEmptyString(
+      scene.view ?? scene.label ?? scene.title ?? scene.name ?? `Scene ${index + 1}`,
+      `${label} view`,
+    );
+    const caption = requireNonEmptyString(
+      scene.caption ?? scene.text ?? scene.subtitle ?? scene.description,
+      `${label} caption`,
+    );
+    const durationSeconds = readSegmentDuration(scene, `${label} duration`);
+    if (durationSeconds < 1 || durationSeconds > 60) {
+      throw new Error(`${label} duration must be between 1 and 60 seconds (got ${durationSeconds})`);
+    }
+
+    const rawZoom = scene.zoom && typeof scene.zoom === "object" ? scene.zoom : {};
+    const zoom = {
+      from: Math.max(
+        0.9,
+        Math.min(
+          1.3,
+          readFiniteNumber(rawZoom.from ?? rawZoom.zoomFrom ?? rawZoom.zoom_from, `${label} zoom.from`, 1.0),
+        ),
+      ),
+      to: Math.max(
+        0.9,
+        Math.min(
+          1.3,
+          readFiniteNumber(rawZoom.to ?? rawZoom.zoomTo ?? rawZoom.zoom_to, `${label} zoom.to`, 1.05),
+        ),
+      ),
+      originX: Math.max(
+        0,
+        Math.min(
+          1,
+          readFiniteNumber(rawZoom.originX ?? rawZoom.origin_x ?? rawZoom.focusX, `${label} zoom.originX`, 0.5),
+        ),
+      ),
+      originY: Math.max(
+        0,
+        Math.min(
+          1,
+          readFiniteNumber(rawZoom.originY ?? rawZoom.origin_y ?? rawZoom.focusY, `${label} zoom.originY`, 0.5),
+        ),
+      ),
+    };
+
+    let id = sanitizeSlug(scene.id ?? view);
+    let suffix = 2;
+    const baseId = id;
+    while (usedIds.has(id)) {
+      id = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(id);
+
+    return { id, view, caption, screenshot, durationSeconds, zoom };
+  });
+
+  const totalDurationSeconds =
+    introDurationSeconds +
+    scenes.reduce((sum, scene) => sum + scene.durationSeconds, 0) +
+    outroDurationSeconds;
+  if (totalDurationSeconds > MAX_TOTAL_SECONDS) {
+    throw new Error(
+      `Storyboard duration ${totalDurationSeconds.toFixed(1)}s exceeds the ${MAX_TOTAL_SECONDS}s limit`,
+    );
+  }
+
+  const musicDirection =
+    raw.music ?? raw.musicDirection ?? raw.music_direction ?? null;
+
+  return {
+    title,
+    closingPhrase,
+    theme: rawTheme,
+    intro: { durationSeconds: introDurationSeconds },
+    scenes,
+    outro: { durationSeconds: outroDurationSeconds },
+    musicDirection,
+  };
+}
+
+export function buildTimeline(storyboard) {
+  let cursor = 0;
+  const segments = [];
+
+  segments.push({
+    kind: "intro",
+    id: "intro",
+    startSeconds: cursor,
+    endSeconds: cursor + storyboard.intro.durationSeconds,
+    durationSeconds: storyboard.intro.durationSeconds,
+  });
+  cursor += storyboard.intro.durationSeconds;
+
+  for (const scene of storyboard.scenes) {
+    segments.push({
+      kind: "scene",
+      id: scene.id,
+      view: scene.view,
+      caption: scene.caption,
+      screenshot: scene.screenshot,
+      startSeconds: cursor,
+      endSeconds: cursor + scene.durationSeconds,
+      durationSeconds: scene.durationSeconds,
+      zoom: scene.zoom,
+    });
+    cursor += scene.durationSeconds;
+  }
+
+  segments.push({
+    kind: "outro",
+    id: "outro",
+    startSeconds: cursor,
+    endSeconds: cursor + storyboard.outro.durationSeconds,
+    durationSeconds: storyboard.outro.durationSeconds,
+  });
+  cursor += storyboard.outro.durationSeconds;
+
+  return {
+    segments,
+    totalDurationSeconds: cursor,
+    introDurationSeconds: storyboard.intro.durationSeconds,
+    outroDurationSeconds: storyboard.outro.durationSeconds,
+  };
+}
+
+export function resolveMusicMode(musicArg, { cwd = process.cwd(), repoRoot = REPO_ROOT } = {}) {
+  const raw = String(musicArg ?? "auto").trim();
+  if (raw === "" || raw.toLowerCase() === "auto") {
+    return { mode: "auto", trackPath: null };
+  }
+  if (raw.toLowerCase() === "none") {
+    return { mode: "none", trackPath: null };
+  }
+  const candidates = path.isAbsolute(raw)
+    ? [raw]
+    : [path.resolve(cwd, raw), path.resolve(repoRoot, raw)];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return { mode: "custom", trackPath: path.resolve(candidate) };
+    }
+  }
+  throw new Error(
+    `Custom music file not found: "${raw}" (looked in ${candidates.join(", ")})`,
+  );
+}
+
+export function buildFfmpegArgs({
+  fps,
+  outPath,
+  musicMode,
+  musicWavPath = null,
+  customTrackPath = null,
+  totalDurationSeconds,
+}) {
+  const args = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-f",
+    "image2pipe",
+    "-vcodec",
+    "mjpeg",
+    "-framerate",
+    String(fps),
+    "-i",
+    "pipe:0",
+  ];
+
+  if (musicMode === "auto") {
+    if (!musicWavPath) throw new Error("musicWavPath is required for auto music");
+    args.push("-i", musicWavPath);
+  } else if (musicMode === "custom") {
+    if (!customTrackPath) throw new Error("customTrackPath is required for custom music");
+    args.push("-stream_loop", "-1", "-i", customTrackPath);
+  }
+
+  args.push("-map", "0:v:0");
+  if (musicMode !== "none") args.push("-map", "1:a:0");
+  args.push(
+    "-c:v",
+    "libx264",
+    "-preset",
+    "medium",
+    "-crf",
+    "18",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    String(fps),
+    "-movflags",
+    "+faststart",
+  );
+
+  if (musicMode === "auto") {
+    args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
+  } else if (musicMode === "custom") {
+    const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+    args.push(
+      "-af",
+      `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5`,
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-shortest",
+    );
+  } else {
+    args.push("-an");
+  }
+
+  args.push(outPath);
+  return args;
+}
+
+export function parseFpsFraction(rateStr) {
+  if (!rateStr || typeof rateStr !== "string") return null;
+  const parts = rateStr.split("/");
+  if (parts.length === 2) {
+    const num = Number(parts[0]);
+    const den = Number(parts[1]);
+    return den > 0 ? num / den : null;
+  }
+  const n = Number(rateStr);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function summarizeFfprobe(probe) {
+  const format = probe?.format ?? {};
+  const streams = Array.isArray(probe?.streams) ? probe.streams : [];
+  const video = streams.find((s) => s.codec_type === "video") ?? {};
+  const audio = streams.find((s) => s.codec_type === "audio") ?? null;
+  return {
+    durationSeconds: format.duration !== undefined ? Number(format.duration) : null,
+    sizeBytes: format.size !== undefined ? Number(format.size) : null,
+    bitRate: format.bit_rate !== undefined ? Number(format.bit_rate) : null,
+    formatName: format.format_name ?? null,
+    video: {
+      codec: video.codec_name ?? null,
+      width: video.width ?? null,
+      height: video.height ?? null,
+      fps: parseFpsFraction(video.avg_frame_rate || video.r_frame_rate),
+      pixelFormat: video.pix_fmt ?? null,
+      durationSeconds: video.duration !== undefined ? Number(video.duration) : null,
+    },
+    audio: audio
+      ? {
+          codec: audio.codec_name ?? null,
+          sampleRate: audio.sample_rate !== undefined ? Number(audio.sample_rate) : null,
+          channels: audio.channels ?? null,
+          bitRate: audio.bit_rate !== undefined ? Number(audio.bit_rate) : null,
+        }
+      : null,
+  };
+}
+
+function mimeForImage(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  return "image/jpeg";
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const STAGE_CSS = `
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; background: var(--bg0, #060b14); overflow: hidden; }
+#viewport { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg0, #060b14); overflow: hidden; }
+#stage { position: relative; width: 1920px; height: 1080px; flex: 0 0 auto; overflow: hidden; background: var(--bg0); color: var(--text); font-family: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+.bg { position: absolute; inset: 0; background: radial-gradient(circle at 16% 10%, var(--glow), transparent 56%), radial-gradient(circle at 86% 88%, var(--glow), transparent 52%), linear-gradient(150deg, var(--bg0), var(--bg1)); }
+.grid { position: absolute; inset: 0; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 72px 72px; mask-image: radial-gradient(circle at 50% 46%, black 0%, transparent 76%); -webkit-mask-image: radial-gradient(circle at 50% 46%, black 0%, transparent 76%); }
+#segments { position: absolute; inset: 0; }
+.segment { position: absolute; inset: 0; opacity: 0; visibility: hidden; will-change: opacity; }
+.seg-intro, .seg-outro { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 110px 180px; }
+.lockup { display: flex; align-items: center; justify-content: center; gap: 32px; will-change: transform; }
+.logo { display: block; }
+.logo-hero { width: 210px; height: 210px; filter: drop-shadow(0 0 56px var(--logo-glow)); }
+.logo-outro { width: 170px; height: 170px; filter: drop-shadow(0 0 44px var(--logo-glow)); }
+.wordmark { font-weight: 800; letter-spacing: -0.03em; color: var(--text); line-height: 1; }
+.wordmark-hero { font-size: 92px; }
+.wordmark-outro { font-size: 74px; }
+.title { margin-top: 48px; max-width: 1560px; font-size: 82px; font-weight: 800; line-height: 1.08; letter-spacing: -0.02em; color: var(--text); will-change: transform, opacity; }
+.rule { margin-top: 34px; height: 5px; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent2), var(--accent)); }
+.closing { margin-top: 42px; max-width: 1560px; font-size: 72px; font-weight: 700; line-height: 1.12; letter-spacing: -0.015em; color: var(--text); will-change: transform, opacity; }
+.seg-scene { display: flex; flex-direction: column; padding: 44px 110px 44px 110px; }
+.scene-header { display: flex; align-items: center; justify-content: space-between; height: 56px; flex: 0 0 auto; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand-logo { width: 44px; height: 44px; border-radius: 12px; display: block; filter: drop-shadow(0 0 16px var(--logo-glow)); }
+.brand-name { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); line-height: 1; }
+.scene-meta { display: flex; align-items: center; gap: 22px; min-width: 0; }
+.view-pill { padding: 9px 22px; border-radius: 999px; border: 1px solid var(--chip-border); background: var(--chip); color: var(--accent); font-size: 25px; font-weight: 600; max-width: 820px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.counter { font-size: 25px; font-weight: 600; color: var(--secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.shot-card { margin-top: 24px; flex: 1 1 auto; min-height: 0; position: relative; border-radius: 28px; background: var(--card); border: 1px solid var(--card-border); box-shadow: var(--shadow); overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 20px; will-change: transform; }
+.shot { max-width: 100%; max-height: 100%; width: auto; height: auto; display: block; object-fit: contain; border-radius: 14px; will-change: transform; }
+.caption-wrap { margin-top: 22px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }
+.caption-pill { max-width: 1640px; padding: 16px 32px; border-radius: 20px; background: var(--caption-bg); border: 1px solid var(--card-border); color: var(--text); font-weight: 600; line-height: 1.24; text-align: center; will-change: transform, opacity; }
+#progress { position: absolute; left: 110px; right: 110px; bottom: 16px; height: 5px; border-radius: 999px; background: rgba(148, 163, 184, 0.22); overflow: hidden; opacity: 0; }
+#progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent2), var(--accent)); }
+`;
+
+export function buildRenderHtml({
+  storyboard,
+  timeline,
+  logoDataUri,
+  screenshotDataUris,
+  palette,
+  width = DEFAULT_WIDTH,
+  height = DEFAULT_HEIGHT,
+  clientScript = null,
+}) {
+  const scale = Math.min(width / 1920, height / 1080);
+  const clientSource = clientScript ?? fs.readFileSync(CLIENT_SCRIPT_PATH, "utf-8");
+  const data = {
+    title: storyboard.title,
+    closingPhrase: storyboard.closingPhrase,
+    palette,
+    logoDataUri,
+    totalDurationSeconds: timeline.totalDurationSeconds,
+    scenes: storyboard.scenes.map((scene, index) => ({
+      view: scene.view,
+      caption: scene.caption,
+      startSeconds: timeline.segments[index + 1].startSeconds,
+      endSeconds: timeline.segments[index + 1].endSeconds,
+      durationSeconds: scene.durationSeconds,
+      zoom: scene.zoom,
+      screenshotDataUri: screenshotDataUris[index],
+    })),
+    segments: timeline.segments.map((segment) => ({
+      kind: segment.kind,
+      id: segment.id,
+      startSeconds: segment.startSeconds,
+      endSeconds: segment.endSeconds,
+      durationSeconds: segment.durationSeconds,
+    })),
+  };
+  const dataJson = JSON.stringify(data).replace(/</g, "\\u003c");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(storyboard.title)}</title>
+<style>${STAGE_CSS}
+#stage { transform: scale(${scale.toFixed(6)}); transform-origin: center center; }
+</style>
+</head>
+<body>
+<div id="viewport">
+  <div id="stage">
+    <div class="bg"></div>
+    <div class="grid"></div>
+    <div id="segments"></div>
+    <div id="progress"><div id="progress-fill"></div></div>
+  </div>
+</div>
+<script>window.__PROMO_DATA__ = ${dataJson};</script>
+<script>${clientSource}</script>
+</body>
+</html>`;
+}
+
+function assertBinary(name) {
+  const res = spawnSync(name, ["-version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+  if (res.error || res.status !== 0) {
+    throw new Error(`${name} is required in PATH (run "${name} -version" to verify)`);
+  }
+}
+
+function probeVideo(filePath) {
+  const res = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath],
+    { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (res.status !== 0) {
+    throw new Error(`ffprobe failed on ${filePath}: ${res.stderr || res.stdout}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch (err) {
+    throw new Error(`ffprobe returned invalid JSON for ${filePath}: ${err.message}`);
+  }
+  return summarizeFfprobe(parsed);
+}
+
+function extractFrame(videoPath, timeSec, outPath) {
+  const res = spawnSync(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-ss",
+      Math.max(0, timeSec).toFixed(3),
+      "-i",
+      videoPath,
+      "-frames:v",
+      "1",
+      "-update",
+      "1",
+      outPath,
+    ],
+    { encoding: "utf-8" },
+  );
+  if (res.status !== 0 || !fs.existsSync(outPath)) {
+    throw new Error(`Failed to extract review frame at ${timeSec}s from ${videoPath}: ${res.stderr}`);
+  }
+}
+
+function buildContactSheetHtml(frames) {
+  const cols = Math.min(3, frames.length);
+  const rows = Math.ceil(frames.length / cols);
+  const cardWidth = 480;
+  const imageHeight = 270;
+  const labelHeight = 56;
+  const gap = 22;
+  const margin = 30;
+  const width = margin * 2 + cols * cardWidth + (cols - 1) * gap;
+  const height = margin * 2 + rows * (imageHeight + labelHeight) + (rows - 1) * gap;
+  const cards = frames
+    .map((frame) => {
+      const dataUri = `data:image/png;base64,${fs.readFileSync(frame.file).toString("base64")}`;
+      return `<div class="card">
+  <img src="${dataUri}" alt="${escapeHtml(frame.label)}">
+  <div class="label"><span class="name">${escapeHtml(frame.label)}</span><span class="time">t=${frame.timestampSeconds.toFixed(2)}s</span></div>
+</div>`;
+    })
+    .join("\n");
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #0b0f17; color: #f8fafc; font-family: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+.sheet { width: ${width}px; height: ${height}px; padding: ${margin}px; display: grid; grid-template-columns: repeat(${cols}, ${cardWidth}px); gap: ${gap}px; }
+.card { background: #0c111c; border: 1px solid rgba(148, 163, 184, 0.24); border-radius: 16px; overflow: hidden; }
+.card img { display: block; width: ${cardWidth}px; height: ${imageHeight}px; object-fit: cover; }
+.label { display: flex; align-items: center; justify-content: space-between; padding: 0 16px; height: ${labelHeight}px; font-size: 17px; }
+.name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 330px; }
+.time { color: #94a3b8; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="sheet">${cards}</div>
+<script>
+window.__ready = Promise.all(Array.from(document.images).map((img) => img.decode ? img.decode().catch(() => {}) : Promise.resolve())).then(() => true);
+</script>
+</body>
+</html>`;
+  return { html, width, height };
+}
+
+async function renderContactSheet(cdp, frames, outPath, tempDir) {
+  const { html, width, height } = buildContactSheetHtml(frames);
+  const htmlPath = path.join(tempDir, "contact-sheet.html");
+  fs.writeFileSync(htmlPath, html, "utf-8");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const loadPromise = cdp.waitForEvent("Page.loadEventFired", 30_000);
+  await cdp.send("Page.navigate", { url: pathToFileURL(htmlPath).href });
+  await loadPromise;
+  const ready = await cdp.send("Runtime.evaluate", {
+    expression: "window.__ready",
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (ready.exceptionDetails) {
+    throw new Error(`Contact sheet failed to load: ${JSON.stringify(ready.exceptionDetails)}`);
+  }
+  const { data } = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+  fs.writeFileSync(outPath, Buffer.from(data, "base64"));
+}
+
+function findInPath(names) {
+  const cmd = process.platform === "win32" ? "where" : "which";
+  for (const name of names) {
+    const res = spawnSync(cmd, [name], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    if (res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).find((line) => line.trim().length > 0);
+      if (first && fs.existsSync(first.trim())) return first.trim();
+    }
+  }
+  return null;
+}
+
+function discoverBrowser(explicitPath) {
+  if (explicitPath) {
+    if (!fs.existsSync(explicitPath)) {
+      throw new Error(`Configured browser path does not exist: ${explicitPath}`);
+    }
+    return explicitPath;
+  }
+
+  const candidates = [];
+  if (process.platform === "win32") {
+    const pf = process.env.PROGRAMFILES || "C:\\Program Files";
+    const pf86 = process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
+    const localApp = process.env.LOCALAPPDATA || "";
+    candidates.push(
+      path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+      localApp ? path.join(localApp, "Google", "Chrome", "Application", "chrome.exe") : "",
+      path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+      localApp ? path.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe") : "",
+    );
+  } else if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    );
+  } else {
+    candidates.push(
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/microsoft-edge",
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+
+  const fromPath = findInPath(
+    process.platform === "win32"
+      ? ["chrome.exe", "msedge.exe"]
+      : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"],
+  );
+  if (fromPath) return fromPath;
+
+  throw new Error(
+    "Could not find Chrome, Edge, or Chromium. Install one or pass --browser <path> / CHROME_PATH.",
+  );
+}
+
+function launchHeadlessBrowser(browserPath, width, height) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-promo-cdp-"));
+  const args = [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-extensions",
+    "--mute-audio",
+    "--hide-scrollbars",
+    "--force-color-profile=srgb",
+    "--allow-file-access-from-files",
+    "--remote-debugging-port=0",
+    "--remote-allow-origins=*",
+    `--user-data-dir=${userDataDir}`,
+    `--window-size=${width},${height}`,
+    "about:blank",
+  ];
+  if (process.platform === "linux" && process.getuid && process.getuid() === 0) {
+    args.push("--no-sandbox");
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(browserPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    let stderrBuf = "";
+    let settled = false;
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill();
+        reject(new Error(`Timed out waiting for headless browser DevTools.\n${stderrBuf}`));
+      }
+    }, 20_000);
+
+    child.stderr.on("data", (chunk) => {
+      stderrBuf += chunk.toString("utf-8");
+      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+      if (match && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        const parsed = new URL(match[1]);
+        resolve({ child, userDataDir, cdpPort: Number(parsed.port), browserWsUrl: match[1] });
+      }
+    });
+
+    child.once("exit", (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error(`Headless browser exited early (code ${code}).\n${stderrBuf}`));
+      }
+    });
+
+    child.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+  });
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.eventListeners = new Map();
+
+    ws.addEventListener("message", (evt) => {
+      const msg = JSON.parse(String(evt.data));
+      if (msg.id !== undefined) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) {
+            p.reject(new Error(`CDP ${p.method} failed: ${msg.error.message || JSON.stringify(msg.error)}`));
+          } else {
+            p.resolve(msg.result);
+          }
+        }
+      } else if (msg.method) {
+        const listeners = this.eventListeners.get(msg.method);
+        if (listeners) {
+          for (const fn of [...listeners]) fn(msg.params || {});
+        }
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      for (const [, p] of this.pending) {
+        p.reject(new Error("CDP WebSocket closed unexpectedly"));
+      }
+      this.pending.clear();
+    });
+  }
+
+  static connect(wsUrl) {
+    if (typeof WebSocket !== "function") {
+      return Promise.reject(
+        new Error("Global WebSocket API is required (Node.js 22+ recommended)."),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const onOpen = () => {
+        ws.removeEventListener("error", onError);
+        resolve(new CdpClient(ws));
+      };
+      const onError = (err) => {
+        ws.removeEventListener("open", onOpen);
+        reject(new Error(`Failed to connect to CDP WebSocket ${wsUrl}: ${err?.message || err}`));
+      };
+      ws.addEventListener("open", onOpen, { once: true });
+      ws.addEventListener("error", onError, { once: true });
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  waitForEvent(method, timeoutMs = 15_000) {
+    return new Promise((resolve, reject) => {
+      let listeners = this.eventListeners.get(method);
+      if (!listeners) {
+        listeners = new Set();
+        this.eventListeners.set(method, listeners);
+      }
+      const timer = setTimeout(() => {
+        listeners.delete(handler);
+        reject(new Error(`Timed out waiting for CDP event ${method}`));
+      }, timeoutMs);
+      const handler = (params) => {
+        clearTimeout(timer);
+        listeners.delete(handler);
+        resolve(params);
+      };
+      listeners.add(handler);
+    });
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {}
+  }
+}
+
+async function fetchPageWsUrl(cdpPort) {
+  const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+  if (!res.ok) {
+    throw new Error(`Failed to query CDP /json/list (HTTP ${res.status})`);
+  }
+  const targets = await res.json();
+  const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+  if (!page) {
+    throw new Error("No inspectable page target found in headless browser.");
+  }
+  return page.webSocketDebuggerUrl;
+}
+
+function killChild(child) {
+  if (!child || child.exitCode !== null || child.killed) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+  setTimeout(() => {
+    if (child.exitCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }
+  }, 1500).unref();
+}
+
+async function buildReviewArtifacts({
+  cdp,
+  outPath,
+  reviewDir,
+  storyboard,
+  timeline,
+  probe,
+  videoDurationSeconds,
+  fps,
+  music,
+  tempDir,
+}) {
+  fs.mkdirSync(reviewDir, { recursive: true });
+  const framesDir = path.join(reviewDir, "frames");
+  fs.mkdirSync(framesDir, { recursive: true });
+
+  const lastSegment = timeline.segments[timeline.segments.length - 1];
+  const frameSpecs = [
+    {
+      kind: "intro",
+      label: "Intro",
+      timestampSeconds: timeline.segments[0].startSeconds + timeline.segments[0].durationSeconds * 0.5,
+    },
+    ...storyboard.scenes.map((scene, index) => ({
+      kind: "scene",
+      label: scene.view,
+      timestampSeconds:
+        timeline.segments[index + 1].startSeconds + scene.durationSeconds * 0.5,
+    })),
+    {
+      kind: "outro",
+      label: "Outro",
+      timestampSeconds: lastSegment.startSeconds + lastSegment.durationSeconds * 0.5,
+    },
+  ];
+
+  const reviewFrames = [];
+  for (let i = 0; i < frameSpecs.length; i += 1) {
+    const spec = frameSpecs[i];
+    const timestampSeconds = Number(
+      Math.max(0, Math.min(spec.timestampSeconds, Math.max(0, videoDurationSeconds - 1 / fps))).toFixed(3),
+    );
+    const fileName = `frame-${String(i + 1).padStart(2, "0")}-${sanitizeSlug(spec.label)}.png`;
+    const filePath = path.join(framesDir, fileName);
+    extractFrame(outPath, timestampSeconds, filePath);
+    reviewFrames.push({ ...spec, timestampSeconds, file: filePath });
+  }
+
+  const contactSheetPath = path.join(reviewDir, "contact-sheet.png");
+  await renderContactSheet(cdp, reviewFrames, contactSheetPath, tempDir);
+
+  const metadata = {
+    output: outPath,
+    render: {
+      width: probe.video.width,
+      height: probe.video.height,
+      fps: probe.video.fps,
+      expectedFrames: Math.round(videoDurationSeconds * fps),
+      expectedDurationSeconds: videoDurationSeconds,
+    },
+    storyboard: {
+      title: storyboard.title,
+      closingPhrase: storyboard.closingPhrase,
+      theme: storyboard.theme,
+      musicDirection: storyboard.musicDirection,
+    },
+    segments: timeline.segments.map((segment) => ({
+      kind: segment.kind,
+      id: segment.id,
+      view: segment.view ?? null,
+      caption: segment.caption ?? null,
+      screenshot: segment.screenshot ?? null,
+      startSeconds: Number(segment.startSeconds.toFixed(3)),
+      endSeconds: Number(segment.endSeconds.toFixed(3)),
+      durationSeconds: segment.durationSeconds,
+    })),
+    music: {
+      mode: music.mode,
+      source:
+        music.mode === "auto"
+          ? "Synthesized 2-act Helix soundtrack (scripts/demo-video/generate-ambient-music.mjs) timed to the intro/demo transition"
+          : music.mode === "custom"
+            ? music.trackPath
+            : null,
+      direction: storyboard.musicDirection,
+    },
+    probe,
+    reviewFrames,
+    contactSheet: contactSheetPath,
+  };
+
+  const metadataPath = path.join(reviewDir, "metadata.json");
+  fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2), "utf-8");
+  return { metadataPath, contactSheetPath, reviewFrames, metadata };
+}
+
+async function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    printUsage();
+    return;
+  }
+  if (!opts.storyboard) {
+    throw new Error("--storyboard <path> is required (run with --help for usage)");
+  }
+  const storyboardPath = path.resolve(opts.storyboard);
+  if (!fs.existsSync(storyboardPath)) {
+    throw new Error(`Storyboard file not found: ${storyboardPath}`);
+  }
+  let rawStoryboard;
+  try {
+    rawStoryboard = JSON.parse(fs.readFileSync(storyboardPath, "utf-8"));
+  } catch (err) {
+    throw new Error(`Invalid storyboard JSON at ${storyboardPath}: ${err.message}`);
+  }
+
+  const storyboard = normalizeStoryboard(rawStoryboard, storyboardPath);
+  const timeline = buildTimeline(storyboard);
+  const outPath = path.resolve(
+    opts.outPath ?? path.join(path.dirname(storyboardPath), "promo-video.mp4"),
+  );
+  const reviewDir = opts.reviewDir ? path.resolve(opts.reviewDir) : null;
+  const music = resolveMusicMode(opts.music);
+
+  assertBinary("ffmpeg");
+  assertBinary("ffprobe");
+  if (!fs.existsSync(LOGO_SVG_PATH)) {
+    throw new Error(`Helix logo asset not found: ${LOGO_SVG_PATH}`);
+  }
+  if (!fs.existsSync(CLIENT_SCRIPT_PATH)) {
+    throw new Error(`Render client runtime not found: ${CLIENT_SCRIPT_PATH}`);
+  }
+
+  const fps = opts.fps;
+  const width = opts.width;
+  const height = opts.height;
+  const totalFrames = Math.max(1, Math.round(timeline.totalDurationSeconds * fps));
+  const videoDurationSeconds = totalFrames / fps;
+
+  const logoDataUri = `data:image/svg+xml;base64,${fs.readFileSync(LOGO_SVG_PATH).toString("base64")}`;
+  const screenshotDataUris = storyboard.scenes.map((scene) => {
+    const ext = path.extname(scene.screenshot).toLowerCase();
+    return `data:${mimeForImage(ext)};base64,${fs.readFileSync(scene.screenshot).toString("base64")}`;
+  });
+  const palette = PALETTES[storyboard.theme];
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-promo-video-"));
+  let browser = null;
+  let cdp = null;
+  let ffmpeg = null;
+
+  try {
+    let musicWavPath = null;
+    if (music.mode === "auto") {
+      musicWavPath = path.join(tempDir, "music.wav");
+      generateAmbientMusic({
+        durationSec: videoDurationSeconds + 0.5,
+        wipeAtSec: timeline.introDurationSeconds,
+        outputPath: musicWavPath,
+      });
+    }
+
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    const htmlPath = path.join(tempDir, "render.html");
+    fs.writeFileSync(
+      htmlPath,
+      buildRenderHtml({
+        storyboard,
+        timeline,
+        logoDataUri,
+        screenshotDataUris,
+        palette,
+        width,
+        height,
+      }),
+      "utf-8",
+    );
+
+    const browserPath = discoverBrowser(opts.browser);
+    browser = await launchHeadlessBrowser(browserPath, width, height);
+    const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
+    cdp = await CdpClient.connect(pageWsUrl);
+
+    await cdp.send("Page.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const loadPromise = cdp.waitForEvent("Page.loadEventFired", 30_000);
+    await cdp.send("Page.navigate", { url: pathToFileURL(htmlPath).href });
+    await loadPromise;
+    const readyRes = await cdp.send("Runtime.evaluate", {
+      expression: "window.__ready",
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (readyRes.exceptionDetails) {
+      throw new Error(`Render page failed to initialize: ${JSON.stringify(readyRes.exceptionDetails)}`);
+    }
+
+    const ffmpegArgs = buildFfmpegArgs({
+      fps,
+      outPath,
+      musicMode: music.mode,
+      musicWavPath,
+      customTrackPath: music.trackPath,
+      totalDurationSeconds: videoDurationSeconds,
+    });
+    let stderr = "";
+    ffmpeg = spawn("ffmpeg", ffmpegArgs, {
+      stdio: ["pipe", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    ffmpeg.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf-8");
+      if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
+    });
+    ffmpeg.stdin.on("error", () => {});
+    const exitPromise = new Promise((resolve, reject) => {
+      ffmpeg.once("error", reject);
+      ffmpeg.once("close", (code) => resolve(code));
+    });
+
+    const stdin = ffmpeg.stdin;
+    for (let frame = 0; frame < totalFrames; frame += 1) {
+      const t = frame / fps;
+      const evalRes = await cdp.send("Runtime.evaluate", {
+        expression: `window.__renderAt(${t})`,
+        returnByValue: true,
+      });
+      if (evalRes.exceptionDetails) {
+        throw new Error(`Frame ${frame} render failed: ${JSON.stringify(evalRes.exceptionDetails)}`);
+      }
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 95,
+        fromSurface: true,
+      });
+      const buf = Buffer.from(shot.data, "base64");
+      if (!stdin.write(buf)) {
+        await Promise.race([
+          once(stdin, "drain"),
+          exitPromise.then((code) => {
+            throw new Error(`ffmpeg exited early (code ${code}):\n${stderr}`);
+          }),
+        ]);
+      }
+      if (frame % 90 === 0 || frame === totalFrames - 1) {
+        console.log(`PROMO_VIDEO_FRAME ${frame + 1}/${totalFrames} t=${t.toFixed(2)}s`);
+      }
+    }
+    stdin.end();
+    const ffmpegCode = await exitPromise;
+    ffmpeg = null;
+    if (ffmpegCode !== 0) {
+      throw new Error(`ffmpeg failed (code ${ffmpegCode}):\n${stderr}`);
+    }
+    if (!fs.existsSync(outPath)) {
+      throw new Error(`ffmpeg did not produce the output file: ${outPath}`);
+    }
+
+    const probe = probeVideo(outPath);
+    if (
+      !Number.isFinite(probe.durationSeconds) ||
+      Math.abs(probe.durationSeconds - videoDurationSeconds) > Math.max(0.5, 2 / fps)
+    ) {
+      throw new Error(
+        `Rendered duration ${probe.durationSeconds}s does not match expected ${videoDurationSeconds}s`,
+      );
+    }
+
+    let review = null;
+    if (reviewDir) {
+      review = await buildReviewArtifacts({
+        cdp,
+        outPath,
+        reviewDir,
+        storyboard,
+        timeline,
+        probe,
+        videoDurationSeconds,
+        fps,
+        music,
+        tempDir,
+      });
+    }
+
+    console.log(`PROMO_VIDEO_RENDERED ${outPath}`);
+    console.log(`PROMO_VIDEO_DURATION_SECONDS ${Number(probe.durationSeconds).toFixed(3)}`);
+    console.log(`PROMO_VIDEO_FRAMES ${totalFrames}`);
+    console.log(`PROMO_VIDEO_MUSIC_MODE ${music.mode}`);
+    console.log(
+      `PROMO_VIDEO_AUDIO ${probe.audio ? `${probe.audio.codec} ${probe.audio.sampleRate}Hz ${probe.audio.channels}ch` : "none"}`,
+    );
+    if (review) {
+      console.log(`PROMO_VIDEO_REVIEW_METADATA ${review.metadataPath}`);
+      console.log(`PROMO_VIDEO_CONTACT_SHEET ${review.contactSheetPath}`);
+      console.log(`PROMO_VIDEO_REVIEW_FRAMES ${review.reviewFrames.map((f) => f.file).join(",")}`);
+    }
+  } finally {
+    if (ffmpeg) {
+      try {
+        ffmpeg.stdin.destroy();
+      } catch {}
+      killChild(ffmpeg);
+    }
+    if (cdp) {
+      try {
+        cdp.close();
+      } catch {}
+    }
+    if (browser) {
+      const userDataDir = browser.userDataDir;
+      killChild(browser.child);
+      setTimeout(() => {
+        try {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        } catch {}
+      }, 250).unref();
+    }
+    if (opts.keepTemp) {
+      console.log(`PROMO_VIDEO_TEMP ${tempDir}`);
+    } else {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolvedEntry = path.resolve(entry);
+  const scriptPath = fileURLToPath(import.meta.url);
+  return process.platform === "win32"
+    ? resolvedEntry.toLowerCase() === scriptPath.toLowerCase()
+    : resolvedEntry === scriptPath;
+}
+
+if (isMainModule()) {
+  main(process.argv.slice(2)).catch((err) => {
+    console.error(`promo-video error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}

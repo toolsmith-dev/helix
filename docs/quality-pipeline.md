@@ -1,14 +1,15 @@
 # Quality Pipeline: Feature Development & Release QA Workflows
 
-This repo now has three git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
+This repo now has four git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
 
 | Workflow | File | Category | Purpose |
 | --- | --- | --- | --- |
 | `feature-development` | `.helix/workflows/feature-development.yaml` | `shipping` | Per-feature path: spec -> human spec gate -> implementation worktrees -> deterministic checks -> bounded review-fix loop -> final human gate -> PR or handoff. |
 | `release-qa` | `.helix/workflows/release-qa.yaml` | `release` | Pre-release gate: git-clean preflight -> full deterministic gates -> independent QA/dogfood audit -> bounded QA-fix loop -> human release approval -> handoff. |
 | `ux-world-class-iteration` | `.helix/workflows/ux-world-class-iteration.yaml` | `review` | Iterative UX polish: build and run the app in QA mode -> OMP exercises every control on the requested views and screenshots every state -> GitHub Copilot CLI Neon describes what each view does -> GitHub Copilot CLI Hydrogen reviews the UX -> OMP applies improvements and recaptures every state -> repeat until Hydrogen says `looking good`. |
+| `feature-promo-video` | `.helix/workflows/feature-promo-video.yaml` | `media` | Promo video generator: OMP captures screenshots of the requested views/features -> GitHub Copilot CLI Neon reviews the images and writes the transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded Hydrogen review / OMP fix loop until Hydrogen says `looking good` -> report. |
 
-All three workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
+All four workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
 
 ## Root-Cause Analysis: Why Earlier QA Missed Issues
 
@@ -62,9 +63,24 @@ The previous process tested implementation boundaries and trusted them as releas
 
 The `sections` input is primary and required. The `themes` input is an optional enum (`dark` | `light` | `both`) that defaults to `dark`; blank means dark only. Role/config defaults: `ux_describer` = GitHub Copilot CLI + `gemini-4-neon`, `ux_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, and the capture/optimizer/report agents default to OMP + `homelab/auto` with `ux_engineer` `thinking: auto`; `bindingPolicy: fallback` lets session/project defaults apply when a configured layer does not resolve.
 
+### `feature-promo-video.yaml`
+
+`feature-promo-video` turns captured screenshots of selected app views/features into a structured promo video (intro -> demo -> outro) and polishes it in a bounded review loop:
+
+1. **Prepare** — `check_ffmpeg` verifies the local `ffmpeg`/`ffprobe` toolchain (`ffmpeg -version`, `exit_0`, fail closed); `check_node_deps` bootstraps `node_modules` (`pnpm install --frozen-lockfile`); `check_build` runs `pnpm run build` for the seeded QA app.
+2. **Capture Showcase Screenshots (`capture_screenshots`, role `video_engineer`, OMP, no worktree)** — starts `scripts/qa-mock-server.mjs --port 0`, drives headless Chrome/Edge over CDP (same zero-dependency pattern as `scripts/qa-screenshot.mjs`), exercises every view in the `views` input, and captures clean 1440x900 PNGs for the selected `theme` (`dark` default or `light`) into `${{ run.artifactsDir }}/promo-screenshots/` with a `manifest.json` mapping views and states to screenshots. Returns `screenshot_dir`, `manifest_path`, and `screenshots`.
+3. **Storyboard (`write_storyboard`, role `video_planner` = GitHub Copilot CLI + `gemini-4-neon`, no worktree)** — inspects every captured screenshot and writes `${{ run.artifactsDir }}/promo-video/story-script.md` (transcript/storyline, shot list, music direction) and `${{ run.artifactsDir }}/promo-video/storyboard.json` (title, closing phrase, theme, intro/outro durations, demo scenes with screenshot/caption/zoom/duration, music direction). Returns `storyboard_path`, `script_path`, `music_direction`, and `summary`.
+4. **Render (`render_promo_video`, check step)** — runs `node scripts/promo-video/render-promo-video.mjs --storyboard ... --out ${{ run.artifactsDir }}/promo-video/promo.mp4 --review-dir ${{ run.artifactsDir }}/promo-video/review --music "${{ inputs.music }}"`. The renderer is zero-dependency: it renders a deterministic timeline in headless Chrome/Edge via CDP (intro: centered Helix logo + title; demo: framed screenshots with Ken Burns zoom + caption pills; outro: centered Helix logo + closing phrase), pipes JPEG frames to `ffmpeg` (H.264 `yuv420p`, `+faststart`), and writes `review/metadata.json`, `review/frames/*.png`, and a labeled `review/contact-sheet.png`. The command fails the run if the storyboard is invalid, Chrome/ffmpeg is missing, or encoding fails.
+5. **Bounded Review-Polish Loop (`video_review_loop`)** — `maxIterations: 5`, `onExhausted: human_gate`, `passWhen` on `${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}`. The evaluator (role `video_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, no worktree) reads `metadata.json`, the storyboard, and `story-script.md`, visually inspects the contact sheet and every extracted frame (extracting extra ffmpeg frames when needed), and returns `feedback`, `improvements`, and `verdict` (`looking good` | `needs work`). The optimizer (role `video_engineer`, OMP, worktree) applies the improvements to the storyboard and/or `scripts/promo-video/` renderer, re-renders the canonical video/review artifacts, and archives each iteration to `${{ run.artifactsDir }}/promo-video/iterations/iteration-<N>/`; `postFixCheck` re-runs the deterministic renderer (`exit_0`, 1200s) so the canonical output is always reproducible from the storyboard.
+6. **Report (`promo_report`, role `video_engineer`, OMP, no worktree)** — writes `${{ run.artifactsDir }}/promo-video/promo-report.md` with the final verdict, iterations used, video summary, storyline/shot list, music direction and how the audio was produced, toolchain assumptions, artifact paths, and remaining polish ideas.
+
+Inputs: `views` (primary, required — comma-separated views/features to showcase), `title` (required), `closing_phrase` (default `Come try the workflows now`), `duration_seconds` (number, default `24`), `theme` (enum `dark` default | `light`), and `music` (`auto` default | `none` | path to a local audio file). Role/config defaults: `video_planner` = GitHub Copilot CLI + `gemini-4-neon`, `video_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, and capture/optimizer/report agents use OMP + `homelab/auto` with `video_engineer` `thinking: auto`; `bindingPolicy: fallback` applies.
+
+**Music and video toolchain assumptions:** there is no AI music generator in the repo, so Neon produces the music direction (style, mood, tempo, energy arc, instruments) and the renderer produces audio deterministically. With `music: auto`, `scripts/demo-video/generate-ambient-music.mjs` synthesizes a royalty-free 2-act stereo WAV (energetic intro/demo open -> warm major-7th finish) timed to the intro/demo transition and muxes it as AAC 192 kbps. A custom `music` path is looped/faded and muxed; `none` renders silent. Requirements: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, and Chrome/Edge installed (auto-discovered via CDP). Rendered MP4s/WAVs/review artifacts stay in the run artifacts directory and are not committed.
+
 ## Configuring Your Agent and Model
 
-All three YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
+All four YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
 
 - `bindingPolicy: fallback`
 - `team.defaultAgentKind: omp` (Oh My Pi)
@@ -88,6 +104,7 @@ Do not add `team.preset` or UUID `agentConnectionId`/`targetNodeId` values to th
   - `feature-development`: `issue`, `goal` (primary), optional `target_branch` (default `main`), `include_backend`, `include_ui`, `open_pr` (default `true`).
   - `release-qa`: `release_version` (primary), optional `release_notes`.
   - `ux-world-class-iteration`: `sections` (primary), optional `themes` (`dark` default | `light` | `both`); leave blank for dark only.
+  - `feature-promo-video`: `views` (primary), `title`, optional `closing_phrase` (default `Come try the workflows now`), `duration_seconds` (default `24`), `theme` (`dark` default | `light`), `music` (`auto` default | `none` | local track path).
 
 ### Run the tests
 
@@ -118,6 +135,13 @@ pnpm run qa:serve -- --port 0
 pnpm run qa:screenshot -- --out <temp-dir> --theme both
 ```
 
+Promo video renderer used by `feature-promo-video` (see `scripts/promo-video/README.md`):
+
+```powershell
+node scripts/promo-video/render-promo-video.mjs --storyboard <storyboard.json> --out <promo.mp4> --review-dir <review-dir> --music auto
+pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs
+```
+
 ## Regression Coverage Added by the Workflows
 
 `crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` asserts both new workflows are discovered, validate with zero static diagnostics, compile with sample inputs, expose the expected gates/steps/loop/config defaults, include the `check_node_deps` bootstrap step (`pnpm install --frozen-lockfile`, `exit_0`, fail action) with `check_frontend_typecheck` depending on it, have upstream-only `routeTo` targets, and still compile through session/project defaults when OMP is absent (fallback). It also asserts `ux-world-class-iteration` parses and validates with zero diagnostics and wires the `sections` input, the optional `themes` enum input (default `dark`, values `dark` | `light` | `both`, resolved to `dark` when omitted), build gates, baseline capture with its theme-aware state manifest, the Neon `describe_views` step, and the Copilot-Hydrogen / OMP review loop whose prompts reference `${{ inputs.themes }}` instead of hardcoding dark and light in stage order.
@@ -126,3 +150,5 @@ pnpm run qa:screenshot -- --out <temp-dir> --theme both
 
 - Seeds an `omp` agent + persisted model catalog and validates both repo workflows through repo-scope DB-aware validation (zero errors/warnings), `preview_workflow_run`, and full compile/persist. It verifies resolved OMP connection, canonical `homelab/auto`, merged `thinking: auto` config options, compiled DAG dependencies, gate previews/actions, and loop evaluator/optimizer/post-fix structure.
 - Discovers a repo-scoped check-only workflow from a temp `.helix/workflows/` directory, compiles it through the real workflow compiler, executes the real Teamwork DAG, pauses on a human gate with a resolved preview artifact, approves via `resolve_workflow_gate`, and waits for the post-gate handoff step to complete with interpolated gate outputs. This catches regressions in discovery -> compile -> runtime -> gate -> resume -> completion that boundary unit tests miss.
+
+`crates/helix-core/tests/integration/workflows_repo_pipelines_tests.rs` also validates `feature-promo-video`: the `views` (primary/required text), `title` (required), `closing_phrase` (default `Come try the workflows now`), `duration_seconds` (default `24`), `theme` (enum `dark` default | `light`), and `music` (default `auto`) inputs; the `video_planner` (GitHub Copilot CLI + `gemini-4-neon`), `video_reviewer` (GitHub Copilot CLI + `gemini-4-hydrogen`), and `video_engineer` (`thinking: auto`) roles; the `check_ffmpeg` / `check_node_deps` / `check_build` gates; the capture -> storyboard -> render -> bounded loop -> report stage order; the `scripts/promo-video/render-promo-video.mjs` render and post-fix commands; and the loop's `maxIterations: 5`, `passWhen` verdict guard, evaluator/optimizer roles and outputs.

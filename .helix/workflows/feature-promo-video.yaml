@@ -1,0 +1,483 @@
+apiVersion: helix.workflow/v1
+id: feature-promo-video
+name: Feature Promo Video
+description: Capture screenshots of the requested views/features -> GitHub Copilot CLI Neon reviews the images and writes the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded Hydrogen review / OMP fix loop until Hydrogen says "looking good" -> report. Music defaults to a synthesized 2-act Helix bed, or pass a custom track path / none.
+version: 1
+category: media
+mode: strict
+
+# -- Configure your agent/model here -------------------------------------------
+# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto +
+# thinking: auto for capture, optimization, and reporting; GitHub Copilot CLI +
+# gemini-4-neon for the screenshot-driven planner; GitHub Copilot CLI +
+# gemini-4-hydrogen for the video reviewer. To use another stack, change
+# team.defaultAgentKind / team.defaultModel (and the video_engineer `thinking`
+# option), and point roles.video_planner and roles.video_reviewer at the
+# agents/models you want. bindingPolicy: fallback skips layers that do not
+# resolve on the executing machine and lets session/project defaults apply
+# instead. Do not add team.preset or machine-local UUID pins to this shared
+# repo workflow.
+bindingPolicy: fallback
+
+team:
+  maxParallelWorkers: 1
+  maxRetries: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+  defaultAgentKind: omp
+  defaultModel: homelab/auto
+
+roles:
+  video_planner:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-neon
+  video_reviewer:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-hydrogen
+  video_engineer:
+    configOptions:
+      thinking: auto
+
+inputs:
+  views:
+    type: text
+    label: Views / Features to Showcase
+    placeholder: "Workflow Library, Mission Control, Inbox, Settings"
+    description: Comma-separated list of app views or features to demonstrate in the promo video. Each one is captured as a clean screenshot and showcased in the demo section.
+    required: true
+    primary: true
+  title:
+    type: string
+    label: Video Title
+    placeholder: "Helix Workflows, End to End"
+    description: Title shown under the centered Helix logo in the intro and repeated in the report/storyboard.
+    required: true
+  closing_phrase:
+    type: string
+    label: Closing Phrase
+    placeholder: "Come try the workflows now"
+    description: Closing line shown under the centered Helix logo in the outro.
+    default: "Come try the workflows now"
+  duration_seconds:
+    type: number
+    label: Target Duration (seconds)
+    placeholder: "24"
+    description: Approximate total video length (intro + demo scenes + outro). 18-40 seconds works best; Neon sizes scenes to fit.
+    default: 24
+  theme:
+    type: enum
+    label: Video Theme
+    placeholder: "dark (default) | light"
+    description: "Visual theme for the intro, demo frames, and outro: dark (default) or light. The captured app screenshots use the same app theme."
+    default: dark
+    values: [dark, light]
+  music:
+    type: string
+    label: Music Track or Mode
+    placeholder: "auto | none | C:\\path\\to\\track.mp3"
+    description: "auto (default) synthesizes the deterministic 2-act Helix soundtrack timed to the intro/demo transition; none renders silent; or pass a local .mp3/.wav/.m4a path to loop and fade under the video (absolute path recommended)."
+    default: auto
+
+stages:
+  - id: prepare
+    name: Prepare Build and Media Tools
+    description: Build the frontend for seeded screenshots and verify the local media toolchain (ffmpeg/ffprobe) required by the renderer.
+    steps:
+      - id: check_ffmpeg
+        kind: check
+        title: Verify ffmpeg Toolchain
+        command: ffmpeg -version
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+      - id: check_build
+        kind: check
+        title: Frontend Production Build
+        dependsOn:
+          - check_node_deps
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+  - id: capture
+    name: Capture Showcase Screenshots
+    description: OMP runs the built app in QA mode, exercises the requested views/features, and captures clean 1440x900 showcase screenshots plus a manifest for Neon.
+    steps:
+      - id: capture_screenshots
+        kind: agent
+        title: Exercise Views and Capture Showcase Screenshots
+        role: video_engineer
+        useWorktree: false
+        prompt: |
+          Capture clean showcase screenshots of the Helix app for these views / features to display in a promo video:
+          ${{ inputs.views }}
+
+          Video theme: `${{ inputs.theme }}` (`dark` or `light`).
+
+          The frontend build and node_modules are already prepared in this worktree.
+
+          1. Start the seeded QA backend that serves the built app in the background:
+             `node scripts/qa-mock-server.mjs --port 0`
+             (it prints `QA_SERVER_READY http://127.0.0.1:<port>`; `pnpm run qa:serve -- --port 0` is equivalent).
+             If a requested feature needs real backend data that the mock server cannot seed, start
+             `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` instead and report that.
+          2. Launch headless Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs`
+             shows a working zero-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
+             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load). Do not require
+             Playwright. Open the printed URL at 1440x900.
+          3. For each view / feature in `${{ inputs.views }}`:
+             - navigate the real app UI to that view (sidebar/top tabs: Chat, Mission Control, Workflows, Inbox,
+               PRs, Issues, Settings, or the referenced panel/dialog)
+             - exercise its primary functionality using seeded/safe data so the screenshot shows the feature
+               working (for example launch/select/run/filter/approve, open the relevant panel or result state)
+             - capture 1-3 showcase-ready states per view: the default/hero state plus meaningful interaction or
+               result states (menus/popovers/dialogs only when they are the feature being shown)
+             - use the app theme matching the video theme `${{ inputs.theme }}` (inject `helix_theme` before load)
+             - wait ~500ms for animations/layout to settle, keep the capture clean: no browser chrome, no
+               half-open menus covering the main content, no scratch overlays or debug banners
+             Save each PNG as
+             `${{ run.artifactsDir }}/promo-screenshots/<view-slug>/<NN>-<state-slug>.png`
+             at 1440x900.
+          4. Write a manifest to `${{ run.artifactsDir }}/promo-screenshots/manifest.json` recording:
+             - `theme`: the captured app theme (`${{ inputs.theme }}`)
+             - `views`: for each requested view its `view` name, `slug`, navigation path/URL, and every captured
+               state with `name`, `description`, and absolute `screenshot` path
+             - any requested view or functionality that could not be captured, with the reason
+          5. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files and
+             never commit screenshots or scratch scripts.
+          6. Return `screenshot_dir`, `manifest_path`, and `screenshots` (every PNG captured).
+        outputs:
+          screenshot_dir:
+            type: file_path
+            required: true
+            description: Directory holding the showcase screenshots
+          manifest_path:
+            type: file_path
+            required: true
+            description: JSON manifest mapping views and states to screenshot files
+          screenshots:
+            type: file_path_array
+            required: true
+            description: Every PNG screenshot captured
+
+  - id: storyboard
+    name: Write Transcript, Shot List, Storyboard, and Music Direction
+    description: GitHub Copilot CLI Neon reviews every captured screenshot and authors the video transcript/storyline, shot list, storyboard.json for the renderer, and music direction.
+    steps:
+      - id: write_storyboard
+        kind: agent
+        title: Review Screenshots and Write Storyboard (Neon)
+        role: video_planner
+        useWorktree: false
+        prompt: |
+          You are the creative planner for a Helix promo video titled "${{ inputs.title }}" covering these
+          views / features:
+          ${{ inputs.views }}
+
+          Video inputs:
+          - Title: `${{ inputs.title }}`
+          - Closing phrase (outro, use exactly): `${{ inputs.closing_phrase }}`
+          - Target duration: `${{ inputs.duration_seconds }}` seconds
+          - Video theme: `${{ inputs.theme }}` (`dark` or `light`)
+
+          Screenshot directory: `${{ steps.capture_screenshots.outputs.screenshot_dir }}`
+          Manifest: `${{ steps.capture_screenshots.outputs.manifest_path }}`
+
+          Read the manifest, then open and visually inspect every captured screenshot with your image-reading
+          tool. Build a story that showcases what the Helix app actually does in the screenshots; do not invent
+          functionality that is not visible.
+
+          Write the full creative brief to `${{ run.artifactsDir }}/promo-video/story-script.md` covering:
+          - Video transcript / storyline (intro hook, demo narration per scene, outro call to action)
+          - Shot list (scene-by-scene: view, screenshot path, on-screen caption, narration, duration, zoom/focus)
+          - Music direction (style, mood, tempo BPM, energy arc, instrumentation, transition cues)
+          - Why each screenshot and scene order was chosen, and how the requested views/features are covered
+
+          Write the machine-readable storyboard to `${{ run.artifactsDir }}/promo-video/storyboard.json` using
+          exactly this schema (the renderer validates it):
+
+          {
+            "title": "Video title (exact input title)",
+            "closingPhrase": "Exact closing phrase input",
+            "theme": "dark or light (exact input theme)",
+            "intro": { "durationSeconds": 3.5 },
+            "scenes": [
+              {
+                "id": "short-kebab-id",
+                "view": "View / feature name shown in the header",
+                "caption": "One-sentence on-screen caption (max ~95 characters, plain text, no markdown)",
+                "screenshot": "/absolute/path/to/captured-screenshot.png",
+                "durationSeconds": 5.5,
+                "zoom": { "from": 1.0, "to": 1.05, "originX": 0.5, "originY": 0.5 }
+              }
+            ],
+            "outro": { "durationSeconds": 3.5 },
+            "music": {
+              "style": "Music style",
+              "mood": "Mood",
+              "tempoBpm": 118,
+              "energyArc": "Energetic demo open -> warm calm outro",
+              "instruments": ["pulsing synth arpeggio", "warm electric piano", "airy pad"],
+              "notes": "Guidance for the music bed or for swapping in a custom track"
+            }
+          }
+
+          Storyboard rules:
+          - Use only screenshot paths that exist in the manifest (absolute paths).
+          - 1-12 scenes; each scene 3-10 seconds; intro 3-4 seconds; outro 3-4 seconds; total duration
+            (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}` seconds.
+          - Cover every requested view / feature at least once; if a view has multiple strong states, use
+            separate scenes for them. Order scenes so the storyline flows logically and ends on the strongest
+            feature.
+          - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no quotation
+            marks around the caption.
+          - `zoom` is optional (defaults: from 1.0, to 1.05, origin center); keep from/to between 0.9 and 1.3.
+          - Use the exact title, closing phrase, and theme inputs.
+          - The renderer assembles the video as: Intro (centered Helix logo + title) -> Demo scenes (screenshots
+            + captions + subtle zoom) -> Outro (centered Helix logo + closing phrase). Music defaults to the
+            built-in synthesized 2-act soundtrack (energetic intro/demo open -> warm outro) timed to the
+            intro/demo transition; your `music` block records the creative direction for that bed and for
+            swapping in a custom track.
+
+          Return `storyboard_path`, `script_path`, `music_direction` (one concise paragraph), and `summary`.
+        outputs:
+          storyboard_path:
+            type: file_path
+            required: true
+            description: Storyboard JSON consumed by scripts/promo-video/render-promo-video.mjs
+          script_path:
+            type: file_path
+            required: true
+            description: Markdown transcript, storyline, shot list, and music direction
+          music_direction:
+            type: string
+            required: true
+            description: Concise music direction summary (style, mood, tempo, energy arc, instruments)
+          summary:
+            type: string
+            required: false
+            description: One-paragraph summary of the video plan
+
+  - id: render
+    name: Render Promo Video
+    description: Deterministically render the storyboard to MP4 with headless Chrome/Edge (CDP) + ffmpeg and produce review artifacts (metadata, frames, contact sheet).
+    steps:
+      - id: render_promo_video
+        kind: check
+        title: Render Promo Video (Chrome CDP + ffmpeg)
+        dependsOn:
+          - write_storyboard
+        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+        expect: exit_0
+        timeoutSeconds: 1200
+        onFail:
+          action: fail
+
+  - id: iterate
+    name: Video Review and Polish Loop
+    description: GitHub Copilot CLI Hydrogen reviews the rendered video metadata, frames, and contact sheet plus the storyboard/script, OMP applies fixes and re-renders, repeating until Hydrogen says the video is looking good.
+    steps:
+      - id: video_review_loop
+        kind: loop
+        title: Video Review and Polish Loop
+        maxIterations: 5
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}"
+        onExhausted: human_gate
+        evaluator:
+          kind: agent
+          title: Video Review (GitHub Copilot CLI - Gemini 4 Hydrogen)
+          role: video_reviewer
+          useWorktree: false
+          prompt: |
+            You are the world-class video reviewer for a Helix promo video titled "${{ inputs.title }}" covering
+            these views / features:
+            ${{ inputs.views }}
+
+            Required structure and content:
+            - Intro: Helix logo centered + video title `${{ inputs.title }}`
+            - Demo: shows the requested views / features using the captured screenshots with clear, readable captions
+              and a coherent storyline/pacing
+            - Outro: Helix logo + closing phrase `${{ inputs.closing_phrase }}`
+            - Video theme: `${{ inputs.theme }}`; target duration: `${{ inputs.duration_seconds }}` seconds;
+              music input mode: `${{ inputs.music }}` (`auto` = synthesized 2-act Helix bed timed to the
+              intro/demo transition, `none` = silent, otherwise a custom track)
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
+            Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
+            Rendered video: `${{ run.artifactsDir }}/promo-video/promo.mp4`
+            Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
+            Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
+            Extracted review frames: `${{ run.artifactsDir }}/promo-video/review/frames/`
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+            Last post-fix check stderr: ${{ loop.lastCheckStderr }}
+
+            Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings) and the
+            storyboard/script, then visually inspect `contact-sheet.png` and every extracted frame in `frames/`
+            with your image-reading tool. Extract extra frames with ffmpeg (for example `ffmpeg -ss <t> -i
+            <promo.mp4> -frames:v 1 -update 1 <out.png>`) when you need to check transitions, captions, logo/title
+            layout, or closing-phrase legibility between the sampled timestamps.
+
+            Review against this bar:
+            - Structure is exactly intro (centered Helix logo + title) -> demo (requested views/features) ->
+              outro (centered Helix logo + closing phrase), nothing missing or cropped or truncated.
+            - Every requested view / feature is actually showcased and recognizable; screenshots are sharp,
+              uncropped, undistorted, and large enough to read.
+            - Captions are legible (contrast, size, not clipped/overflowing), accurately match the screenshot,
+              and the sequence tells the planned storyline without awkward gaps or rushed timing.
+            - Intro/outro typography is centered, balanced, and readable; logo and text are not overlapping.
+            - Timing is close to the target duration; pacing feels deliberate; no black/blank/broken frames,
+              no flash frames, no cut-off fade.
+            - Video metadata is healthy: width/height, fps, h264 yuv420p, and audio matches the music input
+              (`auto`/custom must have an AAC audio track, `none` must have no audio track); music presence
+              matches the direction and the intro/demo transition timestamp.
+            - If a frame, metadata file, or audio expectation is missing or unreadable, set verdict `needs work`
+              and explain what could not be reviewed.
+
+            Return:
+            - `feedback`: full review feedback for the current render (what works and exactly what to change)
+            - `improvements`: concrete, actionable improvements for OMP to apply (storyboard timing/captions/order,
+              title/closing text, zoom, renderer layout/visuals/audio, etc.)
+            - `verdict`: `looking good` ONLY when every requirement above already meets the bar; otherwise
+              `needs work`.
+          outputs:
+            feedback:
+              type: string
+              required: true
+              description: Full video review feedback for the current render
+            improvements:
+              type: string_array
+              required: true
+              description: Concrete, actionable improvements for the optimizer to apply
+            verdict:
+              type: enum
+              values: [looking good, needs work]
+              required: true
+              description: looking good only when every requirement meets the bar
+        optimizer:
+          kind: agent
+          title: Apply Video Fixes and Re-render (OMP)
+          role: video_engineer
+          useWorktree: true
+          prompt: |
+            You are polishing a Helix promo video titled "${{ inputs.title }}" covering these views / features:
+            ${{ inputs.views }}
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Reviewer feedback:
+            ${{ loop.lastEvaluatorOutputs.feedback }}
+
+            Improvements to apply:
+            ${{ loop.lastEvaluatorOutputs.improvements }}
+
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+
+            Apply every improvement above. You may:
+            - Edit the storyboard at `${{ steps.write_storyboard.outputs.storyboard_path }}` (scene order, scene
+              durations, captions, zoom/focus, music direction metadata). Keep `title` = `${{ inputs.title }}`,
+              `closingPhrase` = `${{ inputs.closing_phrase }}`, `theme` = `${{ inputs.theme }}`, and keep only
+              screenshots captured in the manifest. If you need a screenshot that was not captured, do not
+              fabricate one; note it in your summary so the reviewer knows.
+            - If the issue is in the renderer's visual layout, typography, logo/title/closing-pose, transitions,
+              or audio behavior, edit `scripts/promo-video/render-promo-video.mjs` and/or
+              `scripts/promo-video/render-client.js` in this worktree. Keep the renderer deterministic,
+              zero-dependency (Node builtins + Chrome/Edge CDP + ffmpeg), and Windows-compatible.
+            - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, or the
+              captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
+
+            Re-render the canonical video and review artifacts:
+            1. Run
+               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"`
+               and fix any render error until it exits 0 and prints `PROMO_VIDEO_RENDERED`.
+            2. Archive this iteration's inputs and outputs into
+               `${{ run.artifactsDir }}/promo-video/iterations/iteration-${{ loop.iteration }}/` by copying
+               `storyboard.json`, `promo.mp4`, and the `review/` directory there. Keep the canonical paths above
+               pointing at the newest render.
+            3. Remove any temporary files you created outside the run artifacts directory.
+
+            Return `summary` (what changed and why), `updated_files` (tracked files changed in this worktree),
+            and `output_video_path` (the rendered MP4 path).
+          outputs:
+            summary:
+              type: string
+              required: true
+              description: What was changed to address the review feedback
+            updated_files:
+              type: file_path_array
+              required: false
+              description: Tracked files changed in the worktree
+            output_video_path:
+              type: file_path
+              required: true
+              description: Path to the re-rendered promo MP4
+        postFixCheck:
+          kind: check
+          title: Re-render Video After Fix
+          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/promo.mp4" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}"
+          expect: exit_0
+          timeoutSeconds: 1200
+
+  - id: report
+    name: Promo Video Report
+    description: Write a concise report of the final video, storyline, shot list, music direction, review iterations, and artifact paths.
+    steps:
+      - id: promo_report
+        kind: agent
+        title: Write Promo Video Report
+        role: video_engineer
+        useWorktree: false
+        prompt: |
+          The promo video workflow finished for "${{ inputs.title }}" covering these views / features:
+          ${{ inputs.views }}
+
+          Loop verdict: ${{ steps.video_review_loop.outputs.verdict }}
+          Iterations used: ${{ steps.video_review_loop.outputs.iterationsUsed }} of ${{ steps.video_review_loop.outputs.maxIterations }}
+          Closing phrase: `${{ inputs.closing_phrase }}`
+          Theme: `${{ inputs.theme }}` | Target duration: `${{ inputs.duration_seconds }}`s | Music input: `${{ inputs.music }}`
+
+          Artifacts:
+          - Final video: `${{ run.artifactsDir }}/promo-video/promo.mp4`
+          - Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
+          - Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
+          - Music direction summary: ${{ steps.write_storyboard.outputs.music_direction }}
+          - Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
+          - Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
+          - Review frames: `${{ run.artifactsDir }}/promo-video/review/frames/`
+          - Iteration archive: `${{ run.artifactsDir }}/promo-video/iterations/`
+
+          Read `metadata.json` and the loop history if available, then write a concise report to
+          `${{ run.artifactsDir }}/promo-video/promo-report.md` covering:
+          - Final verdict and iterations used, with per-iteration changes and files touched
+          - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
+            resolution, fps, video/audio codecs, and final MP4 path
+          - Music: Neon's music direction and how the audio was produced (synthesized 2-act Helix bed via
+            `scripts/demo-video/generate-ambient-music.mjs` timed to the intro/demo transition for `auto`,
+            custom track path muxed/faded, or silent for `none`), noting that the music direction is guidance
+            for swapping in a studio track
+          - Toolchain assumptions: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, Chrome/Edge discovered via CDP,
+            storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
+          - Paths to the final video, storyboard, script, contact sheet, metadata, and review frames
+          - Any remaining polish ideas that did not block the `looking good` verdict or anything that could
+            not be captured/verified
+
+          Do NOT edit tracked application files in this step. Return the report path.
+        outputs:
+          report_path:
+            type: file_path
+            required: true
+            description: Path to the generated promo video report

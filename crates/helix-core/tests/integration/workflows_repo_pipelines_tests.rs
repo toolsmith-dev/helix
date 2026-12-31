@@ -51,6 +51,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
         "feature-development",
         "release-qa",
         "ux-world-class-iteration",
+        "feature-promo-video",
     ];
     for slug in expected_slugs {
         let path = workflows_dir.join(format!("{}.yaml", slug));
@@ -876,6 +877,359 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(stage_idx("capture_baseline") < stage_idx("describe_views"));
                 assert!(stage_idx("describe_views") < stage_idx("ux_review_loop"));
                 assert!(stage_idx("ux_review_loop") < stage_idx("ux_report"));
+
+                for step in &all_steps {
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                    for actor in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(actor.agent_connection_id.is_none());
+                        assert!(actor.target_node_id.is_none());
+                    }
+                }
+            }
+            "feature-promo-video" => {
+                assert_eq!(def.category, "media");
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+
+                let views_input = def
+                    .inputs
+                    .get("views")
+                    .expect("promo video workflow must declare a 'views' input");
+                assert_eq!(views_input.input_type, WorkflowInputType::Text);
+                assert!(views_input.required);
+                assert!(views_input.primary);
+
+                let title_input = def
+                    .inputs
+                    .get("title")
+                    .expect("promo video workflow must declare a 'title' input");
+                assert_eq!(title_input.input_type, WorkflowInputType::String);
+                assert!(title_input.required);
+                assert!(!title_input.primary);
+
+                let closing_input = def
+                    .inputs
+                    .get("closing_phrase")
+                    .expect("promo video workflow must declare a 'closing_phrase' input");
+                assert_eq!(closing_input.input_type, WorkflowInputType::String);
+                assert!(!closing_input.required);
+                assert_eq!(
+                    closing_input.default,
+                    Some(serde_json::json!("Come try the workflows now"))
+                );
+
+                let duration_input = def
+                    .inputs
+                    .get("duration_seconds")
+                    .expect("promo video workflow must declare a 'duration_seconds' input");
+                assert_eq!(duration_input.input_type, WorkflowInputType::Number);
+                assert!(!duration_input.required);
+                assert_eq!(
+                    duration_input.default.as_ref().and_then(|v| v.as_f64()),
+                    Some(24.0)
+                );
+
+                let theme_input = def
+                    .inputs
+                    .get("theme")
+                    .expect("promo video workflow must declare a 'theme' input");
+                assert_eq!(theme_input.input_type, WorkflowInputType::Enum);
+                assert!(!theme_input.required);
+                assert_eq!(
+                    theme_input.values,
+                    vec!["dark".to_string(), "light".to_string()]
+                );
+                assert_eq!(theme_input.default, Some(serde_json::json!("dark")));
+
+                let music_input = def
+                    .inputs
+                    .get("music")
+                    .expect("promo video workflow must declare a 'music' input");
+                assert_eq!(music_input.input_type, WorkflowInputType::String);
+                assert!(!music_input.required);
+                assert_eq!(music_input.default, Some(serde_json::json!("auto")));
+
+                let team = def.team.as_ref().expect("promo video workflow team defaults");
+                assert!(
+                    team.preset.is_none(),
+                    "repo workflows must not use local team.preset"
+                );
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.auto_merge_worktrees, Some(true));
+                assert_eq!(team.auto_approve_workers, Some(true));
+
+                let planner_role = def
+                    .roles
+                    .get("video_planner")
+                    .expect("promo video workflow must declare a 'video_planner' role");
+                assert_eq!(planner_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    planner_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(planner_role.model.as_deref(), Some("gemini-4-neon"));
+
+                let reviewer_role = def
+                    .roles
+                    .get("video_reviewer")
+                    .expect("promo video workflow must declare a 'video_reviewer' role");
+                assert_eq!(reviewer_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    reviewer_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(reviewer_role.model.as_deref(), Some("gemini-4-hydrogen"));
+
+                let engineer_role = def
+                    .roles
+                    .get("video_engineer")
+                    .expect("promo video workflow must declare a 'video_engineer' role");
+                assert_eq!(
+                    engineer_role
+                        .config_options
+                        .get("thinking")
+                        .map(String::as_str),
+                    Some("auto")
+                );
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+                let stage_idx = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+
+                let ffmpeg_check = find_step("check_ffmpeg");
+                assert_eq!(ffmpeg_check.kind, WorkflowStepKind::Check);
+                assert_eq!(ffmpeg_check.command.as_deref(), Some("ffmpeg -version"));
+                assert_eq!(ffmpeg_check.expect, Some(CheckExpectation::Exit0));
+
+                let node_deps = find_step("check_node_deps");
+                assert_eq!(node_deps.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    node_deps.command.as_deref(),
+                    Some("pnpm install --frozen-lockfile")
+                );
+                assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+
+                let build_check = find_step("check_build");
+                assert_eq!(build_check.kind, WorkflowStepKind::Check);
+                assert_eq!(build_check.command.as_deref(), Some("pnpm run build"));
+                assert_eq!(build_check.expect, Some(CheckExpectation::Exit0));
+                assert!(
+                    build_check
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "check_node_deps"),
+                    "check_build must depend on check_node_deps"
+                );
+
+                let capture = find_step("capture_screenshots");
+                assert_eq!(capture.kind, WorkflowStepKind::Agent);
+                assert_eq!(capture.role.as_deref(), Some("video_engineer"));
+                assert_eq!(capture.use_worktree, Some(false));
+                let capture_prompt = capture.prompt.as_deref().unwrap_or("");
+                assert!(
+                    capture_prompt.contains("${{ inputs.views }}"),
+                    "capture prompt must reference inputs.views"
+                );
+                assert!(
+                    capture_prompt.contains("${{ inputs.theme }}"),
+                    "capture prompt must reference inputs.theme"
+                );
+                assert!(
+                    capture_prompt.contains("manifest.json"),
+                    "capture prompt must write a screenshot manifest"
+                );
+                assert!(capture.outputs.contains_key("screenshot_dir"));
+                let capture_manifest = capture
+                    .outputs
+                    .get("manifest_path")
+                    .expect("capture step must emit manifest_path");
+                assert_eq!(capture_manifest.output_type, WorkflowOutputType::FilePath);
+                assert!(capture_manifest.required);
+                let capture_screenshots = capture
+                    .outputs
+                    .get("screenshots")
+                    .expect("capture step must emit screenshots");
+                assert_eq!(
+                    capture_screenshots.output_type,
+                    WorkflowOutputType::FilePathArray
+                );
+
+                let storyboard_step = find_step("write_storyboard");
+                assert_eq!(storyboard_step.kind, WorkflowStepKind::Agent);
+                assert_eq!(storyboard_step.role.as_deref(), Some("video_planner"));
+                assert_eq!(storyboard_step.use_worktree, Some(false));
+                let storyboard_prompt = storyboard_step.prompt.as_deref().unwrap_or("");
+                assert!(storyboard_prompt.contains("${{ inputs.title }}"));
+                assert!(storyboard_prompt.contains("${{ inputs.closing_phrase }}"));
+                assert!(storyboard_prompt.contains("${{ inputs.views }}"));
+                assert!(storyboard_prompt.contains("steps.capture_screenshots.outputs.manifest_path"));
+                assert!(storyboard_prompt.contains("storyboard.json"));
+                assert!(storyboard_prompt.contains("story-script.md"));
+                assert!(storyboard_prompt.contains("music"));
+                let storyboard_out = storyboard_step
+                    .outputs
+                    .get("storyboard_path")
+                    .expect("storyboard step must emit storyboard_path");
+                assert_eq!(storyboard_out.output_type, WorkflowOutputType::FilePath);
+                assert!(storyboard_out.required);
+                let script_out = storyboard_step
+                    .outputs
+                    .get("script_path")
+                    .expect("storyboard step must emit script_path");
+                assert_eq!(script_out.output_type, WorkflowOutputType::FilePath);
+                assert!(script_out.required);
+                let music_direction_out = storyboard_step
+                    .outputs
+                    .get("music_direction")
+                    .expect("storyboard step must emit music_direction");
+                assert_eq!(music_direction_out.output_type, WorkflowOutputType::String);
+                assert!(music_direction_out.required);
+
+                let render_step = find_step("render_promo_video");
+                assert_eq!(render_step.kind, WorkflowStepKind::Check);
+                assert_eq!(render_step.expect, Some(CheckExpectation::Exit0));
+                let render_command = render_step.command.as_deref().unwrap_or("");
+                assert!(render_command.contains("node scripts/promo-video/render-promo-video.mjs"));
+                assert!(render_command.contains("steps.write_storyboard.outputs.storyboard_path"));
+                assert!(render_command.contains("--review-dir"));
+                assert!(render_command.contains("--music \"${{ inputs.music }}\""));
+                assert!(
+                    render_step
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "write_storyboard"),
+                    "render_promo_video must depend on write_storyboard"
+                );
+
+                let loop_step = find_step("video_review_loop");
+                assert_eq!(loop_step.kind, WorkflowStepKind::Loop);
+                assert_eq!(loop_step.max_iterations, Some(5));
+                assert_eq!(
+                    loop_step.on_exhausted,
+                    Some(LoopExhaustedPolicy::HumanGate)
+                );
+                assert_eq!(
+                    loop_step.pass_when.as_deref(),
+                    Some("${{ loop.lastEvaluatorOutputs.verdict == 'looking good' }}")
+                );
+
+                let evaluator = loop_step.evaluator.as_ref().expect("video loop evaluator");
+                assert_eq!(evaluator.role.as_deref(), Some("video_reviewer"));
+                assert_eq!(evaluator.use_worktree, Some(false));
+                let evaluator_prompt = evaluator.prompt.as_str();
+                assert!(evaluator_prompt.contains("steps.write_storyboard.outputs.storyboard_path"));
+                assert!(evaluator_prompt.contains("steps.write_storyboard.outputs.script_path"));
+                assert!(evaluator_prompt.contains("metadata.json"));
+                assert!(evaluator_prompt.contains("contact-sheet.png"));
+                assert!(evaluator_prompt.contains("promo.mp4"));
+                assert!(evaluator_prompt.contains("${{ inputs.title }}"));
+                assert!(evaluator_prompt.contains("${{ inputs.closing_phrase }}"));
+                assert!(evaluator_prompt.contains("${{ loop.previousFindings }}"));
+                assert!(evaluator.outputs.contains_key("feedback"));
+                assert!(evaluator.outputs.contains_key("improvements"));
+                let verdict = evaluator
+                    .outputs
+                    .get("verdict")
+                    .expect("evaluator verdict output");
+                assert_eq!(verdict.output_type, WorkflowOutputType::Enum);
+                assert_eq!(
+                    verdict.values,
+                    vec!["looking good".to_string(), "needs work".to_string()]
+                );
+
+                let optimizer = loop_step.optimizer.as_ref().expect("video loop optimizer");
+                assert_eq!(optimizer.role.as_deref(), Some("video_engineer"));
+                assert_eq!(optimizer.use_worktree, Some(true));
+                let optimizer_prompt = optimizer.prompt.as_str();
+                assert!(optimizer_prompt.contains("steps.write_storyboard.outputs.storyboard_path"));
+                assert!(optimizer_prompt.contains("loop.lastEvaluatorOutputs.improvements"));
+                assert!(optimizer_prompt.contains("scripts/promo-video/render-promo-video.mjs"));
+                assert!(optimizer_prompt.contains("iterations/iteration-${{ loop.iteration }}"));
+                let output_video = optimizer
+                    .outputs
+                    .get("output_video_path")
+                    .expect("optimizer must emit output_video_path");
+                assert_eq!(output_video.output_type, WorkflowOutputType::FilePath);
+                assert!(output_video.required);
+
+                let post_fix = loop_step
+                    .post_fix_check
+                    .as_ref()
+                    .expect("promo video loop postFixCheck");
+                assert!(post_fix
+                    .command
+                    .contains("node scripts/promo-video/render-promo-video.mjs"));
+                assert!(post_fix.command.contains("steps.write_storyboard.outputs.storyboard_path"));
+                assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
+
+                let report = find_step("promo_report");
+                assert_eq!(report.kind, WorkflowStepKind::Agent);
+                assert_eq!(report.role.as_deref(), Some("video_engineer"));
+                assert_eq!(report.use_worktree, Some(false));
+                let report_prompt = report.prompt.as_deref().unwrap_or("");
+                assert!(
+                    report_prompt.contains("steps.video_review_loop.outputs.verdict"),
+                    "report prompt must include the loop verdict"
+                );
+                assert!(report_prompt.contains("promo-report.md"));
+                assert!(report_prompt.contains("${{ inputs.closing_phrase }}"));
+                assert!(report_prompt.contains("generate-ambient-music.mjs"));
+                let report_out = report
+                    .outputs
+                    .get("report_path")
+                    .expect("report step must emit report_path");
+                assert_eq!(report_out.output_type, WorkflowOutputType::FilePath);
+                assert!(report_out.required);
+
+                // Omitted optional inputs resolve to their documented defaults.
+                let mut inputs = BTreeMap::from([
+                    ("views".to_string(), serde_json::json!("Workflow Library")),
+                    ("title".to_string(), serde_json::json!("Helix Workflows, End to End")),
+                ]);
+                let resolved_default = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("promo video optional inputs should default");
+                assert_eq!(
+                    resolved_default.get("closing_phrase"),
+                    Some(&serde_json::json!("Come try the workflows now"))
+                );
+                assert_eq!(resolved_default.get("duration_seconds"), Some(&serde_json::json!(24)));
+                assert_eq!(resolved_default.get("theme"), Some(&serde_json::json!("dark")));
+                assert_eq!(resolved_default.get("music"), Some(&serde_json::json!("auto")));
+                inputs.insert("theme".to_string(), serde_json::json!("light"));
+                inputs.insert(
+                    "closing_phrase".to_string(),
+                    serde_json::json!("Try Helix today"),
+                );
+                inputs.insert("music".to_string(), serde_json::json!("none"));
+                let resolved_custom = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("promo video explicit inputs should resolve");
+                assert_eq!(resolved_custom.get("theme"), Some(&serde_json::json!("light")));
+                assert_eq!(
+                    resolved_custom.get("closing_phrase"),
+                    Some(&serde_json::json!("Try Helix today"))
+                );
+                assert_eq!(resolved_custom.get("music"), Some(&serde_json::json!("none")));
+
+                assert!(stage_idx("check_build") < stage_idx("capture_screenshots"));
+                assert!(stage_idx("capture_screenshots") < stage_idx("write_storyboard"));
+                assert!(stage_idx("write_storyboard") < stage_idx("render_promo_video"));
+                assert!(stage_idx("render_promo_video") < stage_idx("video_review_loop"));
+                assert!(stage_idx("video_review_loop") < stage_idx("promo_report"));
 
                 for step in &all_steps {
                     assert!(step.agent_connection_id.is_none());
