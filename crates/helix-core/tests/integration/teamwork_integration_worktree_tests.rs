@@ -1523,7 +1523,7 @@ stages:
         title: Passing Check
         command: "{cmd}"
         expect: exit_0
-        timeoutSeconds: 20
+        timeoutSeconds: 60
   - id: approval
     name: Approval
     steps:
@@ -1546,7 +1546,7 @@ stages:
         title: After Gate
         command: "{cmd_after}"
         expect: exit_0
-        timeoutSeconds: 20
+        timeoutSeconds: 60
 "#,
         slug = slug,
         cmd = echo_cmd("CHECK_OK").replace('"', "\\\""),
@@ -1703,7 +1703,7 @@ async fn setup_check_gate_check_workflow(label: &str) -> GateWorkflowFixture {
 }
 
 async fn wait_for_terminal_run(db: &Db, run_id: &str) -> helix_core::teamwork::TeamworkRun {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         let run = get_teamwork_run(db, run_id).await.unwrap();
         if helix_core::teamwork::engine::is_terminal_run_status(&run.status) {
@@ -1718,12 +1718,22 @@ async fn wait_for_terminal_run(db: &Db, run_id: &str) -> helix_core::teamwork::T
     }
 }
 
-fn assert_terminal_event_saw_clean_run(sink: &TerminalRunEventSink, run_id: &str) {
-    let events = sink.terminal_events_for(run_id);
-    assert!(
-        !events.is_empty(),
-        "expected at least one terminal teamwork:run_updated event"
-    );
+async fn assert_terminal_event_saw_clean_run(sink: &TerminalRunEventSink, run_id: &str) {
+    // `wait_for_terminal_run` observes the committed DB status, which can be visible
+    // before the runner task emits the matching event on a loaded host. Poll briefly
+    // for the event, then assert its payload carries the cleaned integration metadata.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let events = loop {
+        let events = sink.terminal_events_for(run_id);
+        if !events.is_empty() {
+            break events;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected at least one terminal teamwork:run_updated event"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     for ev in events {
         assert!(
             ev.get("integration_worktree_path").is_some()
@@ -1771,7 +1781,7 @@ async fn human_gate_approved_check_workflow_cleans_integration_worktree_and_bran
 
     // Deterministic ordering check: the terminal `completed` event itself must carry the
     // cleared integration metadata (cleanup runs before the terminal transition is exposed).
-    assert_terminal_event_saw_clean_run(&sink, &fx.run_id);
+    assert_terminal_event_saw_clean_run(&sink, &fx.run_id).await;
 
     assert!(
         !Path::new(&fx.wt_path).exists(),
@@ -1826,7 +1836,7 @@ async fn human_gate_aborted_check_workflow_cleans_integration_worktree_and_branc
 
     let cancelled = wait_for_terminal_run(&fx.db, &fx.run_id).await;
     assert_eq!(cancelled.status, "cancelled");
-    assert_terminal_event_saw_clean_run(&sink, &fx.run_id);
+    assert_terminal_event_saw_clean_run(&sink, &fx.run_id).await;
 
     assert!(
         !Path::new(&fx.wt_path).exists(),

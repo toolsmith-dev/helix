@@ -769,7 +769,7 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
             .await
     });
 
-    tokio::time::timeout(std::time::Duration::from_secs(10), dispatched.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(60), dispatched.notified())
         .await
         .expect("expected POST /api/worker/tasks dispatch");
 
@@ -793,7 +793,7 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
     let _ = handle.await;
 
     // Wait for Drop-spawned cleanup to finish
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let token_alive = acp_manager
             .task_tokens

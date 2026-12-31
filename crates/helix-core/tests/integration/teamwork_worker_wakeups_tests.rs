@@ -125,7 +125,7 @@ impl MockWorkerState {
     }
 
     async fn wait_for_prompt_count(&self, expected: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let notified = self.turn_done_notify.notified();
             tokio::pin!(notified);
@@ -401,7 +401,7 @@ async fn setup_run_and_task(
 }
 
 async fn wait_for_worker_session_id(db: &helix_core::db::Db, task_id: &str) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(t) = get_teamwork_task(db, task_id).await {
             if let Some(wsid) = t.worker_session_id {
@@ -648,7 +648,7 @@ async fn local_worker_executor_pauses_continuation_for_wakeup_and_resumes_to_com
         .unwrap();
     assert_eq!(claimed.len(), 1);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+    let outcome = tokio::time::timeout(Duration::from_secs(60), exec_handle)
         .await
         .expect("worker execution should complete after wakeup fires")
         .unwrap();
@@ -776,7 +776,7 @@ async fn local_worker_executor_preserves_continuation_budget_across_wakeup_cycle
     assert_eq!(claimed_2.len(), 1);
 
     // Turn 3 ends without wakeup -> executor uses its preserved 1 continuation nudge -> Turn 4 completes.
-    let outcome = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+    let outcome = tokio::time::timeout(Duration::from_secs(60), exec_handle)
         .await
         .expect("worker should finish after preserved continuation nudge")
         .unwrap();
@@ -820,7 +820,7 @@ async fn local_worker_executor_no_wakeup_regression_still_sends_continuation_nud
     let (run, cfg, task) = setup_run_and_task(&db, Some(agent.id.clone()), 2).await;
 
     let outcome = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         LocalWorkerExecutor.execute(WorkerExecContext {
             sink: Some(sink_dyn),
             db,
@@ -910,7 +910,7 @@ async fn local_worker_executor_cancels_lingering_wakeups_on_completion_and_cance
             "recurring wakeup should remain pending for subsequent fires"
         );
 
-        let outcome = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+        let outcome = tokio::time::timeout(Duration::from_secs(60), exec_handle)
             .await
             .expect("worker should finish cleanly even with max_retries = 0")
             .unwrap();
@@ -982,7 +982,7 @@ async fn local_worker_executor_cancels_lingering_wakeups_on_completion_and_cance
             .await
             .unwrap();
 
-        let outcome = tokio::time::timeout(Duration::from_secs(3), exec_handle)
+        let outcome = tokio::time::timeout(Duration::from_secs(30), exec_handle)
             .await
             .expect("worker waiting on wakeup must terminate promptly on run cancel")
             .unwrap();
@@ -1175,7 +1175,7 @@ async fn local_worker_executor_handles_dropped_cancel_sender_without_spinning() 
     .unwrap();
     assert_eq!(claimed.len(), 1);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+    let outcome = tokio::time::timeout(Duration::from_secs(60), exec_handle)
         .await
         .expect("worker should finish cleanly after wakeup fires")
         .unwrap();

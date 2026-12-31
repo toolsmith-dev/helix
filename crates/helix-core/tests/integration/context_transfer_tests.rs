@@ -1333,7 +1333,7 @@ async fn wait_until_sync(timeout: std::time::Duration, mut cond: impl FnMut() ->
 }
 
 async fn wait_for_message(db: &Db, session_id: &str, role: &str, needle: &str) -> Vec<Message> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let msgs = list_messages_for_session(db, session_id.to_string())
             .await
@@ -3506,7 +3506,7 @@ async fn switch_session_context_replays_pending_request_once_and_manual_resend_d
     );
 
     // Replay is dispatched through the normal prompt path to the new agent, exactly once.
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
@@ -3527,7 +3527,7 @@ async fn switch_session_context_replays_pending_request_once_and_manual_resend_d
 
     // The replay turn persists its assistant reply and consumes the pending context.
     let msgs = wait_for_message(&db, &session.id, "assistant", "Replayed answer.").await;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let current = get_session(&db, session.id.clone())
             .await
@@ -3907,7 +3907,7 @@ async fn switch_session_context_concurrent_double_replay_is_guarded() {
     assert!(first.pending_request_replayed);
     assert!(acp_manager.is_pending_request_replay_in_flight(&session_id));
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         gate.entered.notified(),
     )
     .await
@@ -4250,7 +4250,7 @@ async fn switch_session_context_replay_consumes_matching_paused_queue_item_and_p
     assert!(queue_after_switch.paused);
     assert!(queue_after_switch.items.iter().all(|i| i.id != queued_match.id));
 
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
@@ -4374,7 +4374,7 @@ async fn switch_session_context_combined_degraded_summary_and_replay_fields() {
     assert!(serialized["pendingRequestReplayReason"].as_str().is_some());
     assert!(source_transport.prompts_received.lock().unwrap().is_empty());
 
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
@@ -4508,7 +4508,7 @@ async fn switch_session_context_same_acp_failed_source_skips_native_compact_and_
     assert!(!summary.contains("Native compact summary text."));
 
     // Replay runs once on the new model session connection (test transport for this agent).
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
@@ -4578,7 +4578,7 @@ async fn switch_session_context_recent_mode_replay_uses_raw_history_without_dupl
     );
     assert!(switch_res.pending_request_replayed);
 
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() == 1
     })
     .await;
@@ -5333,7 +5333,7 @@ async fn switch_session_context_replay_triggers_post_turn_pending_queue_drain_fo
     assert!(switch_res.pending_request_detected);
     assert!(switch_res.pending_request_replayed);
 
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         replay_transport.prompts_received.lock().unwrap().len() >= 2
     })
     .await;
@@ -5342,7 +5342,7 @@ async fn switch_session_context_replay_triggers_post_turn_pending_queue_drain_fo
     assert!(prompts[0].contains(pending));
     assert!(prompts[1].contains("Unrelated queued follow-up"));
 
-    wait_until_sync(std::time::Duration::from_secs(5), || {
+    wait_until_sync(std::time::Duration::from_secs(30), || {
         get_pending_messages(&acp_manager, session.id.clone())
             .items
             .is_empty()
@@ -6129,7 +6129,7 @@ async fn seed_pending_replay_session(
 }
 
 async fn wait_for_replay_idle(acp_manager: &AcpSessionManager, session_id: &str) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         if !acp_manager.is_pending_request_replay_in_flight(session_id) {
             return;

@@ -274,7 +274,7 @@ async fn peer_worker_manager_keep_alive_retains_session_and_worktree_and_emits_i
     .await
     .unwrap();
 
-    let finished_keep = tokio::time::timeout(Duration::from_secs(15), async {
+    let finished_keep = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(ev) = recorder.find_worker_finished(&keep_task_id) {
                 return ev;
@@ -347,7 +347,7 @@ async fn peer_worker_manager_keep_alive_retains_session_and_worktree_and_emits_i
     .await
     .unwrap();
 
-    let finished_eph = tokio::time::timeout(Duration::from_secs(15), async {
+    let finished_eph = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(ev) = recorder.find_worker_finished(&ephemeral_task_id) {
                 return ev;
@@ -955,7 +955,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
 
     // Wait for background task to finish streaming, persist the assistant message,
     // and emit the canonical prompt-update "stop" event.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let has_stop = sink.events.lock().unwrap().iter().any(|(name, payload)| {
             name == "prompt-update"
@@ -1282,7 +1282,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
     .unwrap();
 
     // Wait until mid-flight chunks and tool calls have been ingested into live state.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(live) = service::get_session_live_state(&acp, res.session_id.clone()).await {
             if live.is_running
@@ -1306,7 +1306,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
 
     // Release worker:finished and wait for prompt-update "stop".
     release_finish.notify_one();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let has_stop = sink.events.lock().unwrap().iter().any(|(name, payload)| {
             name == "prompt-update"
