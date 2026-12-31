@@ -614,6 +614,174 @@ describe("extractWorkflowFromRun", () => {
     expect(draft.rawYaml).toContain(`targetNodeId: ${nodeUuid}`);
   });
 
+  it("preserves UUID-only team role pins as portable roles bindings resolved from local agent context", () => {
+    const agentUuid = "11111111-2222-4333-8444-555555555555";
+    const run = makeRun({
+      workflow_slug: "uuid-role-portable",
+      config_json: JSON.stringify({
+        roles: [
+          {
+            role: "implementer",
+            label: "Implementer",
+            agentConnectionId: agentUuid,
+            agentKind: null,
+            agentName: null,
+            configOptions: {},
+            instructions: "",
+            enabled: true,
+          },
+          {
+            role: "reviewer",
+            label: "Reviewer",
+            agentKind: "claude",
+            agentName: "Claude Code",
+            configOptions: { model: "claude-opus-4-5" },
+            instructions: "",
+            enabled: true,
+          },
+        ],
+        maxParallelWorkers: 3,
+        maxRetries: 2,
+        autoRunPlan: true,
+        autoApproveWorkers: true,
+        autoMergeWorktrees: true,
+      }),
+    });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-impl",
+        task_key: "implement",
+        title: "Implement role-pinned feature",
+        assigned_role: "implementer",
+        agent_connection_id: null,
+        config_options_json: "{}",
+      }),
+      makeTask({
+        id: "t-review",
+        task_key: "review",
+        title: "Review role-pinned feature",
+        assigned_role: "reviewer",
+        agent_connection_id: null,
+        config_options_json: "{}",
+      }),
+    ];
+    const agentConnections: AgentConnection[] = [
+      {
+        id: agentUuid,
+        name: "Oh My Pi (OMP)",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        agent_kind: "omp",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const draft = extractWorkflowFromRun(
+      { run, tasks },
+      undefined,
+      { agentConnections, workerNodes: [] },
+    );
+    const steps = draft.definition.stages[0].steps;
+    expect(steps.map((s) => s.role)).toEqual(["implementer", "reviewer"]);
+    expect(steps[0].agentConnectionId).toBeUndefined();
+    expect(steps[1].agentConnectionId).toBeUndefined();
+    expect(draft.definition.roles).toEqual({
+      implementer: { agentKind: "omp", agentName: "Oh My Pi (OMP)" },
+      reviewer: {
+        agentKind: "claude",
+        agentName: "Claude Code",
+        model: "claude-opus-4-5",
+      },
+    });
+    expect(draft.nonPortableNotes).toEqual([]);
+    expect(draft.rawYaml).toContain("roles:");
+    expect(draft.rawYaml).toContain("agentKind: omp");
+    expect(draft.rawYaml).toContain('agentName: "Oh My Pi (OMP)"');
+    expect(draft.rawYaml).toContain("agentKind: claude");
+    expect(draft.rawYaml).toContain("agentName: Claude Code");
+    expect(draft.rawYaml).toContain("model: claude-opus-4-5");
+    expect(draft.rawYaml).not.toContain(agentUuid);
+    expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
+      draft.rawYaml,
+    );
+  });
+
+  it("retains UUID-only team role pins when local metadata is unavailable and reports portability notes", () => {
+    const agentUuid = "22222222-3333-4444-8555-666666666666";
+    const unusedUuid = "33333333-4444-4555-8666-777777777777";
+    const run = makeRun({
+      workflow_slug: "uuid-role-unresolved",
+      config_json: JSON.stringify({
+        roles: [
+          {
+            role: "reviewer",
+            label: "Reviewer",
+            agentConnectionId: agentUuid,
+            agentKind: null,
+            agentName: null,
+            configOptions: {
+              model: "claude-opus-4-5",
+              effort: "high",
+            },
+            instructions: "",
+            enabled: true,
+          },
+          {
+            role: "unused_role",
+            label: "Unused",
+            agentConnectionId: unusedUuid,
+            configOptions: {},
+            instructions: "",
+            enabled: true,
+          },
+        ],
+        maxParallelWorkers: 3,
+        maxRetries: 2,
+        autoRunPlan: true,
+        autoApproveWorkers: true,
+        autoMergeWorktrees: true,
+        bindingPolicy: "fallback",
+      }),
+    });
+    const tasks: TeamworkTask[] = [
+      makeTask({
+        id: "t-review",
+        task_key: "review",
+        title: "Review change",
+        assigned_role: "reviewer",
+        agent_connection_id: null,
+        config_options_json: "{}",
+      }),
+    ];
+    const draft = extractWorkflowFromRun({ run, tasks });
+    const step = draft.definition.stages[0].steps[0];
+    expect(step.role).toBe("reviewer");
+    expect(step.agentConnectionId).toBeUndefined();
+    expect(draft.definition.bindingPolicy).toBe("fallback");
+    expect(draft.definition.roles).toEqual({
+      reviewer: {
+        agentConnectionId: agentUuid,
+        model: "claude-opus-4-5",
+        configOptions: { effort: "high" },
+      },
+    });
+    expect(draft.nonPortableNotes).toEqual([
+      `Agent connection '${agentUuid}' was not found in context; kept local agentConnectionId pin.`,
+    ]);
+    expect(draft.rawYaml).toContain(
+      "roles:\n  reviewer:\n",
+    );
+    expect(draft.rawYaml).toContain(`agentConnectionId: ${agentUuid}`);
+    expect(draft.rawYaml).toContain("model: claude-opus-4-5");
+    expect(draft.rawYaml).toContain("effort: high");
+    expect(draft.rawYaml).toContain("bindingPolicy: fallback");
+    expect(draft.rawYaml).not.toContain(unusedUuid);
+    expect(serializeWorkflowDefinitionToYaml(draft.definition)).toBe(
+      draft.rawYaml,
+    );
+  });
+
   it("preserves task agentConnectionId, first-class model, and non-model configOptions during run extraction", () => {
     const run = makeRun({ workflow_slug: "agent-model-extraction" });
     const tasks: TeamworkTask[] = [

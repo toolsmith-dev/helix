@@ -1807,6 +1807,34 @@ async fn validation_db_resolves_agent_ids_names_and_friendly_model_names() {
 }
 
 #[tokio::test]
+async fn validation_db_uuid_only_role_pin_retains_agent_and_loop_bindings() {
+    let fx = setup_validation_fixture().await;
+    let roles = format!("  reviewer:\n    agentConnectionId: {}\n", fx.claude.id);
+    let steps = format!(
+        "{}{}",
+        agent_step("review", Some("reviewer"), ""),
+        loop_step(Some("reviewer"), "", "", "")
+    );
+    let yaml = build_workflow_yaml("", &roles, &steps);
+    let result = validate_workflow_with_db(&fx.db, &yaml, Some(WorkflowFormat::Yaml), None).await;
+    assert!(result.valid, "diags={:?}", result.diagnostics);
+    assert!(
+        result.diagnostics.is_empty(),
+        "UUID-only role pin must validate without diagnostics: {:?}",
+        result.diagnostics
+    );
+    let def = result.definition.expect("definition");
+    let reviewer = def.roles.get("reviewer").expect("reviewer role binding");
+    assert_eq!(
+        reviewer.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert!(reviewer.agent_kind.is_none());
+    assert!(reviewer.agent_name.is_none());
+    assert!(reviewer.model.is_none());
+}
+
+#[tokio::test]
 async fn validation_db_resolves_models_only_against_winning_agent_catalog() {
     let fx = setup_validation_fixture().await;
     let steps = agent_step(

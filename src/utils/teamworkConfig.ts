@@ -4,6 +4,8 @@ export interface ParsedTeamRoleConfig {
   role: string;
   label?: string;
   agentConnectionId?: string | null;
+  agentKind?: string | null;
+  agentName?: string | null;
   configOptions?: Record<string, string>;
   instructions?: string;
   enabled?: boolean;

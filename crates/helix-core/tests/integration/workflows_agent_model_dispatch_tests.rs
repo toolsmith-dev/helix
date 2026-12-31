@@ -661,6 +661,85 @@ stages:
 }
 
 #[tokio::test]
+async fn compiler_uuid_only_workflow_role_pin_propagates_to_agent_and_loop_bindings() {
+    let fx = setup_binding_fixture().await;
+    let yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: uuid-only-role-pin
+name: UUID Only Role Pin
+version: 1
+mode: strict
+roles:
+  reviewer:
+    agentConnectionId: {}
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        role: reviewer
+        prompt: "Review"
+      - id: review_loop
+        kind: loop
+        title: Review Loop
+        maxIterations: 2
+        evaluator:
+          role: reviewer
+          prompt: "Evaluate"
+        optimizer:
+          role: reviewer
+          prompt: "Fix"
+"#,
+        fx.claude.id
+    );
+    let plan = compile_yaml(
+        &fx.db,
+        &fx.session.id,
+        Some(&fx.project.id),
+        &yaml,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("compile UUID-only workflow role pin");
+
+    let agent_task = &plan.tasks[0];
+    assert_eq!(agent_task.assigned_role, "reviewer");
+    assert_eq!(
+        agent_task.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let loop_task = &plan.tasks[1];
+    let node_cfg = parse_workflow_node_config(Some(loop_task.node_config_json.as_str()))
+        .expect("parse loop node config");
+    assert_eq!(
+        node_cfg
+            .evaluator
+            .expect("resolved evaluator")
+            .agent_connection_id
+            .as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    assert_eq!(
+        node_cfg
+            .optimizer
+            .expect("resolved optimizer")
+            .agent_connection_id
+            .as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+    let reviewer_role = find_role_config(&plan.run_config.roles, "reviewer")
+        .expect("reviewer role in compiled run config");
+    assert_eq!(
+        reviewer_role.agent_connection_id.as_deref(),
+        Some(fx.claude.id.as_str())
+    );
+}
+
+#[tokio::test]
 async fn compiler_preset_role_beats_run_defaults_and_team_defaults_beat_runtime() {
     let fx = setup_binding_fixture().await;
 
