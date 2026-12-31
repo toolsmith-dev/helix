@@ -566,7 +566,7 @@ A `loop` step pairs an **Evaluator** agent, an **Optimizer** (alias `fixer`) age
 - **`maxIterations`**: Required integer between `1` and `10` (defaults to `3` in built-in blueprints) so review cycles can never spin indefinitely.
 - **Per-Actor Agent + Model**: `evaluator` and `optimizer` each accept `role`, `agentKind`, `agentName`, `agentConnectionId`, `model`, `configOptions`, and `targetNodeName`, so (for example) the reviewer can run Claude Opus while the fixer runs Gemini Pro. Substep overrides win over the parent step, workflow `roles`, preset role, run defaults, and `team` defaults; parent loop bindings are preserved during serialization and extraction.
 - **`passWhen`**: Optional guard expression; by default the loop exits cleanly when the evaluator returns `verdict: pass` (or `approve`).
-- **`onExhausted`**: Choose `human_gate` (default, escalates to a durable human approval card with full iteration history) or `fail`.
+- **`onExhausted`**: Choose `human_gate` (default, escalates to a durable human approval card with full iteration history) or `fail` (marks the loop task failed and terminates the run with status `failed`, persisting the exhaustion details and emitting `workflow.run.failed`; no Retry/Skip pause).
 - **Loop Template Context**: Inside loop prompts, reference `${{ loop.iteration }}`, `${{ loop.maxIterations }}`, `${{ loop.lastEvaluatorOutputs.<field> }}`, and `${{ loop.previousCheckStderr }}`.
 - **Built-in Loop Outputs**: Downstream steps can inspect `${{ steps.<id>.outputs.verdict }}`, `findings`, `iterationsUsed`, and `history`.
 

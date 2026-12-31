@@ -29,9 +29,11 @@ use helix_core::teamwork::{
     EVENT_WORKFLOW_GATE_RESOLVED,
 };
 use helix_core::workflows::{
-    compile_and_persist_workflow_run, parse_workflow_node_config, save_workflow, validate_workflow,
-    CheckExpectation, LoopExhaustedPolicy, SaveWorkflowInput, StartWorkflowRunInput,
-    WorkflowFormat, WorkflowTargetScope,
+    compile_and_persist_workflow_run, create_workflow_outbound_webhook,
+    list_workflow_outbound_deliveries, parse_workflow_node_config, save_workflow,
+    validate_workflow, CheckExpectation, CreateWorkflowOutboundWebhookInput, LoopExhaustedPolicy,
+    SaveWorkflowInput, StartWorkflowRunInput, WorkflowFormat, WorkflowTargetScope,
+    WORKFLOW_EVENT_RUN_FAILED,
 };
 
 // ---------------------------------------------------------------------------
@@ -1460,10 +1462,28 @@ stages:
         }
     });
 
+    let acp = new_ephemeral_acp_manager();
+    let _outbound = create_workflow_outbound_webhook(
+        &db,
+        &acp.secret_store,
+        CreateWorkflowOutboundWebhookInput {
+            project_id: Some(project_id.clone()),
+            name: "Loop Exhaust Fail Receiver".to_string(),
+            url: "http://127.0.0.1:1/loop-exhaust-fail".to_string(),
+            events: vec![WORKFLOW_EVENT_RUN_FAILED.to_string()],
+            max_retries: Some(0),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create outbound webhook");
+
+    let sink = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
     execute_teamwork_dag_with_loop_runner(
-        None,
+        Some(sink_dyn),
         db.clone(),
-        new_ephemeral_acp_manager(),
+        acp.clone(),
         fail_run.id.clone(),
         fail_runner.clone(),
     )
@@ -1475,7 +1495,70 @@ stages:
     let fail_snap = get_teamwork_run_snapshot(&db, fail_run.id.clone())
         .await
         .expect("fail snapshot");
-    assert_eq!(fail_snap.run.status, "paused");
+    assert_eq!(
+        fail_snap.run.status, "failed",
+        "onExhausted: fail must terminate the run as failed (no Retry/Skip pause)"
+    );
+    assert!(fail_snap.run.completed_at.is_some());
+    let fail_err = fail_snap.run.error.as_deref().unwrap_or_default();
+    assert!(
+        fail_err.contains("Review ⇄ Fix Loop exhausted on review_fail_loop (onExhausted=fail)")
+            && fail_err.contains("unresolved-security-bug"),
+        "expected terminal loop exhaustion error with findings, got: {:?}",
+        fail_snap.run.error
+    );
+    let run_events = sink.events();
+    assert!(
+        run_events.iter().any(|(name, payload)| {
+            name == "teamwork:run_updated"
+                && payload["id"] == fail_run.id
+                && payload["status"] == "failed"
+        }),
+        "expected terminal failed teamwork:run_updated event, got: {:?}",
+        run_events
+    );
+    assert!(
+        !run_events
+            .iter()
+            .any(|(name, payload)| name == "teamwork:run_updated"
+                && payload["status"] == "paused"),
+        "onExhausted: fail must not emit a paused run status"
+    );
+
+    let delivery_deadline = Instant::now() + Duration::from_secs(5);
+    let failed_delivery = loop {
+        let deliveries = list_workflow_outbound_deliveries(&db, None, Some(&fail_run.id), Some(20))
+            .await
+            .expect("list outbound deliveries");
+        if let Some(delivery) = deliveries
+            .into_iter()
+            .find(|d| d.event_type == WORKFLOW_EVENT_RUN_FAILED)
+        {
+            break delivery;
+        }
+        assert!(
+            Instant::now() < delivery_deadline,
+            "timed out waiting for workflow.run.failed outbound delivery"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let failed_event_payload: Value =
+        serde_json::from_str(&failed_delivery.payload_json).expect("parse failed event payload");
+    assert_eq!(failed_event_payload["run"]["status"], "failed");
+    assert_eq!(failed_event_payload["data"]["status"], "failed");
+    assert_eq!(
+        failed_event_payload["data"]["failedTaskKeys"],
+        json!(["review_fail_loop"])
+    );
+    assert_eq!(failed_event_payload["data"]["failedCheckKeys"], json!([]));
+    assert_eq!(
+        failed_event_payload["data"]["failedLoopKeys"],
+        json!(["review_fail_loop"])
+    );
+    assert!(failed_event_payload["data"]["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("onExhausted=fail"));
 
     let fail_loop_task = fail_snap
         .tasks
