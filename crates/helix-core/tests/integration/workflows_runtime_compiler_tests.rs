@@ -2915,6 +2915,204 @@ stages:
         .contains("AFTER_SKIP_OK"));
 }
 
+#[tokio::test]
+async fn template_context_seeds_loop_outputs_for_skipped_and_completed_loops() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_proj = TempDir::new("helix-wf-loop-output-seeding");
+    let agent_id = create_dummy_agent(&db, "Loop Output Seeding Agent").await;
+
+    let project = service::create_project(
+        &db,
+        "Loop Output Seeding Project".into(),
+        String::new(),
+        String::new(),
+        temp_proj.path.to_string_lossy().to_string(),
+        Some(agent_id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Loop Output Seeding Session".into(),
+        Some(agent_id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    let yaml_wf = r#"apiVersion: helix.workflow/v1
+id: loop-output-seeding-parity
+name: Loop Output Seeding Parity
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review Loop
+        maxIterations: 1
+        onExhausted: human_gate
+        outputs:
+          change_note:
+            type: string
+            required: false
+        evaluator:
+          prompt: "Review"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            confidence:
+              type: string
+              required: false
+        fixer:
+          prompt: "Fix"
+"#;
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml_wf.to_string(),
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let (run, tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+            binding_policy_override: None,
+        },
+    )
+    .await
+    .expect("compile workflow");
+
+    let loop_idx = tasks
+        .iter()
+        .position(|t| t.task_key == "review_loop")
+        .expect("review_loop task");
+    let builtin_keys = [
+        "verdict",
+        "passed",
+        "exhausted",
+        "findings",
+        "iterations",
+        "iterationsUsed",
+        "iterations_used",
+        "maxIterations",
+        "history",
+        "telemetry",
+        "totalDurationMs",
+        "lastPostFixCheck",
+    ];
+    let gate_keys = ["decision", "note", "resolvedAt", "approvedByHuman"];
+
+    // Skipped loop: every validator-allowed built-in/gate output plus schema fields seed Null.
+    let mut skipped_tasks = tasks.clone();
+    skipped_tasks[loop_idx].status = "skipped".to_string();
+    skipped_tasks[loop_idx].outputs_json = None;
+    let ctx_skipped = TemplateContext::from_run_and_tasks(&run, &skipped_tasks, None);
+    for key in builtin_keys.iter().chain(gate_keys.iter()) {
+        let rendered = interpolate_template(
+            &format!("${{{{ steps.review_loop.outputs.{} }}}}", key),
+            &ctx_skipped,
+        )
+        .unwrap_or_else(|e| panic!("skipped loop output '{}' must resolve: {}", key, e));
+        assert_eq!(
+            rendered, "",
+            "skipped loop output '{}' should render empty for null",
+            key
+        );
+    }
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.review_loop.outputs.lastPostFixCheck == null && steps.review_loop.outputs.lastPostFixCheck.passed == null && steps.review_loop.outputs.confidence == null }}",
+            &ctx_skipped
+        )
+        .unwrap()
+    );
+
+    // Completed loop whose persisted outputs omit lastPostFixCheck/gate fields still resolves
+    // those allowed references as Null via template seeding.
+    let mut completed_tasks = tasks.clone();
+    completed_tasks[loop_idx].status = "completed".to_string();
+    completed_tasks[loop_idx].outputs_json = Some(
+        json!({
+            "verdict": "APPROVE",
+            "passed": true,
+            "exhausted": false,
+            "findings": [],
+            "iterations": 1,
+            "iterationsUsed": 1,
+            "iterations_used": 1,
+            "maxIterations": 1,
+            "history": [],
+            "telemetry": {},
+            "totalDurationMs": 0
+        })
+        .to_string(),
+    );
+    let ctx_completed = TemplateContext::from_run_and_tasks(&run, &completed_tasks, None);
+    assert_eq!(
+        interpolate_template(
+            "Verdict=${{ steps.review_loop.outputs.verdict }} Passed=${{ steps.review_loop.outputs.passed }} Confidence=[${{ steps.review_loop.outputs.confidence }}] Note=[${{ steps.review_loop.outputs.change_note }}]",
+            &ctx_completed,
+        )
+        .unwrap(),
+        "Verdict=APPROVE Passed=true Confidence=[] Note=[]"
+    );
+    assert!(
+        evaluate_when_expr(
+            "${{ steps.review_loop.outputs.lastPostFixCheck == null && steps.review_loop.outputs.lastPostFixCheck.passed == null && steps.review_loop.outputs.decision == null && steps.review_loop.outputs.note == null && steps.review_loop.outputs.resolvedAt == null && steps.review_loop.outputs.approvedByHuman == null && steps.review_loop.outputs.confidence == null && steps.review_loop.outputs.change_note == null }}",
+            &ctx_completed
+        )
+        .unwrap()
+    );
+
+    // Seeded key parity between skipped and completed loop contexts.
+    let skipped_map = ctx_skipped
+        .steps
+        .get("review_loop")
+        .expect("skipped loop outputs");
+    let completed_map = ctx_completed
+        .steps
+        .get("review_loop")
+        .expect("completed loop outputs");
+    for key in builtin_keys.iter().chain(gate_keys.iter()) {
+        assert!(
+            skipped_map.contains_key(*key),
+            "skipped loop context missing key '{}'",
+            key
+        );
+        assert!(
+            completed_map.contains_key(*key),
+            "completed loop context missing key '{}'",
+            key
+        );
+    }
+}
+
 #[cfg(windows)]
 fn is_pid_alive(pid: u32) -> bool {
     use std::os::windows::process::CommandExt;
