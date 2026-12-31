@@ -1651,6 +1651,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "WorkflowRecord",
         "WorkflowValidationResult",
         "GenerateWorkflowWithAiInput",
+        "WorkflowAiConversationTurn",
+        "WorkflowAiProgressEvent",
         "GeneratedWorkflowResult",
         "StartWorkflowRunInput",
         "WorkflowLaunchErrorDetail",
@@ -1843,6 +1845,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "format",
         "agentConnectionId",
         "configOptions",
+        "requestId",
+        "history",
     ] {
         assert!(
             gen_in_props.contains_key(key),
@@ -1863,6 +1867,9 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "summary",
         "repairAttempts",
         "stackSignals",
+        "outcome",
+        "assistantMessage",
+        "suggestions",
     ] {
         assert!(
             gen_out_props.contains_key(key),

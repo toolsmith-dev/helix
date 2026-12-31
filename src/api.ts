@@ -203,6 +203,7 @@ import type {
   ForkWorkflowInput,
   GenerateWorkflowWithAiInput,
   GeneratedWorkflowResult,
+  WorkflowAiProgressEvent,
   WorkflowFormat,
   WorkflowRecord,
   WorkflowSummary,
@@ -2023,6 +2024,20 @@ export const generateWorkflowWithAi = (
   input: GenerateWorkflowWithAiInput,
 ): Promise<GeneratedWorkflowResult> =>
   invoke("generate_workflow_with_ai", { input });
+
+export const WORKFLOW_AI_PROGRESS_EVENT = "workflow-ai-progress";
+
+export const onWorkflowAiProgress = (
+  handler: (event: WorkflowAiProgressEvent) => void,
+): Promise<() => void> =>
+  backendListen<WorkflowAiProgressEvent>(
+    WORKFLOW_AI_PROGRESS_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
 
 export const startWorkflowRun = (
   input: StartWorkflowRunInput,

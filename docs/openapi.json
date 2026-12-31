@@ -371,6 +371,15 @@
               "null"
             ]
           },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowAiConversationTurn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "projectId": {
             "type": [
               "string",
@@ -379,6 +388,12 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -388,6 +403,13 @@
       },
       "GeneratedWorkflowResult": {
         "properties": {
+          "assistantMessage": {
+            "description": "Friendly assistant explanation for unsupported or invalid outcomes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "definition": {
             "type": [
               "object",
@@ -407,6 +429,15 @@
             ],
             "type": "string"
           },
+          "outcome": {
+            "description": "`generated` = valid draft, `invalid` = still has validation errors after all repair attempts, `unsupported` = request cannot be expressed as a Helix workflow.",
+            "enum": [
+              "generated",
+              "invalid",
+              "unsupported"
+            ],
+            "type": "string"
+          },
           "rawContent": {
             "type": "string"
           },
@@ -415,6 +446,13 @@
             "type": "integer"
           },
           "stackSignals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "suggestions": {
+            "description": "Concrete alternative workflow requests for unsupported outcomes.",
             "items": {
               "type": "string"
             },
@@ -434,7 +472,9 @@
           "valid",
           "summary",
           "repairAttempts",
-          "stackSignals"
+          "stackSignals",
+          "outcome",
+          "suggestions"
         ],
         "type": "object"
       },
@@ -1235,6 +1275,56 @@
         "required": [
           "path",
           "operator"
+        ],
+        "type": "object"
+      },
+      "WorkflowAiConversationTurn": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "type": "object"
+      },
+      "WorkflowAiProgressEvent": {
+        "properties": {
+          "attempt": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxRepairAttempts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "generating",
+              "repairing"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "attempt",
+          "maxRepairAttempts"
         ],
         "type": "object"
       },
@@ -2495,7 +2585,7 @@
     },
     "/api/rpc/generate_workflow_with_ai": {
       "post": {
-        "description": "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands and automatic validation-driven repair.",
+        "description": "Generates a new helix.workflow/v1 workflow from a natural-language prompt or refines an existing workflow using the configured ACP agent, grounded in detected repository stack commands, and up to 3 automatic validation-driven repair passes. Impossible requests return an `unsupported` outcome with a friendly explanation and alternatives instead of an error. Progress is broadcast on the `workflow-ai-progress` event.",
         "operationId": "generateWorkflowWithAi",
         "requestBody": {
           "content": {

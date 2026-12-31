@@ -1,0 +1,614 @@
+import { useState } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AgentConnection,
+  GeneratedWorkflowResult,
+  WorkflowAiProgressEvent,
+  WorkflowDefinition,
+  WorkflowValidationDiagnostic,
+} from "../../types";
+import WorkflowAiBuilderPanel, {
+  type WorkflowAiBuilderPanelProps,
+} from "./WorkflowAiBuilderPanel";
+
+const generateWorkflowWithAiMock = vi.fn();
+let progressHandler: ((event: WorkflowAiProgressEvent) => void) | null = null;
+const onWorkflowAiProgressMock = vi.fn(
+  async (handler: (event: WorkflowAiProgressEvent) => void) => {
+    progressHandler = handler;
+    return () => {
+      if (progressHandler === handler) {
+        progressHandler = null;
+      }
+    };
+  },
+);
+
+vi.mock("../../api", () => ({
+  generateWorkflowWithAi: (...args: unknown[]) =>
+    generateWorkflowWithAiMock(...args),
+  onWorkflowAiProgress: (handler: (event: WorkflowAiProgressEvent) => void) =>
+    onWorkflowAiProgressMock(handler),
+}));
+
+const sampleAgents: AgentConnection[] = [
+  {
+    id: "agent-1",
+    name: "Claude Code",
+    transport: "stdio",
+    config: "{}",
+    is_default: true,
+    default_config_options: "{}",
+    agent_kind: "claude-code",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const draftDefinition: WorkflowDefinition = {
+  apiVersion: "helix.workflow/v1",
+  id: "ci-approval-release",
+  name: "CI Approval Release",
+  description: "Run checks and pause for approval.",
+  version: 1,
+  category: "release",
+  mode: "strict",
+  stages: [
+    {
+      id: "build",
+      name: "Build & Verify",
+      steps: [
+        {
+          id: "run_ci",
+          kind: "check",
+          title: "Run CI",
+          command: "pnpm test",
+          expect: "exit_0",
+        },
+      ],
+    },
+    {
+      id: "approve",
+      name: "Approval",
+      steps: [
+        {
+          id: "approve_release",
+          kind: "human_gate",
+          title: "Approve Release",
+          prompt: "Approve release after verifying checks.",
+        },
+      ],
+    },
+  ],
+};
+
+const draftYaml =
+  "apiVersion: helix.workflow/v1\nid: ci-approval-release\nname: CI Approval Release\nversion: 1\nstages:\n  - id: build\n    name: Build & Verify\n    steps:\n      - id: run_ci\n        kind: check\n        title: Run CI\n        command: pnpm test\n        expect: exit_0\n";
+
+const warningDiagnostic: WorkflowValidationDiagnostic = {
+  path: "stages[0].steps[0].command",
+  line: 12,
+  severity: "warning",
+  code: "CHECK_TIMEOUT_MISSING",
+  message: "Consider setting timeoutSeconds on check steps.",
+};
+
+function makeResult(
+  overrides: Partial<GeneratedWorkflowResult> = {},
+): GeneratedWorkflowResult {
+  return {
+    rawContent: draftYaml,
+    format: "yaml",
+    definition: draftDefinition,
+    diagnostics: [],
+    valid: true,
+    summary: "Built a 2-stage CI check + approval gate workflow.",
+    repairAttempts: 0,
+    stackSignals: ["Rust (Cargo)"],
+    outcome: "generated",
+    suggestions: [],
+    ...overrides,
+  };
+}
+
+function renderPanel(
+  overrides: Partial<WorkflowAiBuilderPanelProps> = {},
+): WorkflowAiBuilderPanelProps {
+  const props: WorkflowAiBuilderPanelProps = {
+    open: true,
+    onCollapse: vi.fn(),
+    projectId: "proj-1",
+    currentYaml: "",
+    workflowFormat: "yaml",
+    isRefineMode: false,
+    agentConnections: sampleAgents,
+    defaultAgentConnectionId: "agent-1",
+    focusToken: 1,
+    onApplyGenerated: vi.fn(),
+    canUndo: true,
+    onUndo: vi.fn(),
+    revertedNotice: null,
+    onDismissRevertedNotice: vi.fn(),
+    ...overrides,
+  };
+  render(<WorkflowAiBuilderPanel {...props} />);
+  return props;
+}
+
+function StatefulPanelHarness({ onCollapse }: { onCollapse: () => void }) {
+  const [currentYaml, setCurrentYaml] = useState("");
+  const [isRefineMode, setIsRefineMode] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [revertedNotice, setRevertedNotice] = useState<string | null>(null);
+  return (
+    <WorkflowAiBuilderPanel
+      open={true}
+      onCollapse={onCollapse}
+      projectId="proj-1"
+      currentYaml={currentYaml}
+      workflowFormat="yaml"
+      isRefineMode={isRefineMode}
+      agentConnections={sampleAgents}
+      defaultAgentConnectionId="agent-1"
+      focusToken={1}
+      onApplyGenerated={(result) => {
+        setCurrentYaml(result.rawContent);
+        setIsRefineMode(true);
+        setCanUndo(true);
+        setRevertedNotice(null);
+      }}
+      canUndo={canUndo}
+      onUndo={() => {
+        setCurrentYaml("");
+        setIsRefineMode(false);
+        setCanUndo(false);
+        setRevertedNotice("Reverted to previous workflow draft.");
+      }}
+      revertedNotice={revertedNotice}
+      onDismissRevertedNotice={() => setRevertedNotice(null)}
+    />
+  );
+}
+
+describe("WorkflowAiBuilderPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    progressHandler = null;
+  });
+
+  it("shows generating state, live repair progress events, and a structured result card", async () => {
+    let resolveGenerate!: (value: GeneratedWorkflowResult) => void;
+    generateWorkflowWithAiMock.mockImplementationOnce(
+      () =>
+        new Promise<GeneratedWorkflowResult>((resolve) => {
+          resolveGenerate = resolve;
+        }),
+    );
+    renderPanel({ canUndo: true });
+
+    const panel = screen.getByTestId("workflow-ai-builder-panel");
+    expect(panel).toHaveAttribute("aria-label", "AI Workflow Builder chat");
+    expect(panel).not.toHaveAttribute("hidden");
+    expect(screen.getByTestId("workflow-ai-chat-thread")).toHaveAttribute(
+      "role",
+      "log",
+    );
+    expect(screen.getByTestId("workflow-ai-empty-state")).toBeInTheDocument();
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: { value: "Build a CI check with approval gate" },
+    });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(1);
+    });
+    const request = generateWorkflowWithAiMock.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(request).toMatchObject({
+      projectId: "proj-1",
+      prompt: "Build a CI check with approval gate",
+      currentYaml: null,
+      format: "yaml",
+      agentConnectionId: "agent-1",
+    });
+    expect(typeof request.requestId).toBe("string");
+    expect(request.history).toBeUndefined();
+
+    expect(screen.getByTestId("workflow-ai-progress")).toHaveTextContent(
+      "Generating…",
+    );
+    expect(screen.getByTestId("workflow-ai-chat-thread")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(screen.getByTestId("workflow-ai-cancel-btn")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-submit-btn"),
+    ).not.toBeInTheDocument();
+
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+    act(() => {
+      progressHandler?.({
+        requestId: request.requestId as string,
+        phase: "repairing",
+        attempt: 2,
+        maxRepairAttempts: 3,
+      });
+    });
+    expect(screen.getByTestId("workflow-ai-progress")).toHaveTextContent(
+      "Fixing validation issues (attempt 2/3)…",
+    );
+
+    // Progress events for other requests must be ignored.
+    act(() => {
+      progressHandler?.({
+        requestId: "some-other-request",
+        phase: "repairing",
+        attempt: 3,
+        maxRepairAttempts: 3,
+      });
+    });
+    expect(screen.getByTestId("workflow-ai-progress")).toHaveTextContent(
+      "Fixing validation issues (attempt 2/3)…",
+    );
+
+    const result = makeResult({
+      diagnostics: [warningDiagnostic],
+      repairAttempts: 2,
+      stackSignals: ["Rust (Cargo)", "TypeScript (pnpm)"],
+    });
+    await act(async () => {
+      resolveGenerate(result);
+      await Promise.resolve();
+    });
+
+    const resultCard = await screen.findByTestId("workflow-ai-result-card");
+    expect(resultCard).toHaveTextContent("CI Approval Release");
+    expect(resultCard).toHaveTextContent(
+      "Built a 2-stage CI check + approval gate workflow.",
+    );
+    expect(resultCard).toHaveTextContent("2 stages");
+    expect(resultCard).toHaveTextContent("2 steps");
+    expect(resultCard).toHaveTextContent("Shell Check · 1");
+    expect(resultCard).toHaveTextContent("Human Gate · 1");
+    expect(resultCard).toHaveTextContent("Build & Verify");
+    expect(resultCard).toHaveTextContent("Approval");
+    expect(screen.getByTestId("workflow-ai-result-warnings")).toHaveTextContent(
+      "Consider setting timeoutSeconds on check steps.",
+    );
+    expect(screen.getByTestId("workflow-ai-stack-signals")).toHaveTextContent(
+      "Rust (Cargo)",
+    );
+    expect(screen.getByTestId("workflow-ai-repair-badge")).toHaveTextContent(
+      "Auto-repaired (2 passes)",
+    );
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toHaveTextContent(
+      "Insert workflow",
+    );
+    expect(screen.getByTestId("workflow-ai-chat-thread")).toHaveAttribute(
+      "aria-busy",
+      "false",
+    );
+    expect(
+      (screen.getByTestId("workflow-ai-prompt-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe("");
+
+    fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
+    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+      "Applied to editor",
+    );
+    expect(screen.getByTestId("workflow-ai-apply-btn")).toBeDisabled();
+    expect(screen.getByTestId("workflow-ai-undo-btn")).toBeInTheDocument();
+  });
+
+  it("renders unsupported requests as an explanatory assistant message with suggestions, never an error", async () => {
+    generateWorkflowWithAiMock.mockResolvedValueOnce(
+      makeResult({
+        rawContent: "",
+        definition: null,
+        valid: false,
+        summary: "Helix workflows can't host dashboards.",
+        outcome: "unsupported",
+        assistantMessage:
+          "Helix workflows run staged agent, check, gate, and loop steps — they can't host a web dashboard.",
+        suggestions: [
+          "Build a CI check + approval gate workflow",
+          "Create a release readiness workflow",
+        ],
+      }),
+    );
+    renderPanel();
+
+    fireEvent.change(screen.getByTestId("workflow-ai-prompt-textarea"), {
+      target: { value: "Host a web dashboard with login" },
+    });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-ai-unsupported-message")).toHaveTextContent(
+        "they can't host a web dashboard.",
+      );
+    });
+    expect(screen.getByTestId("workflow-ai-assistant-message")).toHaveTextContent(
+      "Not supported by Helix workflows",
+    );
+    expect(screen.getByTestId("workflow-ai-suggestion-0")).toHaveTextContent(
+      "Build a CI check + approval gate workflow",
+    );
+    expect(screen.getByTestId("workflow-ai-suggestion-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-ai-error")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-result-card"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-apply-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-ai-assistant-note"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("workflow-ai-suggestion-0"));
+    expect(
+      (screen.getByTestId("workflow-ai-prompt-textarea") as HTMLTextAreaElement)
+        .value,
+    ).toBe("Build a CI check + approval gate workflow");
+  });
+
+  it("shows a friendly error only when the request fails and retries the failed turn in place", async () => {
+    generateWorkflowWithAiMock.mockRejectedValueOnce(
+      new Error("Agent timed out"),
+    );
+    renderPanel();
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Add a smoke test" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-ai-error")).toHaveTextContent(
+        "AI generation failed: Agent timed out",
+      );
+    });
+    expect(
+      screen.getAllByTestId("workflow-ai-user-message"),
+    ).toHaveLength(1);
+    expect(textarea.value).toBe("Add a smoke test");
+
+    const result = makeResult({ summary: "Added a smoke test check." });
+    generateWorkflowWithAiMock.mockResolvedValueOnce(result);
+    fireEvent.click(screen.getByTestId("workflow-ai-retry-btn"));
+
+    await screen.findByTestId("workflow-ai-result-card");
+    expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    expect(generateWorkflowWithAiMock.mock.calls[1][0]).toMatchObject({
+      prompt: "Add a smoke test",
+      currentYaml: null,
+    });
+    expect(
+      screen.getAllByTestId("workflow-ai-user-message"),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId("workflow-ai-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-result-summary")).toHaveTextContent(
+      "Added a smoke test check.",
+    );
+  });
+
+  it("refines in the same conversation with history, supports Apply, Clear, Escape, and empty-prompt validation", async () => {
+    const onCollapse = vi.fn();
+    render(<StatefulPanelHarness onCollapse={onCollapse} />);
+
+    const panel = screen.getByTestId("workflow-ai-builder-panel");
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+
+    // Empty prompt via Ctrl+Enter shows an inline validation message and does not call the API
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(screen.getByTestId("workflow-ai-empty-error")).toHaveTextContent(
+      "Enter a prompt describing the workflow you want to build or refine.",
+    );
+    expect(generateWorkflowWithAiMock).not.toHaveBeenCalled();
+
+    const first = makeResult({
+      summary: "Built the initial CI workflow.",
+      rawContent: draftYaml,
+    });
+    generateWorkflowWithAiMock.mockResolvedValueOnce(first);
+    fireEvent.change(textarea, { target: { value: "Build a CI workflow" } });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await screen.findByTestId("workflow-ai-result-card");
+
+    const firstRequest = generateWorkflowWithAiMock.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(firstRequest.currentYaml).toBeNull();
+    expect(firstRequest.history).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
+    expect(screen.getByTestId("workflow-ai-mode-badge")).toHaveTextContent(
+      "Refining Current",
+    );
+    expect(screen.getByTestId("workflow-ai-applied-badge")).toBeInTheDocument();
+
+    const secondRaw = `${draftYaml}# refined\n`;
+    const second = makeResult({
+      rawContent: secondRaw,
+      summary: "Added a release gate stage.",
+    });
+    generateWorkflowWithAiMock.mockResolvedValueOnce(second);
+    fireEvent.change(textarea, { target: { value: "Add a release gate" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    });
+    const secondRequest = generateWorkflowWithAiMock.mock.calls[1][0] as Record<
+      string,
+      unknown
+    >;
+    expect(secondRequest).toMatchObject({
+      prompt: "Add a release gate",
+      currentYaml: draftYaml,
+    });
+    expect(secondRequest.history).toEqual([
+      { role: "user", content: "Build a CI workflow" },
+      { role: "assistant", content: "Built the initial CI workflow." },
+    ]);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("workflow-ai-result-card")).toHaveLength(2);
+    });
+    const applyButtons = screen.getAllByTestId("workflow-ai-apply-btn");
+    fireEvent.click(applyButtons[applyButtons.length - 1]);
+
+    fireEvent.click(screen.getByTestId("workflow-ai-clear-btn"));
+    expect(screen.getByTestId("workflow-ai-empty-state")).toBeInTheDocument();
+    expect(
+      screen.queryAllByTestId("workflow-ai-user-message"),
+    ).toHaveLength(0);
+    expect(screen.getByTestId("workflow-ai-clear-btn")).toBeDisabled();
+
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the prompt editable on exhausted repairs, retries with a fresh request and same context, then applies the successful result", async () => {
+    render(<StatefulPanelHarness onCollapse={vi.fn()} />);
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+
+    // Turn 1: build and apply a valid draft so the exhausted turn has conversation context
+    generateWorkflowWithAiMock.mockResolvedValueOnce(
+      makeResult({
+        rawContent: draftYaml,
+        summary: "Built the initial CI workflow.",
+      }),
+    );
+    fireEvent.change(textarea, { target: { value: "Build a CI workflow" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    await screen.findByTestId("workflow-ai-result-card");
+    fireEvent.click(screen.getByTestId("workflow-ai-apply-btn"));
+
+    // Turn 2: backend exhausts its 3-repair budget and returns outcome "invalid"
+    const exhausted = makeResult({
+      rawContent: "apiVersion: helix.workflow/v1\nid: bad-draft\nstages: [\n",
+      definition: null,
+      valid: false,
+      summary: "Exhausted draft",
+      repairAttempts: 3,
+      outcome: "invalid",
+      assistantMessage:
+        "I couldn't get this workflow into a valid state after 3 repair attempts. Retry generation to try again with a fresh repair budget, or edit and simplify your prompt below.",
+      diagnostics: [
+        {
+          path: "stages[0].steps[0].maxIterations",
+          line: 12,
+          severity: "error",
+          code: "INVALID_LOOP_MAX_ITERATIONS",
+          message: "maxIterations must be between 1 and 10",
+        },
+      ],
+    });
+    generateWorkflowWithAiMock.mockResolvedValueOnce(exhausted);
+    fireEvent.change(textarea, { target: { value: "Add an impossible constraint" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+
+    const exhaustedCard = await screen.findByTestId("workflow-ai-exhausted-card");
+    expect(
+      within(exhaustedCard).getByTestId("workflow-ai-exhausted-title"),
+    ).toHaveTextContent("Couldn't validate this draft yet");
+    expect(
+      within(exhaustedCard).getByTestId("workflow-ai-exhausted-message"),
+    ).toHaveTextContent("Retry generation to try again with a fresh repair budget");
+    expect(
+      within(exhaustedCard).getByTestId("workflow-ai-retry-generation-btn"),
+    ).toHaveTextContent("Retry generation");
+    expect(
+      within(exhaustedCard).queryByTestId("workflow-ai-apply-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-ai-error")).not.toBeInTheDocument();
+    expect(screen.queryByText(/invalid yaml/i)).not.toBeInTheDocument();
+    // Raw validator diagnostics stay internal.
+    expect(exhaustedCard).not.toHaveTextContent("INVALID_LOOP_MAX_ITERATIONS");
+    expect(exhaustedCard).not.toHaveTextContent("maxIterations must be between");
+
+    // Prompt stays populated and editable in the composer
+    expect(textarea).not.toBeDisabled();
+    expect(textarea.value).toBe("Add an impossible constraint");
+    fireEvent.change(textarea, { target: { value: "Add an impossible constraint (edited)" } });
+    expect(textarea.value).toBe("Add an impossible constraint (edited)");
+    fireEvent.change(textarea, { target: { value: "Add an impossible constraint" } });
+
+    expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    const exhaustedRequest = generateWorkflowWithAiMock.mock.calls[1][0] as Record<
+      string,
+      unknown
+    >;
+    expect(exhaustedRequest).toMatchObject({
+      prompt: "Add an impossible constraint",
+      currentYaml: draftYaml,
+    });
+    expect(exhaustedRequest.history).toEqual([
+      { role: "user", content: "Build a CI workflow" },
+      { role: "assistant", content: "Built the initial CI workflow." },
+    ]);
+    const exhaustedRequestId = exhaustedRequest.requestId as string;
+
+    // Retry starts a brand-new backend call with the same conversation context
+    const retried = makeResult({
+      rawContent: `${draftYaml}# refined\n`,
+      summary: "Added the constraint safely.",
+    });
+    generateWorkflowWithAiMock.mockResolvedValueOnce(retried);
+    fireEvent.click(
+      within(exhaustedCard).getByTestId("workflow-ai-retry-generation-btn"),
+    );
+
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(3);
+    });
+    const retryRequest = generateWorkflowWithAiMock.mock.calls[2][0] as Record<
+      string,
+      unknown
+    >;
+    expect(retryRequest).toMatchObject({
+      prompt: "Add an impossible constraint",
+      currentYaml: draftYaml,
+    });
+    expect(retryRequest.history).toEqual(exhaustedRequest.history);
+    expect(typeof retryRequest.requestId).toBe("string");
+    expect(retryRequest.requestId).not.toBe(exhaustedRequestId);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("workflow-ai-exhausted-card")).not.toBeInTheDocument();
+      expect(screen.getAllByTestId("workflow-ai-result-card")).toHaveLength(2);
+    });
+    const resultCards = screen.getAllByTestId("workflow-ai-result-card");
+    expect(resultCards[1]).toHaveTextContent("Added the constraint safely.");
+    const applyButtons = screen.getAllByTestId("workflow-ai-apply-btn");
+    fireEvent.click(applyButtons[applyButtons.length - 1]);
+    expect(screen.getByTestId("workflow-ai-applied-badge")).toHaveTextContent(
+      "Applied to editor",
+    );
+    expect(textarea.value).toBe("");
+  });
+});

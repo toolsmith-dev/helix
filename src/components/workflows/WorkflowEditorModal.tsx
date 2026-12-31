@@ -54,7 +54,9 @@ import SearchableConfigSelect, {
 import WorkflowEditorDagCanvas from "./WorkflowEditorDagCanvas";
 import WorkflowStepInspector from "./WorkflowStepInspector";
 import WorkflowEditorYamlPane from "./WorkflowEditorYamlPane";
-import WorkflowAiBuilderBar from "./WorkflowAiBuilderBar";
+import WorkflowAiBuilderPanel, {
+  WorkflowAiCollapsedBanner,
+} from "./WorkflowAiBuilderPanel";
 import {
   addParallelStepToStage,
   addStageToDefinition,
@@ -1674,27 +1676,17 @@ export function WorkflowEditorModal({
           </div>
         </header>
 
-        {/* INLINE AI WORKFLOW BUILDER BAR */}
-        <WorkflowAiBuilderBar
-          open={aiBuilderOpen}
-          onCollapse={() => setAiBuilderOpen(false)}
-          projectId={projectId}
-          currentYaml={rawYaml}
-          workflowFormat={workflowFormat}
-          isRefineMode={Boolean(
-            initialRecord || initialYaml || isDirty || lastAiResult,
-          )}
-          agentConnections={agentConnections}
-          defaultAgentConnectionId={defaultAgentConnectionId}
-          focusToken={aiFocusToken}
-          onApplyGenerated={handleApplyAiGenerated}
-          canUndo={Boolean(preAiSnapshot)}
-          onUndo={handleUndoAiGenerated}
-          lastResult={lastAiResult}
-          onDismissLastResult={() => setLastAiResult(null)}
-          revertedNotice={aiRevertedNotice}
-          onDismissRevertedNotice={() => setAiRevertedNotice(null)}
-        />
+        {/* COLLAPSED AI BUILDER RESULT STRIP */}
+        {!aiBuilderOpen && (
+          <WorkflowAiCollapsedBanner
+            lastResult={lastAiResult}
+            canUndo={Boolean(preAiSnapshot)}
+            onUndo={handleUndoAiGenerated}
+            onDismissLastResult={() => setLastAiResult(null)}
+            revertedNotice={aiRevertedNotice}
+            onDismissRevertedNotice={() => setAiRevertedNotice(null)}
+          />
+        )}
 
         {/* UNSAVED CHANGES DISCARD CONFIRMATION BANNER */}
         {confirmingDiscard && (
@@ -2035,6 +2027,8 @@ export function WorkflowEditorModal({
           </button>
         </div>
 
+        {/* MAIN AREA: SPLIT BODY + AI BUILDER CHAT PANEL */}
+        <div className="flex-1 min-h-0 flex min-w-0 overflow-hidden">
         {/* MAIN SPLIT BODY */}
         <div
           data-testid="workflow-editor-main-body"
@@ -2125,6 +2119,26 @@ export function WorkflowEditorModal({
               onUpdateRoleBinding={handleUpdateRoleBinding}
             />
           </div>
+        </div>
+
+        <WorkflowAiBuilderPanel
+          open={aiBuilderOpen}
+          onCollapse={() => setAiBuilderOpen(false)}
+          projectId={projectId}
+          currentYaml={rawYaml}
+          workflowFormat={workflowFormat}
+          isRefineMode={Boolean(
+            initialRecord || initialYaml || isDirty || lastAiResult,
+          )}
+          agentConnections={agentConnections}
+          defaultAgentConnectionId={defaultAgentConnectionId}
+          focusToken={aiFocusToken}
+          onApplyGenerated={handleApplyAiGenerated}
+          canUndo={Boolean(preAiSnapshot)}
+          onUndo={handleUndoAiGenerated}
+          revertedNotice={aiRevertedNotice}
+          onDismissRevertedNotice={() => setAiRevertedNotice(null)}
+        />
         </div>
 
         {/* BOTTOM STATUS & DIAGNOSTICS SUMMARY BAR */}
