@@ -332,6 +332,7 @@ fn looks_like_shell_command_line(command: &str) -> bool {
         || trimmed.contains('<')
 }
 
+#[cfg(windows)]
 fn is_explorer_executable(exe: &str) -> bool {
     let name = Path::new(exe)
         .file_name()

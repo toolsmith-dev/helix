@@ -2507,7 +2507,7 @@ pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result
         let _ = win.set_focus();
         return Ok(());
     }
-    let mut builder = tauri::WebviewWindowBuilder::new(
+    let builder = tauri::WebviewWindowBuilder::new(
         &app,
         "helix-browser-popout",
         tauri::WebviewUrl::External(parsed),
@@ -2515,9 +2515,10 @@ pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result
     .title("Helix Browser")
     .inner_size(1100.0, 760.0);
     #[cfg(target_os = "windows")]
-    if let Some(args) = configured_additional_browser_args(&app) {
-        builder = builder.additional_browser_args(&args);
-    }
+    let builder = match configured_additional_browser_args(&app) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     builder
         .build()
         .map_err(|e| format!("Failed to open browser window: {}", e))?;
@@ -2817,11 +2818,9 @@ pub async fn native_browser_close(
 
 #[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
+    let dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
     #[cfg(target_os = "windows")]
-    {
-        dialog = dialog.add_filter("Executables", &["exe", "cmd", "bat", "ps1"]);
-    }
+    let dialog = dialog.add_filter("Executables", &["exe", "cmd", "bat", "ps1"]);
     Ok(dialog
         .pick_file()
         .await
@@ -5197,7 +5196,7 @@ pub async fn open_session_window(
     let url = tauri::WebviewUrl::App(
         format!("index.html?detachedSession={}", session_id).into(),
     );
-    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
+    let builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
         .title(&window_title)
         .inner_size(1000.0, 760.0)
         .min_inner_size(480.0, 420.0)
@@ -5205,9 +5204,10 @@ pub async fn open_session_window(
         .resizable(true)
         .disable_drag_drop_handler();
     #[cfg(target_os = "windows")]
-    if let Some(args) = configured_additional_browser_args(&app) {
-        builder = builder.additional_browser_args(&args);
-    }
+    let builder = match configured_additional_browser_args(&app) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     let win = builder
         .build()
         .map_err(|e| format!("Failed to open session window: {}", e))?;
@@ -5332,7 +5332,7 @@ pub async fn open_workspace_window(
     };
     let clean_query = query.trim_start_matches('?');
     let url = tauri::WebviewUrl::App(format!("index.html?{}", clean_query).into());
-    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
+    let builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
         .title(&window_title)
         .inner_size(1100.0, 780.0)
         .min_inner_size(480.0, 420.0)
@@ -5340,9 +5340,10 @@ pub async fn open_workspace_window(
         .resizable(true)
         .disable_drag_drop_handler();
     #[cfg(target_os = "windows")]
-    if let Some(args) = configured_additional_browser_args(&app) {
-        builder = builder.additional_browser_args(&args);
-    }
+    let builder = match configured_additional_browser_args(&app) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     let win = builder
         .build()
         .map_err(|e| format!("Failed to open workspace window: {}", e))?;
