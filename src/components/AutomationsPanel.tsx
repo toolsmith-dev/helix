@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -47,6 +47,7 @@ import {
   listWorkerNodes,
   onWebhookDeliveryReceived,
   previewCronSchedule,
+  probeAgentConfigOptions,
   rotateAutomationWebhookSecret,
   testAutomationWebhook,
   toggleAutomationEnabled,
@@ -60,8 +61,10 @@ import type {
   AutomationExecutionMode,
   AutomationRun,
   AutomationTriggerType,
+  ConfigOptionChoice,
   CronPreviewResult,
   Project,
+  SessionConfigOption,
   TeamPreset,
   TestWebhookResult,
   WebhookDelivery,
@@ -69,6 +72,8 @@ import type {
   WebhookProvider,
   WorkerNode,
 } from "../types";
+import { resolveConfigOptionForCommand } from "../utils/slashCommands";
+import { parseTaskConfigOptions } from "../utils/teamworkConfig";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -290,17 +295,90 @@ function normalizeExecutionMode(raw?: string | null): AutomationExecutionMode {
   return "prompt";
 }
 
+const MODEL_CONFIG_OPTION_KEYS = ["model"] as const;
+const THINKING_CONFIG_OPTION_KEYS = [
+  "thought_level",
+  "thoughtLevel",
+  "thinking",
+  "thinking_level",
+  "thinkingLevel",
+  "effort",
+  "effort_level",
+  "effortLevel",
+  "reasoning_effort",
+  "reasoningEffort",
+  "thought",
+] as const;
+
+const FALLBACK_THINKING_LEVELS: ConfigOptionChoice[] = [
+  { value: "low", name: "Low" },
+  { value: "medium", name: "Medium" },
+  { value: "high", name: "High" },
+];
+
+function updateModelThinkingConfigOption(
+  configOptions: Record<string, string>,
+  field: "model" | "thinking",
+  key: string,
+  value: string,
+): Record<string, string> {
+  const next = { ...configOptions };
+  const aliasKeys =
+    field === "model" ? MODEL_CONFIG_OPTION_KEYS : THINKING_CONFIG_OPTION_KEYS;
+  delete next[key];
+  for (const alias of aliasKeys) delete next[alias];
+  const trimmed = value.trim();
+  if (trimmed) next[key] = trimmed;
+  return next;
+}
+
+function buildAutomationConfigOptionsJson(params: {
+  configOptions: Record<string, string>;
+  executionMode: AutomationExecutionMode;
+  queuedTaskMode: "prompt" | "teamwork";
+  targetNodeId: string;
+  existingConfigOptionsJson?: string | null;
+}): string {
+  const {
+    configOptions,
+    executionMode,
+    queuedTaskMode,
+    targetNodeId,
+    existingConfigOptionsJson,
+  } = params;
+  const isEnqueueTask = executionMode === "enqueue_task";
+  const isRemoteTarget = Boolean(targetNodeId);
+  const existingRaw = existingConfigOptionsJson?.trim() || "";
+  const existingQueuedMode = parseTaskConfigOptions(existingRaw).queuedTaskExecutionMode;
+  if (isEnqueueTask && queuedTaskMode === "teamwork") {
+    if (isRemoteTarget && existingRaw && existingQueuedMode === "teamwork") {
+      return existingRaw;
+    }
+    return JSON.stringify({
+      ...configOptions,
+      queuedTaskExecutionMode: "teamwork",
+    });
+  }
+  if (isEnqueueTask) {
+    if (isRemoteTarget && existingRaw && existingQueuedMode !== "teamwork") {
+      return existingRaw;
+    }
+    const next = { ...configOptions };
+    delete next.queuedTaskExecutionMode;
+    return JSON.stringify(next);
+  }
+  if (isRemoteTarget && existingRaw) {
+    return existingRaw;
+  }
+  return JSON.stringify(configOptions);
+}
+
 function parseQueuedTaskMode(auto: Automation): "prompt" | "teamwork" {
   if (auto.teamPresetId) return "teamwork";
-  try {
-    const parsed = JSON.parse(auto.configOptionsJson || "{}");
-    if (parsed && parsed.queuedTaskExecutionMode === "teamwork") {
-      return "teamwork";
-    }
-  } catch {
-    // ignore invalid json
-  }
-  return "prompt";
+  return parseTaskConfigOptions(auto.configOptionsJson).queuedTaskExecutionMode ===
+    "teamwork"
+    ? "teamwork"
+    : "prompt";
 }
 
 interface AutomationsPanelProps {
@@ -340,6 +418,10 @@ export default function AutomationsPanel({
   const [agentConnectionId, setAgentConnectionId] = useState("");
   const [teamPresetId, setTeamPresetId] = useState("");
   const [targetNodeId, setTargetNodeId] = useState("");
+  const [configOptions, setConfigOptions] = useState<Record<string, string>>({});
+  const [probedByAgent, setProbedByAgent] = useState<Record<string, SessionConfigOption[]>>({});
+  const [probingAgents, setProbingAgents] = useState<Record<string, boolean>>({});
+  const inFlightConfigProbesRef = useRef<Set<string>>(new Set());
   const [useWorktree, setUseWorktree] = useState(false);
   const [permissionPolicy, setPermissionPolicy] = useState("allow-all");
   const [promptTemplate, setPromptTemplate] = useState("");
@@ -579,6 +661,7 @@ export default function AutomationsPanel({
     setAgentConnectionId("");
     setTeamPresetId("");
     setTargetNodeId("");
+    setConfigOptions({});
     setUseWorktree(false);
     setPermissionPolicy("allow-all");
     setPromptTemplate("");
@@ -631,6 +714,7 @@ export default function AutomationsPanel({
     setAgentConnectionId(auto.agentConnectionId || "");
     setTeamPresetId(auto.teamPresetId || "");
     setTargetNodeId(auto.targetNodeId || "");
+    setConfigOptions(parseTaskConfigOptions(auto.configOptionsJson));
     setUseWorktree(auto.useWorktree);
     setPermissionPolicy(auto.permissionPolicy || "allow-all");
     setPromptTemplate(auto.promptTemplate);
@@ -763,10 +847,13 @@ export default function AutomationsPanel({
       const useTeamworkForSave =
         executionMode === "teamwork" ||
         (executionMode === "enqueue_task" && queuedTaskMode === "teamwork");
-      const configOptionsJson =
-        executionMode === "enqueue_task" && queuedTaskMode === "teamwork"
-          ? JSON.stringify({ queuedTaskExecutionMode: "teamwork" })
-          : "{}";
+      const configOptionsJson = buildAutomationConfigOptionsJson({
+        configOptions,
+        executionMode,
+        queuedTaskMode,
+        targetNodeId,
+        existingConfigOptionsJson: editingAutomation?.configOptionsJson,
+      });
       const payload = {
         name: name.trim(),
         description: description.trim(),
@@ -1032,6 +1119,88 @@ export default function AutomationsPanel({
       : triggerType === "source_control_event"
         ? "New Source Control Automation"
         : "New Scheduled Automation";
+
+  const defaultAgentId = useMemo(
+    () => agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? "",
+    [agents],
+  );
+  const effectiveProbeAgentId = agentConnectionId || defaultAgentId;
+
+  useEffect(() => {
+    if (!isModalOpen || !effectiveProbeAgentId) return;
+    if (
+      probedByAgent[effectiveProbeAgentId] ||
+      inFlightConfigProbesRef.current.has(effectiveProbeAgentId)
+    ) {
+      return;
+    }
+    if (typeof probeAgentConfigOptions !== "function") return;
+    let cancelled = false;
+    inFlightConfigProbesRef.current.add(effectiveProbeAgentId);
+    setProbingAgents((prev) => ({ ...prev, [effectiveProbeAgentId]: true }));
+    Promise.resolve(probeAgentConfigOptions(effectiveProbeAgentId))
+      .then((opts) => {
+        if (!cancelled && Array.isArray(opts)) {
+          setProbedByAgent((prev) => ({ ...prev, [effectiveProbeAgentId]: opts }));
+        }
+      })
+      .catch(() => {
+        // ignore probe errors; model/thinking pickers fall back to raw values
+      })
+      .finally(() => {
+        inFlightConfigProbesRef.current.delete(effectiveProbeAgentId);
+        if (!cancelled) {
+          setProbingAgents((prev) => ({ ...prev, [effectiveProbeAgentId]: false }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isModalOpen, effectiveProbeAgentId, probedByAgent]);
+
+  const probedConfigOptions = effectiveProbeAgentId
+    ? probedByAgent[effectiveProbeAgentId] ?? []
+    : [];
+  const modelConfigOption = resolveConfigOptionForCommand("model", probedConfigOptions);
+  const thoughtConfigOption = resolveConfigOptionForCommand("effort", probedConfigOptions);
+  const modelConfigKey = modelConfigOption?.id ?? "model";
+  const thoughtConfigKey = thoughtConfigOption?.id ?? "thought_level";
+  const isProbingConfig = Boolean(
+    effectiveProbeAgentId && probingAgents[effectiveProbeAgentId],
+  );
+  const modelConfigValue = configOptions[modelConfigKey] ?? configOptions.model ?? "";
+  const thoughtConfigValue =
+    configOptions[thoughtConfigKey] ??
+    configOptions.thought_level ??
+    configOptions.thinking ??
+    configOptions.effort ??
+    configOptions.reasoning_effort ??
+    "";
+  const modelConfigChoices = modelConfigOption?.options ?? [];
+  const thinkingConfigChoices =
+    thoughtConfigOption && thoughtConfigOption.options.length > 0
+      ? thoughtConfigOption.options
+      : FALLBACK_THINKING_LEVELS;
+  const modelDefaultName =
+    modelConfigOption?.options.find((o) => o.value === modelConfigOption.currentValue)?.name ??
+    modelConfigOption?.currentValue ??
+    null;
+  const thinkingDefaultName =
+    thoughtConfigOption?.options.find(
+      (o) => o.value === thoughtConfigOption.currentValue,
+    )?.name ??
+    thoughtConfigOption?.currentValue ??
+    null;
+  const modelEmptyOptionLabel = modelDefaultName
+    ? `Inherit (${modelDefaultName})`
+    : "Inherit (agent default)";
+  const thinkingEmptyOptionLabel = thinkingDefaultName
+    ? `Inherit (${thinkingDefaultName})`
+    : "Inherit (agent default)";
+  const showModelThinkingSelectors =
+    !targetNodeId &&
+    (executionMode === "prompt" ||
+      (executionMode === "enqueue_task" && queuedTaskMode === "prompt"));
 
   const isWebhookForm = isWebhookTrigger(triggerType);
   const editingWebhookUrl =
@@ -2348,6 +2517,60 @@ export default function AutomationsPanel({
                     </div>
                   )}
                 </div>
+
+                {showModelThinkingSelectors && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">Model</label>
+                      <SearchableConfigSelect
+                        ariaLabel="Model"
+                        optionName={modelConfigOption?.name || "Model"}
+                        optionId={modelConfigOption?.id}
+                        optionCategory={modelConfigOption?.category ?? "model"}
+                        choices={modelConfigChoices}
+                        value={modelConfigValue}
+                        emptyOptionLabel={
+                          isProbingConfig && modelConfigChoices.length === 0
+                            ? "Loading models…"
+                            : modelEmptyOptionLabel
+                        }
+                        alwaysShowSearch
+                        onChange={(v) =>
+                          setConfigOptions((prev) =>
+                            updateModelThinkingConfigOption(
+                              prev,
+                              "model",
+                              modelConfigKey,
+                              v,
+                            ),
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">
+                        Thinking Level
+                      </label>
+                      <SearchableConfigSelect
+                        ariaLabel="Thinking level"
+                        optionName="Thinking Level"
+                        choices={thinkingConfigChoices}
+                        value={thoughtConfigValue}
+                        emptyOptionLabel={thinkingEmptyOptionLabel}
+                        onChange={(v) =>
+                          setConfigOptions((prev) =>
+                            updateModelThinkingConfigOption(
+                              prev,
+                              "thinking",
+                              thoughtConfigKey,
+                              v,
+                            ),
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {executionMode === "enqueue_task" && (
                   <div className="space-y-2">

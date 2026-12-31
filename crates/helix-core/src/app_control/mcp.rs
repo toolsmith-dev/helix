@@ -1066,7 +1066,7 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_manage_automation",
-            "description": "Create, update, enable/disable, delete, or immediately trigger an Automation (scheduled cron job or webhook, running locally or on a remote worker, in prompt or teamwork mode).",
+            "description": "Create, update, enable/disable, delete, or immediately trigger an Automation (scheduled cron job or webhook, running locally or on a remote worker, in prompt, teamwork, or enqueue_task mode).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1079,10 +1079,15 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "prompt": { "type": "string", "description": "Prompt template to run when triggered." },
                     "cronExpression": { "type": "string", "description": "5-field cron expression (e.g. '0 9 * * 1-5')." },
                     "timezone": { "type": "string", "description": "IANA timezone (default 'UTC')." },
-                    "executionMode": { "type": "string", "enum": ["prompt", "teamwork"] },
+                    "executionMode": { "type": "string", "enum": ["prompt", "teamwork", "enqueue_task"] },
                     "teamPresetId": { "type": "string" },
                     "agentId": { "type": "string" },
                     "agentName": { "type": "string" },
+                    "configOptions": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Optional map of ACP config option overrides for the run (e.g. model, thought/effort level, provider-specific options). For executionMode 'enqueue_task', queuedTaskExecutionMode ('prompt' or 'teamwork') selects the queued task's execution mode."
+                    },
                     "targetNodeId": { "type": "string", "description": "Optional remote worker node ID or name (use 'local' to clear)." },
                     "useWorktree": { "type": "boolean" },
                     "permissionPolicy": {
@@ -3527,6 +3532,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "teamPresetId",
                     "agentId",
                     "agentName",
+                    "configOptions",
                     "targetNodeId",
                     "useWorktree",
                     "permissionPolicy",
@@ -3544,11 +3550,40 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "cronExpression")?;
             let _ = opt_non_empty_str(obj, "timezone")?;
             if let Some(m) = opt_non_empty_str(obj, "executionMode")? {
-                validate_enum(&m, "executionMode", &["prompt", "teamwork"])?;
+                validate_enum(&m, "executionMode", &["prompt", "teamwork", "enqueue_task"])?;
             }
             let _ = opt_non_empty_str(obj, "teamPresetId")?;
             let _ = opt_non_empty_str(obj, "agentId")?;
             let _ = opt_non_empty_str(obj, "agentName")?;
+            if let Some(raw_opts) = obj.get("configOptions") {
+                let opts = raw_opts.as_object().ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "'configOptions' must be an object of string values.",
+                    )
+                })?;
+                for (key, value) in opts {
+                    let key_ok = !key.trim().is_empty();
+                    let value_ok = value
+                        .as_str()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                    if !key_ok || !value_ok {
+                        return Err(AppControlError::invalid_params(
+                            "'configOptions' keys and values must be non-empty strings.",
+                        ));
+                    }
+                }
+                if let Some(mode) = opts
+                    .get("queuedTaskExecutionMode")
+                    .and_then(|v| v.as_str())
+                {
+                    validate_enum(
+                        mode.trim(),
+                        "queuedTaskExecutionMode",
+                        &["prompt", "teamwork"],
+                    )?;
+                }
+            }
             let _ = opt_non_empty_str(obj, "targetNodeId")?;
             let _ = opt_bool(obj, "useWorktree")?;
             if let Some(p) = opt_non_empty_str(obj, "permissionPolicy")? {
