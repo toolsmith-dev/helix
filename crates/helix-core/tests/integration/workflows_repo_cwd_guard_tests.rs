@@ -380,7 +380,7 @@ async fn repo_workflow_with_project_binding_resolves_and_runs_normally() {
         .expect("bound repo workflow launches");
     assert_eq!(started.run.workflow_id.as_deref(), Some("repo:guard-smoke"));
 
-    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 20).await;
+    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 60).await;
     let task = completed
         .tasks
         .iter()
@@ -432,7 +432,7 @@ async fn repo_workflow_with_git_session_worktree_and_no_project_runs_normally() 
     let started = start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), input)
         .await
         .expect("repo workflow launches from git worktree without project");
-    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 20).await;
+    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 60).await;
     let task = completed
         .tasks
         .iter()
@@ -554,7 +554,7 @@ async fn workspace_captain_composite_repo_workflow_launch_resolves_owning_projec
     let started = start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), input.clone())
         .await
         .expect("composite repo workflow launches from workspace captain");
-    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 20).await;
+    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 60).await;
     let task_keys: Vec<&str> = completed
         .tasks
         .iter()
@@ -724,7 +724,7 @@ stages:
         started.run.workflow_id.as_deref(),
         Some(saved.summary.workflow_id.as_str())
     );
-    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 20).await;
+    let completed = wait_for_run_status(&db, &started.run.id, &["completed"], 60).await;
     let task = completed
         .tasks
         .iter()

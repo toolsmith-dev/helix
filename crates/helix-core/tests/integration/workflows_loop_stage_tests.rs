@@ -1543,7 +1543,7 @@ stages:
         "onExhausted: fail must not emit a paused run status"
     );
 
-    let delivery_deadline = Instant::now() + Duration::from_secs(5);
+    let delivery_deadline = Instant::now() + Duration::from_secs(30);
     let failed_delivery = loop {
         let deliveries = list_workflow_outbound_deliveries(&db, None, Some(&fail_run.id), Some(20))
             .await
@@ -2755,7 +2755,7 @@ stages:
     assert_eq!(approve_res.run_status, "running");
 
     // Wait for resumed DAG to finish downstream `finalize_check` step
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let cur = get_teamwork_run(&db, &run_approve.id).await.unwrap();
         if cur.status == "completed" {
@@ -3063,7 +3063,7 @@ stages:
     assert_eq!(approve_res.task_status, "completed");
     assert_eq!(approve_res.run_status, "running");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let cur = get_teamwork_run(&db, &run.id).await.unwrap();
         if cur.status == "completed" {

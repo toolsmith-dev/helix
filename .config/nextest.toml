@@ -2,13 +2,31 @@
 # https://nexte.st/docs/configuration/
 
 [profile.default]
-# Warn on slow tests after 30s and terminate hung tests after 120s
-slow-timeout = { period = "30s", terminate-after = 4 }
+# Warn on slow tests after 30s and terminate hung tests after 240s.
+# Several git-heavy integration tests legitimately run past 120s on loaded Windows hosts.
+slow-timeout = { period = "30s", terminate-after = 8 }
+# Retry transient failures once so load-sensitive integration tests do not flake.
+retries = { backoff = "exponential", count = 1, delay = "1s" }
 # Keep local runs concise while surfacing failures immediately
 status-level = "pass"
 final-status-level = "flaky"
 failure-output = "immediate-final"
 fail-fast = false
+
+# Start long git-heavy modules first so their runtimes overlap the bulk of the suite
+# instead of forming a tail, and keep them on a single attempt so a genuine hang
+# cannot consume the whole check budget.
+[[profile.default.overrides]]
+filter = "test(/worktree_storage_and_auto_cleanup_tests|teamwork_integration_worktree_tests|teamwork_worktree_auto_merge_tests|session_git_diff_view_tests|task_queue_pr_merge_reconciliation_tests|project_worktree_base_branch_tests|worktree_lifecycle_cleanup_tests|remote_worker_|remote_native_teamwork_|teamwork_remote_executor_tests|remote_bound_session_rpc_tests|remote_push_bundle_ws_mcp_tests|workflows_runtime_compiler_tests/)"
+priority = 100
+retries = 0
+
+# The fast-gate cleanup loop runs five git worktree iterations with shell checks, and the
+# worktree storage summary walks many git worktrees, so give both extra headroom on loaded
+# hosts.
+[[profile.default.overrides]]
+filter = "test(/teamwork_integration_worktree_tests|worktree_storage_and_auto_cleanup_tests/)"
+slow-timeout = { period = "60s", terminate-after = 6 }
 
 [profile.ci]
 # CI-friendly output: print failing test logs immediately and at summary

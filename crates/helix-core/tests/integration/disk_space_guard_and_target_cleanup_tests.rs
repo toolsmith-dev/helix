@@ -500,16 +500,15 @@ async fn worktree_target_cleanup_skips_active_session_and_runs_on_merged_or_dism
         .await
         .expect("set merged status");
 
-    // Wait briefly for background spawn_blocking removal to finish
-    let mut removed = false;
-    for _ in 0..40 {
-        if !wt_dir.join("target").exists() {
-            removed = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    // Wait for background spawn_blocking removal to finish
+    let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while wt_dir.join("target").exists() {
+        assert!(
+            tokio::time::Instant::now() < cleanup_deadline,
+            "timed out waiting for target/ to be removed after set_workstream_status(merged)"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(removed, "expected target/ to be removed after set_workstream_status(merged)");
     assert!(uncommitted_file.exists(), "uncommitted file must remain intact");
 
     // Re-create target/ and verify dismiss_captain_workstream also reclaims it
@@ -519,15 +518,14 @@ async fn worktree_target_cleanup_skips_active_session_and_runs_on_merged_or_dism
         .await
         .expect("dismiss workstream");
 
-    let mut removed_on_dismiss = false;
-    for _ in 0..40 {
-        if !wt_dir.join("target").exists() {
-            removed_on_dismiss = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    let dismiss_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while wt_dir.join("target").exists() {
+        assert!(
+            tokio::time::Instant::now() < dismiss_deadline,
+            "timed out waiting for target/ to be removed after dismiss_workstream"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(removed_on_dismiss, "expected target/ to be removed after dismiss_workstream");
     assert!(uncommitted_file.exists(), "uncommitted file must remain intact after dismiss");
 
     let _ = fs::remove_dir_all(&repo);

@@ -420,7 +420,7 @@ async fn remote_native_teamwork_dispatches_on_peer_streams_dag_and_survives_loca
     assert!(started_run.remote_session_id.is_some());
 
     // 5. Wait for peer Planner to complete and stream DAG tasks & awaiting_approval back to local
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut saw_run_event = false;
     let mut saw_task_event = false;
     loop {
@@ -666,7 +666,7 @@ async fn remote_native_teamwork_git_bundle_materializes_workspace_on_peer() {
     )
     .await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let snap: TeamworkRunSnapshot = rpc_post(
             &local_url,

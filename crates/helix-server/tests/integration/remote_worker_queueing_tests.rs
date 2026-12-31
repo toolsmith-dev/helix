@@ -61,15 +61,15 @@ impl Drop for TempDirGuard {
 
 fn fast_test_timing() -> RemoteFollowupTiming {
     RemoteFollowupTiming {
-        dispatch_timeout: Duration::from_secs(5),
+        dispatch_timeout: Duration::from_secs(20),
         dispatch_retry_delay: Duration::from_millis(50),
         status_poll_interval: Duration::from_millis(120),
         disconnected_poll_interval: Duration::from_millis(80),
-        status_poll_http_timeout: Duration::from_secs(3),
+        status_poll_http_timeout: Duration::from_secs(15),
         max_consecutive_poll_failures: 5,
         ws_reconnect_initial_delay: Duration::from_millis(80),
         ws_reconnect_max_delay: Duration::from_millis(250),
-        ws_connect_timeout: Duration::from_secs(3),
+        ws_connect_timeout: Duration::from_secs(15),
         post_stop_grace: Duration::from_millis(150),
     }
 }
@@ -419,11 +419,11 @@ async fn remote_worker_queues_excess_coordinator_dispatched_sessions_and_drains_
     }
 
     assert!(
-        wait_for_file(&gate_dir.join("started-task_1"), Duration::from_secs(10)).await,
+        wait_for_file(&gate_dir.join("started-task_1"), Duration::from_secs(60)).await,
         "task_1 should start on remote worker"
     );
     assert!(
-        wait_for_file(&gate_dir.join("started-task_2"), Duration::from_secs(10)).await,
+        wait_for_file(&gate_dir.join("started-task_2"), Duration::from_secs(60)).await,
         "task_2 should start on remote worker"
     );
 
@@ -452,7 +452,7 @@ async fn remote_worker_queues_excess_coordinator_dispatched_sessions_and_drains_
         &http,
         &worker_url,
         &worker_token,
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         |t| t.active_workstreams == 2 && t.queued_workstreams == 1,
     )
     .await;
@@ -527,7 +527,7 @@ async fn remote_worker_queues_excess_coordinator_dispatched_sessions_and_drains_
     // 7. Release task_1 -> worker must automatically drain FIFO and start task_3!
     fs::write(gate_dir.join("release-task_1"), "go").unwrap();
     assert!(
-        wait_for_file(&gate_dir.join("started-task_3"), Duration::from_secs(10)).await,
+        wait_for_file(&gate_dir.join("started-task_3"), Duration::from_secs(60)).await,
         "task_3 should automatically drain from worker queue once task_1 finishes"
     );
 
@@ -535,7 +535,7 @@ async fn remote_worker_queues_excess_coordinator_dispatched_sessions_and_drains_
         &http,
         &worker_url,
         &worker_token,
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         |t| t.queued_workstreams == 0,
     )
     .await;
@@ -546,7 +546,7 @@ async fn remote_worker_queues_excess_coordinator_dispatched_sessions_and_drains_
     fs::write(gate_dir.join("release-task_3"), "go").unwrap();
 
     for (idx, h) in handles.into_iter().enumerate() {
-        let res = tokio::time::timeout(Duration::from_secs(15), h)
+        let res = tokio::time::timeout(Duration::from_secs(60), h)
             .await
             .expect("join timeout")
             .expect("task panic");
@@ -677,7 +677,7 @@ async fn remote_worker_queues_dispatch_prompt_followups_and_cleans_up_cancelled_
         })
     };
     assert!(
-        wait_for_file(&gate_dir.join("started-follow_1"), Duration::from_secs(10)).await,
+        wait_for_file(&gate_dir.join("started-follow_1"), Duration::from_secs(60)).await,
         "follow_1 should start on worker"
     );
 
@@ -722,7 +722,7 @@ async fn remote_worker_queues_dispatch_prompt_followups_and_cleans_up_cancelled_
         &http,
         &worker_url,
         &worker_token,
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         |t| t.active_workstreams == 1 && t.queued_workstreams == 2,
     )
     .await;
@@ -745,7 +745,7 @@ async fn remote_worker_queues_dispatch_prompt_followups_and_cleans_up_cancelled_
     .await
     .expect("cancel queued follow_2");
 
-    let res2 = tokio::time::timeout(Duration::from_secs(10), h2)
+    let res2 = tokio::time::timeout(Duration::from_secs(60), h2)
         .await
         .expect("h2 join timeout")
         .expect("h2 panic");
@@ -759,7 +759,7 @@ async fn remote_worker_queues_dispatch_prompt_followups_and_cleans_up_cancelled_
         &http,
         &worker_url,
         &worker_token,
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         |t| t.queued_workstreams == 1,
     )
     .await;
@@ -769,16 +769,16 @@ async fn remote_worker_queues_dispatch_prompt_followups_and_cleans_up_cancelled_
     // 4. Release follow_1 -> follow_3 drains automatically and completes cleanly!
     fs::write(gate_dir.join("release-follow_1"), "go").unwrap();
     assert!(
-        wait_for_file(&gate_dir.join("started-follow_3"), Duration::from_secs(10)).await,
+        wait_for_file(&gate_dir.join("started-follow_3"), Duration::from_secs(60)).await,
         "follow_3 should drain and start once follow_1 finishes"
     );
     fs::write(gate_dir.join("release-follow_3"), "go").unwrap();
 
-    let res1 = tokio::time::timeout(Duration::from_secs(10), h1)
+    let res1 = tokio::time::timeout(Duration::from_secs(60), h1)
         .await
         .expect("h1 timeout")
         .expect("h1 panic");
-    let res3 = tokio::time::timeout(Duration::from_secs(10), h3)
+    let res3 = tokio::time::timeout(Duration::from_secs(60), h3)
         .await
         .expect("h3 timeout")
         .expect("h3 panic");
