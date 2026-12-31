@@ -1,4 +1,16 @@
 {
+  "markdownTable": {
+    "wrap": "Wrap",
+    "noWrap": "No wrap",
+    "wrapModeAria": "Table text wrapping",
+    "wrapTitle": "Wrap long cell text within the table width",
+    "noWrapTitle": "Keep natural column widths and scroll horizontally",
+    "expand": "Expand",
+    "expandAria": "Expand table",
+    "closeAria": "Close table",
+    "title": "Table",
+    "scrollRegionAria": "Scrollable table"
+  },
   "composer": {
     "placeholder": "Type a message...",
     "placeholderWorking": "Working…",

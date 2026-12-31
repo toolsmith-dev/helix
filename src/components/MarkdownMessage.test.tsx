@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -112,6 +112,179 @@ describe("MarkdownMessage", () => {
 
     expect(screen.getByText("Item one")).toBeInTheDocument();
     expect(screen.getByText("const x = 1;")).toBeInTheDocument();
+  });
+
+  it("auto-sizes markdown table columns without mid-token breaks and uses semantic dividers", () => {
+    const md = [
+      "| # | Title | Labels | Code |",
+      "| :--- | :--- | ---: | :--- |",
+      "| #455 | Markdown tables in chat render cramped and squeeze columns into tall rows | bug, enhancement | `MarkdownMessage.tsx` |",
+      "| #456 | Another issue title | fix | `table` |",
+    ].join("\n");
+
+    const { container } = render(<MarkdownMessage content={md} />);
+
+    const scroll = screen.getByTestId("markdown-table-scroll");
+    expect(scroll).toHaveClass("overflow-x-auto");
+    expect(scroll).toHaveAttribute("data-table-wrap", "true");
+    expect(scroll).toHaveAttribute("role", "region");
+    expect(scroll).toHaveAttribute("aria-label", "Scrollable table");
+    expect(scroll).toHaveAttribute("tabindex", "0");
+
+    const table = screen.getByRole("table");
+    expect(table).toHaveClass("w-auto", "min-w-full");
+    expect(table).not.toHaveClass("w-full");
+
+    const tbody = container.querySelector("tbody");
+    expect(tbody).toHaveClass("divide-y", "divide-border");
+    expect(tbody?.className).not.toContain("divide-neutral-200");
+    expect(tbody?.className).not.toContain("dark:");
+
+    const idCell = screen.getByRole("cell", { name: "#455" });
+    expect(idCell).toHaveClass("whitespace-nowrap", "[overflow-wrap:normal]");
+    expect(idCell).not.toHaveClass("[overflow-wrap:anywhere]");
+
+    // Short comma-separated values stay on one line in wrap mode.
+    const labelsCell = screen.getByRole("cell", { name: "bug, enhancement" });
+    expect(labelsCell).toHaveClass("whitespace-nowrap");
+
+    // Long text columns wrap at word boundaries instead of breaking mid-token.
+    const titleCell = screen.getByRole("cell", {
+      name: /Markdown tables in chat render cramped/,
+    });
+    expect(titleCell).toHaveClass("whitespace-normal", "break-words");
+
+    const codeCell = screen.getByRole("cell", { name: "MarkdownMessage.tsx" });
+    const code = codeCell.querySelector("code");
+    expect(code).toBeInTheDocument();
+    expect(code).not.toHaveClass("[overflow-wrap:anywhere]");
+
+    // GFM alignment survives the table cell overrides.
+    expect(screen.getByRole("columnheader", { name: "Title" })).toHaveStyle({
+      textAlign: "left",
+    });
+    expect(screen.getByRole("columnheader", { name: "Labels" })).toHaveStyle({
+      textAlign: "right",
+    });
+    expect(labelsCell).toHaveStyle({ textAlign: "right" });
+  });
+
+  it("toggles inline table wrap mode between wrapping and natural-width horizontal scroll", async () => {
+    const user = userEvent.setup();
+    const md = [
+      "| # | Title |",
+      "| --- | --- |",
+      "| #455 | A long table title that should wrap when wrap mode is enabled |",
+    ].join("\n");
+    render(<MarkdownMessage content={md} />);
+
+    const scroll = screen.getByTestId("markdown-table-scroll");
+    const table = screen.getByRole("table");
+    const wrapButton = screen.getByRole("button", { name: "Wrap" });
+    const noWrapButton = screen.getByRole("button", { name: "No wrap" });
+
+    expect(wrapButton).toHaveAttribute("aria-pressed", "true");
+    expect(noWrapButton).toHaveAttribute("aria-pressed", "false");
+    expect(table).toHaveClass("w-auto", "min-w-full");
+    expect(
+      screen.getByRole("cell", { name: /A long table title/ }),
+    ).toHaveClass("whitespace-normal");
+
+    await user.click(noWrapButton);
+
+    expect(scroll).toHaveAttribute("data-table-wrap", "false");
+    expect(table).toHaveClass("w-max", "min-w-full");
+    expect(noWrapButton).toHaveAttribute("aria-pressed", "true");
+    expect(wrapButton).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByRole("cell", { name: /A long table title/ }),
+    ).toHaveClass("whitespace-nowrap");
+    expect(screen.getByRole("cell", { name: "#455" })).toHaveClass(
+      "whitespace-nowrap",
+    );
+
+    await user.click(wrapButton);
+
+    expect(scroll).toHaveAttribute("data-table-wrap", "true");
+    expect(table).toHaveClass("w-auto", "min-w-full");
+    expect(
+      screen.getByRole("cell", { name: /A long table title/ }),
+    ).toHaveClass("whitespace-normal");
+  });
+
+  it("opens an expanded table modal with wrap toggle, keyboard/backdrop/close dismissal, and focus restore", async () => {
+    const user = userEvent.setup();
+    const md = [
+      "| # | Title |",
+      "| --- | --- |",
+      "| #455 | A very long table title that should wrap inline and in the expanded modal |",
+    ].join("\n");
+    render(<MarkdownMessage content={md} />);
+
+    const expandButton = screen.getByRole("button", { name: "Expand table" });
+    expandButton.focus();
+    await user.keyboard("{Enter}");
+
+    let dialog = screen.getByRole("dialog", { name: "Table" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog).getByRole("heading", { name: "Table" })).toBeInTheDocument();
+    const modalScroll = screen.getByTestId("markdown-table-modal-scroll");
+    expect(modalScroll).toHaveClass("overflow-x-auto");
+    const modalTable = within(dialog).getByRole("table");
+    expect(modalTable).toHaveClass("text-sm", "w-auto", "min-w-full");
+    expect(
+      within(screen.getByTestId("markdown-table-scroll")).getByRole("table"),
+    ).toHaveClass("text-xs");
+
+    const closeButton = within(dialog).getByRole("button", {
+      name: "Close table",
+    });
+    expect(closeButton).toHaveFocus();
+
+    // Wrap mode syncs between the expanded modal and the inline table.
+    await user.click(within(dialog).getByRole("button", { name: "No wrap" }));
+    expect(modalScroll).toHaveAttribute("data-table-wrap", "false");
+    expect(screen.getByTestId("markdown-table-scroll")).toHaveAttribute(
+      "data-table-wrap",
+      "false",
+    );
+    expect(modalTable).toHaveClass("w-max", "min-w-full");
+    expect(within(dialog).getByRole("button", { name: "No wrap" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      within(dialog).getByRole("cell", { name: /A very long table title/ }),
+    ).toHaveClass("whitespace-nowrap");
+
+    await user.click(closeButton);
+    expect(screen.queryByRole("dialog", { name: "Table" })).not.toBeInTheDocument();
+    await waitFor(() => expect(expandButton).toHaveFocus());
+
+    // Reopening keeps the chosen wrap state.
+    await user.click(expandButton);
+    dialog = screen.getByRole("dialog", { name: "Table" });
+    expect(within(dialog).getByRole("button", { name: "No wrap" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Table" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(expandButton).toHaveFocus());
+
+    // Reopen, verify inner clicks do not dismiss, then close via backdrop click.
+    await user.click(expandButton);
+    dialog = screen.getByRole("dialog", { name: "Table" });
+    fireEvent.click(within(dialog).getByRole("heading", { name: "Table" }));
+    expect(screen.getByRole("dialog", { name: "Table" })).toBeInTheDocument();
+    fireEvent.click(dialog);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Table" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(expandButton).toHaveFocus());
   });
 
   it("copies code block text when Copy code is clicked", async () => {

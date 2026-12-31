@@ -1,4 +1,16 @@
 {
+  "markdownTable": {
+    "wrap": "Retour à la ligne",
+    "noWrap": "Sans retour",
+    "wrapModeAria": "Retour à la ligne du texte du tableau",
+    "wrapTitle": "Ajuster le texte long des cellules à la largeur du tableau",
+    "noWrapTitle": "Conserver les largeurs de colonne naturelles et défiler horizontalement",
+    "expand": "Agrandir",
+    "expandAria": "Agrandir le tableau",
+    "closeAria": "Fermer le tableau",
+    "title": "Tableau",
+    "scrollRegionAria": "Tableau défilable"
+  },
   "composer": {
     "placeholder": "Écrivez un message...",
     "placeholderWorking": "En cours…",

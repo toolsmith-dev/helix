@@ -1,4 +1,16 @@
 {
+  "markdownTable": {
+    "wrap": "Ajustar",
+    "noWrap": "Sin ajustar",
+    "wrapModeAria": "Ajuste de texto de la tabla",
+    "wrapTitle": "Ajustar el texto largo de las celdas al ancho de la tabla",
+    "noWrapTitle": "Mantener los anchos naturales de columna y desplazarse en horizontal",
+    "expand": "Expandir",
+    "expandAria": "Expandir tabla",
+    "closeAria": "Cerrar tabla",
+    "title": "Tabla",
+    "scrollRegionAria": "Tabla desplazable"
+  },
   "composer": {
     "placeholder": "Escribe un mensaje...",
     "placeholderWorking": "Trabajando…",

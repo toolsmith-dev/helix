@@ -1,4 +1,16 @@
 {
+  "markdownTable": {
+    "wrap": "Umbruch",
+    "noWrap": "Kein Umbruch",
+    "wrapModeAria": "Tabellentext-Umbruch",
+    "wrapTitle": "Langen Zelltext an die Tabellenbreite anpassen",
+    "noWrapTitle": "Natürliche Spaltenbreiten beibehalten und horizontal scrollen",
+    "expand": "Vergrößern",
+    "expandAria": "Tabelle vergrößern",
+    "closeAria": "Tabelle schließen",
+    "title": "Tabelle",
+    "scrollRegionAria": "Scrollbare Tabelle"
+  },
   "composer": {
     "placeholder": "Nachricht eingeben...",
     "placeholderWorking": "Arbeitet…",

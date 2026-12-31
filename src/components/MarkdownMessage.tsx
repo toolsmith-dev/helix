@@ -3,6 +3,7 @@ import {
   lazy,
   memo,
   Suspense,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -29,6 +30,10 @@ import {
   type ExtractedMath,
 } from "../utils/remarkSafeMath";
 import MathExpression from "./MathExpression";
+import MarkdownTable, {
+  MarkdownTableWrapContext,
+  isShortTableCellText,
+} from "./MarkdownTable";
 
 const LazyMermaidDiagram = lazy(() => import("./MermaidDiagram"));
 
@@ -706,6 +711,7 @@ function createMarkdownComponents(
     <hr className={isCompact ? "border-border my-1.5" : "border-border my-3"} />
   ),
   a: ({ href, children }) => {
+    const tableWrap = useContext(MarkdownTableWrapContext);
     const fileTarget = href ? parseFileUrlTarget(href) : null;
     const isExternalHttp =
       !fileTarget &&
@@ -766,7 +772,11 @@ function createMarkdownComponents(
             onFileContextMenuRef.current?.(e, fileTarget.path, fileTarget.range);
           }
         }}
-        className="text-primary hover:underline font-medium cursor-pointer break-words [overflow-wrap:anywhere]"
+        className={
+          tableWrap !== null
+            ? "text-primary hover:underline font-medium cursor-pointer break-words"
+            : "text-primary hover:underline font-medium cursor-pointer break-words [overflow-wrap:anywhere]"
+        }
       >
         {children}
       </a>
@@ -794,6 +804,7 @@ function createMarkdownComponents(
     return <CodeBlock>{children}</CodeBlock>;
   },
   code: ({ className, children }) => {
+    const tableWrap = useContext(MarkdownTableWrapContext);
     const isBlock = Boolean(className?.includes("language-"));
     if (isBlock) {
       return <code className={className}>{children}</code>;
@@ -830,7 +841,9 @@ function createMarkdownComponents(
             onContextMenu={(e) => {
               onFileContextMenuRef.current?.(e, resolved.path, resolved.range);
             }}
-            className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary  border border-primary/25 font-mono text-xs cursor-pointer transition-colors align-baseline break-all text-left"
+            className={`inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary  border border-primary/25 font-mono text-xs cursor-pointer transition-colors align-baseline text-left ${
+              tableWrap !== null ? "break-words" : "break-all"
+            }`}
           >
             <FileText
               aria-hidden="true"
@@ -845,43 +858,56 @@ function createMarkdownComponents(
     return (
       <code
         className={
-          isCompact || isInline
-            ? "px-1 py-px rounded bg-muted/90 border border-border/60 font-mono text-[0.88em] font-normal text-foreground break-words [overflow-wrap:anywhere]"
-            : "px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words [overflow-wrap:anywhere]"
+          (isCompact || isInline
+            ? "px-1 py-px rounded bg-muted/90 border border-border/60 font-mono text-[0.88em] font-normal text-foreground break-words"
+            : "px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words") +
+          (tableWrap !== null ? "" : " [overflow-wrap:anywhere]")
         }
       >
         {children}
       </code>
     );
   },
-  table: ({ children }) => (
-    <div className="overflow-x-auto my-2 rounded-lg border border-border">
-      <table className="w-full border-collapse text-xs text-left">
-        {children}
-      </table>
-    </div>
-  ),
+  table: ({ children }) => <MarkdownTable>{children}</MarkdownTable>,
   thead: ({ children }) => (
     <thead className="bg-muted text-foreground">
       {children}
     </thead>
   ),
   tbody: ({ children }) => (
-    <tbody className="divide-y divide-neutral-200 dark:divide-neutral-700">
+    <tbody className="divide-y divide-border">
       {children}
     </tbody>
   ),
   tr: ({ children }) => (
-    <tr className="hover:bg-muted/60 ">
+    <tr className="hover:bg-muted/60">
       {children}
     </tr>
   ),
-  th: ({ children }) => (
-    <th className="px-3 py-2 font-semibold border-b border-border whitespace-nowrap">
+  th: ({ children, style }) => (
+    <th
+      style={style}
+      className="px-3 py-2 font-semibold border-b border-border whitespace-nowrap [overflow-wrap:normal]"
+    >
       {children}
     </th>
   ),
-  td: ({ children }) => <td className="px-3 py-2 align-top">{children}</td>,
+  td: ({ children, style }) => {
+    const wrap = useContext(MarkdownTableWrapContext) ?? true;
+    const nowrap = !wrap || isShortTableCellText(extractCodeText(children));
+    return (
+      <td
+        style={style}
+        className={`px-3 py-2 align-top ${
+          nowrap
+            ? "whitespace-nowrap [overflow-wrap:normal]"
+            : "whitespace-normal break-words"
+        }`}
+      >
+        {children}
+      </td>
+    );
+  },
   };
 }
 

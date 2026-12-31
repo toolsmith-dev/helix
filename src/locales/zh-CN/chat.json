@@ -1,4 +1,16 @@
 {
+  "markdownTable": {
+    "wrap": "自动换行",
+    "noWrap": "不换行",
+    "wrapModeAria": "表格文本换行",
+    "wrapTitle": "将较长的单元格文本换行以适应表格宽度",
+    "noWrapTitle": "保持列的自然宽度并水平滚动",
+    "expand": "展开",
+    "expandAria": "展开表格",
+    "closeAria": "关闭表格",
+    "title": "表格",
+    "scrollRegionAria": "可滚动表格"
+  },
   "composer": {
     "placeholder": "输入消息...",
     "placeholderWorking": "处理中…",
