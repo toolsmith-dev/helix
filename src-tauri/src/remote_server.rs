@@ -147,13 +147,35 @@ impl SelfUpdateProvider for TauriSelfUpdateProvider {
         false
     }
 
+    fn installer_mechanism(&self) -> String {
+        match std::env::consts::OS {
+            "windows" => "Tauri updater: Windows NSIS per-user installer (/UPDATE /R), installer replaces files after app exit and relaunches Helix".to_string(),
+            "macos" => "Tauri updater: macOS app bundle replacement, relaunch via app restart".to_string(),
+            _ => "Tauri updater: Linux AppImage/deb replacement, relaunch via app restart".to_string(),
+        }
+    }
+
     fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>> {
         Box::pin(async move {
+            let current_version = self.app_handle.package_info().version.to_string();
+            if tauri::is_dev() {
+                return Ok(ServerUpdateInfo {
+                    current_version: current_version.clone(),
+                    latest_version: current_version,
+                    update_available: false,
+                    platform: current_platform_key(),
+                    download_url: None,
+                    sha256: None,
+                    notes: None,
+                    pub_date: None,
+                    self_update_supported: false,
+                    target: Some("desktop".to_string()),
+                });
+            }
             let updater = self
                 .app_handle
                 .updater()
                 .map_err(|e| format!("Desktop updater unavailable: {e}"))?;
-            let current_version = self.app_handle.package_info().version.to_string();
             let pending = updater
                 .check()
                 .await
@@ -197,6 +219,12 @@ impl SelfUpdateProvider for TauriSelfUpdateProvider {
 
     fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>> {
         Box::pin(async move {
+            if tauri::is_dev() {
+                return Err(
+                    "Self-update is not supported in Helix development builds; build a packaged release to use app updates."
+                        .to_string(),
+                );
+            }
             let updater = self
                 .app_handle
                 .updater()
@@ -211,7 +239,7 @@ impl SelfUpdateProvider for TauriSelfUpdateProvider {
 
             let version = update.version.clone();
             let emit = {
-                let sink = ctx.event_sink.clone();
+                let emit_ctx = ctx.clone();
                 let version = version.clone();
                 move |stage: &str,
                       percent: Option<u8>,
@@ -230,7 +258,7 @@ impl SelfUpdateProvider for TauriSelfUpdateProvider {
                     if let Some(total) = total_bytes {
                         payload["totalBytes"] = serde_json::json!(total);
                     }
-                    sink.emit("server:update-progress", payload);
+                    emit_ctx.emit_progress(payload);
                 }
             };
 
@@ -306,7 +334,10 @@ impl SelfUpdateProvider for TauriSelfUpdateProvider {
                 let emit_err = emit.clone();
                 let ctx_for_task = ctx.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    // Leave enough time for the MCP/RPC response and the persisted
+                    // update job status to be flushed before the installer exits
+                    // the current process (NSIS `/R` relaunches Helix afterwards).
+                    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
                     let install_res =
                         tokio::task::spawn_blocking(move || update.install(&bytes)).await;
                     match install_res {

@@ -1,5 +1,6 @@
 mod agent_skills_rpc_tests;
 mod app_control_rpc_tests;
+mod app_update_provider_tests;
 mod automations_task_queue_rpc_tests;
 mod captain_internal_log_rpc_tests;
 mod captain_mode_rpc_tests;

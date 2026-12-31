@@ -1,7 +1,9 @@
 pub mod mcp;
+pub mod update;
 pub mod workspace;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +16,10 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::self_update::{
+    SelfUpdateProvider, APP_UPDATE_APPLY_TIMEOUT_MS, APP_UPDATE_JOB_POLL_INTERVAL_MS,
+    APP_UPDATE_RESTART_VERIFY_GRACE_MS,
+};
 
 pub const APP_CONTROL_CONFIG_KEY: &str = "app_control_config";
 pub const APP_CONTROL_REQUEST_EVENT: &str = "app-control-request";
@@ -172,6 +178,10 @@ pub async fn save_app_control_config(
 pub struct AppControlManager {
     pending: Arc<TokioMutex<HashMap<String, oneshot::Sender<AppControlResponse>>>>,
     timeout: Duration,
+    update_provider: Arc<TokioMutex<Option<Arc<dyn SelfUpdateProvider>>>>,
+    update_idle_poll_interval_ms: Arc<AtomicU64>,
+    update_apply_timeout_ms: Arc<AtomicU64>,
+    update_restart_verify_grace_ms: Arc<AtomicU64>,
 }
 
 impl Default for AppControlManager {
@@ -185,7 +195,57 @@ impl AppControlManager {
         Self {
             pending: Arc::new(TokioMutex::new(HashMap::new())),
             timeout,
+            update_provider: Arc::new(TokioMutex::new(None)),
+            update_idle_poll_interval_ms: Arc::new(AtomicU64::new(APP_UPDATE_JOB_POLL_INTERVAL_MS)),
+            update_apply_timeout_ms: Arc::new(AtomicU64::new(APP_UPDATE_APPLY_TIMEOUT_MS)),
+            update_restart_verify_grace_ms: Arc::new(AtomicU64::new(
+                APP_UPDATE_RESTART_VERIFY_GRACE_MS,
+            )),
         }
+    }
+
+    /// Registers the host-provided self-updater used by the Captain app update
+    /// tools. Desktop hosts pass Tauri's updater provider; standalone servers
+    /// pass the release-archive provider; tests pass mocks.
+    pub async fn set_update_provider(&self, provider: Arc<dyn SelfUpdateProvider>) {
+        *self.update_provider.lock().await = Some(provider);
+    }
+
+    pub async fn update_provider(&self) -> Option<Arc<dyn SelfUpdateProvider>> {
+        self.update_provider.lock().await.clone()
+    }
+
+    pub fn set_update_idle_poll_interval(&self, interval: Duration) {
+        self.update_idle_poll_interval_ms
+            .store(interval.as_millis().min(u64::MAX as u128) as u64, Ordering::SeqCst);
+    }
+
+    pub fn update_idle_poll_interval(&self) -> Duration {
+        Duration::from_millis(self.update_idle_poll_interval_ms.load(Ordering::SeqCst).max(1))
+    }
+
+    pub fn set_update_apply_timeout(&self, timeout: Duration) {
+        self.update_apply_timeout_ms
+            .store(timeout.as_millis().min(u64::MAX as u128) as u64, Ordering::SeqCst);
+    }
+
+    pub fn update_apply_timeout(&self) -> Duration {
+        Duration::from_millis(self.update_apply_timeout_ms.load(Ordering::SeqCst).max(1))
+    }
+
+    pub fn set_update_restart_verify_grace(&self, grace: Duration) {
+        self.update_restart_verify_grace_ms.store(
+            grace.as_millis().min(u64::MAX as u128) as u64,
+            Ordering::SeqCst,
+        );
+    }
+
+    pub fn update_restart_verify_grace(&self) -> Duration {
+        Duration::from_millis(
+            self.update_restart_verify_grace_ms
+                .load(Ordering::SeqCst)
+                .max(1),
+        )
     }
 
     pub async fn pending_count(&self) -> usize {

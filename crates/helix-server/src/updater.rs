@@ -1,9 +1,6 @@
 use std::collections::HashMap;
-use std::future::Future;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +12,12 @@ use sha2::{Digest, Sha256};
 
 use helix_core::db::Db;
 use helix_core::events::EventSink;
+use helix_core::self_update::SERVER_UPDATE_PROGRESS_EVENT;
 use helix_core::service::{self, AcpSessionManager};
+
+pub use helix_core::self_update::{
+    ApplyUpdateResult, BoxFuture, SelfUpdateProvider, ServerUpdateInfo, UpdateApplyContext,
+};
 
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-latest.json";
@@ -44,81 +46,11 @@ pub struct ServerUpdateManifest {
     pub platforms: HashMap<String, PlatformAsset>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerUpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub update_available: bool,
-    pub platform: String,
-    pub download_url: Option<String>,
-    pub sha256: Option<String>,
-    pub notes: Option<String>,
-    pub pub_date: Option<String>,
-    pub self_update_supported: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplyUpdateResult {
-    pub updated: bool,
-    pub version: String,
-    pub restarting: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-}
-
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-#[derive(Clone)]
-pub struct UpdateApplyContext {
-    pub event_sink: Arc<dyn EventSink>,
-    in_flight: Arc<AtomicBool>,
-}
-
-impl UpdateApplyContext {
-    pub fn new(event_sink: Arc<dyn EventSink>, in_flight: Arc<AtomicBool>) -> Self {
-        Self {
-            event_sink,
-            in_flight,
-        }
-    }
-
-    /// Release the in-flight update guard if a deferred installer launch or restart fails
-    /// after `apply()` already returned `restarting: true` (for example, if the user
-    /// cancels a Windows UAC elevation prompt).
-    pub fn mark_restart_aborted(&self) {
-        self.in_flight.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Optional host-provided self-updater abstraction (for example, Tauri's desktop updater
-/// when `helix-server` runs embedded inside the Helix desktop app).
-pub trait SelfUpdateProvider: Send + Sync {
-    /// Target kind surfaced to remote clients (`"desktop"` or `"server"`).
-    fn target_kind(&self) -> &'static str {
-        "desktop"
-    }
-
-    /// Optional host application version reported by `/api/health`.
-    fn current_version(&self) -> Option<String> {
-        None
-    }
-
-    /// Whether periodic idle background auto-updates are supported by this host.
-    fn supports_auto_update(&self) -> bool {
-        false
-    }
-
-    /// Check whether a newer update is available.
-    fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>>;
-
-    /// Download, install, and schedule a restart for the available update.
-    /// Implementations should emit `server:update-progress` events via `ctx.event_sink`.
-    fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>>;
-}
+// Self-update provider types (`SelfUpdateProvider`, `ServerUpdateInfo`,
+// `UpdateApplyContext`, `ApplyUpdateResult`, `BoxFuture`) now live in
+// `helix_core::self_update` so Captain MCP tools can share them without
+// `helix-core` depending on `helix-server`. Re-exported above for existing
+// callers (`src-tauri`, remote RPC handlers, integration tests).
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -526,15 +458,10 @@ pub async fn download_and_install_update(
     target_static_dir: Option<&Path>,
     event_sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<(), String> {
-    let url = info
-        .download_url
-        .as_deref()
-        .ok_or_else(|| format!("no download URL available for platform '{}'", info.platform))?;
-
     let emit = |stage: &str, percent: Option<u8>, message: &str| {
         if let Some(sink) = event_sink {
             sink.emit(
-                "server:update-progress",
+                SERVER_UPDATE_PROGRESS_EVENT,
                 json!({
                     "stage": stage,
                     "percent": percent,
@@ -544,6 +471,22 @@ pub async fn download_and_install_update(
             );
         }
     };
+    download_and_install_update_with_progress(info, target_exe, target_static_dir, &emit).await
+}
+
+/// Downloads, verifies, and installs an update archive, reporting progress
+/// through `emit(stage, percent, message)`. Used by the standalone server
+/// provider so progress can also be forwarded to the persisted update job log.
+pub async fn download_and_install_update_with_progress(
+    info: &ServerUpdateInfo,
+    target_exe: &Path,
+    target_static_dir: Option<&Path>,
+    emit: &(dyn Fn(&str, Option<u8>, &str) + Send + Sync),
+) -> Result<(), String> {
+    let url = info
+        .download_url
+        .as_deref()
+        .ok_or_else(|| format!("no download URL available for platform '{}'", info.platform))?;
 
     emit("downloading", Some(0), "Downloading update archive...");
 
@@ -594,6 +537,145 @@ pub async fn download_and_install_update(
 
     emit("restarting", Some(100), "Restarting helix-server...");
     Ok(())
+}
+
+/// Standalone `helix-server` self-update provider. Checks the release manifest,
+/// installs the platform archive in place (binary + static `dist/`), and asks
+/// the server main loop to shut down and relaunch. Used by Captain app-control
+/// tools when the host is a headless/managed `helix-server`.
+pub struct ServerSelfUpdateProvider {
+    manifest_url: Option<String>,
+    static_dir: Option<PathBuf>,
+    /// Override for the binary to replace. Defaults to the running executable;
+    /// tests set this to a temp path so they never touch the test binary.
+    target_exe: Option<PathBuf>,
+    restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    self_update_supported: bool,
+    current_version: String,
+}
+
+impl ServerSelfUpdateProvider {
+    pub fn new(
+        manifest_url: Option<String>,
+        static_dir: Option<PathBuf>,
+        restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+        self_update_supported: bool,
+    ) -> Self {
+        Self {
+            manifest_url,
+            static_dir,
+            target_exe: None,
+            restart_tx,
+            self_update_supported,
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+
+    pub fn manifest_url(mut self, manifest_url: Option<String>) -> Self {
+        self.manifest_url = manifest_url;
+        self
+    }
+
+    pub fn target_exe(mut self, target_exe: Option<PathBuf>) -> Self {
+        self.target_exe = target_exe;
+        self
+    }
+}
+
+impl SelfUpdateProvider for ServerSelfUpdateProvider {
+    fn target_kind(&self) -> &'static str {
+        "server"
+    }
+
+    fn current_version(&self) -> Option<String> {
+        Some(self.current_version.clone())
+    }
+
+    fn supports_auto_update(&self) -> bool {
+        self.self_update_supported
+    }
+
+    fn installer_mechanism(&self) -> String {
+        let exe = if cfg!(windows) {
+            "helix-server.exe"
+        } else {
+            "helix-server"
+        };
+        format!(
+            "helix-server release archive for {} (SHA-256 verified, in-place {exe} + dist/ replacement, server restart)",
+            current_platform_key()
+        )
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>> {
+        Box::pin(async move {
+            let platform = current_platform_key();
+            check_for_server_update(
+                self.manifest_url.as_deref(),
+                &self.current_version,
+                &platform,
+                self.self_update_supported,
+            )
+            .await
+        })
+    }
+
+    fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>> {
+        Box::pin(async move {
+            if !self.self_update_supported {
+                return Err("Self-update is not supported on this server instance.".to_string());
+            }
+            let platform = current_platform_key();
+            let info = check_for_server_update(
+                self.manifest_url.as_deref(),
+                &self.current_version,
+                &platform,
+                true,
+            )
+            .await?;
+            if !info.update_available {
+                return Err(format!(
+                    "helix-server is already up to date (v{}).",
+                    info.current_version
+                ));
+            }
+            let exe = match self.target_exe.clone() {
+                Some(path) => path,
+                None => std::env::current_exe()
+                    .map_err(|e| format!("failed to resolve current executable path: {e}"))?,
+            };
+            let emit = |stage: &str, percent: Option<u8>, message: &str| {
+                ctx.emit_progress(json!({
+                    "stage": stage,
+                    "percent": percent,
+                    "version": info.latest_version,
+                    "message": message,
+                }));
+            };
+            download_and_install_update_with_progress(
+                &info,
+                &exe,
+                self.static_dir.as_deref(),
+                &emit,
+            )
+            .await?;
+
+            let restart_tx = self.restart_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if let Some(tx) = restart_tx.lock().await.take() {
+                    let _ = tx.send(());
+                }
+            });
+
+            Ok(ApplyUpdateResult {
+                updated: true,
+                version: info.latest_version,
+                restarting: true,
+                message: None,
+            })
+        })
+    }
 }
 
 pub async fn get_server_update_config(db: &Db) -> ServerUpdateConfig {

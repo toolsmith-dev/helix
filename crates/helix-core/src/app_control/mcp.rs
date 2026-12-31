@@ -60,6 +60,9 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_resolve_workflow_gate",
     "app_manage_workflow_webhooks",
     "app_sync_project_worker",
+    "app_check_for_update",
+    "app_install_update_and_restart",
+    "app_get_update_job",
     "app_schedule_wakeup",
     "app_list_wakeups",
     "app_cancel_wakeup",
@@ -824,6 +827,56 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "reason": { "type": "string" }
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "app_check_for_update",
+            "description": "Read-only check for a Helix app or server update using the host's configured updater (Tauri desktop updater or helix-server release manifest). Returns currentVersion, latestVersion, updateAvailable, selfUpdateSupported, target ('desktop' or 'server'), platform, installerMechanism, releaseNotes, and releaseDate. Has no side effects; never downloads or installs anything.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "app_install_update_and_restart",
+            "description": "Install the pending Helix app/server update and restart/relaunch. Defaults to a dry run when confirm is false/omitted: returns the plan (target, installer mechanism, running version, target version, release notes, and active work — running sessions, Teamwork runs, running/queued tasks, queued workstreams, pending permission sessions — that would be interrupted) without downloading or installing. Confirm semantics: real install requires confirm:true, rejects a mismatched 'version', and refuses to kill active work unless force:true (proceed anyway) or waitForIdle:true (queue the job and wait until active work drains) is set. On success the job is persisted in SQLite with an append-only log (download → verify → install → restart); after relaunch the job is reconciled against the running version and reports old → new plus relaunch outcome. Unsupported builds/hosts return SELF_UPDATE_UNSUPPORTED. Poll job state with app_get_update_job or schedule a wakeup with a checkCommand on the job status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Explicit opt-in to actually download, install, and restart. When false or omitted the call is a dry run that only reports the plan."
+                    },
+                    "version": {
+                        "type": "string",
+                        "description": "Optional expected target version (e.g. '0.1.150'). Rejected with VERSION_MISMATCH when it does not match the available update."
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Proceed even if active work (running sessions, Teamwork runs, running tasks, queued workstreams, pending permissions) would be interrupted. Cannot be combined with waitForIdle."
+                    },
+                    "waitForIdle": {
+                        "type": "boolean",
+                        "description": "If active work is present, persist the job in waiting_for_idle and install automatically once active work drains instead of refusing or forcing. Cannot be combined with force."
+                    }
+                }
+            }
+        },
+        {
+            "name": "app_get_update_job",
+            "description": "Read a persisted app/server update job and its append-only log (plan → running → downloading → verifying → installing → restarting → completed/failed/interrupted). Safe to call after the app relaunches: stale in-progress jobs from the previous process are reconciled against the current version (old → new reported, relaunch outcome verified). Defaults to the most recent job.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "jobId": {
+                        "type": "string",
+                        "description": "Optional update job ID. Omit to inspect the most recent job."
+                    },
+                    "includeLog": {
+                        "type": "boolean",
+                        "description": "Include the append-only log entries (default true)."
+                    }
+                }
             }
         }
     ]);
@@ -4358,6 +4411,52 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 }
             }
             Ok(Value::Object(obj.clone()))
+        }
+        "app_check_for_update" => {
+            reject_unknown_keys(obj, &[])?;
+            Ok(json!({}))
+        }
+        "app_get_update_job" => {
+            reject_unknown_keys(obj, &["jobId", "includeLog"])?;
+            let job_id = opt_non_empty_str(obj, "jobId")?;
+            let include_log = opt_bool(obj, "includeLog")?.unwrap_or(true);
+            let mut out = Map::new();
+            if let Some(job_id) = job_id {
+                out.insert("jobId".to_string(), json!(job_id));
+            }
+            out.insert("includeLog".to_string(), json!(include_log));
+            Ok(Value::Object(out))
+        }
+        "app_install_update_and_restart" => {
+            reject_unknown_keys(obj, &["confirm", "version", "force", "waitForIdle"])?;
+            let confirm = opt_bool(obj, "confirm")?.unwrap_or(false);
+            let version = opt_non_empty_str(obj, "version")?;
+            if let Some(v) = &version {
+                if v.chars().count() > 64
+                    || !v
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+                {
+                    return Err(AppControlError::invalid_params(
+                        "Invalid 'version': expected a version like '0.1.150'.",
+                    ));
+                }
+            }
+            let force = opt_bool(obj, "force")?.unwrap_or(false);
+            let wait_for_idle = opt_bool(obj, "waitForIdle")?.unwrap_or(false);
+            if force && wait_for_idle {
+                return Err(AppControlError::invalid_params(
+                    "'force' and 'waitForIdle' cannot both be true.",
+                ));
+            }
+            let mut out = Map::new();
+            out.insert("confirm".to_string(), json!(confirm));
+            out.insert("force".to_string(), json!(force));
+            out.insert("waitForIdle".to_string(), json!(wait_for_idle));
+            if let Some(v) = version {
+                out.insert("version".to_string(), json!(v));
+            }
+            Ok(Value::Object(out))
         }
         "captain_schedule_wakeup" | "app_schedule_wakeup" => {
             reject_unknown_keys(

@@ -28,6 +28,7 @@ pub mod provider_quota;
 pub mod recovery;
 pub mod secrets;
 pub mod secrets_mcp;
+pub mod self_update;
 pub mod service;
 pub mod skills;
 pub mod source_control;

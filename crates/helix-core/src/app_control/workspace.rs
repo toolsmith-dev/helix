@@ -8719,6 +8719,11 @@ pub fn call_workspace_tool<'a>(
             "app_resolve_workflow_gate" => handle_resolve_workflow_gate(ctx, args).await,
             "app_manage_workflow_webhooks" => handle_manage_workflow_webhooks(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
+            "app_check_for_update" => super::update::handle_check_for_update(ctx, args).await,
+            "app_install_update_and_restart" => {
+                super::update::handle_install_update_and_restart(ctx, args).await
+            }
+            "app_get_update_job" => super::update::handle_get_update_job(ctx, args).await,
             "app_schedule_wakeup" => {
                 let sid = ctx
                     .calling_session_id

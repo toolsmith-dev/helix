@@ -7,6 +7,7 @@ mod acp_subagent_tests;
 mod acp_usage_tests;
 mod agent_skills_tests;
 mod app_control_tests;
+mod app_update_tests;
 mod artifact_dir_candidates_tests;
 mod attachments_tests;
 mod auth_flow_tests;

@@ -309,6 +309,23 @@ pub fn run() {
                         app_dir.clone(),
                     ),
                 );
+                let package_version = handle.package_info().version.to_string();
+                if let Err(err) = helix_core::self_update::reconcile_app_update_jobs(
+                    &pool,
+                    &package_version,
+                )
+                .await
+                {
+                    eprintln!(
+                        "[helix] Warning: failed to reconcile pending update jobs: {err}"
+                    );
+                }
+                acp_manager
+                    .app_control
+                    .set_update_provider(Arc::new(
+                        remote_server::TauriSelfUpdateProvider::new(handle.clone()),
+                    ))
+                    .await;
                 helix_core::service::load_captain_loop_guard_settings(&pool, &acp_manager).await;
                 acp_manager.start_idle_reaper();
                 helix_core::storage::spawn_auto_retention_task(pool.clone(), acp_manager.clone());

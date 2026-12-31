@@ -345,6 +345,24 @@ async fn main() {
         Some(restart_tx),
         Some(local_admin_token.clone()),
     );
+    if let Err(err) =
+        helix_core::self_update::reconcile_app_update_jobs(&db, env!("CARGO_PKG_VERSION")).await
+    {
+        eprintln!(
+            "[helix-server] Warning: failed to reconcile pending update jobs: {err}"
+        );
+    }
+    if !cfg!(debug_assertions) && state.is_self_update_supported() {
+        acp_manager
+            .app_control
+            .set_update_provider(Arc::new(updater::ServerSelfUpdateProvider::new(
+                None,
+                static_dir.clone(),
+                state.restart_tx.clone(),
+                state.is_self_update_supported(),
+            )))
+            .await;
+    }
     updater::spawn_auto_update_task(
         db.clone(),
         acp_manager.clone(),
