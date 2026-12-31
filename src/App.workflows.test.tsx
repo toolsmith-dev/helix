@@ -346,6 +346,74 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     expect(simpleWfTab).toHaveAttribute("aria-current", "page");
   });
 
+  it("runs a repo workflow from the Simple-mode library in a newly created project-bound Captain session", async () => {
+    const user = userEvent.setup();
+    const workspaceCaptain: Session = {
+      id: "cap-workspace",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const createdProjectCaptain: Session = {
+      id: "cap-p1",
+      project_id: "p1",
+      title: "helix-acp Captain",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const simpleSettings = {
+      ...DEFAULT_SETTINGS,
+      onboardingCompleted: true,
+      uiMode: "simple" as const,
+    };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(simpleSettings));
+    vi.mocked(api.getUiPreferences).mockResolvedValue({
+      settings: simpleSettings,
+      hasSavedSettings: true,
+      appearance: { ...DEFAULT_APPEARANCE },
+      hasSavedAppearance: false,
+      customThemes: [],
+      hasSavedCustomThemes: false,
+      pinnedSessionIds: [],
+      hasSavedPinnedSessions: false,
+    });
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([workspaceCaptain]);
+    vi.mocked(api.createSession).mockResolvedValue(createdProjectCaptain);
+
+    render(<App />);
+
+    await user.click(await screen.findByTestId("simple-view-workflows"));
+    expect(
+      await screen.findByTestId("workflow-library-view"),
+    ).toBeInTheDocument();
+    await user.click(await screen.findByTestId("workflow-run-btn-feature-ship"));
+
+    await waitFor(() => {
+      expect(api.createSession).toHaveBeenCalledTimes(1);
+    });
+    expect(api.createSession).toHaveBeenCalledWith(
+      "p1",
+      "helix-acp Captain",
+      "a1",
+      undefined,
+      "captain",
+    );
+
+    const chip = await screen.findByTestId("composer-workflow-active-chip");
+    expect(chip).toHaveTextContent("Feature Ship Pipeline");
+    expect(chip.closest("[data-tile-session-id]")).toHaveAttribute(
+      "data-tile-session-id",
+      "cap-p1",
+    );
+  });
+
   it("opens WorkflowEditorModal pre-populated with extracted YAML when clicking Save as Workflow on a completed run", async () => {
     const user = userEvent.setup();
     const completedRun: TeamworkRun = {

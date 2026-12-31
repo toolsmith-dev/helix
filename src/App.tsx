@@ -5102,20 +5102,18 @@ function App() {
         ) {
           targetSession = currentFocused;
         } else {
-          targetSession =
-            (targetProjectId
-              ? allSessions.find(
-                  (s) =>
-                    s.session_kind === "captain" &&
-                    s.project_id === targetProjectId,
-                )
-              : null) ??
-            currentFocused ??
-            allSessions.find(
-              (s) => s.session_kind === "captain" && !s.project_id,
-            ) ??
-            allSessions.find((s) => s.session_kind === "captain") ??
-            null;
+          targetSession = targetProjectId
+            ? (allSessions.find(
+                (s) =>
+                  s.session_kind === "captain" &&
+                  s.project_id === targetProjectId,
+              ) ?? null)
+            : (currentFocused ??
+              allSessions.find(
+                (s) => s.session_kind === "captain" && !s.project_id,
+              ) ??
+              allSessions.find((s) => s.session_kind === "captain") ??
+              null);
         }
         if (!targetSession) {
           targetSession = await handleCreateCaptainSession(targetProjectId);
@@ -5136,16 +5134,14 @@ function App() {
                   (s) =>
                     !s.parent_session_id && s.project_id === targetProjectId,
                 )
-              : null) ??
-            focusedOpen ??
-            openSessions.find((s) => !s.parent_session_id) ??
+              : (focusedOpen ??
+                openSessions.find((s) => !s.parent_session_id))) ??
             (targetProjectId
               ? allSessions.find(
                   (s) =>
                     !s.parent_session_id && s.project_id === targetProjectId,
                 )
-              : null) ??
-            allSessions.find((s) => !s.parent_session_id) ??
+              : allSessions.find((s) => !s.parent_session_id)) ??
             null;
         }
         if (!targetSession) {
@@ -5187,6 +5183,7 @@ function App() {
       focusedSessionId,
       allSessions,
       projects,
+      handleCreateCaptainSession,
     ],
   );
 
