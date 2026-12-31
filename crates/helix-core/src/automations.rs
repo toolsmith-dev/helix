@@ -1516,25 +1516,6 @@ async fn finish_automation_run(
                 "error": error,
             }),
         );
-
-        if status == RUN_STATUS_FAILED && automation.notify_on_failure {
-            let body = error
-                .clone()
-                .unwrap_or_else(|| "Automation run failed.".to_string());
-            sink.emit(
-                "automation-notification",
-                json!({
-                    "automationId": automation.id,
-                    "automationName": automation.name,
-                    "runId": run_id,
-                    "status": status,
-                    "sessionId": session_id,
-                    "queuedTaskId": queued_task_id,
-                    "title": format!("Automation failed: {}", automation.name),
-                    "body": truncate_summary(&body, 220),
-                }),
-            );
-        }
     }
 }
 

@@ -14,7 +14,7 @@ use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::notifications::{
     list_notifications, ListNotificationsFilter, NOTIFICATION_KIND_COMPLETION,
-    NOTIFICATION_URGENCY_INFO,
+    NOTIFICATION_KIND_ERROR, NOTIFICATION_URGENCY_INFO,
 };
 use helix_core::service;
 use helix_core::task_queue::{
@@ -818,6 +818,17 @@ async fn automation_completion_notification_persists_and_emits_only_when_enabled
             .all(|(name, _)| name != "automation-notification"),
         "completion must not emit the duplicate automation-notification SSE"
     );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(name, payload)| {
+                name == "automation-run-updated"
+                    && payload["status"].as_str() == Some(RUN_STATUS_COMPLETED)
+            })
+            .count(),
+        1,
+        "expected one terminal automation-run-updated event"
+    );
 
     let disabled_run = spawn_automation_execution(
         db.clone(),
@@ -849,6 +860,174 @@ async fn automation_completion_notification_persists_and_emits_only_when_enabled
             .filter(|(name, _)| name == "notification:created")
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn automation_failure_notification_persists_and_emits_only_when_enabled() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(service::AcpSessionManager::default());
+    let project = service::create_project(
+        &db,
+        "Automation Failure Notifications".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let make_automation = |name: &str, notify_on_failure: bool| CreateAutomationInput {
+        name: name.to_string(),
+        project_id: Some(project.id.clone()),
+        execution_mode: EXECUTION_MODE_PROMPT.to_string(),
+        prompt_template: "Run the checks".to_string(),
+        cron_expression: "0 9 * * *".to_string(),
+        timezone: "UTC".to_string(),
+        enabled: true,
+        notify_on_completion: false,
+        notify_on_failure,
+        ..Default::default()
+    };
+
+    let sink = RecordingEventSink::new();
+
+    let wait_for_failed_run = |run_id: String| {
+        let sink = sink.clone();
+        async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let done = sink.events().iter().any(|(name, payload)| {
+                    name == "automation-run-updated"
+                        && payload["runId"].as_str() == Some(run_id.as_str())
+                        && payload["status"].as_str() == Some(RUN_STATUS_FAILED)
+                });
+                if done {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for automation failure"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        }
+    };
+
+    let enabled_auto = create_automation(&db, make_automation("Notify Failure Enabled", true))
+        .await
+        .unwrap();
+    let enabled_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        Some(sink.clone()),
+        enabled_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+    wait_for_failed_run(enabled_run.id.clone()).await;
+
+    let notifs = list_notifications(
+        &db,
+        ListNotificationsFilter {
+            project_id: Some(project.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(notifs.len(), 1);
+    let notif = &notifs[0];
+    assert_eq!(notif.kind, NOTIFICATION_KIND_ERROR);
+    assert_eq!(notif.urgency, NOTIFICATION_URGENCY_INFO);
+    assert_eq!(notif.title, "Automation failed: Notify Failure Enabled");
+    assert!(
+        notif.body.contains("No agent connection configured"),
+        "failure body should carry the diagnostic, got {:?}",
+        notif.body
+    );
+    assert_eq!(notif.project_id.as_deref(), Some(project.id.as_str()));
+    assert!(notif.session_id.is_some());
+    let action: serde_json::Value = serde_json::from_str(
+        notif
+            .action_payload_json
+            .as_deref()
+            .expect("failure notification action payload"),
+    )
+    .unwrap();
+    assert_eq!(
+        action,
+        serde_json::json!({
+            "automationId": enabled_auto.id,
+            "runId": enabled_run.id,
+            "trigger": RUN_TRIGGER_MANUAL,
+            "webhookDeliveryId": serde_json::Value::Null,
+        })
+    );
+
+    let events = sink.events();
+    let created: Vec<_> = events
+        .iter()
+        .filter(|(name, _)| name == "notification:created")
+        .collect();
+    assert_eq!(created.len(), 1, "expected one notification:created event");
+    assert_eq!(created[0].1["id"], notif.id);
+    assert_eq!(created[0].1["kind"], NOTIFICATION_KIND_ERROR);
+    assert_eq!(
+        created[0].1["title"],
+        "Automation failed: Notify Failure Enabled"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|(name, _)| name != "automation-notification"),
+        "failure must not emit the duplicate automation-notification SSE"
+    );
+
+    let disabled_auto = create_automation(&db, make_automation("Notify Failure Disabled", false))
+        .await
+        .unwrap();
+    let disabled_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        Some(sink.clone()),
+        disabled_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+    wait_for_failed_run(disabled_run.id.clone()).await;
+
+    let notifs = list_notifications(
+        &db,
+        ListNotificationsFilter {
+            project_id: Some(project.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        notifs.len(),
+        1,
+        "notify_on_failure=false must not persist a failure notification"
+    );
+    assert_eq!(
+        sink.events()
+            .iter()
+            .filter(|(name, _)| name == "notification:created")
+            .count(),
+        1
+    );
+    assert!(
+        sink.events()
+            .iter()
+            .all(|(name, _)| name != "automation-notification"),
+        "notify_on_failure=false must not emit automation-notification"
     );
 }
 
