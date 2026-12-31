@@ -1,6 +1,6 @@
 [package]
 name = "helix-server"
-version = "0.1.146"
+version = "0.1.147"
 description = "Headless multi-OS Helix ACP backend server with HTTP/WebSocket API and device pairing"
 edition = "2024"
 
