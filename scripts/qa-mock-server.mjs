@@ -5383,6 +5383,34 @@ function handleRpc(cmd, args) {
       const lowerPrompt = promptText.toLowerCase();
       const stackSignals = ["Rust (Cargo)", "Node (pnpm)", "TypeScript"];
 
+      if (
+        lowerPrompt.includes("unsupported") ||
+        lowerPrompt.includes("impossible") ||
+        lowerPrompt.includes("slack dm") ||
+        lowerPrompt.includes("host a web") ||
+        lowerPrompt.includes("send an email")
+      ) {
+        return {
+          rawContent: "",
+          format: "yaml",
+          definition: null,
+          diagnostics: [],
+          valid: false,
+          summary:
+            "Helix workflows can't host web dashboards or send direct messages.",
+          repairAttempts: 0,
+          stackSignals,
+          outcome: "unsupported",
+          assistantMessage:
+            "Helix workflows run staged agent prompts, deterministic shell checks, human approval gates, and bounded review-fix loops — they can't host a web dashboard or send direct messages. They're a great fit for delivery pipelines like implementation, verification, and release sign-off.",
+          suggestions: [
+            "Build a CI check + human approval gate workflow.",
+            "Create a release readiness workflow with verification checks and a sign-off gate.",
+            "Build a spec → parallel implementation → review-fix loop workflow.",
+          ],
+        };
+      }
+
       if (currentYaml) {
         const parsed = validateWorkflowDraftMock(currentYaml);
         if (parsed.valid && parsed.definition) {
@@ -5483,6 +5511,8 @@ function handleRpc(cmd, args) {
             summary: summaryText,
             repairAttempts: 0,
             stackSignals,
+            outcome: "generated",
+            suggestions: [],
           };
         }
       }
@@ -5737,6 +5767,8 @@ function handleRpc(cmd, args) {
         summary: summaryText,
         repairAttempts: 0,
         stackSignals,
+        outcome: "generated",
+        suggestions: [],
       };
     }
     case "save_workflow": {

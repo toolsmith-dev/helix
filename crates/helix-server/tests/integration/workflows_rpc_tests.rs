@@ -962,7 +962,8 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
         body
     );
 
-    // 2. Flat payload (without outer "input" wrapper) with empty prompt is also accepted & validated
+    // 2. Flat payload (without outer "input" wrapper) with empty prompt, nullable history,
+    // and requestId is also accepted & validated
     let (status, body) = rpc_raw(
         &client,
         &base_url,
@@ -970,7 +971,9 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
         "generate_workflow_with_ai",
         json!({
             "prompt": "",
-            "currentYaml": null
+            "currentYaml": null,
+            "requestId": null,
+            "history": null
         }),
     )
     .await;
@@ -993,7 +996,12 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
                 "currentYaml": null,
                 "format": "yaml",
                 "agentConnectionId": null,
-                "configOptions": { "model": "fast" }
+                "configOptions": { "model": "fast" },
+                "requestId": "req-rpc-contract",
+                "history": [
+                    { "role": "user", "content": "Build a CI workflow" },
+                    { "role": "assistant", "content": "Generated a CI workflow." }
+                ]
             }
         }),
     )
