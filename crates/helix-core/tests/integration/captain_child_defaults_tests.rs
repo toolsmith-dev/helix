@@ -10,7 +10,7 @@ use helix_core::models::{AgentConnection, SESSION_KIND_CAPTAIN};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
-    build_planner_failure_message, record_teamwork_planning_failure,
+    apply_role_agent_and_config, build_planner_failure_message, record_teamwork_planning_failure,
 };
 use helix_core::teamwork::{
     create_team_preset, get_teamwork_run, list_teamwork_notes, merge_auto_generated_roles,
@@ -1484,4 +1484,128 @@ async fn planner_no_tasks_failure_falls_back_generic_and_uses_bounded_sanitized_
         "excerpt should be bounded to ~300 chars, got {} chars",
         excerpt.chars().count()
     );
+}
+
+#[tokio::test]
+async fn planner_role_agent_application_preserves_config_when_agent_unchanged() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+
+    let planner_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Planner Agent",
+        make_catalog(&["child-model"], "child-model", &["low", "high"]),
+    )
+    .await;
+    let alternate_agent = seed_agent(
+        &db,
+        &acp_manager,
+        "Alternate Planner Agent",
+        make_catalog(&["alternate-model"], "alternate-model", &["low"]),
+    )
+    .await;
+
+    let session = service::create_session_with_worker(
+        &db,
+        None,
+        "Teamwork: Planner Config Guard".to_string(),
+        Some(planner_agent.id.clone()),
+        None,
+    )
+    .await
+    .expect("create planner session");
+
+    service::persist_session_resolved_config(
+        &db,
+        &session.id,
+        &service::ResolvedSessionConfig {
+            model: Some("child-model".to_string()),
+            mode: Some("auto_edit".to_string()),
+            thought_level: Some("high".to_string()),
+            effort_level: None,
+            context_mode: None,
+        },
+    )
+    .await;
+    let overrides = HashMap::from([
+        ("model".to_string(), "child-model".to_string()),
+        ("thought_level".to_string(), "high".to_string()),
+    ]);
+    service::persist_session_config_overrides(&db, &session.id, &overrides)
+        .await
+        .expect("persist config overrides");
+
+    // Same planner agent id (with surrounding whitespace): agent application must
+    // not call update_session_agent, so resolved config and overrides survive.
+    let same_agent_role = TeamRoleConfig {
+        role: "planner".to_string(),
+        label: "Planner".to_string(),
+        agent_connection_id: Some(format!("  {}  ", planner_agent.id)),
+        agent_kind: None,
+        agent_name: None,
+        config_options: HashMap::new(),
+        instructions: "Plan".to_string(),
+        enabled: true,
+        target_node_id: None,
+    };
+    apply_role_agent_and_config(
+        None,
+        &db,
+        &acp_manager,
+        &session.id,
+        Some(&same_agent_role),
+    )
+    .await;
+
+    let unchanged = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        unchanged.agent_connection_id.as_deref(),
+        Some(planner_agent.id.as_str())
+    );
+    assert_eq!(unchanged.resolved_model.as_deref(), Some("child-model"));
+    assert_eq!(unchanged.resolved_mode.as_deref(), Some("auto_edit"));
+    assert_eq!(unchanged.resolved_thought_level.as_deref(), Some("high"));
+    let unchanged_overrides =
+        service::get_session_config_overrides(&db, &acp_manager, &session.id).await;
+    assert_eq!(
+        unchanged_overrides.get("model").map(String::as_str),
+        Some("child-model")
+    );
+    assert_eq!(
+        unchanged_overrides
+            .get("thought_level")
+            .map(String::as_str),
+        Some("high")
+    );
+
+    // Different planner agent id: switch still happens and resets config as before.
+    let different_agent_role = TeamRoleConfig {
+        role: "planner".to_string(),
+        label: "Planner".to_string(),
+        agent_connection_id: Some(alternate_agent.id.clone()),
+        ..same_agent_role
+    };
+    apply_role_agent_and_config(
+        None,
+        &db,
+        &acp_manager,
+        &session.id,
+        Some(&different_agent_role),
+    )
+    .await;
+
+    let switched = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        switched.agent_connection_id.as_deref(),
+        Some(alternate_agent.id.as_str())
+    );
+    assert_eq!(switched.resolved_model, None);
+    assert_eq!(switched.resolved_mode, None);
+    assert_eq!(switched.resolved_thought_level, None);
+    let switched_overrides =
+        service::get_session_config_overrides(&db, &acp_manager, &session.id).await;
+    assert!(switched_overrides.is_empty());
 }
