@@ -24,6 +24,20 @@ import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 
 const FAVORITES_STORAGE_KEY = "helix:favorite-models";
+const PORTAL_MARGIN = 12;
+const PORTAL_GAP = 8;
+const PORTAL_MAX_WIDTH = 640;
+const PORTAL_MIN_WIDTH = 280;
+const PORTAL_MAX_HEIGHT = 560;
+const PORTAL_FALLBACK_HEIGHT = 380;
+
+function isNarrowMobileViewport(): boolean {
+  if (typeof window === "undefined") return false;
+  const mediaMatch =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 767px)").matches;
+  return mediaMatch || window.innerWidth < 768;
+}
 
 function loadFavoriteModels(): string[] {
   try {
@@ -119,8 +133,6 @@ export interface UnifiedModelPickerProps {
   hideManageAgents?: boolean;
   /** Hide the empty/local-only entry in the left rail (e.g. when a specific Cloud ACP agent must be selected). */
   hideEmptyAgentOption?: boolean;
-  /** Render the popover in a document.body portal so overflow-hidden ancestors cannot clip it. */
-  portalPopover?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -151,25 +163,37 @@ export default function UnifiedModelPicker({
   emptyModelLabel = null,
   hideManageAgents = false,
   hideEmptyAgentOption = false,
-  portalPopover = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const naturalHeightRef = useRef<number>(0);
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() =>
     loadFavoriteModels(),
   );
-  const [desktopShiftX, setDesktopShiftX] = useState<number>(0);
+  const [mobileViewport, setMobileViewport] = useState<boolean>(() =>
+    isNarrowMobileViewport(),
+  );
   const [portalStyle, setPortalStyle] = useState<{
     left: number;
     top: number;
     width: number;
+    maxHeight: number;
   } | null>(null);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const updateViewport = () => setMobileViewport(isNarrowMobileViewport());
+    updateViewport();
+    window.addEventListener("resize", updateViewport);
+    return () => window.removeEventListener("resize", updateViewport);
+  }, []);
+
   useLayoutEffect(() => {
-    if (!portalPopover || embedded || !open) {
+    if (embedded || !open || mobileViewport) {
+      naturalHeightRef.current = 0;
       setPortalStyle(null);
       return;
     }
@@ -179,88 +203,81 @@ export default function UnifiedModelPicker({
       const triggerRect = containerEl.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
-      const width = Math.min(640, Math.max(280, viewportWidth - 24));
-      const left = Math.min(
-        Math.max(triggerRect.left, 12),
-        Math.max(12, viewportWidth - 12 - width),
+      const width = Math.min(
+        PORTAL_MAX_WIDTH,
+        Math.max(PORTAL_MIN_WIDTH, viewportWidth - PORTAL_MARGIN * 2),
       );
+      const unclampedLeft =
+        align === "right" ? triggerRect.right - width : triggerRect.left;
+      const maxLeft = Math.max(
+        PORTAL_MARGIN,
+        viewportWidth - PORTAL_MARGIN - width,
+      );
+      const left = Math.min(Math.max(unclampedLeft, PORTAL_MARGIN), maxLeft);
+      const viewportMaxHeight = Math.max(
+        160,
+        viewportHeight - PORTAL_MARGIN * 2,
+      );
+      const maxPopoverHeight = Math.min(
+        PORTAL_MAX_HEIGHT,
+        viewportMaxHeight,
+      );
+      if (naturalHeightRef.current <= 0) {
+        const measured =
+          popoverRef.current?.offsetHeight || PORTAL_FALLBACK_HEIGHT;
+        naturalHeightRef.current = Math.max(120, measured);
+      }
       const measuredHeight = Math.min(
-        popoverRef.current?.offsetHeight || 380,
-        viewportHeight - 24,
+        naturalHeightRef.current,
+        maxPopoverHeight,
       );
-      const aboveTop = triggerRect.top - 8 - measuredHeight;
-      const top =
-        aboveTop >= 12
-          ? aboveTop
-          : Math.min(
-              triggerRect.bottom + 8,
-              Math.max(12, viewportHeight - 12 - measuredHeight),
-            );
-      setPortalStyle({
+      const spaceBelow =
+        viewportHeight - PORTAL_MARGIN - (triggerRect.bottom + PORTAL_GAP);
+      const spaceAbove = triggerRect.top - PORTAL_MARGIN - PORTAL_GAP;
+      let top: number;
+      let maxHeight = maxPopoverHeight;
+      if (spaceBelow >= measuredHeight) {
+        top = triggerRect.bottom + PORTAL_GAP;
+      } else if (spaceAbove >= measuredHeight) {
+        top = triggerRect.top - PORTAL_GAP - measuredHeight;
+      } else if (spaceAbove >= spaceBelow) {
+        maxHeight = Math.max(120, Math.min(maxPopoverHeight, spaceAbove));
+        top =
+          triggerRect.top - PORTAL_GAP - Math.min(measuredHeight, maxHeight);
+      } else {
+        maxHeight = Math.max(120, Math.min(maxPopoverHeight, spaceBelow));
+        top = triggerRect.bottom + PORTAL_GAP;
+      }
+      const renderedHeight = Math.min(measuredHeight, maxHeight);
+      const maxTop = Math.max(
+        PORTAL_MARGIN,
+        viewportHeight - PORTAL_MARGIN - renderedHeight,
+      );
+      top = Math.min(Math.max(top, PORTAL_MARGIN), maxTop);
+      const nextStyle = {
         left: Math.round(left),
         top: Math.round(top),
         width: Math.round(width),
-      });
+        maxHeight: Math.round(maxHeight),
+      };
+      setPortalStyle((prev) =>
+        prev &&
+        prev.left === nextStyle.left &&
+        prev.top === nextStyle.top &&
+        prev.width === nextStyle.width &&
+        prev.maxHeight === nextStyle.maxHeight
+          ? prev
+          : nextStyle,
+      );
     };
     updatePortalPosition();
     window.addEventListener("resize", updatePortalPosition);
+    window.addEventListener("scroll", updatePortalPosition, true);
     return () => {
       window.removeEventListener("resize", updatePortalPosition);
+      window.removeEventListener("scroll", updatePortalPosition, true);
     };
-  }, [open, portalPopover, embedded]);
-
-  useLayoutEffect(() => {
-    if (embedded || !open || portalPopover) {
-      setDesktopShiftX(0);
-      return;
-    }
-    const VIEWPORT_MARGIN = 12;
-    const DEFAULT_DESKTOP_WIDTH = 640;
-
-    const updateHorizontalClamp = () => {
-      if (typeof window === "undefined") {
-        setDesktopShiftX(0);
-        return;
-      }
-      const isMobileViewport =
-        (typeof window.matchMedia === "function" &&
-          window.matchMedia("(max-width: 767px)").matches) ||
-        window.innerWidth < 768;
-      if (isMobileViewport) {
-        setDesktopShiftX(0);
-        return;
-      }
-      const containerEl = containerRef.current;
-      if (!containerEl) return;
-
-      const viewportWidth = window.innerWidth;
-      const maxAvailableWidth = Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2);
-      const measuredWidth = popoverRef.current?.offsetWidth ?? 0;
-      const popoverWidth = Math.min(
-        measuredWidth > 0 ? measuredWidth : DEFAULT_DESKTOP_WIDTH,
-        maxAvailableWidth,
-      );
-      const triggerRect = containerEl.getBoundingClientRect();
-      const unclampedLeft =
-        align === "right" ? triggerRect.right - popoverWidth : triggerRect.left;
-      const maxLeft = Math.max(
-        VIEWPORT_MARGIN,
-        viewportWidth - VIEWPORT_MARGIN - popoverWidth,
-      );
-      const clampedLeft = Math.min(
-        Math.max(unclampedLeft, VIEWPORT_MARGIN),
-        maxLeft,
-      );
-      const nextShift = Math.round(clampedLeft - unclampedLeft);
-      setDesktopShiftX((prev) => (prev === nextShift ? prev : nextShift));
-    };
-
-    updateHorizontalClamp();
-    window.addEventListener("resize", updateHorizontalClamp);
-    return () => {
-      window.removeEventListener("resize", updateHorizontalClamp);
-    };
-  }, [open, align, embedded, portalPopover]);
+  }, [open, embedded, mobileViewport, align]);
 
   useEffect(() => {
     if (embedded) return;
@@ -268,11 +285,7 @@ export default function UnifiedModelPicker({
       setSearch("");
       return;
     }
-    const isMobileViewport =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(max-width: 767px)").matches;
-    if (!isMobileViewport) {
+    if (!mobileViewport) {
       searchInputRef.current?.focus();
     }
     const onMouseDown = (e: MouseEvent) => {
@@ -301,7 +314,7 @@ export default function UnifiedModelPicker({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, embedded, mobileViewport]);
 
   const isRemoteWorkerMode = Boolean(workerNodeName);
   const effectiveAgents = useMemo<AgentConnection[]>(() => {
@@ -427,7 +440,7 @@ export default function UnifiedModelPicker({
           "flex flex-col md:flex-row",
           embedded
             ? "shrink-0 md:h-[268px] md:overflow-hidden"
-            : "flex-1 min-h-0 overflow-hidden md:flex-none md:h-[320px]",
+            : "flex-1 min-h-0 overflow-hidden md:flex-initial md:h-[320px]",
         )}
       >
         {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
@@ -1050,6 +1063,58 @@ export default function UnifiedModelPicker({
     );
   }
 
+  const portalDialog = open ? (
+    <>
+      {mobileViewport && (
+        <div
+          aria-hidden="true"
+          data-testid="model-picker-backdrop"
+          onClick={() => onOpenChange(false)}
+          className="fixed inset-0 z-[69] bg-black/50"
+        />
+      )}
+      <div
+        ref={popoverRef}
+        role="dialog"
+        aria-label="Agent and model selector"
+        data-model-picker-popover="true"
+        style={
+          mobileViewport
+            ? undefined
+            : portalStyle ?? {
+                left: 0,
+                top: 0,
+                width: PORTAL_MAX_WIDTH,
+                visibility: "hidden",
+              }
+        }
+        className={cn(
+          "fixed z-[70] border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
+          mobileViewport
+            ? "inset-x-2 bottom-2 max-h-[82dvh] rounded-2xl"
+            : "max-h-[min(560px,calc(100dvh-24px))] rounded-xl",
+        )}
+      >
+        {mobileViewport && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
+            <span className="text-xs font-semibold text-foreground">
+              Select Agent &amp; Model
+            </span>
+            <button
+              type="button"
+              aria-label="Close model selector"
+              onClick={() => onOpenChange(false)}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        {pickerBody}
+      </div>
+    </>
+  ) : null;
+
   return (
     <div
       ref={containerRef}
@@ -1129,98 +1194,10 @@ export default function UnifiedModelPicker({
         )}
       </button>
 
-      {open && (
-        <>
-          {!portalPopover && (
-            <div
-              aria-hidden="true"
-              data-testid="model-picker-backdrop"
-              onClick={() => onOpenChange(false)}
-              className="fixed inset-0 z-50 bg-black/50 md:hidden"
-            />
-          )}
-          {portalPopover && (
-            <>
-              <div
-                aria-hidden="true"
-                data-testid="model-picker-backdrop"
-                onClick={() => onOpenChange(false)}
-                className="fixed inset-0 z-[69] bg-black/45"
-              />
-              {createPortal(
-                <div
-                  ref={popoverRef}
-                  role="dialog"
-                  aria-label="Agent and model selector"
-                  style={
-                    portalStyle
-                      ? {
-                          left: `${portalStyle.left}px`,
-                          top: `${portalStyle.top}px`,
-                          width: `${portalStyle.width}px`,
-                        }
-                      : {
-                          left: "0px",
-                          top: "0px",
-                          width: "640px",
-                          visibility: "hidden",
-                        }
-                  }
-                  className="fixed z-[70] max-h-[min(560px,calc(100dvh-3rem))] rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col"
-                >
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
-                    <span className="text-xs font-semibold text-foreground">
-                      Select Agent &amp; Model
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Close model selector"
-                      onClick={() => onOpenChange(false)}
-                      className="h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  {pickerBody}
-                </div>,
-                document.body,
-              )}
-            </>
-          )}
-          {!portalPopover && (
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="Agent and model selector"
-            style={
-              desktopShiftX !== 0
-                ? { transform: `translateX(${desktopShiftX}px)` }
-                : undefined
-            }
-            className={cn(
-              "fixed inset-x-2 bottom-2 z-[51] max-h-[82dvh] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
-              "md:absolute md:inset-x-auto md:bottom-full md:mb-2 md:z-50 md:rounded-xl md:w-[640px] md:max-w-[calc(100vw-24px)] md:max-h-[min(560px,calc(100dvh-6rem))]",
-              align === "right" ? "md:right-0" : "md:left-0",
-            )}
-          >
-            <div className="md:hidden flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
-              <span className="text-xs font-semibold text-foreground">
-                Select Agent &amp; Model
-              </span>
-              <button
-                type="button"
-                aria-label="Close model selector"
-                onClick={() => onOpenChange(false)}
-                className="h-8 w-8 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {pickerBody}
-          </div>
-          )}
-        </>
-      )}
+      {open &&
+        typeof document !== "undefined" &&
+        document.body &&
+        createPortal(portalDialog, document.body)}
     </div>
   );
 }

@@ -214,7 +214,8 @@ describe("UnifiedModelPicker", () => {
       expect(dialog.className).toContain("fixed");
       expect(dialog.className).toContain("inset-x-2");
       expect(dialog.className).toContain("bottom-2");
-      expect(dialog.className).toContain("md:right-0");
+      expect(dialog.className).toContain("z-[70]");
+      expect(dialog.parentElement).toBe(document.body);
 
       // Avoid popping up virtual keyboard on mobile open
       const searchInput = screen.getByLabelText("Search models");
@@ -445,6 +446,7 @@ describe("UnifiedModelPicker", () => {
   it("clamps the right-aligned desktop popover inside the viewport at 1280 and keeps the mobile sheet layout at 390", () => {
     const originalMatchMedia = window.matchMedia;
     const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
     const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
 
     const mockMatchMedia = (mobile: boolean) => {
@@ -467,9 +469,14 @@ describe("UnifiedModelPicker", () => {
         writable: true,
         value: 1280,
       });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 800,
+      });
 
       // Trigger near the right edge: right=1275, popover width=640
-      // Unclamped left=635, maxLeft=1280-12-640=628 -> clamped 628, shift=-7px
+      // Unclamped left=635, maxLeft=1280-12-640=628 -> clamped 628
       rectSpy.mockReturnValue({
         x: 1115,
         y: 700,
@@ -499,8 +506,11 @@ describe("UnifiedModelPicker", () => {
       let dialog = screen.getByRole("dialog", {
         name: "Agent and model selector",
       });
-      expect(dialog.className).toContain("md:right-0");
-      expect(dialog.style.transform).toBe("translateX(-7px)");
+      expect(dialog.parentElement).toBe(document.body);
+      expect(dialog.className).toContain("fixed");
+      expect(dialog.style.left).toBe("628px");
+      expect(dialog.style.top).toBe("312px");
+      expect(dialog.style.width).toBe("640px");
 
       // At 390px the right-anchored picker still uses the fixed mobile sheet and
       // clears the desktop clamp so it stays inside the viewport edges.
@@ -529,7 +539,7 @@ describe("UnifiedModelPicker", () => {
       });
       expect(dialog.className).toContain("fixed");
       expect(dialog.className).toContain("inset-x-2");
-      expect(dialog.className).toContain("md:right-0");
+      expect(dialog.style.left).toBe("");
       expect(dialog.style.transform).toBe("");
     } finally {
       rectSpy.mockRestore();
@@ -538,6 +548,11 @@ describe("UnifiedModelPicker", () => {
         configurable: true,
         writable: true,
         value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
       });
     }
   });
@@ -553,7 +568,6 @@ describe("UnifiedModelPicker", () => {
         onSelectAgent={vi.fn()}
         onChangeConfigOption={vi.fn()}
         onManageAgents={vi.fn()}
-        portalPopover
       />,
     );
 
@@ -581,9 +595,10 @@ describe("UnifiedModelPicker", () => {
     ).toHaveLength(2);
   });
 
-  it("clamps the desktop popover horizontally within the viewport when anchored near the right or left edge and on resize", () => {
+  it("anchors the portaled desktop popover within the viewport when near the right or left edge and on resize", () => {
     const originalMatchMedia = window.matchMedia;
     const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
     const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
 
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -603,9 +618,14 @@ describe("UnifiedModelPicker", () => {
         writable: true,
         value: 1280,
       });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 800,
+      });
 
       // Trigger near right edge (e.g. right-docked CaptainPlanDrawer) with align="left"
-      // Unclamped left=860, width=640 -> right=1500 (220px off-screen). Clamped left=1280-12-640=628 -> shift=-232px
+      // Left=860, width=640 -> overflows right edge. Clamped left=1280-12-640=628
       rectSpy.mockReturnValue({
         x: 860,
         y: 700,
@@ -635,19 +655,21 @@ describe("UnifiedModelPicker", () => {
       const dialog = screen.getByRole("dialog", {
         name: "Agent and model selector",
       });
-      expect(dialog.style.transform).toBe("translateX(-232px)");
+      expect(dialog.parentElement).toBe(document.body);
+      expect(dialog.style.left).toBe("628px");
+      expect(dialog.style.top).toBe("312px");
 
-      // Narrow desktop resize updates clamp dynamically (1024 - 12 - 640 = 372 -> shift = 372 - 860 = -488px)
+      // Narrow desktop resize updates clamp dynamically (1024 - 12 - 640 = 372)
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
         writable: true,
         value: 1024,
       });
       fireEvent(window, new Event("resize"));
-      expect(dialog.style.transform).toBe("translateX(-488px)");
+      expect(dialog.style.left).toBe("372px");
 
       // Trigger near left edge with align="right"
-      // Unclamped left = 180 - 640 = -460 -> clamped left = 12 -> shift = +472px
+      // Unclamped left = 180 - 640 = -460 -> clamped left = 12
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
         writable: true,
@@ -681,8 +703,8 @@ describe("UnifiedModelPicker", () => {
 
       expect(
         screen.getByRole("dialog", { name: "Agent and model selector" }).style
-          .transform,
-      ).toBe("translateX(472px)");
+          .left,
+      ).toBe("12px");
     } finally {
       rectSpy.mockRestore();
       window.matchMedia = originalMatchMedia;
@@ -690,6 +712,93 @@ describe("UnifiedModelPicker", () => {
         configurable: true,
         writable: true,
         value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
+  it("portals a near-bottom picker outside overflow-hidden ancestors, flips upward, and clamps max-height inside the viewport", () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1024,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 300,
+      });
+      rectSpy.mockReturnValue({
+        x: 300,
+        y: 250,
+        left: 300,
+        top: 250,
+        right: 420,
+        bottom: 278,
+        width: 120,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      render(
+        <div data-testid="clipping-container" style={{ overflow: "hidden" }}>
+          <UnifiedModelPicker
+            agents={agents}
+            selectedAgentId="ag-1"
+            configOptions={configOptions}
+            open={true}
+            onOpenChange={vi.fn()}
+            onSelectAgent={vi.fn()}
+            onChangeConfigOption={vi.fn()}
+            onManageAgents={vi.fn()}
+          />
+        </div>,
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      const clippingContainer = screen.getByTestId("clipping-container");
+
+      // Portaled to body so overflow-hidden pane ancestors cannot clip it.
+      expect(dialog.parentElement).toBe(document.body);
+      expect(clippingContainer.contains(dialog)).toBe(false);
+      expect(dialog.className).toContain("fixed");
+      expect(dialog.className).toContain("overflow-hidden");
+
+      // No room below: flipped above the trigger, clamped to the viewport top.
+      expect(dialog.style.left).toBe("300px");
+      expect(dialog.style.top).toBe("12px");
+      expect(dialog.style.width).toBe("640px");
+      expect(dialog.style.maxHeight).toBe("230px");
+      const top = Number.parseInt(dialog.style.top, 10);
+      const maxHeight = Number.parseInt(dialog.style.maxHeight, 10);
+      expect(top).toBeGreaterThanOrEqual(12);
+      expect(top + maxHeight).toBeLessThanOrEqual(300 - 12);
+      expect(top + maxHeight).toBeLessThanOrEqual(250 - 8);
+
+      const modelsList = screen.getByTestId("model-picker-models-list");
+      expect(dialog.contains(modelsList)).toBe(true);
+      expect(modelsList.className).toContain("overflow-y-auto");
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
       });
     }
   });

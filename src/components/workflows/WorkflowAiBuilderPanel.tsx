@@ -581,7 +581,6 @@ export function WorkflowAiBuilderPanel({
     },
     onManageAgents: () => {},
     hideManageAgents: true,
-    portalPopover: true,
     emptyAgentLabel: t("editor.aiBuilder.agentDefault"),
   };
 

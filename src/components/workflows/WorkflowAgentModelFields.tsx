@@ -590,7 +590,6 @@ export function WorkflowAgentModelFields({
           onChangeConfigOption={handlePickerConfigOptionChange}
           onManageAgents={() => {}}
           hideManageAgents
-          portalPopover
           emptyAgentLabel={inheritAgentLabel}
           emptyAgentDescription={emptyAgentDescription}
           emptyModelLabel={inheritModelLabel}

@@ -995,6 +995,10 @@ export default function CaptainPlanDrawer({
   useEffect(() => {
     if (!modelPickerOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-model-picker-popover="true"]')) {
+        return;
+      }
       if (
         composerMenuRef.current &&
         !composerMenuRef.current.contains(e.target as Node)

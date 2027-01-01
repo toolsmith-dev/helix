@@ -11770,7 +11770,8 @@ export default function SessionView({
       if (
         target?.closest?.('[data-searchable-select-popover="true"]') ||
         target?.closest?.('[data-orchestration-popover="true"]') ||
-        target?.closest?.('[data-testid="workflow-launch-bar-mobile-sheet"]')
+        target?.closest?.('[data-testid="workflow-launch-bar-mobile-sheet"]') ||
+        target?.closest?.('[data-model-picker-popover="true"]')
       ) {
         return;
       }
