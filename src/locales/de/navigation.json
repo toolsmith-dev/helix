@@ -191,6 +191,7 @@
     "restarting": "Wird neu gestartet…",
     "updatePopoverAria": "Update verfügbar",
     "updatePopoverTitle": "{{target}} v{{version}} ist verfügbar",
+    "updatePillTooltip": "{{target}} v{{version}} ist verfügbar, klicken zum Aktualisieren und neu starten",
     "updateAndRestart": "Aktualisieren & neu starten",
     "closeUpdatePopover": "Update-Details schließen",
     "quitHelix": "Helix beenden",

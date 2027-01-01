@@ -314,7 +314,10 @@ export default function TitleBar({
         : `Updating ${updateTargetName} v${availableUpdate.version}…`
       : updateError
         ? `${updateTargetName} v${availableUpdate.version} update failed: ${updateError} — click to view details and retry`
-        : `${updateTargetName} v${availableUpdate.version} is available — click to view release notes and install`
+        : t("navigation:titleBar.updatePillTooltip", {
+            target: updateTargetName,
+            version: availableUpdate.version,
+          })
     : "";
   const updatePillLabel = availableUpdate
     ? isInstallingUpdate

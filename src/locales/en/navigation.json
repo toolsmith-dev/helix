@@ -191,6 +191,7 @@
     "restarting": "Restarting…",
     "updatePopoverAria": "Update available",
     "updatePopoverTitle": "{{target}} v{{version}} is available",
+    "updatePillTooltip": "{{target}} v{{version}} is available, click to update and restart",
     "updateAndRestart": "Update & Restart",
     "closeUpdatePopover": "Close update details",
     "quitHelix": "Quit Helix",

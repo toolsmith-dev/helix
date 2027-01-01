@@ -145,7 +145,7 @@ describe("TitleBar", () => {
     expect(updateBtn).toHaveAttribute("aria-expanded", "false");
     expect(updateBtn).toHaveAttribute(
       "title",
-      "Helix v0.2.0 is available — click to view release notes and install",
+      "Helix v0.2.0 is available, click to update and restart",
     );
     expect(
       screen.queryByRole("dialog", { name: "Update available" }),
