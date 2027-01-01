@@ -47,7 +47,7 @@
     "title": "Aktive Workstreams",
     "refresh": "Workstreams aktualisieren",
     "close": "Workstreams-Bereich schließen",
-    "clearCompleted": "Abgeschlossene leeren",
+    "clearCompleted": "Abgeschlossen archivieren",
     "completed": "Abgeschlossen ({{count}})",
     "showMore": "Mehr anzeigen ({{remaining}} verbleibend)",
     "groups": {

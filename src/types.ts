@@ -639,6 +639,7 @@ export interface CaptainWorkstreamSummary {
   hasPendingQuestion: boolean;
   state?: CaptainWorkstreamState;
   workstreamStatus?: string | null;
+  completionState?: string | null;
   autoMergeSuppressed?: boolean;
   dismissedAt?: string | null;
   isQueued?: boolean;

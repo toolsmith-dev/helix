@@ -47,7 +47,7 @@
     "title": "Flujos de trabajo activos",
     "refresh": "Actualizar flujos de trabajo",
     "close": "Cerrar panel de flujos de trabajo",
-    "clearCompleted": "Limpiar completados",
+    "clearCompleted": "Archivar completados",
     "completed": "Completados ({{count}})",
     "showMore": "Mostrar más ({{remaining}} restantes)",
     "groups": {

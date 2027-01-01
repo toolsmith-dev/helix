@@ -47,7 +47,7 @@
     "title": "Flux de travail actifs",
     "refresh": "Actualiser les flux de travail",
     "close": "Fermer le panneau des flux de travail",
-    "clearCompleted": "Effacer les terminés",
+    "clearCompleted": "Archiver les terminés",
     "completed": "Terminés ({{count}})",
     "showMore": "Afficher plus ({{remaining}} restants)",
     "groups": {

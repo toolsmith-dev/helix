@@ -859,6 +859,8 @@ pub struct CaptainWorkstreamSummary {
     pub has_pending_question: bool,
     pub state: CaptainWorkstreamState,
     pub workstream_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_state: Option<String>,
     #[serde(default)]
     pub auto_merge_suppressed: bool,
     pub dismissed_at: Option<String>,
@@ -4884,6 +4886,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             has_pending_question,
             state,
             workstream_status: child.workstream_status,
+            completion_state: child.completion_state,
             auto_merge_suppressed: child.workstream_auto_merge_suppressed_at.is_some(),
             dismissed_at: if has_active_wakeup {
                 None
@@ -5415,6 +5418,74 @@ pub async fn reconcile_merged_workstream_prs(
 ) -> Vec<String> {
     let lookup = SourceControlWorkstreamPrLookup { db, acp_manager };
     reconcile_merged_workstream_prs_with_lookup(db, acp_manager, summaries, &lookup).await
+}
+
+fn should_auto_archive_workstream(summary: &CaptainWorkstreamSummary) -> bool {
+    if summary.dismissed_at.is_some()
+        || summary.is_running
+        || summary.is_queued
+        || summary.has_pending_permission
+        || summary.has_pending_question
+        || summary.active_wakeup_count.unwrap_or(0) > 0
+        || summary.is_project_captain
+    {
+        return false;
+    }
+    if matches!(
+        summary.state,
+        CaptainWorkstreamState::NeedsYou
+            | CaptainWorkstreamState::Running
+            | CaptainWorkstreamState::Failed
+    ) {
+        return false;
+    }
+    if summary.state == CaptainWorkstreamState::Merged || summary.is_helper {
+        return true;
+    }
+    summary.state == CaptainWorkstreamState::Idle
+        && summary
+            .completion_state
+            .as_deref()
+            .is_some_and(|state| state.trim().eq_ignore_ascii_case("completed"))
+}
+
+/// Persist list-time auto-archiving for completed workstreams and mirror the
+/// dismissal onto the supplied summaries so the current response already
+/// classifies them as completed. Worktree cleanup is intentionally not
+/// performed here. Returns the newly archived session IDs.
+pub async fn auto_archive_completed_workstreams(
+    db: &Db,
+    summaries: &mut [CaptainWorkstreamSummary],
+) -> Vec<String> {
+    let now = Utc::now();
+    let now_rfc3339 = now.to_rfc3339();
+    let mut archived_ids = Vec::new();
+
+    for summary in summaries.iter_mut() {
+        if !should_auto_archive_workstream(summary) {
+            continue;
+        }
+        let Ok(res) = sqlx::query(
+            "UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ? AND workstream_dismissed_at IS NULL",
+        )
+        .bind(now)
+        .bind(&summary.session_id)
+        .execute(db)
+        .await
+        else {
+            continue;
+        };
+        if res.rows_affected() == 0 {
+            continue;
+        }
+        summary.dismissed_at = Some(now_rfc3339.clone());
+        if summary.completed_at.is_none() {
+            summary.completed_at = Some(summary.updated_at.clone());
+        }
+        archived_ids.push(summary.session_id.clone());
+    }
+
+    archived_ids
 }
 
 fn emit_workstream_session_updated(sink: Option<&Arc<dyn EventSink>>, session: &Session) {

@@ -7014,6 +7014,7 @@ pub async fn list_captain_workstreams(
     let mut summaries =
         crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await?;
     let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    let _ = crate::captain::auto_archive_completed_workstreams(db, &mut summaries).await;
     Ok(summaries)
 }
 
@@ -7038,6 +7039,7 @@ pub async fn list_all_workstreams(
     )
     .await?;
     let _ = crate::captain::reconcile_merged_workstream_prs(db, acp_manager, &mut summaries).await;
+    let _ = crate::captain::auto_archive_completed_workstreams(db, &mut summaries).await;
     Ok(summaries)
 }
 

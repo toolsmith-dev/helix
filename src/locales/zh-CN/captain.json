@@ -47,7 +47,7 @@
     "title": "活跃工作流",
     "refresh": "刷新工作流",
     "close": "关闭工作流抽屉",
-    "clearCompleted": "清除已完成",
+    "clearCompleted": "归档已完成",
     "completed": "已完成 ({{count}})",
     "showMore": "显示更多（剩余 {{remaining}} 项）",
     "groups": {
