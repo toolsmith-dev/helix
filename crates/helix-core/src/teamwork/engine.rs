@@ -3622,6 +3622,8 @@ fn terminate_shell_check_process_tree(_pid: u32) {}
 /// `retry_teamwork_task`) before the child exits cleanly.
 struct ShellCheckProcessGuard {
     pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<crate::acp::transports::win_job::WindowsJobObject>,
     stdout_abort: Option<tokio::task::AbortHandle>,
     stderr_abort: Option<tokio::task::AbortHandle>,
 }
@@ -3630,9 +3632,29 @@ impl ShellCheckProcessGuard {
     fn new(pid: Option<u32>) -> Self {
         Self {
             pid,
+            #[cfg(windows)]
+            job: None,
             stdout_abort: None,
             stderr_abort: None,
         }
+    }
+
+    #[cfg(windows)]
+    fn attach_job(&mut self, job: Option<crate::acp::transports::win_job::WindowsJobObject>) {
+        self.job = job;
+    }
+
+    /// Terminates the child and all descendants via an attached Windows Job Object.
+    /// Returns true when the job object handled termination.
+    fn terminate_job(&mut self) -> bool {
+        #[cfg(windows)]
+        {
+            if let Some(job) = self.job.take() {
+                job.terminate();
+                return true;
+            }
+        }
+        false
     }
 
     fn attach_stream_aborts(
@@ -3646,6 +3668,10 @@ impl ShellCheckProcessGuard {
 
     fn disarm(&mut self) {
         self.pid = None;
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            job.clear_kill_on_close();
+        }
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
@@ -3653,8 +3679,10 @@ impl ShellCheckProcessGuard {
 
 impl Drop for ShellCheckProcessGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            terminate_shell_check_process_tree(pid);
+        if !self.terminate_job() {
+            if let Some(pid) = self.pid.take() {
+                terminate_shell_check_process_tree(pid);
+            }
         }
         if let Some(handle) = self.stdout_abort.take() {
             handle.abort();
@@ -3662,6 +3690,15 @@ impl Drop for ShellCheckProcessGuard {
         if let Some(handle) = self.stderr_abort.take() {
             handle.abort();
         }
+    }
+}
+
+async fn terminate_shell_check_process_tree_async(proc_guard: &mut ShellCheckProcessGuard) {
+    if proc_guard.terminate_job() {
+        return;
+    }
+    if let Some(pid) = proc_guard.pid.take() {
+        let _ = tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid)).await;
     }
 }
 
@@ -3724,9 +3761,15 @@ pub async fn run_shell_check_command(
     };
 
     // IMPORTANT: `proc_guard` MUST be declared after `child` so Rust drops `proc_guard` BEFORE
-    // `child` on future cancellation/abort — terminating grandchildren via `taskkill /T` (or
+    // `child` on future cancellation/abort - terminating the job object (or `taskkill /T` /
     // Unix `-pgid`) while the parent shell PID is still alive.
     let mut proc_guard = ShellCheckProcessGuard::new(child.id());
+    #[cfg(windows)]
+    proc_guard.attach_job(
+        child
+            .raw_handle()
+            .and_then(crate::acp::transports::win_job::WindowsJobObject::attach_to_process),
+    );
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -3765,11 +3808,7 @@ pub async fn run_shell_check_command(
             }
         }
         Ok(Err(err)) => {
-            if let Some(pid) = proc_guard.pid {
-                let _ =
-                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
-                        .await;
-            }
+            terminate_shell_check_process_tree_async(&mut proc_guard).await;
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
@@ -3788,11 +3827,7 @@ pub async fn run_shell_check_command(
             }
         }
         Err(_) => {
-            if let Some(pid) = proc_guard.pid {
-                let _ =
-                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
-                        .await;
-            }
+            terminate_shell_check_process_tree_async(&mut proc_guard).await;
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
