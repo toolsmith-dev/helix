@@ -227,6 +227,7 @@
   },
   "memorySaved": {
     "removedFromMemory": "已从记忆中移除",
+    "removeFailed": "无法移除，请重试",
     "savedToMemoryLabel": "已保存到记忆：",
     "removing": "正在移除…",
     "undo": "撤销",

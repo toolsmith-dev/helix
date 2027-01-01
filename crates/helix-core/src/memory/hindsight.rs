@@ -753,6 +753,10 @@ impl MemoryProvider for HindsightMemoryProvider {
             .send()
             .await
             .map_err(|e| self.format_request_error("forget", timeout, &e))?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            // Deleting an already-absent document is a no-op so Undo stays idempotent.
+            return Ok(());
+        }
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();

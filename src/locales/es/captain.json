@@ -227,6 +227,7 @@
   },
   "memorySaved": {
     "removedFromMemory": "Eliminado de la memoria",
+    "removeFailed": "No se pudo eliminar, intenta de nuevo",
     "savedToMemoryLabel": "Guardado en memoria:",
     "removing": "Eliminando…",
     "undo": "Deshacer",

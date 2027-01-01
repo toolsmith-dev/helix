@@ -333,27 +333,22 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
 
     async fn forget(&self, scope: &MemoryScope, id: &str) -> Result<(), String> {
         let (normalized_scope, pid_opt) = validate_local_scope(scope)?;
-        let res = if normalized_scope == "project" {
+        if normalized_scope == "project" {
             let pid = pid_opt.unwrap_or("");
             query("DELETE FROM memories WHERE id = ? AND scope = 'project' AND project_id = ?")
                 .bind(id)
                 .bind(pid)
                 .execute(&self.db)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
         } else {
             query("DELETE FROM memories WHERE id = ? AND scope = 'global'")
                 .bind(id)
                 .execute(&self.db)
                 .await
-                .map_err(|e| e.to_string())?
-        };
-        if res.rows_affected() == 0 {
-            return Err(format!(
-                "Memory '{}' not found in scope '{}'",
-                id, normalized_scope
-            ));
+                .map_err(|e| e.to_string())?;
         }
+        // Deleting an already-absent memory is a no-op so Undo stays idempotent.
         Ok(())
     }
 

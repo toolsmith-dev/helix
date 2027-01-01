@@ -101,4 +101,46 @@ describe("CaptainMemorySavedChip", () => {
       screen.getByText(/Saved 1 of 2 items to memory/i),
     ).toBeInTheDocument();
   });
+
+  it("shows a remove failure message and keeps Undo enabled for a failed single item", () => {
+    const item = makeMemoryEvent("mem-1", "Prefer slide-overs in Simple Mode");
+
+    render(
+      <CaptainMemorySavedChip
+        group={{ id: "g1", items: [item] }}
+        onUndo={vi.fn()}
+        undoneIds={new Set()}
+        failedIds={new Set(["mem-1"])}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("captain-memory-undo-error-mem-1").textContent,
+    ).toBe("Couldn't remove, try again");
+    const undoButton = screen.getByTestId("captain-memory-undo-mem-1");
+    expect((undoButton as HTMLButtonElement).disabled).toBe(false);
+    expect(undoButton.textContent).toContain("Undo");
+  });
+
+  it("shows a per-item remove failure message in grouped view", () => {
+    const item1 = makeMemoryEvent("mem-1", "Always use SearchableConfigSelect");
+    const item2 = makeMemoryEvent("mem-2", "Never commit .helix-worktrees/");
+
+    render(
+      <CaptainMemorySavedChip
+        group={{ id: "g2", items: [item1, item2] }}
+        onUndo={vi.fn()}
+        undoneIds={new Set()}
+        failedIds={new Set(["mem-2"])}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("captain-memory-toggle-view"));
+    expect(
+      screen.getByTestId("captain-memory-undo-error-mem-2").textContent,
+    ).toBe("Couldn't remove, try again");
+    expect(
+      screen.queryByTestId("captain-memory-undo-error-mem-1"),
+    ).not.toBeInTheDocument();
+  });
 });

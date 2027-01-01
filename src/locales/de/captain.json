@@ -227,6 +227,7 @@
   },
   "memorySaved": {
     "removedFromMemory": "Aus dem Speicher entfernt",
+    "removeFailed": "Entfernen fehlgeschlagen, bitte erneut versuchen",
     "savedToMemoryLabel": "Im Speicher gesichert:",
     "removing": "Wird entfernt…",
     "undo": "Rückgängig",

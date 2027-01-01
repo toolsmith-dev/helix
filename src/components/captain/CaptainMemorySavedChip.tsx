@@ -13,6 +13,7 @@ interface CaptainMemorySavedChipProps {
   onUndo: (item: CaptainMemorySavedEvent) => Promise<void> | void;
   undoneIds: Set<string>;
   undoingIds?: Set<string>;
+  failedIds?: Set<string>;
 }
 
 function summarizeMemoryText(content: string, maxLen = 110): string {
@@ -26,6 +27,7 @@ export function CaptainMemorySavedChip({
   onUndo,
   undoneIds,
   undoingIds,
+  failedIds,
 }: CaptainMemorySavedChipProps) {
   const { t } = useTranslation("captain");
   const [expanded, setExpanded] = useState(false);
@@ -37,6 +39,7 @@ export function CaptainMemorySavedChip({
     const item = group.items[0];
     const isUndone = undoneIds.has(item.memoryId);
     const isUndoing = undoingIds?.has(item.memoryId) ?? false;
+    const isFailed = failedIds?.has(item.memoryId) ?? false;
 
     return (
       <div
@@ -69,6 +72,15 @@ export function CaptainMemorySavedChip({
               <RotateCcw className="w-2.5 h-2.5" />
               {isUndoing ? t("memorySaved.removing") : t("memorySaved.undo")}
             </button>
+            {isFailed && (
+              <span
+                role="alert"
+                className="text-[10.5px] text-danger shrink-0"
+                data-testid={`captain-memory-undo-error-${item.memoryId}`}
+              >
+                {t("memorySaved.removeFailed")}
+              </span>
+            )}
           </>
         )}
       </div>
@@ -136,6 +148,7 @@ export function CaptainMemorySavedChip({
           {group.items.map((item) => {
             const isUndone = undoneIds.has(item.memoryId);
             const isUndoing = undoingIds?.has(item.memoryId) ?? false;
+            const isFailed = failedIds?.has(item.memoryId) ?? false;
             return (
               <div
                 key={item.memoryId}
@@ -156,15 +169,28 @@ export function CaptainMemorySavedChip({
                     {t("memorySaved.removed")}
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isUndoing}
-                    onClick={() => void onUndo(item)}
-                    className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 decoration-border hover:decoration-foreground transition-colors disabled:opacity-50 shrink-0"
-                    data-testid={`captain-memory-undo-${item.memoryId}`}
-                  >
-                    {isUndoing ? t("memorySaved.removing") : t("memorySaved.undo")}
-                  </button>
+                  <div className="flex flex-col items-end gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isUndoing}
+                      onClick={() => void onUndo(item)}
+                      className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 decoration-border hover:decoration-foreground transition-colors disabled:opacity-50 shrink-0"
+                      data-testid={`captain-memory-undo-${item.memoryId}`}
+                    >
+                      {isUndoing
+                        ? t("memorySaved.removing")
+                        : t("memorySaved.undo")}
+                    </button>
+                    {isFailed && (
+                      <span
+                        role="alert"
+                        className="text-[10.5px] text-danger"
+                        data-testid={`captain-memory-undo-error-${item.memoryId}`}
+                      >
+                        {t("memorySaved.removeFailed")}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             );

@@ -2121,6 +2121,8 @@ export default function SessionView({
   const [undoingCaptainMemoryIds, setUndoingCaptainMemoryIds] = useState<
     Set<string>
   >(() => new Set());
+  const [failedCaptainMemoryUndoIds, setFailedCaptainMemoryUndoIds] =
+    useState<Set<string>>(() => new Set());
 
   const appendCaptainMemorySaved = useCallback(
     (incoming: CaptainMemorySavedEvent) => {
@@ -2157,6 +2159,12 @@ export default function SessionView({
 
   const handleUndoCaptainMemory = useCallback(
     async (item: CaptainMemorySavedEvent) => {
+      setFailedCaptainMemoryUndoIds((prev) => {
+        if (!prev.has(item.memoryId)) return prev;
+        const next = new Set(prev);
+        next.delete(item.memoryId);
+        return next;
+      });
       setUndoingCaptainMemoryIds((prev) => {
         const next = new Set(prev);
         next.add(item.memoryId);
@@ -2171,6 +2179,11 @@ export default function SessionView({
         });
       } catch (err) {
         console.error("Failed to undo Captain memory:", err);
+        setFailedCaptainMemoryUndoIds((prev) => {
+          const next = new Set(prev);
+          next.add(item.memoryId);
+          return next;
+        });
       } finally {
         setUndoingCaptainMemoryIds((prev) => {
           const next = new Set(prev);
@@ -16133,6 +16146,7 @@ export default function SessionView({
                 onUndo={handleUndoCaptainMemory}
                 undoneIds={undoneCaptainMemoryIds}
                 undoingIds={undoingCaptainMemoryIds}
+                failedIds={failedCaptainMemoryUndoIds}
               />
             ))}
           </div>

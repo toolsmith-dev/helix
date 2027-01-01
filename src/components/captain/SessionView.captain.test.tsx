@@ -1126,6 +1126,79 @@ describe("SessionView Captain Mode integration", () => {
     });
   });
 
+  it("resets Undo and surfaces an error when forgetting a saved memory fails, then clears it on retry", async () => {
+    const undoGate = deferred<void>();
+    forgetMemoryMock.mockImplementationOnce(() => undoGate.promise);
+    forgetMemoryMock.mockResolvedValueOnce(undefined);
+    listMessagesMock.mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "cap-1",
+        role: "user",
+        content: "Always prefer slide-overs in Simple Mode.",
+        attachments: "[]",
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Always prefer slide-overs in Simple Mode."),
+      ).toBeTruthy();
+    });
+
+    await act(async () => {
+      emitEvent("captain-memory-saved", {
+        sessionId: "cap-1",
+        memoryId: "mem-43",
+        content: "Prefer slide-overs in Simple Mode",
+        scope: { scope: "global" },
+        source: "mcp",
+        createdAt: "2026-12-25T00:00:02Z",
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("captain-memory-undo-mem-43"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-memory-undo-mem-43").textContent,
+      ).toContain("Removing");
+    });
+
+    await act(async () => {
+      undoGate.reject(new Error("Memory 'mem-43' not found in scope 'global'"));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-memory-undo-error-mem-43").textContent,
+      ).toBe("Couldn't remove, try again");
+    });
+    const retryButton = screen.getByTestId("captain-memory-undo-mem-43");
+    expect((retryButton as HTMLButtonElement).disabled).toBe(false);
+    expect(retryButton.textContent).toContain("Undo");
+    expect(retryButton.textContent).not.toContain("Removing");
+
+    fireEvent.click(retryButton);
+    await waitFor(() => {
+      expect(screen.getByText(/Removed from memory/i)).toBeTruthy();
+    });
+    expect(
+      screen.queryByTestId("captain-memory-undo-error-mem-43"),
+    ).toBeNull();
+    expect(forgetMemoryMock).toHaveBeenCalledTimes(2);
+  });
+
   it("aliases /clear to onNewSession in Captain threads", async () => {
     const onNewSession = vi.fn();
     listMessagesMock.mockResolvedValue([]);

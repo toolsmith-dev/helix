@@ -69,6 +69,9 @@ async fn local_memory_provider_retains_recalls_pins_forgets_and_clears() {
     assert!(!unpinned.pinned);
 
     provider.forget(&proj, &m2.id).await.unwrap();
+    // Forgetting an already-missing memory is idempotent so a stale Undo chip succeeds.
+    provider.forget(&proj, &m2.id).await.unwrap();
+    provider.forget(&proj, "missing-memory-id").await.unwrap();
     let after_forget = provider.list(&proj, None, 10).await.unwrap();
     assert_eq!(after_forget.len(), 1);
 
@@ -126,6 +129,8 @@ async fn local_memory_enforces_scope_isolation_relevance_scoring_and_unicode() {
         .await
         .is_err());
     assert!(provider.list(&empty_proj, None, 10).await.is_err());
+    assert!(provider.forget(&bad_scope, "missing").await.is_err());
+    assert!(provider.forget(&empty_proj, "missing").await.is_err());
 
     let global = MemoryScope::global();
     let proj_a = MemoryScope::project("proj-a", None);
@@ -172,11 +177,23 @@ async fn local_memory_enforces_scope_isolation_relevance_scoring_and_unicode() {
         .await
         .unwrap();
 
-    // Cross-scope set_pinned & forget must fail and leave target intact
+    // Cross-scope set_pinned must fail; forget is idempotent and must leave the target intact
     assert!(provider.set_pinned(&proj_a, &b_item.id, true).await.is_err());
     assert!(provider.set_pinned(&proj_a, &g_item.id, false).await.is_err());
-    assert!(provider.forget(&proj_a, &b_item.id).await.is_err());
-    assert!(provider.forget(&proj_a, &g_item.id).await.is_err());
+    provider.forget(&proj_a, &b_item.id).await.unwrap();
+    provider.forget(&proj_a, &g_item.id).await.unwrap();
+    assert!(provider
+        .list(&proj_b, None, 10)
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.id == b_item.id));
+    assert!(provider
+        .list(&global, None, 10)
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.id == g_item.id));
 
     // Relevance-only scoring: pinned unrelated item must NOT match "cargo test"
     let recalled = provider.recall(&proj_a, "cargo test", 10).await.unwrap();
@@ -695,6 +712,8 @@ async fn hindsight_openapi_client_payloads_parsing_forget_guard_and_redaction() 
                     )
                 } else if req_line.starts_with("DELETE /v1/default/banks/my%7Bbank%7D/documents/helix-doc-1") {
                     ("200 OK", r#"{"deleted":true}"#.to_string())
+                } else if req_line.starts_with("DELETE ") && req_line.contains("helix-boom") {
+                    ("500 Internal Server Error", r#"{"error":"boom"}"#.to_string())
                 } else if req_line.starts_with("DELETE ") {
                     ("404 Not Found", r#"{"error":"not found"}"#.to_string())
                 } else {
@@ -775,6 +794,10 @@ async fn hindsight_openapi_client_payloads_parsing_forget_guard_and_redaction() 
     // forget rejects non-helix-* document IDs and succeeds for helix-doc-1
     assert!(provider.forget(&scope, "other-doc-1").await.is_err());
     provider.forget(&scope, "helix-doc-1").await.unwrap();
+    // A 404 means the document is already gone (idempotent undo); other HTTP errors still fail
+    provider.forget(&scope, "helix-missing-1").await.unwrap();
+    let forget_err = provider.forget(&scope, "helix-boom").await.unwrap_err();
+    assert!(forget_err.contains("500"));
 
     // Error body truncation (<= 300 chars body) and secret redaction
     let err_scope = MemoryScope {
