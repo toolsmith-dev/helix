@@ -13,6 +13,8 @@ import { cn } from "../lib/utils";
 
 export interface SelectChoice extends ConfigOptionChoice {
   disabled?: boolean;
+  /** Small status badge rendered beside the option label (e.g. "Unavailable"). */
+  badge?: string;
   /** Shorter label shown on narrow (< sm) viewports when the full name would truncate. */
   nameCompact?: string;
 }
@@ -34,6 +36,8 @@ export interface SearchableConfigSelectProps {
   variant?: "form" | "compact" | "pill";
   triggerClassName?: string;
   popoverMinWidth?: number;
+  /** Dims content behind the open popover so it reads clearly above chat cards. */
+  showBackdrop?: boolean;
   disabled?: boolean;
 }
 
@@ -71,6 +75,7 @@ export default function SearchableConfigSelect({
   variant = "form",
   triggerClassName,
   popoverMinWidth = 256,
+  showBackdrop = false,
   disabled = false,
 }: SearchableConfigSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -227,21 +232,40 @@ export default function SearchableConfigSelect({
           triggerClassName,
         )}
       >
-        <span className="truncate flex-1">
-          {activeChoice?.nameCompact ? (
-            <>
-              <span className="sm:hidden">{activeChoice.nameCompact}</span>
-              <span className="hidden sm:inline">{displayLabel}</span>
-            </>
-          ) : (
-            displayLabel
+        <span className="truncate flex-1 flex items-center gap-1.5 min-w-0">
+          <span className="truncate">
+            {activeChoice?.nameCompact ? (
+              <>
+                <span className="sm:hidden">{activeChoice.nameCompact}</span>
+                <span className="hidden sm:inline">{displayLabel}</span>
+              </>
+            ) : (
+              displayLabel
+            )}
+          </span>
+          {activeChoice?.badge && (
+            <span className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-warning">
+              {activeChoice.badge}
+            </span>
           )}
         </span>
-        <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
+        <ChevronDown className="h-3.5 w-3.5 opacity-80 shrink-0" />
       </button>
 
       {isOpen &&
         createPortal(
+          <>
+            {showBackdrop && (
+              <div
+                data-select-backdrop="true"
+                className="fixed inset-0 z-[95] bg-background/30 backdrop-blur-[1px]"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closePopover(false);
+                }}
+              />
+            )}
           <div
             ref={popoverRef}
             data-searchable-select-popover="true"
@@ -259,7 +283,7 @@ export default function SearchableConfigSelect({
                   ? { bottom: position.bottom }
                   : { top: 8 }),
             }}
-            className="z-[100] max-h-72 rounded-lg border border-border bg-card text-card-foreground shadow-lg flex flex-col overflow-hidden"
+            className="z-[100] max-h-72 rounded-lg border border-border bg-card text-card-foreground shadow-2xl ring-1 ring-border/60 flex flex-col overflow-hidden"
           >
             <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
               {optionName}
@@ -355,8 +379,15 @@ export default function SearchableConfigSelect({
                         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-medium">
-                            {choice.name}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate font-medium">
+                              {choice.name}
+                            </span>
+                            {choice.badge && (
+                              <span className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-warning">
+                                {choice.badge}
+                              </span>
+                            )}
                           </div>
                           {choice.description && (
                             <div className="whitespace-normal break-words text-[10px] leading-snug text-muted-foreground">
@@ -373,7 +404,8 @@ export default function SearchableConfigSelect({
                 })
               )}
             </div>
-          </div>,
+          </div>
+          </>,
           document.body,
         )}
     </>

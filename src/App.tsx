@@ -8022,6 +8022,7 @@ function App() {
                     }
                     onBrowseWorkflowLibrary={(pid) => openWorkflowLibrary(pid)}
                     onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
+                    onEditWorkflow={handleEditWorkflowFromLibrary}
                     onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
                     onTeamworkDrawerOpened={handleTeamworkDrawerOpened}
                     compact={visibleSessions.length > 1}
@@ -8585,6 +8586,7 @@ function App() {
                         openWorkflowLibrary(pid)
                       }
                       onCreateNewWorkflow={(pid) => openNewWorkflowEditor(pid)}
+                      onEditWorkflow={handleEditWorkflowFromLibrary}
                       onSaveAsWorkflow={handleSaveAsWorkflowFromRun}
                       onTeamworkDrawerOpened={handleTeamworkDrawerOpened}
                       onDetachWindow={

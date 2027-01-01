@@ -1,9 +1,11 @@
 import {
+  type CSSProperties,
   forwardRef,
   useCallback,
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +16,8 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
+  ChevronRight,
+  Loader2,
   Pencil,
   SlidersHorizontal,
   Users,
@@ -49,6 +53,18 @@ export interface WorkflowLaunchBarPreflight {
   onConfirm: () => void;
   onCancel: () => void;
   isLaunching?: boolean;
+  onOpenAgentSettings?: () => void;
+  onEditWorkflow?: () => void;
+}
+
+export interface WorkflowPrimaryInputBinding {
+  label: string;
+  value: string;
+  placeholder?: string;
+  required?: boolean;
+  missing?: boolean;
+  testId?: string;
+  onChange: (value: string) => void;
 }
 
 export interface WorkflowLaunchBarProps {
@@ -62,19 +78,72 @@ export interface WorkflowLaunchBarProps {
   onChangePresetOverride?: (presetId: string | null) => void;
   /** Binding preflight returned by `preview_workflow_run` for the pending launch. */
   preflight?: WorkflowLaunchBarPreflight | null;
+  /** Binding for the main composer textarea so the mobile parameters sheet can edit it inline. */
+  primaryInput?: WorkflowPrimaryInputBinding | null;
+  /** Presets discovered as unavailable during a preview, keyed by preset id. */
+  presetUnavailableReasons?: Readonly<Record<string, string>>;
+  /** Inline validation alert mirrored into the mobile parameters sheet header. */
+  validationMessage?: string | null;
   isMobile?: boolean;
   disabled?: boolean;
 }
 
-/** Renders the `preview_workflow_run` summary: actor bindings, skipped layers, warnings and errors. */
+function humanizeActorRole(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  const roleInParens = /\(role:\s*([^)]+)\)/i.exec(trimmed);
+  if (roleInParens?.[1]) {
+    return formatWorkflowInputLabel(roleInParens[1].replace(/_/g, " "));
+  }
+  if (/^stages?\[/i.test(trimmed)) return "";
+  const rolePath = /^roles?\.([^.]+)/i.exec(trimmed);
+  if (rolePath?.[1]) {
+    return formatWorkflowInputLabel(rolePath[1].replace(/_/g, " "));
+  }
+  if (/[:./\[\]]/.test(trimmed)) {
+    const tail = trimmed.split(/[:./\[\]]/).filter(Boolean).pop() ?? trimmed;
+    return formatWorkflowInputLabel(tail.replace(/_/g, " "));
+  }
+  return formatWorkflowInputLabel(trimmed.replace(/_/g, " "));
+}
+
+function extractBlockedAgentRef(
+  errors: NonNullable<WorkflowBindingPreview["errors"]>,
+): string | null {
+  for (const error of errors) {
+    const message = error.message ?? "";
+    const match =
+      /kind\s+['"]([^'"]+)['"]/i.exec(message) ??
+      /\b(?:agent|preset)\s+['"]([^'"]+)['"]/i.exec(message);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+function formatPillDisplayValue(label: string, rawValue: string): string {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return "";
+  if (
+    label &&
+    trimmed.toLowerCase().startsWith(`${label.toLowerCase()} `)
+  ) {
+    return trimmed.slice(label.length + 1);
+  }
+  return rawValue;
+}
+
+/** Renders the `preview_workflow_run` summary: a calm human overview with technical details behind disclosure. */
 export function WorkflowLaunchPreflightPanel({
   preflight,
   disabled = false,
+  isMobile = false,
 }: {
   preflight: WorkflowLaunchBarPreflight;
   disabled?: boolean;
+  isMobile?: boolean;
 }) {
   const { t } = useTranslation("workflows");
+  const [showTechnical, setShowTechnical] = useState(false);
   const preview = preflight.preview;
   const errors = preview.errors ?? [];
   const report = preview.bindingReport ?? [];
@@ -87,64 +156,125 @@ export function WorkflowLaunchPreflightPanel({
     Boolean(preflight.isLaunching) ||
     (requiresConfirmation && !preflight.confirmedFallback);
 
-  return (
-    <div
-      data-testid="workflow-launch-preflight"
-      data-policy={policy}
-      data-requires-confirmation={requiresConfirmation ? "true" : "false"}
-      data-blocked={hardBlocked ? "true" : "false"}
-      role="region"
-      aria-label={t("launchBar.preflight.title")}
-      className={cn(
-        "mx-2.5 sm:mx-3 mt-1.5 mb-1 rounded-lg border px-2.5 py-2 text-[11px] min-w-0",
-        hardBlocked
-          ? "border-danger/45 bg-danger/[0.06]"
-          : requiresConfirmation
-            ? "border-warning/45 bg-warning/[0.06]"
-            : "border-border/70 bg-muted/25",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="inline-flex items-center gap-1.5 min-w-0 font-semibold text-foreground">
-          {hardBlocked || requiresConfirmation ? (
-            <AlertTriangle
-              className="h-3.5 w-3.5 shrink-0 text-warning"
-              aria-hidden="true"
-            />
-          ) : (
-            <Check
-              className="h-3.5 w-3.5 shrink-0 text-success"
-              aria-hidden="true"
-            />
-          )}
-          <span className="truncate">{t("launchBar.preflight.title")}</span>
-          <span
-            data-testid="workflow-preflight-policy"
-            className={cn(
-              "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold shrink-0",
-              policy === "fallback"
-                ? "border-warning/40 bg-warning/10 text-warning"
-                : "border-info/40 bg-info/10 text-info",
-            )}
-          >
-            {policy === "fallback"
-              ? t("launchBar.preflight.policyFallback")
-              : t("launchBar.preflight.policyStrict")}
-          </span>
-        </div>
-        <button
-          type="button"
-          data-testid="workflow-preflight-close-btn"
-          aria-label={t("launchBar.preflight.closeAria")}
-          onClick={preflight.onCancel}
-          className="inline-flex items-center justify-center h-5 w-5 rounded text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
-        >
-          <X className="h-3 w-3" aria-hidden="true" />
-        </button>
-      </div>
+  const roleLabels = useMemo(() => {
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    for (const error of errors) {
+      const label =
+        humanizeActorRole(error.actor) || humanizeActorRole(error.path);
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        labels.push(label);
+      }
+    }
+    if (labels.length === 0) {
+      for (const entry of report) {
+        const label =
+          humanizeActorRole(entry.actor) ||
+          (entry.role ? humanizeActorRole(entry.role) : "");
+        if (label && !seen.has(label)) {
+          seen.add(label);
+          labels.push(label);
+        }
+      }
+    }
+    return labels;
+  }, [errors, report]);
 
+  const rolesText = roleLabels.join(", ");
+  const actorWarningsCount = report.reduce(
+    (sum, entry) => sum + (entry.warnings?.length ?? 0),
+    0,
+  );
+  const noticeCount = warnings.length + actorWarningsCount;
+  const fallbackCount = report.length;
+  const technicalCount =
+    errors.length + report.length + warnings.length + actorWarningsCount;
+  const blockedAgentRef = extractBlockedAgentRef(errors);
+
+  const headline = requiresConfirmation
+    ? t("launchBar.preflight.localDefaultsHeadline")
+    : hardBlocked
+      ? t("launchBar.preflight.blockedHeadline")
+      : t("launchBar.preflight.readyHeadline");
+
+  const summaryLines: string[] = [];
+  if (requiresConfirmation) {
+    if (roleLabels.length > 0) {
+      summaryLines.push(
+        roleLabels.length === 1
+          ? t("launchBar.preflight.roleNeedsAgent_one", { role: rolesText })
+          : t("launchBar.preflight.roleNeedsAgent_other", {
+              count: roleLabels.length,
+              roles: rolesText,
+            }),
+      );
+    }
+    summaryLines.push(
+      fallbackCount === 1
+        ? t("launchBar.preflight.fallbackBindings_one", {
+            count: fallbackCount,
+          })
+        : t("launchBar.preflight.fallbackBindings_other", {
+            count: fallbackCount,
+          }),
+    );
+  } else if (hardBlocked) {
+    const primaryRole = roleLabels[0] ?? blockedAgentRef ?? "";
+    const displayRoles =
+      roleLabels.length > 0 ? roleLabels.slice(0, 2).join(", ") : primaryRole;
+    summaryLines.push(
+      blockedAgentRef
+        ? t("launchBar.preflight.blockedWithAgent", {
+            role: displayRoles,
+            agent: blockedAgentRef,
+          })
+        : t("launchBar.preflight.blockedRole", { role: displayRoles }),
+    );
+    if (errors.length > 1) {
+      summaryLines.push(
+        errors.length - 1 === 1
+          ? t("launchBar.preflight.blockedMore_one", {
+              count: errors.length - 1,
+            })
+          : t("launchBar.preflight.blockedMore_other", {
+              count: errors.length - 1,
+            }),
+      );
+    }
+  } else if (noticeCount === 0) {
+    summaryLines.push(t("launchBar.preflight.fallbackPolicyResolved"));
+  } else {
+    summaryLines.push(
+      noticeCount === 1
+        ? t("launchBar.preflight.fallbackPolicyWithNotices_one", {
+            count: noticeCount,
+          })
+        : t("launchBar.preflight.fallbackPolicyWithNotices_other", {
+            count: noticeCount,
+          }),
+    );
+  }
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || preflight.isLaunching) return;
+      if (document.querySelector('[data-searchable-select-popover="true"]')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      preflight.onCancel();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isMobile, preflight]);
+
+  const rawDetails = (
+    <>
       {errors.length > 0 && (
-        <div data-testid="workflow-preflight-errors" className="mt-1.5 space-y-1">
+        <div data-testid="workflow-preflight-errors" className="space-y-1">
           <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
             {requiresConfirmation
               ? t("launchBar.preflight.errorsFallbackTitle")
@@ -169,7 +299,7 @@ export function WorkflowLaunchPreflightPanel({
       )}
 
       {(report.length > 0 || warnings.length > 0) && (
-        <div className="mt-1.5 space-y-1">
+        <div className="space-y-1">
           <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
             {requiresConfirmation
               ? t("launchBar.preflight.fallbackSummaryTitle")
@@ -275,10 +405,120 @@ export function WorkflowLaunchPreflightPanel({
           ))}
         </div>
       )}
+    </>
+  );
 
-      {requiresConfirmation && (
-        <div className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5">
-          <label className="flex items-start gap-1.5 cursor-pointer select-none text-[11px] text-warning">
+  const panelContent = (
+    <div
+      data-testid="workflow-launch-preflight"
+      data-policy={policy}
+      data-requires-confirmation={requiresConfirmation ? "true" : "false"}
+      data-blocked={hardBlocked ? "true" : "false"}
+      role={isMobile ? "dialog" : "region"}
+      aria-modal={isMobile ? "true" : undefined}
+      aria-label={t("launchBar.preflight.title")}
+      className={cn(
+        "text-[11px] min-w-0 flex flex-col overflow-hidden",
+        isMobile
+          ? "flex-1 min-h-0 bg-card"
+          : cn(
+              "mx-2.5 sm:mx-3 mt-1.5 mb-1 rounded-xl border max-h-[min(30vh,230px)]",
+              hardBlocked
+                ? "border-danger/45 bg-danger/[0.06]"
+                : requiresConfirmation
+                  ? "border-warning/45 bg-warning/[0.06]"
+                  : "border-border/70 bg-muted/25",
+            ),
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 min-w-0 shrink-0 px-2.5 py-2 border-b border-border/60 bg-muted/20">
+        <div className="inline-flex items-center gap-1.5 min-w-0 font-semibold text-foreground">
+          {hardBlocked || requiresConfirmation ? (
+            <AlertTriangle
+              className={cn(
+                "h-3.5 w-3.5 shrink-0",
+                hardBlocked ? "text-danger" : "text-warning",
+              )}
+              aria-hidden="true"
+            />
+          ) : (
+            <Check
+              className="h-3.5 w-3.5 shrink-0 text-success"
+              aria-hidden="true"
+            />
+          )}
+          <span className="truncate">{t("launchBar.preflight.title")}</span>
+          <span
+            data-testid="workflow-preflight-policy"
+            className={cn(
+              "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold shrink-0",
+              policy === "fallback"
+                ? "border-info/40 bg-info/10 text-info"
+                : "border-border/70 bg-background/70 text-muted-foreground",
+            )}
+          >
+            {policy === "fallback"
+              ? t("launchBar.preflight.policyFallback")
+              : t("launchBar.preflight.policyStrict")}
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="workflow-preflight-close-btn"
+          aria-label={t("launchBar.preflight.closeAria")}
+          onClick={preflight.onCancel}
+          className="inline-flex items-center justify-center h-5 w-5 rounded text-muted-foreground hover:text-foreground hover:bg-accent shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        className={cn(
+          "flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-2",
+          isMobile ? "px-4 py-3" : "px-2.5 py-2",
+        )}
+      >
+        <div className="rounded-lg border border-border/70 bg-background/80 px-2.5 py-2 min-w-0">
+          <div className="flex items-start gap-1.5 min-w-0">
+            {hardBlocked ? (
+              <AlertTriangle
+                className="h-3.5 w-3.5 shrink-0 text-danger mt-0.5"
+                aria-hidden="true"
+              />
+            ) : requiresConfirmation ? (
+              <AlertTriangle
+                className="h-3.5 w-3.5 shrink-0 text-warning mt-0.5"
+                aria-hidden="true"
+              />
+            ) : (
+              <Check
+                className="h-3.5 w-3.5 shrink-0 text-success mt-0.5"
+                aria-hidden="true"
+              />
+            )}
+            <div className="min-w-0">
+              <div
+                data-testid="workflow-preflight-summary-headline"
+                className="text-[11.5px] font-semibold text-foreground break-words"
+              >
+                {headline}
+              </div>
+              {summaryLines.map((line, idx) => (
+                <p
+                  key={`${idx}-${line}`}
+                  data-testid={`workflow-preflight-summary-line-${idx}`}
+                  className="text-[10.5px] leading-snug text-muted-foreground mt-0.5 break-words"
+                >
+                  {line}
+                </p>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {requiresConfirmation && (
+          <label className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 cursor-pointer select-none">
             <input
               type="checkbox"
               data-testid="workflow-preflight-fallback-confirm"
@@ -289,36 +529,97 @@ export function WorkflowLaunchPreflightPanel({
               }
               className="mt-0.5 rounded border-input accent-primary"
             />
-            <span className="min-w-0">
-              <span className="font-semibold block">
-                {t("launchBar.preflight.fallbackConfirmLabel")}
-              </span>
-              <span className="text-[10px] text-warning/90 block">
-                {t("launchBar.preflight.fallbackConfirmHint")}
-              </span>
+            <span className="min-w-0 text-[11px] font-semibold text-foreground leading-snug">
+              {t("launchBar.preflight.fallbackConfirmLabel")}
             </span>
           </label>
-        </div>
-      )}
+        )}
 
-      <div className="mt-2 flex items-center justify-end gap-1.5">
+        {technicalCount > 0 && (
+          <div>
+            <button
+              type="button"
+              data-testid="workflow-preflight-technical-toggle"
+              aria-expanded={showTechnical}
+              onClick={() => setShowTechnical((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded text-[10.5px] font-semibold text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ChevronRight
+                className={cn(
+                  "h-3 w-3 shrink-0 transition-transform",
+                  showTechnical && "rotate-90",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {t("launchBar.preflight.technicalDetails", {
+                  count: technicalCount,
+                })}
+              </span>
+            </button>
+            {showTechnical && (
+              <div
+                data-testid="workflow-preflight-technical-details"
+                className="mt-1.5 space-y-1.5"
+              >
+                {rawDetails}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div
+        className={cn(
+          "flex items-center justify-end gap-1.5 shrink-0 border-t border-border/70 bg-muted/15",
+          isMobile
+            ? "px-4 py-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
+            : "px-2.5 py-2",
+        )}
+      >
         <button
           type="button"
           data-testid="workflow-preflight-cancel-btn"
           disabled={Boolean(preflight.isLaunching)}
           onClick={preflight.onCancel}
-          className="inline-flex items-center h-6 px-2 rounded-md border border-border bg-background hover:bg-accent text-[10.5px] font-semibold text-foreground disabled:opacity-50"
+          className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-[10.5px] font-semibold text-foreground disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {t("launchBar.preflight.cancelButton")}
         </button>
-        {!hardBlocked && (
+        {hardBlocked ? (
+          <>
+            {preflight.onEditWorkflow && (
+              <button
+                type="button"
+                data-testid="workflow-preflight-edit-workflow-btn"
+                onClick={preflight.onEditWorkflow}
+                className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-[10.5px] font-semibold text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t("launchBar.preflight.editWorkflow")}
+              </button>
+            )}
+            {preflight.onOpenAgentSettings && (
+              <button
+                type="button"
+                data-testid="workflow-preflight-open-agent-settings-btn"
+                onClick={preflight.onOpenAgentSettings}
+                className="inline-flex items-center h-7 px-2.5 rounded-md bg-primary text-primary-foreground hover:opacity-90 text-[10.5px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t("launchBar.preflight.openAgentSettings")}
+              </button>
+            )}
+          </>
+        ) : (
           <button
             type="button"
             data-testid="workflow-preflight-confirm-btn"
             disabled={launchDisabled}
             onClick={preflight.onConfirm}
-            className="inline-flex items-center h-6 px-2.5 rounded-md bg-primary text-primary-foreground hover:opacity-90 text-[10.5px] font-semibold disabled:opacity-50"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-primary text-primary-foreground hover:opacity-90 text-[10.5px] font-semibold disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
+            {preflight.isLaunching && (
+              <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
+            )}
             {requiresConfirmation
               ? t("launchBar.preflight.confirmFallbackButton")
               : t("launchBar.preflight.confirmButton")}
@@ -327,6 +628,35 @@ export function WorkflowLaunchPreflightPanel({
       </div>
     </div>
   );
+
+  if (isMobile && typeof document !== "undefined") {
+    return createPortal(
+      <div
+        data-testid="workflow-preflight-mobile-backdrop"
+        className="fixed inset-0 z-[60] flex items-end justify-center bg-black/55 backdrop-blur-[1px]"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !preflight.isLaunching) {
+            preflight.onCancel();
+          }
+        }}
+      >
+        <div
+          data-testid="workflow-preflight-mobile-sheet"
+          className="w-full max-w-lg rounded-t-2xl border-t border-x border-border bg-card text-card-foreground shadow-2xl max-h-[80dvh] min-h-0 flex flex-col overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="w-9 h-1 rounded-full bg-muted-foreground/30 mx-auto mt-2.5 mb-1 shrink-0"
+            aria-hidden="true"
+          />
+          {panelContent}
+        </div>
+      </div>,
+      document.body,
+    );
+  }
+
+  return panelContent;
 }
 
 const MOBILE_BREAKPOINT_QUERY = "(max-width: 639px)";
@@ -392,6 +722,9 @@ const WorkflowLaunchBar = forwardRef<
     presetOverrideId = null,
     onChangePresetOverride,
     preflight = null,
+    primaryInput = null,
+    presetUnavailableReasons,
+    validationMessage,
     isMobile,
     disabled = false,
   },
@@ -403,9 +736,16 @@ const WorkflowLaunchBar = forwardRef<
     readIsMobileViewport,
   );
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [morePopoverStyle, setMorePopoverStyle] = useState<
+    CSSProperties | undefined
+  >(undefined);
 
   const fieldInputRefs = useRef<Record<string, HTMLElement | null>>({});
   const fieldContainerRefs = useRef<Record<string, HTMLElement | null>>({});
+  const primaryInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const morePopoverRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -438,11 +778,82 @@ const WorkflowLaunchBar = forwardRef<
     () => setMobileSheetOpen(false),
   );
 
-  // Close mobile sheet if workflow changes or viewport switches back to desktop
+  useHistoryOverlay(
+    `workflow-launch-preflight:${instanceId}`,
+    resolvedIsMobile && Boolean(preflight),
+    () => preflight?.onCancel(),
+  );
+
+  // Close mobile sheet / overflow popover if workflow changes or viewport switches back to desktop
   useEffect(() => {
     setMobileSheetOpen(false);
+    setMoreOpen(false);
     pendingFocusKeyRef.current = null;
   }, [workflow.workflowId, resolvedIsMobile]);
+
+  useLayoutEffect(() => {
+    if (!moreOpen || resolvedIsMobile) {
+      setMorePopoverStyle(undefined);
+      return;
+    }
+    const updatePosition = () => {
+      const button = moreButtonRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const viewportWidth = window.innerWidth || 1280;
+      const viewportHeight = window.innerHeight || 800;
+      const width = Math.min(320, Math.max(220, viewportWidth - 16));
+      const left = Math.max(8, Math.min(rect.left, viewportWidth - width - 8));
+      const bottom = Math.max(8, viewportHeight - rect.top + 8);
+      const maxHeight = Math.max(160, Math.min(300, viewportHeight - bottom - 8));
+      setMorePopoverStyle({
+        left: `${left}px`,
+        bottom: `${bottom}px`,
+        width: `${width}px`,
+        maxHeight: `${maxHeight}px`,
+      });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [moreOpen, resolvedIsMobile]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        (target instanceof Element &&
+          (target.closest('[data-workflow-more-popover="true"]') ||
+            target.closest('[data-searchable-select-popover="true"]'))) ||
+        moreButtonRef.current?.contains(target) ||
+        morePopoverRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMoreOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[data-searchable-select-popover="true"]')) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
 
   const secondaryInputs = useMemo(
     () => getSecondaryWorkflowInputs(workflow),
@@ -452,6 +863,11 @@ const WorkflowLaunchBar = forwardRef<
   const showPresetOverride = Boolean(
     presets && presets.length > 0 && onChangePresetOverride,
   );
+  const primaryRequired = Boolean(primaryInput?.required);
+  const primaryMissingValue = Boolean(
+    primaryRequired && !(primaryInput?.value ?? "").trim(),
+  );
+  const primaryInputId = `${instanceId}-primary`;
 
   const computedMissingKeys = useMemo(() => {
     if (missingKeys !== undefined) {
@@ -483,19 +899,38 @@ const WorkflowLaunchBar = forwardRef<
 
   const presetChoices = useMemo<SelectChoice[]>(() => {
     if (!presets || presets.length === 0) return [];
-    return presets.map((preset) => ({
-      value: preset.id,
-      name: preset.name,
-      description: preset.description || undefined,
-    }));
-  }, [presets]);
+    return presets.map((preset) => {
+      const unavailableReason = presetUnavailableReasons?.[preset.id];
+      return {
+        value: preset.id,
+        name: preset.name,
+        description: unavailableReason
+          ? `${t("launchBar.presetUnavailable")} — ${unavailableReason}`
+          : preset.description || undefined,
+        disabled: Boolean(unavailableReason),
+        badge: unavailableReason ? t("launchBar.presetUnavailable") : undefined,
+      };
+    });
+  }, [presets, presetUnavailableReasons, t]);
 
   const activePresetOverride = useMemo(() => {
     if (!presetOverrideId || !presets) return null;
     return presets.find((p) => p.id === presetOverrideId) ?? null;
   }, [presetOverrideId, presets]);
 
+  const activePresetUnavailableReason = activePresetOverride
+    ? presetUnavailableReasons?.[activePresetOverride.id]
+    : undefined;
+
   const focusFieldByKey = useCallback((key: string): boolean => {
+    if (key === "__primary__") {
+      const primaryEl = primaryInputRef.current;
+      if (primaryEl && typeof primaryEl.focus === "function") {
+        primaryEl.focus();
+        return true;
+      }
+      return false;
+    }
     const directEl = fieldInputRefs.current[key];
     if (directEl && typeof directEl.focus === "function") {
       directEl.focus();
@@ -541,15 +976,20 @@ const WorkflowLaunchBar = forwardRef<
     ref,
     () => ({
       focusFirstMissing: () => {
-        const targetKey =
+        const missingSecondaryKey =
           firstMissingSecondaryKey ??
           validateWorkflowInputs(workflow, values, "").missingKeys[0] ??
           null;
+        const targetKey =
+          missingSecondaryKey ?? (primaryMissingValue ? "__primary__" : null);
         if (!targetKey) return false;
         if (resolvedIsMobile && !mobileSheetOpen) {
           pendingFocusKeyRef.current = targetKey;
           setMobileSheetOpen(true);
           return true;
+        }
+        if (targetKey === "__primary__" && !resolvedIsMobile) {
+          return false;
         }
         return focusFieldByKey(targetKey);
       },
@@ -564,6 +1004,7 @@ const WorkflowLaunchBar = forwardRef<
       resolvedIsMobile,
       mobileSheetOpen,
       focusFieldByKey,
+      primaryMissingValue,
     ],
   );
 
@@ -583,6 +1024,53 @@ const WorkflowLaunchBar = forwardRef<
     [onChangeValue],
   );
 
+  const mobileSummaryEntries = useMemo(() => {
+    const entries: Array<{
+      key: string;
+      label: string;
+      value: string;
+      gateHighlight: boolean;
+    }> = [];
+    for (const [key, spec] of secondaryInputs) {
+      const label = getInputLabel(key, spec);
+      if (spec.type === "boolean") {
+        const boolVal = toBooleanValue(values[key], spec);
+        entries.push({
+          key,
+          label,
+          value: boolVal
+            ? t("launchBar.booleanOn")
+            : t("launchBar.booleanOff"),
+          gateHighlight: false,
+        });
+        continue;
+      }
+      const rawValue = toDisplayString(values[key]);
+      entries.push({
+        key,
+        label,
+        value: formatPillDisplayValue(label, rawValue) || "—",
+        gateHighlight: isGateEnumHighlight(key, spec, rawValue),
+      });
+    }
+    if (showPresetOverride) {
+      entries.push({
+        key: "__team",
+        label: t("launchBar.teamOverrideLabel"),
+        value:
+          activePresetOverride?.name ?? t("launchBar.teamOverrideDefault"),
+        gateHighlight: false,
+      });
+    }
+    return entries;
+  }, [
+    secondaryInputs,
+    values,
+    showPresetOverride,
+    activePresetOverride,
+    t,
+  ]);
+
   const showStrip = secondaryInputs.length > 0 || showPresetOverride;
   if (!showStrip && !preflight) {
     return null;
@@ -592,6 +1080,7 @@ const WorkflowLaunchBar = forwardRef<
       <WorkflowLaunchPreflightPanel
         preflight={preflight}
         disabled={disabled}
+        isMobile={resolvedIsMobile}
       />
     ) : null;
   }
@@ -600,11 +1089,34 @@ const WorkflowLaunchBar = forwardRef<
     (count, [key]) => (missingKeySet.has(key) ? count + 1 : count),
     0,
   );
-  const hasHighlightedMissing = shouldShowErrorRing && missingCount > 0;
-
+  const primaryHighlightedMissing = Boolean(
+    shouldShowErrorRing &&
+      (primaryInput?.missing || primaryMissingValue),
+  );
+  const hasHighlightedMissing =
+    shouldShowErrorRing && (missingCount > 0 || primaryMissingValue);
+  const totalMobileMissing =
+    missingCount + (primaryMissingValue ? 1 : 0);
+  const mobileFirstMissingLabel = primaryMissingValue
+    ? primaryInput?.label ?? ""
+    : (() => {
+        for (const [key, spec] of secondaryInputs) {
+          if (missingKeySet.has(key)) return getInputLabel(key, spec);
+        }
+        return "";
+      })();
   if (resolvedIsMobile) {
-    const previewItems = secondaryInputs.slice(0, 2);
-    const extraCount = Math.max(0, secondaryInputs.length - previewItems.length);
+    const previewEntries = mobileSummaryEntries.slice(0, 2);
+    const extraEntry = mobileSummaryEntries[2] ?? null;
+    const extraRemaining = Math.max(0, mobileSummaryEntries.length - 3);
+    const mobileMissingFooter =
+      totalMobileMissing === 0
+        ? t("launchBar.allFieldsReady")
+        : totalMobileMissing === 1
+          ? t("launchBar.missingFieldFooter", {
+              field: mobileFirstMissingLabel,
+            })
+          : t("launchBar.missingFields", { count: totalMobileMissing });
 
     return (
       <>
@@ -637,8 +1149,8 @@ const WorkflowLaunchBar = forwardRef<
               disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer",
             )}
           >
-            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
-              {missingCount > 0 ? (
+            <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
+              {totalMobileMissing > 0 ? (
                 <span
                   data-testid="workflow-launch-bar-mobile-missing"
                   className={cn(
@@ -650,69 +1162,63 @@ const WorkflowLaunchBar = forwardRef<
                 >
                   <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>
-                    {t("launchBar.missingFields", { count: missingCount })}
+                    {t("launchBar.missingFieldCue", {
+                      field: mobileFirstMissingLabel,
+                    })}
                   </span>
+                  {totalMobileMissing > 1 && (
+                    <span className="font-mono">+{totalMobileMissing - 1}</span>
+                  )}
                 </span>
-              ) : null}
-
-              {previewItems.map(([key, spec]) => {
-                const label = getInputLabel(key, spec);
-                const isMissing = missingKeySet.has(key);
-                if (isMissing && missingCount > 0) {
-                  return null;
-                }
-                const strVal =
-                  spec.type === "boolean"
-                    ? toBooleanValue(values[key], spec)
-                      ? t("launchBar.booleanOn")
-                      : t("launchBar.booleanOff")
-                    : toDisplayString(values[key]);
-                const gateHighlight = isGateEnumHighlight(key, spec, strVal);
-                return (
-                  <span
-                    key={key}
-                    className={cn(
-                      "inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border text-[10.5px] min-w-0 max-w-[130px] overflow-hidden",
-                      gateHighlight
-                        ? "border-warning/35 bg-warning/[0.08] text-warning"
-                        : "border-border/80 bg-background text-foreground",
-                    )}
-                  >
-                    <span className="text-muted-foreground font-medium shrink-0">
-                      {label}:
-                    </span>
+              ) : (
+                <>
+                  {previewEntries.map((entry) => (
                     <span
+                      key={entry.key}
                       className={cn(
-                        "truncate font-semibold",
-                        spec.type !== "boolean" && !gateHighlight && "font-mono text-[10px]",
+                        "inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border text-[10.5px] min-w-0 max-w-[130px] overflow-hidden",
+                        entry.gateHighlight
+                          ? "border-warning/35 bg-warning/[0.08] text-warning"
+                          : "border-border/80 bg-background text-foreground",
                       )}
                     >
-                      {strVal || "—"}
+                      <span className="text-muted-foreground font-medium shrink-0">
+                        {entry.label}:
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate font-semibold",
+                          !entry.gateHighlight && "font-mono text-[10px]",
+                        )}
+                      >
+                        {entry.value}
+                      </span>
                     </span>
-                  </span>
-                );
-              })}
-
-              {extraCount > 0 && missingCount === 0 && (
-                <span className="inline-flex items-center h-[22px] px-1.5 rounded-md border border-border/70 bg-muted/60 text-[10px] font-medium text-muted-foreground shrink-0">
-                  +{extraCount}
-                </span>
-              )}
-
-              {secondaryInputs.length === 0 && showPresetOverride && (
-                <span className="inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border border-border/80 bg-background text-[10.5px] min-w-0 max-w-full overflow-hidden">
-                  <Users
-                    className="h-3 w-3 text-loop shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="text-muted-foreground font-medium shrink-0">
-                    {t("launchBar.teamOverrideLabel")}:
-                  </span>
-                  <span className="truncate font-semibold text-foreground">
-                    {activePresetOverride?.name ??
-                      t("launchBar.teamOverrideDefault")}
-                  </span>
-                </span>
+                  ))}
+                  {extraEntry && (
+                    <span
+                      data-testid="workflow-launch-bar-mobile-more"
+                      title={mobileSummaryEntries
+                        .slice(2)
+                        .map((entry) => `${entry.label}: ${entry.value}`)
+                        .join(" · ")}
+                      className={cn(
+                        "inline-flex items-center gap-1 h-[22px] px-1.5 rounded-md border text-[10.5px] min-w-0 max-w-[160px] overflow-hidden",
+                        extraEntry.gateHighlight
+                          ? "border-warning/35 bg-warning/[0.08] text-warning"
+                          : "border-border/80 bg-background text-foreground",
+                      )}
+                    >
+                      <span className="text-muted-foreground font-medium shrink-0">
+                        {extraEntry.label}:
+                      </span>
+                      <span className="truncate font-semibold">
+                        {extraEntry.value}
+                        {extraRemaining > 0 ? ` · +${extraRemaining}` : ""}
+                      </span>
+                    </span>
+                  )}
+                </>
               )}
             </div>
 
@@ -748,33 +1254,107 @@ const WorkflowLaunchBar = forwardRef<
                   aria-hidden="true"
                 />
 
-                <div className="px-4 pt-1 pb-3 border-b border-border/75 flex items-start justify-between gap-3 shrink-0">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                      <Zap
-                        className="h-3.5 w-3.5 text-success shrink-0"
+                <div className="px-4 pt-1 pb-3 border-b border-border/75 shrink-0 space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                        <Zap
+                          className="h-3.5 w-3.5 text-success shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          {t("launchBar.sheet.title")}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                        {t("launchBar.sheet.subtitle", { name: workflow.name })}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="workflow-launch-bar-sheet-close"
+                      aria-label={t("launchBar.sheet.closeAria")}
+                      onClick={() => setMobileSheetOpen(false)}
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  {validationMessage && (
+                    <div
+                      role="alert"
+                      data-testid="workflow-launch-bar-sheet-alert"
+                      className="rounded-lg border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-[11px] font-medium text-danger flex items-start gap-1.5"
+                    >
+                      <AlertCircle
+                        className="h-3.5 w-3.5 shrink-0 mt-0.5"
                         aria-hidden="true"
                       />
-                      <span className="truncate">
-                        {t("launchBar.sheet.title")}
+                      <span className="min-w-0 break-words">
+                        {validationMessage}
                       </span>
                     </div>
-                    <p className="text-xs text-muted-foreground mt-0.5 truncate">
-                      {t("launchBar.sheet.subtitle", { name: workflow.name })}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="workflow-launch-bar-sheet-close"
-                    aria-label={t("launchBar.sheet.closeAria")}
-                    onClick={() => setMobileSheetOpen(false)}
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  )}
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 space-y-3.5">
+                  {primaryInput && (
+                    <div
+                      data-testid="workflow-param-primary-wrapper"
+                      className="space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={primaryInputId}
+                          className="text-xs font-semibold text-foreground"
+                        >
+                          {primaryInput.label}
+                        </label>
+                        <span
+                          className={cn(
+                            "text-[10px] font-semibold uppercase tracking-wide",
+                            primaryHighlightedMissing
+                              ? "text-warning"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {primaryInput.required
+                            ? t("launchBar.requiredBadge")
+                            : t("launchBar.optionalBadge")}
+                        </span>
+                      </div>
+                      <textarea
+                        ref={(el) => {
+                          primaryInputRef.current = el;
+                        }}
+                        id={primaryInputId}
+                        data-testid={
+                          primaryInput.testId ?? "workflow-param-primary-input"
+                        }
+                        rows={4}
+                        aria-label={
+                          primaryInput.required
+                            ? t("launchBar.requiredAria", {
+                                label: primaryInput.label,
+                              })
+                            : primaryInput.label
+                        }
+                        aria-invalid={
+                          primaryHighlightedMissing || undefined
+                        }
+                        disabled={disabled}
+                        value={primaryInput.value}
+                        placeholder={primaryInput.placeholder}
+                        onChange={(e) => primaryInput.onChange(e.target.value)}
+                        className={cn(
+                          "w-full px-3 py-2 rounded-lg border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-y disabled:opacity-50",
+                          primaryHighlightedMissing
+                            ? "border-warning/60 ring-1 ring-warning/70 bg-warning/[0.06]"
+                            : "border-input",
+                        )}
+                      />
+                    </div>
+                  )}
                   {secondaryInputs.map(([key, spec]) => {
                     const label = getInputLabel(key, spec);
                     const fieldId = `${instanceId}-mobile-${key}`;
@@ -816,21 +1396,37 @@ const WorkflowLaunchBar = forwardRef<
                                 </p>
                               )}
                             </div>
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0",
-                                boolVal
-                                  ? "bg-success/20 text-success"
-                                  : "bg-muted text-muted-foreground",
-                              )}
-                            >
-                              {boolVal && (
-                                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              )}
-                              <span>
+                            <span className="inline-flex items-center gap-2 shrink-0">
+                              <span
+                                className={cn(
+                                  "text-[11px] font-semibold",
+                                  boolVal
+                                    ? "text-success"
+                                    : "text-muted-foreground",
+                                )}
+                              >
                                 {boolVal
                                   ? t("launchBar.booleanOn")
                                   : t("launchBar.booleanOff")}
+                              </span>
+                              <span
+                                data-testid={`workflow-param-switch-${key}`}
+                                aria-hidden="true"
+                                className={cn(
+                                  "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors",
+                                  boolVal
+                                    ? "border-success/60 bg-success/30"
+                                    : "border-border bg-muted",
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "inline-block h-3 w-3 rounded-full transition-transform",
+                                    boolVal
+                                      ? "translate-x-3.5 bg-success"
+                                      : "translate-x-0.5 bg-muted-foreground",
+                                  )}
+                                />
                               </span>
                             </span>
                           </button>
@@ -895,6 +1491,7 @@ const WorkflowLaunchBar = forwardRef<
                             }
                             variant="form"
                             stopPropagation={true}
+                            showBackdrop={true}
                             disabled={disabled}
                             triggerClassName={cn(
                               "rounded-lg",
@@ -1090,6 +1687,7 @@ const WorkflowLaunchBar = forwardRef<
                         variant="form"
                         popoverMinWidth={300}
                         stopPropagation={true}
+                        showBackdrop={true}
                         disabled={disabled}
                         triggerClassName="rounded-lg"
                       />
@@ -1099,16 +1697,15 @@ const WorkflowLaunchBar = forwardRef<
 
                 <div className="px-4 py-3 border-t border-border/75 bg-muted/20 flex items-center justify-between gap-3 shrink-0">
                   <span
+                    data-testid="workflow-launch-bar-sheet-status"
                     className={cn(
                       "text-xs font-medium truncate",
-                      missingCount > 0
+                      totalMobileMissing > 0
                         ? "text-warning"
                         : "text-success",
                     )}
                   >
-                    {missingCount > 0
-                      ? t("launchBar.missingFields", { count: missingCount })
-                      : t("launchBar.allFieldsReady")}
+                    {mobileMissingFooter}
                   </span>
                   <button
                     type="button"
@@ -1127,6 +1724,7 @@ const WorkflowLaunchBar = forwardRef<
             <WorkflowLaunchPreflightPanel
               preflight={preflight}
               disabled={disabled}
+              isMobile={resolvedIsMobile}
             />
           )}
       </>
@@ -1134,320 +1732,444 @@ const WorkflowLaunchBar = forwardRef<
   }
 
   // Desktop inline parameter pill strip
-  return (
-    <>
-    <div
-      data-testid="workflow-launch-bar"
-      data-mobile="false"
-      role="region"
-      aria-label={t("launchBar.ariaLabel")}
-      className="border-b border-border/60 bg-muted/25 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center gap-1.5 min-w-0 max-w-full"
-    >
-      {secondaryInputs.map(([key, spec]) => {
-        const label = getInputLabel(key, spec);
-        const fieldId = `${instanceId}-desktop-${key}`;
-        const isMissing = missingKeySet.has(key);
-        const isHighlightedMissing = shouldShowErrorRing && isMissing;
-        const ariaLabel = spec.required
-          ? t("launchBar.requiredAria", { label })
-          : label;
+  const visibleSecondaryKeys = new Set<string>();
+  let visibleSlots = 0;
+  for (const [key, spec] of secondaryInputs) {
+    if (spec.required || missingKeySet.has(key)) {
+      visibleSecondaryKeys.add(key);
+      visibleSlots += 1;
+    }
+  }
+  for (const [key, spec] of secondaryInputs) {
+    if (visibleSecondaryKeys.has(key) || spec.required) continue;
+    if (visibleSlots < 3) {
+      visibleSecondaryKeys.add(key);
+      visibleSlots += 1;
+    }
+  }
+  const teamInOverflow = Boolean(
+    showPresetOverride &&
+      onChangePresetOverride &&
+      !activePresetOverride &&
+      visibleSlots >= 3,
+  );
+  const visibleSecondaryInputs = secondaryInputs.filter(([key]) =>
+    visibleSecondaryKeys.has(key),
+  );
+  const overflowInputs = secondaryInputs.filter(
+    ([key]) => !visibleSecondaryKeys.has(key),
+  );
+  const overflowCount = overflowInputs.length + (teamInOverflow ? 1 : 0);
 
-        if (spec.type === "boolean") {
-          const boolVal = toBooleanValue(values[key], spec);
-          const stateLabel = boolVal
-            ? t("launchBar.booleanOn")
-            : t("launchBar.booleanOff");
-          return (
-            <span
-              key={key}
-              className="relative inline-flex min-w-0 max-w-full group/toggle"
-            >
+  const renderDesktopField = (key: string, spec: WorkflowInputSpec) => {
+    const label = getInputLabel(key, spec);
+    const fieldId = `${instanceId}-desktop-${key}`;
+    const isMissing = missingKeySet.has(key);
+    const isHighlightedMissing = shouldShowErrorRing && isMissing;
+    const ariaLabel = spec.required
+      ? t("launchBar.requiredAria", { label })
+      : label;
+
+    if (spec.type === "boolean") {
+      const boolVal = toBooleanValue(values[key], spec);
+      const stateLabel = boolVal
+        ? t("launchBar.booleanOn")
+        : t("launchBar.booleanOff");
+      return (
+        <button
+          key={key}
+          ref={(el) => {
+            fieldInputRefs.current[key] = el;
+          }}
+          id={fieldId}
+          type="button"
+          data-testid={`workflow-param-toggle-${key}`}
+          aria-pressed={boolVal}
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation();
+            onChangeValue(key, !boolVal);
+          }}
+          className={cn(
+            "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
+            boolVal
+              ? "border-success/45 bg-success/10 text-foreground hover:bg-success/15"
+              : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
+          )}
+        >
+          <span className="truncate">
+            {label}
+            {spec.required && (
               <span
-                role="tooltip"
-                className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-0.5 text-[10px] font-medium text-popover-foreground shadow-lg opacity-0 transition-opacity group-hover/toggle:opacity-100 group-focus-within/toggle:opacity-100 z-50"
-              >
-                {label}: {stateLabel}
-              </span>
-              <button
-                ref={(el) => {
-                  fieldInputRefs.current[key] = el;
-                }}
-                id={fieldId}
-                type="button"
-                data-testid={`workflow-param-toggle-${key}`}
-                aria-pressed={boolVal}
-                disabled={disabled}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChangeValue(key, !boolVal);
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
-                  boolVal
-                    ? "border-success/45 bg-success/12 text-success hover:bg-success/20"
-                    : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
-                )}
-              >
-                {boolVal ? (
-                  <Check
-                    className="h-3 w-3 shrink-0 text-success"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 rounded-full border border-muted-foreground/60 shrink-0"
-                  />
-                )}
-                <span className="truncate">{label}</span>
-              </button>
-            </span>
-          );
-        }
-
-        if (spec.type === "enum") {
-          const strVal = toDisplayString(values[key]);
-          const gateHighlight = isGateEnumHighlight(key, spec, strVal);
-          const choices: SelectChoice[] = (spec.values ?? []).map((option) => ({
-            value: option,
-            name: option,
-          }));
-          return (
-            <div
-              key={key}
-              ref={(el) => {
-                fieldContainerRefs.current[key] = el;
-              }}
-              data-testid={`workflow-param-pill-${key}`}
-              data-missing={isHighlightedMissing ? "true" : "false"}
-              className={cn(
-                "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0",
-                isHighlightedMissing
-                  ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
-                  : isMissing
-                    ? "border-warning/45 bg-background"
-                    : gateHighlight
-                      ? "border-warning/35 bg-warning/[0.07] hover:border-warning/55"
-                      : "border-border/80 bg-background hover:border-primary/45",
-                disabled && "opacity-50",
-              )}
-            >
-              <span className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none">
-                {label}
-                {spec.required && (
-                  <span className="text-warning" aria-hidden="true">
-                    {" "}*
-                  </span>
-                )}
-                :
-              </span>
-              <SearchableConfigSelect
-                id={fieldId}
-                dataTestId={`workflow-param-select-${key}`}
-                ariaLabel={ariaLabel}
-                optionName={label}
-                choices={choices}
-                value={strVal}
-                onChange={(nextVal) => onChangeValue(key, nextVal)}
-                placeholder={
-                  spec.placeholder || t("launchBar.selectPlaceholder")
-                }
-                variant="pill"
-                stopPropagation={true}
-                disabled={disabled}
-                triggerClassName={cn(
-                  "h-full gap-1 text-[11px] max-w-[140px] min-w-0",
-                  gateHighlight
-                    ? "text-warning font-semibold"
-                    : strVal
-                      ? "font-mono text-[10.5px] font-semibold text-foreground"
-                      : "font-normal text-muted-foreground",
-                )}
-              />
-            </div>
-          );
-        }
-
-        if (spec.type === "number") {
-          const strVal = toDisplayString(values[key]);
-          const charLen = Math.max(
-            4,
-            Math.min(12, (strVal || spec.placeholder || "0").length + 1),
-          );
-          return (
-            <div
-              key={key}
-              data-testid={`workflow-param-pill-${key}`}
-              data-missing={isHighlightedMissing ? "true" : "false"}
-              className={cn(
-                "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
-                isHighlightedMissing
-                  ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
-                  : isMissing
-                    ? "border-warning/45 bg-background"
-                    : "border-border/80 bg-background hover:border-primary/45",
-                disabled && "opacity-50",
-              )}
-            >
-              <label
-                htmlFor={fieldId}
-                className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none cursor-text"
-              >
-                {label}
-                {spec.required && (
-                  <span className="text-warning" aria-hidden="true">
-                    {" "}*
-                  </span>
-                )}
-                :
-              </label>
-              <input
-                ref={(el) => {
-                  fieldInputRefs.current[key] = el;
-                }}
-                id={fieldId}
-                data-testid={`workflow-param-input-${key}`}
-                type="number"
-                inputMode="decimal"
-                aria-label={ariaLabel}
-                aria-invalid={isHighlightedMissing || undefined}
-                disabled={disabled}
-                value={strVal}
-                placeholder={spec.placeholder || "0"}
-                style={{ width: `${charLen}ch` }}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => handleNumberInputChange(key, e.target.value)}
-                className="min-w-[36px] max-w-[100px] bg-transparent border-0 outline-none p-0 font-mono text-[10.5px] font-semibold text-foreground placeholder:font-sans placeholder:font-normal placeholder:text-muted-foreground/70 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-              />
-              <Pencil
-                className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
+                className="text-warning text-[10px] font-semibold"
                 aria-hidden="true"
-              />
-            </div>
-          );
-        }
-
-        // string & non-primary text
-        const strVal = toDisplayString(values[key]);
-        const placeholderText =
-          spec.placeholder || t("launchBar.textPlaceholder");
-        const isLongText = spec.type === "text";
-        const charLen = Math.max(
-          isLongText ? 12 : 6,
-          Math.min(
-            isLongText ? 26 : 20,
-            (strVal || placeholderText).length + 1,
-          ),
-        );
-
-        return (
-          <div
-            key={key}
-            data-testid={`workflow-param-pill-${key}`}
-            data-missing={isHighlightedMissing ? "true" : "false"}
+              >
+                *
+              </span>
+            )}
+          </span>
+          <span
+            data-testid={`workflow-param-switch-${key}`}
+            aria-hidden="true"
             className={cn(
-              "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
-              isHighlightedMissing
-                ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
-                : isMissing
-                  ? "border-warning/45 bg-background"
-                  : "border-border/80 bg-background hover:border-primary/45",
-              disabled && "opacity-50",
+              "relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border transition-colors",
+              boolVal
+                ? "border-success/60 bg-success/30"
+                : "border-border bg-muted",
             )}
           >
-            <label
-              htmlFor={fieldId}
-              className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none cursor-text"
-            >
-              {label}
-              {spec.required && (
-                <span className="text-warning" aria-hidden="true">
-                  {" "}*
-                </span>
-              )}
-              :
-            </label>
-            <input
-              ref={(el) => {
-                fieldInputRefs.current[key] = el;
-              }}
-              id={fieldId}
-              data-testid={`workflow-param-input-${key}`}
-              type="text"
-              aria-label={ariaLabel}
-              aria-invalid={isHighlightedMissing || undefined}
-              disabled={disabled}
-              value={strVal}
-              placeholder={placeholderText}
-              style={{ width: `${charLen}ch` }}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => onChangeValue(key, e.target.value)}
+            <span
               className={cn(
-                "min-w-[52px] bg-transparent border-0 outline-none p-0 text-foreground placeholder:font-sans placeholder:font-normal placeholder:text-muted-foreground/70",
-                isLongText
-                  ? "max-w-[220px] font-sans text-[11px] font-medium"
-                  : "max-w-[180px] font-mono text-[10.5px] font-semibold",
+                "inline-block h-2.5 w-2.5 rounded-full transition-transform",
+                boolVal
+                  ? "translate-x-3 bg-success"
+                  : "translate-x-0.5 bg-muted-foreground",
               )}
             />
-            <Pencil
-              className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
-              aria-hidden="true"
-            />
-          </div>
-        );
-      })}
+          </span>
+          <span
+            className={cn(
+              "text-[10px] font-semibold shrink-0",
+              boolVal ? "text-success" : "text-muted-foreground",
+            )}
+          >
+            {stateLabel}
+          </span>
+        </button>
+      );
+    }
 
-      {showPresetOverride && onChangePresetOverride && (
+    if (spec.type === "enum") {
+      const strVal = toDisplayString(values[key]);
+      const gateHighlight = isGateEnumHighlight(key, spec, strVal);
+      const choices: SelectChoice[] = (spec.values ?? []).map((option) => ({
+        value: option,
+        name: option,
+      }));
+      return (
         <div
-          data-testid="workflow-param-preset-pill"
+          key={key}
+          ref={(el) => {
+            fieldContainerRefs.current[key] = el;
+          }}
+          data-testid={`workflow-param-pill-${key}`}
+          data-missing={isHighlightedMissing ? "true" : "false"}
           className={cn(
-            "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0 sm:ml-auto",
-            activePresetOverride
-              ? "border-loop/40 bg-loop/10 text-loop hover:border-loop/60"
-              : "border-border/80 bg-background text-muted-foreground hover:border-loop/45",
+            "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0",
+            isHighlightedMissing
+              ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
+              : isMissing
+                ? "border-warning/45 bg-background"
+                : gateHighlight
+                  ? "border-warning/35 bg-warning/[0.07] hover:border-warning/55"
+                  : "border-border/80 bg-background hover:border-primary/45",
             disabled && "opacity-50",
           )}
         >
-          <Users
-            className={cn(
-              "h-3 w-3 shrink-0",
-              activePresetOverride
-                ? "text-loop"
-                : "text-muted-foreground",
-            )}
-            aria-hidden="true"
-          />
           <span className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none">
-            {t("launchBar.teamOverrideLabel")}:
+            {label}
+            {spec.required && (
+              <span
+                className="text-warning text-[10px] font-semibold"
+                aria-hidden="true"
+              >
+                *
+              </span>
+            )}
+            :
           </span>
           <SearchableConfigSelect
-            id={`${instanceId}-desktop-preset`}
-            dataTestId="workflow-param-preset-override"
-            ariaLabel={t("launchBar.teamOverrideAria")}
-            optionName={t("launchBar.teamOverrideLabel")}
-            choices={presetChoices}
-            value={presetOverrideId ?? ""}
-            onChange={(nextVal) =>
-              onChangePresetOverride(nextVal ? nextVal : null)
-            }
-            emptyOptionLabel={t("launchBar.teamOverrideDefault")}
+            id={fieldId}
+            dataTestId={`workflow-param-select-${key}`}
+            ariaLabel={ariaLabel}
+            optionName={label}
+            choices={choices}
+            value={strVal}
+            onChange={(nextVal) => onChangeValue(key, nextVal)}
+            placeholder={spec.placeholder || t("launchBar.selectPlaceholder")}
             variant="pill"
-            popoverMinWidth={300}
             stopPropagation={true}
+            showBackdrop={true}
             disabled={disabled}
             triggerClassName={cn(
-              "h-full gap-1 text-[11px] max-w-[150px] min-w-0",
-              activePresetOverride
-                ? "text-loop font-semibold"
-                : "text-foreground/85 font-medium",
+              "h-full gap-1 text-[11px] max-w-[140px] min-w-0",
+              gateHighlight
+                ? "text-warning font-semibold"
+                : strVal
+                  ? "font-mono text-[10.5px] font-semibold text-foreground"
+                  : "font-normal text-muted-foreground",
             )}
           />
         </div>
+      );
+    }
+
+    if (spec.type === "number") {
+      const strVal = toDisplayString(values[key]);
+      const charLen = Math.max(
+        4,
+        Math.min(12, (strVal || spec.placeholder || "0").length + 1),
+      );
+      return (
+        <div
+          key={key}
+          data-testid={`workflow-param-pill-${key}`}
+          data-missing={isHighlightedMissing ? "true" : "false"}
+          className={cn(
+            "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
+            isHighlightedMissing
+              ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
+              : isMissing
+                ? "border-warning/45 bg-background"
+                : "border-border/80 bg-background hover:border-primary/45",
+            disabled && "opacity-50",
+          )}
+        >
+          <label
+            htmlFor={fieldId}
+            className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none cursor-text"
+          >
+            {label}
+            {spec.required && (
+              <span
+                className="text-warning text-[10px] font-semibold"
+                aria-hidden="true"
+              >
+                *
+              </span>
+            )}
+            :
+          </label>
+          <input
+            ref={(el) => {
+              fieldInputRefs.current[key] = el;
+            }}
+            id={fieldId}
+            data-testid={`workflow-param-input-${key}`}
+            type="number"
+            inputMode="decimal"
+            aria-label={ariaLabel}
+            aria-invalid={isHighlightedMissing || undefined}
+            disabled={disabled}
+            value={strVal}
+            placeholder={spec.placeholder || "0"}
+            style={{ width: `${charLen}ch` }}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => handleNumberInputChange(key, e.target.value)}
+            className="min-w-[36px] max-w-[100px] bg-transparent border-0 outline-none p-0 font-mono text-[10.5px] font-semibold text-foreground placeholder:font-sans placeholder:font-normal placeholder:text-muted-foreground/70 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          />
+          <Pencil
+            className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
+            aria-hidden="true"
+          />
+        </div>
+      );
+    }
+
+    // string & non-primary text
+    const strVal = toDisplayString(values[key]);
+    const placeholderText = spec.placeholder || t("launchBar.textPlaceholder");
+    const isLongText = spec.type === "text";
+    const charLen = Math.max(
+      isLongText ? 12 : 6,
+      Math.min(isLongText ? 26 : 20, (strVal || placeholderText).length + 1),
+    );
+
+    return (
+      <div
+        key={key}
+        data-testid={`workflow-param-pill-${key}`}
+        data-missing={isHighlightedMissing ? "true" : "false"}
+        className={cn(
+          "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] transition-colors max-w-full min-w-0 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/50",
+          isHighlightedMissing
+            ? "ring-1 ring-warning/70 border-warning/60 bg-warning/10"
+            : isMissing
+              ? "border-warning/45 bg-background"
+              : "border-border/80 bg-background hover:border-primary/45",
+          disabled && "opacity-50",
+        )}
+      >
+        <label
+          htmlFor={fieldId}
+          className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none cursor-text"
+        >
+          {label}
+          {spec.required && (
+            <span
+              className="text-warning text-[10px] font-semibold"
+              aria-hidden="true"
+            >
+              *
+            </span>
+          )}
+          :
+        </label>
+        <input
+          ref={(el) => {
+            fieldInputRefs.current[key] = el;
+          }}
+          id={fieldId}
+          data-testid={`workflow-param-input-${key}`}
+          type="text"
+          aria-label={ariaLabel}
+          aria-invalid={isHighlightedMissing || undefined}
+          disabled={disabled}
+          value={strVal}
+          placeholder={placeholderText}
+          style={{ width: `${charLen}ch` }}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => onChangeValue(key, e.target.value)}
+          className={cn(
+            "min-w-[52px] bg-transparent border-0 outline-none p-0 text-foreground placeholder:font-sans placeholder:font-normal placeholder:text-muted-foreground/70",
+            isLongText
+              ? "max-w-[220px] font-sans text-[11px] font-medium"
+              : "max-w-[180px] font-mono text-[10.5px] font-semibold",
+          )}
+        />
+        <Pencil
+          className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70"
+          aria-hidden="true"
+        />
+      </div>
+    );
+  };
+
+  const renderPresetOverridePill = (inPopover = false) => {
+    if (!showPresetOverride || !onChangePresetOverride) return null;
+    const unavailable = Boolean(activePresetUnavailableReason);
+    return (
+      <div
+        data-testid="workflow-param-preset-pill"
+        className={cn(
+          "inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-md border text-[11px] transition-colors max-w-full min-w-0",
+          !inPopover && "sm:ml-auto",
+          unavailable
+            ? "border-warning/45 bg-warning/10 text-warning"
+            : activePresetOverride
+              ? "border-loop/40 bg-loop/10 text-loop hover:border-loop/60"
+              : "border-border/80 bg-background text-muted-foreground hover:border-loop/45",
+          disabled && "opacity-50",
+        )}
+      >
+        {unavailable ? (
+          <AlertTriangle
+            className="h-3 w-3 shrink-0 text-warning"
+            aria-hidden="true"
+          />
+        ) : (
+          <Users
+            className={cn(
+              "h-3 w-3 shrink-0",
+              activePresetOverride ? "text-loop" : "text-muted-foreground",
+            )}
+            aria-hidden="true"
+          />
+        )}
+        <span className="text-[11px] font-medium text-muted-foreground whitespace-nowrap shrink-0 select-none">
+          {t("launchBar.teamOverrideLabel")}:
+        </span>
+        <SearchableConfigSelect
+          id={`${instanceId}-desktop-preset`}
+          dataTestId="workflow-param-preset-override"
+          ariaLabel={t("launchBar.teamOverrideAria")}
+          optionName={t("launchBar.teamOverrideLabel")}
+          choices={presetChoices}
+          value={presetOverrideId ?? ""}
+          onChange={(nextVal) =>
+            onChangePresetOverride(nextVal ? nextVal : null)
+          }
+          emptyOptionLabel={t("launchBar.teamOverrideDefault")}
+          variant="pill"
+          popoverMinWidth={300}
+          stopPropagation={true}
+          showBackdrop={true}
+          disabled={disabled}
+          triggerClassName={cn(
+            "h-full gap-1 text-[11px] max-w-[150px] min-w-0",
+            unavailable
+              ? "text-warning font-semibold"
+              : activePresetOverride
+                ? "text-loop font-semibold"
+                : "text-foreground/85 font-medium",
+          )}
+        />
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div
+        data-testid="workflow-launch-bar"
+        data-mobile="false"
+        role="region"
+        aria-label={t("launchBar.ariaLabel")}
+        className="border-b border-border/60 bg-muted/25 px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center gap-1.5 min-w-0 max-w-full"
+      >
+        {visibleSecondaryInputs.map(([key, spec]) =>
+          renderDesktopField(key, spec),
+        )}
+
+        {overflowCount > 0 && (
+          <button
+            ref={moreButtonRef}
+            type="button"
+            data-testid="workflow-more-options-btn"
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            aria-label={t("launchBar.moreOptionsAria")}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMoreOpen((prev) => !prev);
+            }}
+            className={cn(
+              "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[10.5px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+              moreOpen
+                ? "border-primary/50 bg-primary/12 text-primary"
+                : "border-border/80 bg-background text-muted-foreground hover:text-foreground hover:border-primary/45",
+            )}
+          >
+            <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t("launchBar.moreOptions", { count: overflowCount })}</span>
+          </button>
+        )}
+
+        {!teamInOverflow && renderPresetOverridePill(false)}
+      </div>
+
+      {moreOpen &&
+        morePopoverStyle &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={morePopoverRef}
+            data-workflow-more-popover="true"
+            role="dialog"
+            aria-label={t("launchBar.moreOptionsTitle")}
+            style={morePopoverStyle}
+            className="fixed z-[80] rounded-xl border border-border bg-card text-card-foreground shadow-2xl p-2.5 overflow-y-auto space-y-2"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {t("launchBar.moreOptionsTitle")}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {overflowInputs.map(([key, spec]) =>
+                renderDesktopField(key, spec),
+              )}
+              {teamInOverflow && renderPresetOverridePill(true)}
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {preflight && (
+        <WorkflowLaunchPreflightPanel
+          preflight={preflight}
+          disabled={disabled}
+        />
       )}
-    </div>
-    {preflight && (
-      <WorkflowLaunchPreflightPanel preflight={preflight} disabled={disabled} />
-    )}
     </>
   );
 });

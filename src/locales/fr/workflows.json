@@ -6,6 +6,8 @@
     "mobileTitle": "Choisir un workflow",
     "closeAria": "Fermer le sélecteur d'orchestration",
     "shortcutHint": "/wf",
+    "scrollMore": "Autres workflows ci-dessous",
+    "workflowAutoTeamNote": "Équipe auto est activée. Choisir un workflow passe d'Équipe auto à ce workflow.",
     "tabs": {
       "ariaLabel": "Onglets du mode d'orchestration",
       "workflows": "Workflows",
@@ -40,6 +42,12 @@
       "checks_other": "{{count}} contrôles",
       "loops_one": "{{count}} boucle",
       "loops_other": "{{count}} boucles",
+      "steps_one": "{{count}} étape",
+      "steps_other": "{{count}} étapes",
+      "approvals_one": "{{count}} validation",
+      "approvals_other": "{{count}} validations",
+      "inputs_one": "{{count}} entrée",
+      "inputs_other": "{{count}} entrées",
       "invalidBadge": "Invalide"
     },
     "autoPanel": {
@@ -52,7 +60,14 @@
     "empty": {
       "noWorkflows": "Aucun workflow trouvé pour le moment.",
       "noSearchMatches": "Aucun workflow ne correspond à « {{query}} ».",
-      "createHint": "Ajoutez des workflows YAML dans .helix/workflows/ ou créez-en un dans la bibliothèque."
+      "createHint": "Ajoutez des workflows YAML dans .helix/workflows/ ou créez-en un dans la bibliothèque.",
+      "clearSearch": "Effacer la recherche",
+      "browseLibrary": "Bibliothèque",
+      "newWorkflow": "+ Nouveau workflow"
+    },
+    "presets": {
+      "defaultBadge": "Par défaut",
+      "selectCue": "Sélectionner"
     },
     "footer": {
       "autoTeamToggle": "Équipe auto",
@@ -74,6 +89,7 @@
   "launchBar": {
     "ariaLabel": "Paramètres de lancement du workflow",
     "requiredBadge": "Requis",
+    "optionalBadge": "Facultatif",
     "requiredAria": "{{label}} (requis)",
     "booleanOn": "Activé",
     "booleanOff": "Désactivé",
@@ -85,6 +101,12 @@
     "teamOverrideAria": "Remplacement du préréglage d'équipe",
     "missingFields_one": "{{count}} champ requis",
     "missingFields_other": "{{count}} champs requis",
+    "missingFieldCue": "{{field}} requis",
+    "missingFieldFooter": "Ajoutez {{field}} pour lancer",
+    "moreOptions": "Plus d'options (+{{count}})",
+    "moreOptionsAria": "Afficher plus d'options du workflow",
+    "moreOptionsTitle": "Plus d'options",
+    "presetUnavailable": "Indisponible",
     "allFieldsReady": "Prêt à lancer",
     "tapToEdit": "Appuyer pour modifier",
     "parametersCount_one": "{{count}} paramètre",
@@ -103,6 +125,23 @@
       "closeAria": "Fermer la vérification des bindings",
       "policyStrict": "Strict",
       "policyFallback": "Fallback",
+      "readyHeadline": "Prêt à lancer",
+      "localDefaultsHeadline": "Valeurs locales par défaut nécessaires pour ce lancement",
+      "blockedHeadline": "Impossible de lancer ce workflow pour l'instant",
+      "roleNeedsAgent_one": "{{role}} a besoin d'un agent introuvable sur cette machine.",
+      "roleNeedsAgent_other": "{{roles}} ont besoin d'agents introuvables sur cette machine.",
+      "fallbackBindings_one": "{{count}} binding de fallback utilisera vos valeurs locales par défaut.",
+      "fallbackBindings_other": "{{count}} bindings de fallback utiliseront vos valeurs locales par défaut.",
+      "fallbackPolicyWithNotices_one": "Tous les rôles ont été résolus avec les valeurs locales par défaut ({{count}} avis).",
+      "fallbackPolicyWithNotices_other": "Tous les rôles ont été résolus avec les valeurs locales par défaut ({{count}} avis).",
+      "fallbackPolicyResolved": "Tous les rôles ont été résolus avec les valeurs locales par défaut.",
+      "blockedWithAgent": "Lancement impossible : {{role}} requiert un agent ({{agent}}) non configuré sur cette machine.",
+      "blockedRole": "Lancement impossible : {{role}} a besoin d'un agent non configuré sur cette machine.",
+      "blockedMore_one": "{{count}} autre problème bloquant.",
+      "blockedMore_other": "{{count}} autres problèmes bloquants.",
+      "technicalDetails": "Détails techniques ({{count}})",
+      "openAgentSettings": "Ouvrir les réglages des agents",
+      "editWorkflow": "Modifier le workflow",
       "errorsBlockingTitle": "Lancement bloqué par des erreurs de binding",
       "errorsFallbackTitle": "Les bindings stricts nécessitent un fallback",
       "fallbackSummaryTitle": "Bindings de fallback qui seront utilisés",
@@ -115,16 +154,15 @@
       "modelDefault": "Par défaut de l'agent",
       "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
       "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
-      "fallbackConfirmLabel": "Utiliser mes valeurs par défaut pour les bindings manquants",
-      "fallbackConfirmHint": "Ce workflow est strict. Confirmez pour autoriser explicitement le fallback pour ce lancement.",
-      "confirmFallbackButton": "Lancer avec fallback",
+      "fallbackConfirmLabel": "Autoriser les valeurs locales par défaut pour ce lancement",
+      "confirmFallbackButton": "Lancer avec les valeurs par défaut",
       "confirmButton": "Lancer",
       "cancelButton": "Annuler"
     }
   },
   "slash": {
     "headerTitle": "Workflows",
-    "headerHint": "Sélectionnez un workflow à associer",
+    "headerHint": "Saisissez pour filtrer · ↑↓ naviguer · Entrée associer",
     "emptyTitle": "Aucun workflow correspondant",
     "emptyQuery": "Aucun workflow correspondant à « {{query}} »",
     "keyboardHint": "↑↓ naviguer · Entrée sélectionner · Échap fermer"
@@ -138,7 +176,9 @@
     "validationMissingFields": "Renseignez les champs requis avant le lancement : {{fields}}",
     "validationMissingPrimary": "Renseignez {{field}} avant de lancer ce workflow.",
     "launchFailed": "Échec du lancement du workflow : {{error}}",
-    "preflightFailed": "Impossible de prévisualiser les bindings du workflow : {{error}}",
+    "preflightFailed": "Impossible de vérifier les bindings des agents : {{error}}",
+    "previewRetry": "Réessayer",
+    "checkingBindings": "Vérification des bindings des agents…",
     "launchStarted": "Workflow {{name}} lancé"
   },
   "library": {

@@ -675,9 +675,15 @@ describe("TeamworkComposerControl", () => {
       expect(
         screen.getByTestId("workflow-source-badge-builtin"),
       ).toHaveTextContent("Blueprint");
-      expect(screen.getByTestId("workflow-pipeline-feature-ship")).toHaveTextContent(
-        "Spec → Gate → 2|| Impl → Check → Loop(3) → PR",
+      expect(
+        screen.getByTestId("workflow-description-feature-ship"),
+      ).toHaveTextContent("Spec, gate, parallel implementation, check, loop, and PR.");
+      expect(screen.getByTestId("workflow-meta-feature-ship")).toHaveTextContent(
+        "8 steps · 1 approval",
       );
+      expect(
+        screen.getByTestId("workflow-option-feature-ship"),
+      ).not.toHaveAttribute("title");
       expect(screen.getByText("Invalid")).toBeInTheDocument();
 
       // Selecting a workflow calls onSelectWorkflow and closes popover
@@ -719,6 +725,8 @@ describe("TeamworkComposerControl", () => {
     });
 
     it("filters workflows via search input and handles empty search results", () => {
+      const onBrowseWorkflowLibrary = vi.fn();
+      const onCreateNewWorkflow = vi.fn();
       render(
         <TeamworkComposerControl
           enabled={false}
@@ -728,6 +736,8 @@ describe("TeamworkComposerControl", () => {
           workflows={SAMPLE_WORKFLOWS}
           selectedWorkflow={null}
           onSelectWorkflow={vi.fn()}
+          onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+          onCreateNewWorkflow={onCreateNewWorkflow}
           isMobile={false}
         />,
       );
@@ -747,14 +757,73 @@ describe("TeamworkComposerControl", () => {
       expect(
         screen.getByTestId("orchestration-workflows-empty"),
       ).toHaveTextContent('No workflows match "nonexistent-xyz".');
+      expect(
+        screen.getByTestId("orchestration-empty-clear-search"),
+      ).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId("orchestration-workflow-search-clear"));
+      fireEvent.click(screen.getByTestId("orchestration-empty-clear-search"));
+      expect(searchInput).toHaveValue("");
       expect(
         screen.getByTestId("workflow-option-feature-ship"),
       ).toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
+      fireEvent.click(
+        screen.getByTestId("orchestration-empty-browse-library"),
+      );
+      expect(onBrowseWorkflowLibrary).toHaveBeenCalledTimes(1);
       expect(
-        screen.getByTestId("workflow-option-release-cut"),
-      ).toBeInTheDocument();
+        screen.queryByTestId("orchestration-popover"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.change(screen.getByTestId("orchestration-workflow-search"), {
+        target: { value: "nonexistent-xyz" },
+      });
+      fireEvent.click(screen.getByTestId("orchestration-empty-new-workflow"));
+      expect(onCreateNewWorkflow).toHaveBeenCalledTimes(1);
+    });
+
+    it("explains the Auto Team switch, shows full preset descriptions, and adds Default/Select cues", () => {
+      render(
+        <TeamworkComposerControl
+          enabled={true}
+          onToggleEnabled={vi.fn()}
+          config={{
+            ...baseConfig,
+            presetId: null,
+            autoRoles: true,
+          }}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={null}
+          onSelectWorkflow={vi.fn()}
+          isMobile={false}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-tab-workflows"));
+      expect(
+        screen.getByTestId("orchestration-workflow-auto-note"),
+      ).toHaveTextContent(
+        "Auto Team is on. Choosing a workflow switches from Auto Team to this workflow.",
+      );
+
+      fireEvent.click(screen.getByTestId("orchestration-tab-presets"));
+      expect(
+        screen.getByTestId("team-preset-default-badge-builtin:fullstack"),
+      ).toHaveTextContent("Default");
+      const presetMenu = screen.getByRole("menu", {
+        name: /custom teams|saved|team preset/i,
+      });
+      expect(within(presetMenu).getAllByText("Select")).toHaveLength(2);
+      const descriptions = within(presetMenu)
+        .getAllByText(/Architect, frontend, backend, reviewer|Threat analyst and patch engineer/)
+        .map((node) => node.className);
+      expect(descriptions.every((cls) => cls.includes("line-clamp-2"))).toBe(
+        true,
+      );
     });
 
     it("switches cleanly between Auto Team and Team Presets tabs and triggers callbacks", () => {
@@ -1040,7 +1109,7 @@ describe("TeamworkComposerControl", () => {
       expect(popover.style.bottom).toBe("calc(100% + 154px)");
       // formRect.left (366) - containerRect.left (443) = -77px (aligned to composer left edge)
       expect(popover.style.left).toBe("-77px");
-      expect(popover.style.maxHeight).toBe("500px");
+      expect(popover.style.maxHeight).toBe("544px");
     });
 
     it("renders repo project attribution badges, matches project names in search, and selects cross-project cards", () => {

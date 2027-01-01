@@ -30,6 +30,7 @@ import type {
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
+  WorkflowSummary,
 } from "../../types";
 import { cn } from "../../lib/utils";
 import { resolveRoleLabel } from "../../utils/roleLabels";
@@ -47,6 +48,7 @@ import {
   parseWorkflowInputs,
   resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
+import { buildWorkflowRunInputChips } from "../../utils/workflowComposer";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./roleVisualMeta";
@@ -67,6 +69,8 @@ interface TeamworkMissionCardProps {
   notes?: TeamworkNote[];
   stats?: TeamworkRunStats | null;
   artifacts?: TeamworkArtifactFile[];
+  /** Workflow definitions used to resolve human input labels on the run card. */
+  workflows?: WorkflowSummary[];
   isBoardOpen?: boolean;
   plannerLivePreview?: PlannerLivePreview | null;
   onOpenBoard: () => void;
@@ -137,6 +141,7 @@ export default function TeamworkMissionCard({
   notes: rawNotes = [],
   stats: rawStats,
   artifacts = [],
+  workflows = [],
   isBoardOpen = false,
   plannerLivePreview,
   onOpenBoard,
@@ -172,9 +177,21 @@ export default function TeamworkMissionCard({
     () => (workflowRun ? resolveWorkflowDisplayName(run, tasks) : null),
     [workflowRun, run, tasks],
   );
-  const workflowInputs = useMemo(
-    () => Object.entries(parseWorkflowInputs(run.workflow_inputs_json)),
-    [run.workflow_inputs_json],
+  const workflowForRun = useMemo(
+    () =>
+      workflows.find(
+        (wf) =>
+          wf.workflowId === run.workflow_id || wf.slug === run.workflow_slug,
+      ) ?? null,
+    [workflows, run.workflow_id, run.workflow_slug],
+  );
+  const workflowInputChips = useMemo(
+    () =>
+      buildWorkflowRunInputChips(
+        parseWorkflowInputs(run.workflow_inputs_json),
+        workflowForRun,
+      ),
+    [run.workflow_inputs_json, workflowForRun],
   );
   const awaitingGateTask = useMemo(
     () =>
@@ -448,18 +465,26 @@ export default function TeamworkMissionCard({
         </div>
       )}
 
-      {workflowRun && (workflowInputs.length > 0 || run.integration_branch) && (
+      {workflowRun && (workflowInputChips.length > 0 || run.integration_branch) && (
         <div
           data-testid="mission-card-workflow-meta"
           className="flex flex-wrap items-center gap-1.5 text-[10px]"
         >
-          {workflowInputs.slice(0, 4).map(([key, val]) => (
+          {workflowInputChips.slice(0, 4).map((chip) => (
             <span
-              key={key}
-              className="inline-flex items-center min-w-0 max-w-[180px] pl-2 pr-2.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono"
+              key={chip.key}
+              data-testid={`mission-card-workflow-input-${chip.key}`}
+              className="inline-flex items-center min-w-0 max-w-[180px] pl-2 pr-2.5 py-0.5 rounded-full border border-loop/30 bg-loop/10 text-loop font-medium"
             >
               <span className="min-w-0 truncate">
-                {key}: {typeof val === "string" ? val : JSON.stringify(val)}
+                {chip.label}:{" "}
+                {chip.isBoolean
+                  ? chip.value
+                    ? t("workflows:launchBar.booleanOn")
+                    : t("workflows:launchBar.booleanOff")
+                  : typeof chip.value === "string"
+                    ? chip.value
+                    : JSON.stringify(chip.value)}
               </span>
             </span>
           ))}

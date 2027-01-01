@@ -181,6 +181,9 @@ export interface SessionComposerProps {
   topSlot?: ReactNode;
   activeModifiersSlot?: ReactNode;
   workflowLaunchSlot?: ReactNode;
+  /** Label shown above the composer textarea when it maps to a workflow's primary input. */
+  primaryFieldLabel?: string | null;
+  primaryFieldRequired?: boolean;
   middleChipsSlot?: ReactNode;
   inputRowRightSlot?: ReactNode;
   mcpControlSlot?: ReactNode;
@@ -277,6 +280,8 @@ export default function SessionComposer({
   topSlot,
   activeModifiersSlot,
   workflowLaunchSlot,
+  primaryFieldLabel,
+  primaryFieldRequired = false,
   middleChipsSlot,
   inputRowRightSlot,
   mcpControlSlot,
@@ -285,7 +290,7 @@ export default function SessionComposer({
   rightToolbarPrefix,
   submitSlot,
 }: SessionComposerProps) {
-  const { t } = useTranslation("chat");
+  const { t } = useTranslation(["chat", "workflows"]);
   const internalFileInputRef = useRef<HTMLInputElement | null>(null);
   const effectiveFileInputRef = externalFileInputRef ?? internalFileInputRef;
 
@@ -772,6 +777,23 @@ export default function SessionComposer({
             </div>
           )}
 
+          {!isInactiveTile && !isMobileCompactComposer && workflowLaunchSlot && primaryFieldLabel && (
+            <div
+              data-testid="composer-primary-field-label"
+              className="flex items-center gap-1 px-3 pt-2 pb-0 sm:px-3.5 text-[10.5px] font-semibold text-muted-foreground min-w-0"
+            >
+              <span className="truncate">{primaryFieldLabel}</span>
+              {primaryFieldRequired ? (
+                <span className="text-warning font-semibold" aria-hidden="true">
+                  *
+                </span>
+              ) : (
+                <span className="font-normal text-muted-foreground/80 whitespace-nowrap">
+                  · {t("workflows:launchBar.optionalBadge")}
+                </span>
+              )}
+            </div>
+          )}
           <div
             onClick={() => {
               onContainerClick?.();

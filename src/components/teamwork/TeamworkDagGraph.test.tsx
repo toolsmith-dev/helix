@@ -1760,7 +1760,7 @@ describe("TeamworkDagGraph", () => {
       /paused · human gate/i,
     );
     expect(within(header).getByTestId("workflow-input-chip-issue")).toHaveTextContent(
-      "issue: #364",
+      "Issue: #364",
     );
     expect(within(header).getByTestId("workflow-header-branch-pill")).toHaveTextContent(
       "helix/wf-368",

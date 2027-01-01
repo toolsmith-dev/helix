@@ -6,6 +6,8 @@
     "mobileTitle": "Pick Workflow",
     "closeAria": "Close orchestration picker",
     "shortcutHint": "/wf",
+    "scrollMore": "More workflows below",
+    "workflowAutoTeamNote": "Auto Team is on. Choosing a workflow switches from Auto Team to this workflow.",
     "tabs": {
       "ariaLabel": "Orchestration mode tabs",
       "workflows": "Workflows",
@@ -40,6 +42,12 @@
       "checks_other": "{{count}} checks",
       "loops_one": "{{count}} loop",
       "loops_other": "{{count}} loops",
+      "steps_one": "{{count}} step",
+      "steps_other": "{{count}} steps",
+      "approvals_one": "{{count}} approval",
+      "approvals_other": "{{count}} approvals",
+      "inputs_one": "{{count}} input",
+      "inputs_other": "{{count}} inputs",
       "invalidBadge": "Invalid"
     },
     "autoPanel": {
@@ -52,7 +60,14 @@
     "empty": {
       "noWorkflows": "No workflows found yet.",
       "noSearchMatches": "No workflows match \"{{query}}\".",
-      "createHint": "Add YAML workflows to .helix/workflows/ or create one in the library."
+      "createHint": "Add YAML workflows to .helix/workflows/ or create one in the library.",
+      "clearSearch": "Clear search",
+      "browseLibrary": "Browse Library",
+      "newWorkflow": "+ New workflow"
+    },
+    "presets": {
+      "defaultBadge": "Default",
+      "selectCue": "Select"
     },
     "footer": {
       "autoTeamToggle": "Auto Team",
@@ -74,6 +89,7 @@
   "launchBar": {
     "ariaLabel": "Workflow launch parameters",
     "requiredBadge": "Required",
+    "optionalBadge": "Optional",
     "requiredAria": "{{label}} (required)",
     "booleanOn": "On",
     "booleanOff": "Off",
@@ -85,6 +101,12 @@
     "teamOverrideAria": "Team preset override",
     "missingFields_one": "{{count}} field needed",
     "missingFields_other": "{{count}} fields needed",
+    "missingFieldCue": "{{field}} needed",
+    "missingFieldFooter": "Add {{field}} to launch",
+    "moreOptions": "More options (+{{count}})",
+    "moreOptionsAria": "Show more workflow options",
+    "moreOptionsTitle": "More options",
+    "presetUnavailable": "Unavailable",
     "allFieldsReady": "Ready to launch",
     "tapToEdit": "Tap to edit",
     "parametersCount_one": "{{count}} param",
@@ -103,6 +125,23 @@
       "closeAria": "Close binding preflight",
       "policyStrict": "Strict",
       "policyFallback": "Fallback",
+      "readyHeadline": "Ready to launch",
+      "localDefaultsHeadline": "Local defaults needed for this launch",
+      "blockedHeadline": "Can't launch this workflow yet",
+      "roleNeedsAgent_one": "{{role}} needs an agent not found on this machine.",
+      "roleNeedsAgent_other": "{{roles}} need agents not found on this machine.",
+      "fallbackBindings_one": "{{count}} fallback binding will use your local defaults.",
+      "fallbackBindings_other": "{{count}} fallback bindings will use your local defaults.",
+      "fallbackPolicyWithNotices_one": "All roles resolved using local defaults ({{count}} notice).",
+      "fallbackPolicyWithNotices_other": "All roles resolved using local defaults ({{count}} notices).",
+      "fallbackPolicyResolved": "All roles resolved using local defaults.",
+      "blockedWithAgent": "Cannot launch: {{role}} requires an agent ({{agent}}) that isn't configured on this machine.",
+      "blockedRole": "Cannot launch: {{role}} needs an agent that isn't configured on this machine.",
+      "blockedMore_one": "{{count}} more blocking issue.",
+      "blockedMore_other": "{{count}} more blocking issues.",
+      "technicalDetails": "Technical details ({{count}})",
+      "openAgentSettings": "Open Agent Settings",
+      "editWorkflow": "Edit Workflow",
       "errorsBlockingTitle": "Launch blocked by binding errors",
       "errorsFallbackTitle": "Strict bindings need a fallback",
       "fallbackSummaryTitle": "Fallback bindings that will be used",
@@ -115,16 +154,15 @@
       "modelDefault": "Agent default",
       "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
       "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
-      "fallbackConfirmLabel": "Use my defaults for missing bindings",
-      "fallbackConfirmHint": "This workflow is strict. Confirm to explicitly allow fallback for this launch.",
-      "confirmFallbackButton": "Launch with fallback",
+      "fallbackConfirmLabel": "Allow local defaults for this launch",
+      "confirmFallbackButton": "Launch with defaults",
       "confirmButton": "Launch",
       "cancelButton": "Cancel"
     }
   },
   "slash": {
     "headerTitle": "Workflows",
-    "headerHint": "Select a workflow to attach",
+    "headerHint": "Type to filter · ↑↓ to navigate · Enter to attach",
     "emptyTitle": "No matching workflows",
     "emptyQuery": "No workflows matching \"{{query}}\"",
     "keyboardHint": "↑↓ navigate · Enter select · Esc close"
@@ -138,7 +176,9 @@
     "validationMissingFields": "Fill in required workflow inputs before launching: {{fields}}",
     "validationMissingPrimary": "Enter {{field}} before launching this workflow.",
     "launchFailed": "Failed to launch workflow: {{error}}",
-    "preflightFailed": "Could not preview workflow bindings: {{error}}",
+    "preflightFailed": "Could not check agent bindings: {{error}}",
+    "previewRetry": "Retry",
+    "checkingBindings": "Checking agent bindings…",
     "launchStarted": "Launched workflow {{name}}"
   },
   "library": {

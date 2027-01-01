@@ -6,7 +6,6 @@ import {
   deriveWorkflowRunTitle,
   filterWorkflowsForPicker,
   findPrimaryWorkflowInput,
-  formatWorkflowPipelineSummary,
   getSecondaryWorkflowInputs,
   resolveComposerWorkflowListScope,
   resolveWorkflowLaunchProject,
@@ -232,46 +231,6 @@ describe("workflowComposer", () => {
       retries: 3,
       goal: "Ship workflow chips",
     });
-  });
-
-  it("formats concise inline pipeline summaries from stage previews or count fallback", () => {
-    const featureShip = makeWorkflow();
-    expect(formatWorkflowPipelineSummary(featureShip)).toBe(
-      "Spec → Gate → 2|| Impl → Check → Loop(3) → PR",
-    );
-
-    const releaseCut = makeWorkflow({
-      stages: [
-        { id: "changelog", name: "Changelog", stepCount: 1, stepKinds: ["agent"] },
-        {
-          id: "build",
-          name: "3-OS Build",
-          stepCount: 3,
-          stepKinds: ["agent", "agent", "agent"],
-        },
-        {
-          id: "gate",
-          name: "Go/No-Go Gate",
-          stepCount: 1,
-          stepKinds: ["human_gate"],
-        },
-        { id: "tag", name: "Tag", stepCount: 1, stepKinds: ["agent"] },
-      ],
-    });
-    expect(formatWorkflowPipelineSummary(releaseCut)).toBe(
-      "Changelog → 3-OS Build → Go/No-Go Gate → Tag",
-    );
-
-    const fallback = makeWorkflow({
-      stages: [],
-      stageCount: 4,
-      gateCount: 1,
-      checkCount: 2,
-      loopCount: 1,
-    });
-    expect(formatWorkflowPipelineSummary(fallback)).toBe(
-      "4 stages · 1 gate · 2 checks · 1 loop",
-    );
   });
 
   it("ranks workflows by exact, prefix, word-prefix, substring, description, and fuzzy match", () => {

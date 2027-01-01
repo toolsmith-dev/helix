@@ -41,6 +41,7 @@ import type {
   UpdateTeamworkTaskPatch,
   UpdateTeamworkRoleOverrides,
   WorkerNode,
+  WorkflowSummary,
 } from "../../types";
 import { probeAgentConfigOptions } from "../../api";
 import { cn } from "../../lib/utils";
@@ -98,6 +99,7 @@ interface TeamworkDagGraphProps {
   stats?: TeamworkRunStats | null;
   agents: AgentConnection[];
   workerNodes?: WorkerNode[];
+  workflows?: WorkflowSummary[];
   onApprove: (runId: string) => void;
   onResume?: (runId: string) => Promise<void> | void;
   onInspectWorker: (taskId: string) => void;
@@ -744,6 +746,7 @@ export default function TeamworkDagGraph({
   stats: rawStats,
   agents,
   workerNodes = [],
+  workflows = [],
   onApprove,
   onResume,
   onInspectWorker,
@@ -1258,6 +1261,7 @@ export default function TeamworkDagGraph({
           stages={stages}
           notes={notes}
           workerNodes={workerNodes}
+          workflows={workflows}
           runDuration={runDuration}
           onSelectTask={(taskId) => setInspectedTaskId(taskId)}
         />

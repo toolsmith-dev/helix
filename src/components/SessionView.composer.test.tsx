@@ -3093,6 +3093,37 @@ describe("SessionView (composer)", () => {
         screen.getByRole("status", { name: "Agent is working" }),
       ).toBeInTheDocument();
     });
+
+    it("suppresses internal /login bubbles in read-only workflow child sessions", async () => {
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-login",
+          session_id: baseSession.id,
+          role: "user",
+          content: "/login",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+        {
+          id: "m-run",
+          session_id: baseSession.id,
+          role: "assistant",
+          content: "Workflow run started.",
+          created_at: "2026-01-01T00:00:02Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...baseSession, parent_session_id: "parent-1" }}
+          readOnly
+          onBack={vi.fn()}
+        />,
+      );
+
+      await screen.findByTestId("readonly-child-session-footer");
+      expect(await screen.findByText("Workflow run started.")).toBeInTheDocument();
+      expect(screen.queryByText("/login")).not.toBeInTheDocument();
+    });
   });
 
   describe("Workspace Captain /p & /project keyboard autocomplete (#385)", () => {

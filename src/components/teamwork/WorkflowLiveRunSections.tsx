@@ -21,6 +21,7 @@ import type {
   TeamworkRun,
   TeamworkTask,
   WorkerNode,
+  WorkflowSummary,
 } from "../../types";
 import { formatStatDuration } from "../../utils/sessionStats";
 import type { WallClockDuration } from "../../utils/teamworkDuration";
@@ -33,6 +34,7 @@ import {
   parseWorkflowNodeConfig,
   resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
+import { buildWorkflowRunInputChips } from "../../utils/workflowComposer";
 import { Button } from "../ui/button";
 import { isTaskRunning } from "./TeamworkTaskModal";
 
@@ -60,16 +62,6 @@ export function resolveWorkflowDisplayName(
   return "Workflow";
 }
 
-function formatInputChipValue(val: unknown): string {
-  if (typeof val === "boolean") return val ? "true" : "false";
-  if (typeof val === "number") return String(val);
-  if (typeof val === "string") return val;
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
-  }
-}
 
 interface StageSummaryPill {
   index: number;
@@ -194,6 +186,7 @@ export interface WorkflowRunHeaderStripProps {
   stages: TeamworkTask[][];
   notes?: TeamworkNote[];
   workerNodes?: WorkerNode[];
+  workflows?: WorkflowSummary[];
   runDuration?: WallClockDuration | null;
   onSelectTask?: (taskId: string) => void;
 }
@@ -204,6 +197,7 @@ export function WorkflowRunHeaderStrip({
   stages,
   notes = [],
   workerNodes = [],
+  workflows = [],
   runDuration,
   onSelectTask,
 }: WorkflowRunHeaderStripProps) {
@@ -213,9 +207,21 @@ export function WorkflowRunHeaderStrip({
     () => resolveWorkflowDisplayName(run, tasks),
     [run, tasks],
   );
-  const inputEntries = useMemo(
-    () => Object.entries(parseWorkflowInputs(run.workflow_inputs_json)),
-    [run.workflow_inputs_json],
+  const workflowForRun = useMemo(
+    () =>
+      workflows.find(
+        (wf) =>
+          wf.workflowId === run.workflow_id || wf.slug === run.workflow_slug,
+      ) ?? null,
+    [workflows, run.workflow_id, run.workflow_slug],
+  );
+  const inputChips = useMemo(
+    () =>
+      buildWorkflowRunInputChips(
+        parseWorkflowInputs(run.workflow_inputs_json),
+        workflowForRun,
+      ),
+    [run.workflow_inputs_json, workflowForRun],
   );
   const stagePills = useMemo(
     () => buildStageSummaryPills(stages, notes),
@@ -323,24 +329,33 @@ export function WorkflowRunHeaderStrip({
       </div>
 
       {/* Subbar: Resolved Inputs + Worker + Check summary */}
-      {(inputEntries.length > 0 || workerLabel || checkHeadline) && (
+      {(inputChips.length > 0 || workerLabel || checkHeadline) && (
         <div className="px-3.5 sm:px-4 py-2 border-b border-border/50 bg-muted/20 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {inputEntries.map(([key, value], idx) => (
-              <span
-                key={key}
-                data-testid={`workflow-input-chip-${key}`}
-                className={cn(
-                  "inline-flex items-center px-2 py-0.5 rounded-full border font-mono text-[10.5px] max-w-[200px] truncate",
-                  idx === 0
-                    ? "border-agent/35 bg-agent/10 text-agent"
-                    : "border-border/80 bg-background/70 text-foreground/85",
-                )}
-                title={`${key}: ${formatInputChipValue(value)}`}
-              >
-                {key}: {formatInputChipValue(value)}
-              </span>
-            ))}
+            {inputChips.map((chip, idx) => {
+              const displayValue = chip.isBoolean
+                ? chip.value
+                  ? t("workflows:launchBar.booleanOn")
+                  : t("workflows:launchBar.booleanOff")
+                : typeof chip.value === "string"
+                  ? chip.value
+                  : JSON.stringify(chip.value);
+              return (
+                <span
+                  key={chip.key}
+                  data-testid={`workflow-input-chip-${chip.key}`}
+                  className={cn(
+                    "inline-flex items-center px-2 py-0.5 rounded-full border font-medium text-[10.5px] max-w-[200px] truncate",
+                    idx === 0
+                      ? "border-agent/35 bg-agent/10 text-agent"
+                      : "border-border/80 bg-background/70 text-foreground/85",
+                  )}
+                  title={`${chip.label}: ${displayValue}`}
+                >
+                  {chip.label}: {displayValue}
+                </span>
+              );
+            })}
             {workerLabel && (
               <span
                 data-testid="workflow-header-worker-pill"

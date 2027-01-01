@@ -7,7 +7,7 @@ pub struct BuiltinBlueprint {
 pub const BLUEPRINT_FEATURE_SHIP_YAML: &str = r##"apiVersion: helix.workflow/v1
 id: feature-ship
 name: Feature Ship Pipeline
-description: Spec -> Human Sign-Off Gate -> Parallel Implementation -> Deterministic Verification -> Review-Fix Loop -> Open PR
+description: Plan the feature, get human approval on the spec, implement in parallel worktrees, run automated checks, then review, fix, and open a PR.
 version: 1
 category: shipping
 mode: strict

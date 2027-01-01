@@ -5,7 +5,7 @@ import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
   DEFAULT_VISIBLE_ARTIFACTS,
 } from "./TeamworkMissionCard";
-import type { TeamworkRun, TeamworkTask } from "../../types";
+import type { TeamworkRun, TeamworkTask, WorkflowSummary } from "../../types";
 
 const baseRun: TeamworkRun = {
   id: "run-1",
@@ -945,7 +945,7 @@ describe("TeamworkMissionCard", () => {
 
     expect(screen.getByTestId("mission-card-workflow-badge")).toBeInTheDocument();
     expect(screen.getByTestId("mission-card-workflow-meta")).toHaveTextContent(
-      "issue: #364",
+      "Issue: #364",
     );
     expect(screen.getByTestId("workflow-human-gate-compact-card")).toBeInTheDocument();
     // Save as Workflow only shows on completed runs in mission card
@@ -1031,5 +1031,66 @@ describe("computeTeamworkCardInsertIndex", () => {
         }),
       ).toBe(2);
     }
+  });
+
+  it("renders humanized workflow input chips and omits empty values", () => {
+    const workflow = {
+      workflowId: "repo:feature-ship",
+      slug: "feature-ship",
+      name: "Feature Ship Pipeline",
+      description: "",
+      category: "shipping",
+      version: 1,
+      mode: "strict",
+      sourceKind: "repo",
+      format: "yaml",
+      isReadOnly: false,
+      hasUncommittedChanges: false,
+      stageCount: 1,
+      stepCount: 1,
+      agentCount: 1,
+      checkCount: 0,
+      gateCount: 0,
+      loopCount: 0,
+      valid: true,
+      inputs: {
+        issue: { type: "string" as const, label: "issue" },
+        include_ui: { type: "boolean" as const, label: "UI Changes" },
+        notes: { type: "text" as const, label: "Notes" },
+      },
+    } satisfies WorkflowSummary;
+    const run: TeamworkRun = {
+      ...baseRun,
+      status: "running",
+      workflow_id: "repo:feature-ship",
+      workflow_slug: "feature-ship",
+      workflow_inputs_json: JSON.stringify({
+        issue: "#364",
+        include_ui: true,
+        notes: "",
+      }),
+    };
+
+    render(
+      <TeamworkMissionCard
+        run={run}
+        tasks={[]}
+        workflows={[workflow]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("mission-card-workflow-input-issue"),
+    ).toHaveTextContent("Issue: #364");
+    expect(
+      screen.getByTestId("mission-card-workflow-input-include_ui"),
+    ).toHaveTextContent("UI Changes: On");
+    expect(
+      screen.queryByTestId("mission-card-workflow-input-notes"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -166,7 +166,7 @@ describe("WorkflowLaunchBar", () => {
       "false",
     );
 
-    // Primary text input (goal) MUST be omitted
+    // Primary text input (goal) MUST be omitted from the launch bar itself
     expect(
       screen.queryByTestId("workflow-param-input-goal"),
     ).not.toBeInTheDocument();
@@ -177,13 +177,32 @@ describe("WorkflowLaunchBar", () => {
     // Zero native <select> elements
     expect(container.querySelectorAll("select")).toHaveLength(0);
 
+    // Required fields and the first optional field stay visible; the rest live in More options.
+    expect(screen.getByTestId("workflow-param-input-issue")).toHaveValue(
+      "#364",
+    );
+    expect(screen.getByTestId("workflow-param-select-branch")).toHaveTextContent(
+      "main",
+    );
+    expect(screen.getByTestId("workflow-param-select-gate")).toHaveTextContent(
+      "Before PR",
+    );
+    expect(
+      screen.queryByTestId("workflow-param-input-notes"),
+    ).not.toBeInTheDocument();
+    const moreBtn = screen.getByTestId("workflow-more-options-btn");
+    expect(moreBtn).toHaveTextContent("More options (+3)");
+    fireEvent.click(moreBtn);
+    expect(
+      document.querySelector('[data-workflow-more-popover="true"]'),
+    ).toBeInTheDocument();
+
     // String input
     const issueInput = screen.getByTestId("workflow-param-input-issue");
-    expect(issueInput).toHaveValue("#364");
     fireEvent.change(issueInput, { target: { value: "#412" } });
     expect(onChangeValue).toHaveBeenCalledWith("issue", "#412");
 
-    // Non-primary text input
+    // Non-primary text input lives in the overflow popover
     const notesInput = screen.getByTestId("workflow-param-input-notes");
     expect(notesInput).toHaveValue("Check dark mode");
     fireEvent.change(notesInput, { target: { value: "Verify mobile 375px" } });
@@ -216,9 +235,12 @@ describe("WorkflowLaunchBar", () => {
     expect(gateTrigger).toHaveTextContent("Before PR");
     expect(gateTrigger.className).toContain("text-warning");
 
-    // Boolean toggle chip
+    // Boolean toggle shows explicit On/Off state and a switch pill
     const uiToggle = screen.getByTestId("workflow-param-toggle-include_ui");
     expect(uiToggle).toHaveAttribute("aria-pressed", "true");
+    expect(uiToggle).toHaveTextContent("UI Changes");
+    expect(uiToggle).toHaveTextContent("On");
+    expect(screen.getByTestId("workflow-param-switch-include_ui")).toBeInTheDocument();
     fireEvent.click(uiToggle);
     expect(onChangeValue).toHaveBeenCalledWith("include_ui", false);
   });
@@ -391,6 +413,7 @@ describe("WorkflowLaunchBar", () => {
         notes: "",
       });
       const [presetId, setPresetId] = useState<string | null>(null);
+      const [primaryValue, setPrimaryValue] = useState("");
 
       return (
         <div data-testid="composer-mount-root">
@@ -406,6 +429,15 @@ describe("WorkflowLaunchBar", () => {
               setPresetId(next);
               onChangePresetOverride(next);
             }}
+            primaryInput={{
+              label: "Feature Requirements",
+              value: primaryValue,
+              placeholder: "Describe the feature...",
+              required: true,
+              testId: "workflow-param-primary-input",
+              onChange: setPrimaryValue,
+            }}
+            validationMessage="Enter Feature Requirements before launching this workflow."
             isMobile={true}
           />
         </div>
@@ -418,8 +450,7 @@ describe("WorkflowLaunchBar", () => {
     expect(launchBar).toHaveAttribute("data-mobile", "true");
 
     const trigger = screen.getByTestId("workflow-launch-bar-mobile-trigger");
-    expect(trigger).toHaveTextContent("#364");
-    expect(trigger).toHaveTextContent("main");
+    expect(trigger).toHaveTextContent("Feature Requirements needed");
     expect(trigger).toHaveTextContent("Tap to edit");
 
     // Sheet is closed initially
@@ -446,7 +477,24 @@ describe("WorkflowLaunchBar", () => {
     // Zero native <select> elements anywhere in document.body
     expect(document.body.querySelectorAll("select")).toHaveLength(0);
 
-    // Primary goal input is omitted inside the sheet as well
+    // Validation alert is mirrored inside the sheet header
+    expect(
+      within(sheet).getByTestId("workflow-launch-bar-sheet-alert"),
+    ).toHaveTextContent(
+      "Enter Feature Requirements before launching this workflow.",
+    );
+
+    // Primary textarea is editable inside the sheet and drives the footer status
+    const sheetPrimary = within(sheet).getByTestId(
+      "workflow-param-primary-input",
+    );
+    expect(sheetPrimary).toHaveValue("");
+    const sheetStatus = within(sheet).getByTestId(
+      "workflow-launch-bar-sheet-status",
+    );
+    expect(sheetStatus).toHaveTextContent("Add Feature Requirements to launch");
+    fireEvent.change(sheetPrimary, { target: { value: "Ship it" } });
+    expect(sheetStatus).toHaveTextContent("Ready to launch");
     expect(
       within(sheet).queryByTestId("workflow-param-input-goal"),
     ).not.toBeInTheDocument();
@@ -486,13 +534,18 @@ describe("WorkflowLaunchBar", () => {
     );
     expect(sheetBranchSelect).toHaveTextContent("develop");
 
-    // Toggle boolean inside sheet
+    // Toggle boolean inside sheet (clear switch control + On/Off wording)
     const sheetToggle = within(sheet).getByTestId(
       "workflow-param-toggle-include_ui",
     );
     expect(sheetToggle).toHaveAttribute("aria-pressed", "true");
+    expect(sheetToggle).toHaveTextContent("On");
+    expect(
+      within(sheet).getByTestId("workflow-param-switch-include_ui"),
+    ).toBeInTheDocument();
     fireEvent.click(sheetToggle);
     expect(sheetToggle).toHaveAttribute("aria-pressed", "false");
+    expect(sheetToggle).toHaveTextContent("Off");
 
     // Change Team Preset override inside sheet
     const sheetPreset = within(sheet).getByTestId(
@@ -541,7 +594,7 @@ describe("WorkflowLaunchBar", () => {
     );
     expect(
       screen.getByTestId("workflow-launch-bar-mobile-missing"),
-    ).toHaveTextContent("1 field needed");
+    ).toHaveTextContent("Issue needed");
 
     let focused = false;
     act(() => {
@@ -622,6 +675,8 @@ describe("WorkflowLaunchBar", () => {
     };
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+    const onEditWorkflow = vi.fn();
 
     render(
       <WorkflowLaunchBar
@@ -634,12 +689,26 @@ describe("WorkflowLaunchBar", () => {
           onConfirmedFallbackChange: vi.fn(),
           onConfirm,
           onCancel,
+          onOpenAgentSettings,
+          onEditWorkflow,
         }}
       />,
     );
 
     const panel = screen.getByTestId("workflow-launch-preflight");
     expect(panel).toHaveAttribute("data-blocked", "true");
+    expect(panel).toHaveTextContent("Can't launch this workflow yet");
+    expect(panel).toHaveTextContent(
+      "Cannot launch: Reviewer needs an agent that isn't configured on this machine.",
+    );
+    expect(
+      screen.queryByTestId("workflow-preflight-technical-details"),
+    ).not.toBeInTheDocument();
+    expect(panel).not.toHaveTextContent("BINDING_UNRESOLVED");
+
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-technical-toggle"),
+    );
     expect(panel).toHaveTextContent("Oh My Pi (OMP)");
     expect(panel).toHaveTextContent("omp");
     expect(panel).toHaveTextContent("Auto (Homelab)");
@@ -656,6 +725,12 @@ describe("WorkflowLaunchBar", () => {
     ).not.toBeInTheDocument();
     expect(onConfirm).not.toHaveBeenCalled();
 
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-open-agent-settings-btn"),
+    );
+    expect(onOpenAgentSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("workflow-preflight-edit-workflow-btn"));
+    expect(onEditWorkflow).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId("workflow-preflight-cancel-btn"));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -717,7 +792,9 @@ describe("WorkflowLaunchBar", () => {
     expect(checkbox).not.toBeChecked();
     const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
     expect(confirmBtn).toBeDisabled();
-    expect(confirmBtn).toHaveTextContent("Launch with fallback");
+    expect(confirmBtn).toHaveTextContent("Launch with defaults");
+    expect(screen.getByTestId("workflow-preflight-fallback-confirm").parentElement)
+      .toHaveTextContent("Allow local defaults for this launch");
 
     fireEvent.click(checkbox);
     expect(onConfirmedFallbackChange).toHaveBeenCalledWith(true);
@@ -779,10 +856,92 @@ describe("WorkflowLaunchBar", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("workflow-launch-preflight"),
+    ).toHaveTextContent("All roles resolved using local defaults (1 notice).");
+    expect(
+      screen.queryByTestId("workflow-preflight-technical-details"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-technical-toggle"),
+    );
+    expect(
+      screen.getByTestId("workflow-launch-preflight"),
     ).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
     const fallbackBtn = screen.getByTestId("workflow-preflight-confirm-btn");
     expect(fallbackBtn).toBeEnabled();
     fireEvent.click(fallbackBtn);
     expect(fallbackConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks unavailable presets in the Team dropdown and renders mobile preflight as a bottom sheet", () => {
+    const { rerender } = render(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        presets={samplePresets}
+        presetOverrideId="preset-security"
+        onChangePresetOverride={vi.fn()}
+        presetUnavailableReasons={{
+          "preset-security": "team preset is not available on this host",
+        }}
+        isMobile={false}
+      />,
+    );
+
+    const presetTrigger = screen.getByTestId("workflow-param-preset-override");
+    expect(presetTrigger).toHaveTextContent("Unavailable");
+    fireEvent.click(presetTrigger);
+    const option = screen.getByRole("option", {
+      name: /Security & Audit Team/i,
+    });
+    expect(option).toBeDisabled();
+    expect(option).toHaveTextContent("Unavailable");
+    expect(option).toHaveTextContent(
+      "team preset is not available on this host",
+    );
+
+    const onCancel = vi.fn();
+    rerender(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview: {
+            policy: "strict",
+            requiresFallbackConfirmation: true,
+            bindingReport: [],
+            bindingWarnings: [],
+            errors: [
+              {
+                code: "UNKNOWN_AGENT_KIND",
+                actor: "reviewer",
+                message: "no local agent connection has kind 'claude-code'",
+              },
+            ],
+          },
+          confirmedFallback: false,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm: vi.fn(),
+          onCancel,
+        }}
+        isMobile={true}
+      />,
+    );
+    const sheet = screen.getByTestId("workflow-preflight-mobile-sheet");
+    expect(sheet).toBeInTheDocument();
+    expect(
+      within(sheet).getByTestId("workflow-preflight-cancel-btn"),
+    ).toBeInTheDocument();
+    expect(
+      within(sheet).getByTestId("workflow-preflight-confirm-btn"),
+    ).toBeInTheDocument();
+    expect(
+      within(sheet).getByTestId("workflow-preflight-fallback-confirm"),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(sheet).getByTestId("workflow-preflight-cancel-btn"),
+    );
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

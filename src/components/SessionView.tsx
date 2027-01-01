@@ -79,6 +79,7 @@ import {
   Plug,
   Plus,
   Quote,
+  RefreshCw,
   RotateCcw,
   Route,
   ScrollText,
@@ -179,7 +180,6 @@ import {
   deriveWorkflowRunTitle,
   findPrimaryWorkflowInput,
   formatWorkflowInputLabel,
-  formatWorkflowPipelineSummary,
   resolveComposerWorkflowListScope,
   resolveWorkflowLaunchProject,
   resolveWorkflowProjectName,
@@ -951,6 +951,7 @@ interface SessionViewProps {
   onConsumePendingWorkflowSelection?: (nonce: number) => void;
   onBrowseWorkflowLibrary?: (projectId: string | null) => void;
   onCreateNewWorkflow?: (projectId: string | null) => void;
+  onEditWorkflow?: (workflow: WorkflowSummary) => void | Promise<void>;
   onSaveAsWorkflow?: (snapshot: {
     run: TeamworkRun;
     tasks: TeamworkTask[];
@@ -1251,6 +1252,7 @@ export default function SessionView({
   onConsumePendingWorkflowSelection,
   onBrowseWorkflowLibrary,
   onCreateNewWorkflow,
+  onEditWorkflow,
   onSaveAsWorkflow,
   onRegisterControlHandle,
   onTeamworkDrawerOpened,
@@ -3831,6 +3833,11 @@ export default function SessionView({
   const [workflowMissingKeys, setWorkflowMissingKeys] = useState<string[]>([]);
   const [showWorkflowValidation, setShowWorkflowValidation] = useState(false);
   const [isLaunchingWorkflow, setIsLaunchingWorkflow] = useState(false);
+  const [workflowPreviewError, setWorkflowPreviewError] = useState<string | null>(
+    null,
+  );
+  const [workflowPresetUnavailableReasons, setWorkflowPresetUnavailableReasons] =
+    useState<Record<string, string>>({});
   const [workflowPreflight, setWorkflowPreflight] = useState<{
     payload: StartWorkflowRunInput;
     preview: WorkflowBindingPreview;
@@ -3893,6 +3900,10 @@ export default function SessionView({
     setWorkflowMissingKeys((prev) => (prev.length === 0 ? prev : []));
     setShowWorkflowValidation((prev) => (prev ? false : prev));
     setWorkflowPreflight((prev) => (prev === null ? prev : null));
+    setWorkflowPreviewError((prev) => (prev === null ? prev : null));
+    setWorkflowPresetUnavailableReasons((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
   }, []);
   const lastSelectedWorkflowIdRef = useRef<string | null>(null);
   const selectWorkflowForComposer = useCallback(
@@ -3911,6 +3922,10 @@ export default function SessionView({
       setWorkflowMissingKeys([]);
       setShowWorkflowValidation(false);
       setWorkflowPreflight((prev) => (prev === null ? prev : null));
+      setWorkflowPreviewError((prev) => (prev === null ? prev : null));
+      setWorkflowPresetUnavailableReasons((prev) =>
+        Object.keys(prev).length === 0 ? prev : {},
+      );
       setTeamworkEnabled(false);
       setTeamPresetModalState(null);
       setOpenMenu((prev) => (prev === "teamwork" ? null : prev));
@@ -3924,6 +3939,7 @@ export default function SessionView({
     (key: string, value: unknown) => {
       setWorkflowInputs((prev) => ({ ...prev, [key]: value }));
       setWorkflowPreflight((prev) => (prev === null ? prev : null));
+      setWorkflowPreviewError((prev) => (prev === null ? prev : null));
     },
     [],
   );
@@ -3945,6 +3961,7 @@ export default function SessionView({
   // Any edit to the launch payload invalidates a pending binding preflight.
   useEffect(() => {
     setWorkflowPreflight((prev) => (prev === null ? prev : null));
+    setWorkflowPreviewError((prev) => (prev === null ? prev : null));
   }, [
     input,
     workflowInputs,
@@ -4470,6 +4487,8 @@ export default function SessionView({
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const slashWorkflowListRef = useRef<HTMLDivElement | null>(null);
+  const [slashWorkflowMoreBelow, setSlashWorkflowMoreBelow] = useState(false);
   const [linkableItems, setLinkableItems] = useState<
     LinkableSourceControlItem[]
   >([]);
@@ -4555,6 +4574,34 @@ export default function SessionView({
     promptHistorySnapshotRef.current = [];
     pendingHistoryCursorRef.current = null;
   }, []);
+  const handleWorkflowPrimaryInputChange = useCallback(
+    (next: string) => {
+      resetPromptHistoryNavigation();
+      setInput(next);
+      setComposerCursor(next.length);
+      if (next.trim().length > 0) {
+        onDraftActivity?.();
+      }
+      setMentionDismissed(false);
+      setSlashDismissed(false);
+      setMacroDismissed(false);
+      setSkillDismissed(false);
+      setWorkstreamDismissed(false);
+      setWorkflowPreflight((prev) => (prev === null ? prev : null));
+      setWorkflowPreviewError((prev) => (prev === null ? prev : null));
+    },
+    [
+      onDraftActivity,
+      resetPromptHistoryNavigation,
+      setInput,
+      setComposerCursor,
+      setMentionDismissed,
+      setSlashDismissed,
+      setMacroDismissed,
+      setSkillDismissed,
+      setWorkstreamDismissed,
+    ],
+  );
   useLayoutEffect(() => {
     const cursorPos = pendingHistoryCursorRef.current;
     if (cursorPos === null) return;
@@ -7977,6 +8024,10 @@ export default function SessionView({
         onOpenSession?.(spawnedChildSessionId);
       }
       setWorkflowPreflight(null);
+      setWorkflowPreviewError(null);
+      setWorkflowPresetUnavailableReasons((prev) =>
+        Object.keys(prev).length === 0 ? prev : {},
+      );
       if (
         !launchedInChildSession &&
         sessionIdRef.current === session.id &&
@@ -8031,14 +8082,15 @@ export default function SessionView({
         void loadMessages();
       }
       return true;
-    } catch (err) {
-      setError(
-        t("workflows:composer.launchFailed", {
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
-      return false;
-    } finally {
+      } catch (err) {
+        setWorkflowPreflight(null);
+        setError(
+          t("workflows:composer.launchFailed", {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return false;
+      } finally {
       if (mountedRef.current) {
         setIsLaunchingWorkflow(false);
       }
@@ -8671,6 +8723,7 @@ export default function SessionView({
       );
       if (!validation.valid) {
         setError(null);
+        setWorkflowPreviewError(null);
         setWorkflowMissingKeys(validation.missingKeys);
         setShowWorkflowValidation(true);
         if (validation.missingKeys.length > 0) {
@@ -8681,7 +8734,10 @@ export default function SessionView({
             });
           }
         } else if (validation.missingPrimary) {
-          composerInputRef.current?.focus();
+          const focusedNow = workflowLaunchBarRef.current?.focusFirstMissing();
+          if (!focusedNow) {
+            composerInputRef.current?.focus();
+          }
         }
         return;
       }
@@ -8765,6 +8821,7 @@ export default function SessionView({
 
       if (typeof previewWorkflowRun === "function") {
         setError(null);
+        setWorkflowPreviewError(null);
         setIsLaunchingWorkflow(true);
         let preview: WorkflowBindingPreview | null | undefined;
         try {
@@ -8772,10 +8829,8 @@ export default function SessionView({
         } catch (err) {
           if (mountedRef.current) {
             setIsLaunchingWorkflow(false);
-            setError(
-              t("workflows:composer.preflightFailed", {
-                error: err instanceof Error ? err.message : String(err),
-              }),
+            setWorkflowPreviewError(
+              err instanceof Error ? err.message : String(err),
             );
           }
           return;
@@ -8789,6 +8844,25 @@ export default function SessionView({
         const errors = preview.errors ?? [];
         const warnings = preview.bindingWarnings ?? [];
         const report = preview.bindingReport ?? [];
+        const presetIssues: Record<string, string> = {};
+        for (const warning of warnings) {
+          if (
+            warning.code === "UNRESOLVED_TEAM_PRESET" &&
+            warning.layer === "team.preset" &&
+            warning.reference
+          ) {
+            presetIssues[warning.reference] = warning.reason;
+          }
+        }
+        for (const error of errors) {
+          if (error.code === "PRESET_NOT_FOUND") {
+            const match = /'([^']+)'/.exec(error.message ?? "");
+            if (match?.[1]) {
+              presetIssues[match[1]] = error.message;
+            }
+          }
+        }
+        setWorkflowPresetUnavailableReasons(presetIssues);
         const requiresConfirmation = Boolean(
           preview.requiresFallbackConfirmation,
         );
@@ -10418,6 +10492,33 @@ export default function SessionView({
     slashWorkflowMatch?.workflows.length,
     slashProjectMatch?.query,
     slashProjectMatch?.projects.length,
+  ]);
+
+  useEffect(() => {
+    const el = slashWorkflowListRef.current;
+    if (!isSlashWorkflowOpen || !el) {
+      setSlashWorkflowMoreBelow(false);
+      return;
+    }
+    el.scrollTop = 0;
+    const update = () => {
+      setSlashWorkflowMoreBelow(
+        el.scrollHeight - el.scrollTop - el.clientHeight > 4,
+      );
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, [
+    isSlashWorkflowOpen,
+    slashWorkflowMatch?.query,
+    slashWorkflowMatch?.workflows.length,
   ]);
 
   useEffect(() => {
@@ -14101,6 +14202,7 @@ export default function SessionView({
                 notes={teamworkNotes}
                 stats={teamworkStats}
                 agents={agentConnections}
+                workflows={availableWorkflows}
                 workerNodes={workerNodes}
                 onApprove={(runId) => {
                   void approveTeamworkRun(runId).catch((e) =>
@@ -14517,6 +14619,7 @@ export default function SessionView({
               notes={teamworkNotes}
               stats={teamworkStats}
               artifacts={teamworkArtifacts}
+              workflows={availableWorkflows}
               onOpenArtifact={openWorkspaceFile}
               isBoardOpen={showTeamworkDrawer}
               plannerLivePreview={
@@ -14736,6 +14839,13 @@ export default function SessionView({
                 }
                 const { msg, idx } = entry;
                 const renderedMsg = (() => {
+          if (
+            isReadOnlyChildSession &&
+            msg.role === "user" &&
+            msg.content.trim() === "/login"
+          ) {
+            return null;
+          }
           if (msg.role === "subagent") {
             return null;
           }
@@ -16770,37 +16880,118 @@ export default function SessionView({
             ) : isSlashWorkflowOpen && slashWorkflowMatch ? (
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1 shrink-0">
                     <Zap className="h-3 w-3 text-success" />
-                    {t("workflows:slash.headerTitle")}
+                    {t("workflows:slash.headerTitle")} (
+                    {slashWorkflowMatch.workflows.length})
                   </span>
                   <span className="text-[10px] text-muted-foreground truncate">
-                    {t("workflows:slash.headerHint")} (
-                    {slashWorkflowMatch.workflows.length})
+                    {t("workflows:slash.headerHint")}
                   </span>
                 </div>
                 <div
+                  ref={slashWorkflowListRef}
                   role="listbox"
                   data-testid="slash-workflow-picker"
                   aria-label={t("workflows:slash.headerTitle")}
-                  className="max-h-56 overflow-y-auto p-1"
+                  className="max-h-[248px] overflow-y-auto p-1"
                 >
                   {slashWorkflowMatch.workflows.length === 0 ? (
-                    <div className="px-2.5 py-2 text-xs text-muted-foreground">
-                      {slashWorkflowMatch.query.trim()
-                        ? t("workflows:slash.emptyQuery", {
-                            query: slashWorkflowMatch.query.trim(),
-                          })
-                        : t("workflows:slash.emptyTitle")}
+                    <div
+                      data-testid="slash-workflow-empty"
+                      className="px-2.5 py-3 text-center space-y-2"
+                    >
+                      <div className="text-xs text-muted-foreground">
+                        {slashWorkflowMatch.query.trim()
+                          ? t("workflows:slash.emptyQuery", {
+                              query: slashWorkflowMatch.query.trim(),
+                            })
+                          : t("workflows:slash.emptyTitle")}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        {slashWorkflowMatch.query.trim() && (
+                          <button
+                            type="button"
+                            data-testid="slash-workflow-empty-clear"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setInput(`/${slashWorkflowMatch.commandName} `);
+                              setComposerCursor(
+                                slashWorkflowMatch.commandName.length + 2,
+                              );
+                              setSelectedSlashIndex(0);
+                              setSlashDismissed(false);
+                              composerInputRef.current?.focus();
+                            }}
+                            className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-semibold text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {t("workflows:picker.empty.clearSearch")}
+                          </button>
+                        )}
+                        {onBrowseWorkflowLibrary && (
+                          <button
+                            type="button"
+                            data-testid="slash-workflow-empty-browse"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setInput("");
+                              setComposerCursor(0);
+                              setSlashDismissed(true);
+                              onBrowseWorkflowLibrary(session.project_id ?? null);
+                            }}
+                            className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-semibold text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {t("workflows:picker.empty.browseLibrary")}
+                          </button>
+                        )}
+                        {onCreateNewWorkflow && (
+                          <button
+                            type="button"
+                            data-testid="slash-workflow-empty-new"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setInput("");
+                              setComposerCursor(0);
+                              setSlashDismissed(true);
+                              onCreateNewWorkflow(session.project_id ?? null);
+                            }}
+                            className="inline-flex items-center h-7 px-2.5 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-semibold text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {t("workflows:picker.empty.newWorkflow")}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     slashWorkflowMatch.workflows.map((wf, idx) => {
                       const isSelected = idx === selectedSlashIndex;
-                      const pipelineSummary = formatWorkflowPipelineSummary(wf);
                       const wfProjectName = resolveWorkflowProjectName(
                         wf,
                         projects ?? [],
                       );
+                      const metaParts = [
+                        t("workflows:picker.meta.steps", {
+                          count: wf.stepCount,
+                        }),
+                      ];
+                      if (wf.gateCount > 0) {
+                        metaParts.push(
+                          t("workflows:picker.meta.approvals", {
+                            count: wf.gateCount,
+                          }),
+                        );
+                      }
+                      const wfInputCount = wf.inputs
+                        ? Object.keys(wf.inputs).length
+                        : 0;
+                      if (wfInputCount > 0) {
+                        metaParts.push(
+                          t("workflows:picker.meta.inputs", {
+                            count: wfInputCount,
+                          }),
+                        );
+                      }
+                      const wfMeta = metaParts.join(" · ");
                       return (
                         <button
                           key={wf.workflowId}
@@ -16858,20 +17049,35 @@ export default function SessionView({
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono text-[10px] text-muted-foreground truncate">
-                              {pipelineSummary}
-                            </span>
+                            {wf.description && (
+                              <span className="text-[10.5px] text-muted-foreground truncate">
+                                {wf.description}
+                              </span>
+                            )}
                           </div>
-                          <span className="text-[10px] text-muted-foreground whitespace-nowrap shrink-0">
-                            {t("workflows:chip.stagesMeta", {
-                              count: wf.stageCount,
-                            })}
+                          <span
+                            data-testid={`slash-workflow-meta-${wf.slug}`}
+                            className="text-[10px] text-muted-foreground whitespace-nowrap shrink-0"
+                          >
+                            {wfMeta}
                           </span>
                         </button>
                       );
                     })
                   )}
                 </div>
+                {slashWorkflowMoreBelow && (
+                  <div
+                    data-testid="slash-workflow-scroll-cue"
+                    className="shrink-0 flex items-center justify-center gap-1 py-1 border-t border-border/60 bg-muted/30 text-[10px] font-medium text-muted-foreground"
+                  >
+                    <ChevronDown
+                      className="h-3 w-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{t("workflows:picker.scrollMore")}</span>
+                  </div>
+                )}
               </>
             ) : isSlashProjectOpen && slashProjectMatch ? (
               <>
@@ -17401,6 +17607,19 @@ export default function SessionView({
             void send();
           }}
           disableClear={isConnectingAgent}
+          primaryFieldLabel={
+            isWorkflowActiveChipVisible &&
+            selectedWorkflow &&
+            selectedWorkflowPrimaryInput
+              ? formatWorkflowInputLabel(
+                  selectedWorkflowPrimaryInput.spec.label?.trim() ||
+                    selectedWorkflowPrimaryInput.key.replace(/_/g, " "),
+                ) || selectedWorkflowPrimaryInput.key
+              : null
+          }
+          primaryFieldRequired={Boolean(
+            selectedWorkflowPrimaryInput?.spec.required,
+          )}
           isInactiveTile={isInactiveTile}
           isMobileCompactComposer={isMobileCompactComposer}
           isDraggingFiles={isDraggingFiles}
@@ -18035,6 +18254,36 @@ export default function SessionView({
                     prev === null ? prev : null,
                   );
                 }}
+                primaryInput={
+                  selectedWorkflowPrimaryInput
+                    ? {
+                        label:
+                          formatWorkflowInputLabel(
+                            selectedWorkflowPrimaryInput.spec.label?.trim() ||
+                              selectedWorkflowPrimaryInput.key.replace(
+                                /_/g,
+                                " ",
+                              ),
+                          ) || selectedWorkflowPrimaryInput.key,
+                        value: input,
+                        placeholder:
+                          selectedWorkflowPrimaryInput.spec.placeholder ||
+                          t("workflows:composer.primaryPlaceholder", {
+                            name: selectedWorkflow.name,
+                          }),
+                        required: Boolean(
+                          selectedWorkflowPrimaryInput.spec.required,
+                        ),
+                        missing:
+                          showWorkflowValidation &&
+                          Boolean(activeWorkflowValidation?.missingPrimary),
+                        testId: "workflow-primary-input",
+                        onChange: handleWorkflowPrimaryInputChange,
+                      }
+                    : null
+                }
+                presetUnavailableReasons={workflowPresetUnavailableReasons}
+                validationMessage={workflowValidationMessage}
                 preflight={
                   workflowPreflight
                     ? {
@@ -18051,6 +18300,18 @@ export default function SessionView({
                         },
                         onCancel: () => setWorkflowPreflight(null),
                         isLaunching: isLaunchingWorkflow,
+                        onOpenAgentSettings: onOpenAgents
+                          ? () => {
+                              setWorkflowPreflight(null);
+                              onOpenAgents();
+                            }
+                          : undefined,
+                        onEditWorkflow: onEditWorkflow
+                          ? () => {
+                              setWorkflowPreflight(null);
+                              void onEditWorkflow(selectedWorkflow);
+                            }
+                          : undefined,
                       }
                     : null
                 }
@@ -18070,6 +18331,42 @@ export default function SessionView({
                   <span className="min-w-0 break-words">
                     {workflowValidationMessage}
                   </span>
+                </div>
+              )}
+              {workflowPreviewError && (
+                <div
+                  role="alert"
+                  data-testid="workflow-preview-error"
+                  className="mx-2.5 sm:mx-3 mt-1.5 mb-1 px-2.5 py-1.5 rounded-lg border border-danger/40 bg-danger/10 text-danger text-[11px] font-medium flex items-center gap-2 min-w-0"
+                >
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 break-words">
+                    {t("workflows:composer.preflightFailed", {
+                      error: workflowPreviewError,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="workflow-preview-retry"
+                    disabled={isLaunchingWorkflow}
+                    onClick={() => {
+                      setWorkflowPreviewError(null);
+                      void send();
+                    }}
+                    className="inline-flex items-center gap-1 shrink-0 rounded-md border border-danger/40 bg-background px-2 py-0.5 text-[10.5px] font-semibold text-foreground hover:bg-accent disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3 w-3 shrink-0",
+                        isLaunchingWorkflow && "animate-spin",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{t("workflows:composer.previewRetry")}</span>
+                  </button>
                 </div>
               )}
               </>
@@ -18549,30 +18846,41 @@ export default function SessionView({
                 name: selectedWorkflow.name,
               });
               return (
-                <Button
-                  type="submit"
-                  size="xs"
-                  data-testid="composer-workflow-launch-btn"
-                  className="h-8 w-8 px-0 sm:w-auto sm:px-3 rounded-full shrink-0 gap-1.5 font-semibold bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
-                  aria-label={launchAria}
-                  title={
-                    isConnectingAgent
-                      ? t("composer.connectingToAgent")
-                      : launchAria
-                  }
-                  disabled={isConnectingAgent || isLaunchingWorkflow}
-                >
-                  {isLaunchingWorkflow ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0 stroke-[2.5]" />
+                <>
+                  {isLaunchingWorkflow && (
+                    <span
+                      data-testid="workflow-launch-status"
+                      role="status"
+                      className="hidden sm:inline-flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground whitespace-nowrap"
+                    >
+                      {t("workflows:composer.checkingBindings")}
+                    </span>
                   )}
-                  <span className="hidden sm:inline">
-                    {isLaunchingWorkflow
-                      ? t("workflows:composer.launchingButton")
-                      : t("workflows:composer.launchButton")}
-                  </span>
-                </Button>
+                  <Button
+                    type="submit"
+                    size="xs"
+                    data-testid="composer-workflow-launch-btn"
+                    className="h-8 w-8 px-0 sm:w-auto sm:px-3 rounded-full shrink-0 gap-1.5 font-semibold bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
+                    aria-label={launchAria}
+                    title={
+                      isConnectingAgent
+                        ? t("composer.connectingToAgent")
+                        : launchAria
+                    }
+                    disabled={isConnectingAgent || isLaunchingWorkflow}
+                  >
+                    {isLaunchingWorkflow ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0 stroke-[2.5]" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {isLaunchingWorkflow
+                        ? t("workflows:composer.launchingButton")
+                        : t("workflows:composer.launchButton")}
+                    </span>
+                  </Button>
+                </>
               );
             }
             if (isLoading) {

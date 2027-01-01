@@ -340,7 +340,7 @@ let seededWorkflows = [
     slug: "feature-ship",
     name: "Feature Ship Pipeline",
     description:
-      "Spec -> Human Approval -> Parallel Implementation -> Automated Checks -> Review-Fix Loop -> PR",
+      "Plan the feature, get human approval on the spec, implement in parallel worktrees, run automated checks, then review, fix, and open a PR.",
     category: "shipping",
     version: 1,
     mode: "strict",
@@ -459,8 +459,8 @@ let seededWorkflows = [
       pr_number: {
         type: "string",
         label: "PR",
-        placeholder: "PR #368",
-        default: "PR #368",
+        placeholder: "#368",
+        default: "#368",
         required: true,
       },
       branch: {
@@ -710,7 +710,7 @@ let seededWorkflows = [
       run_url: {
         type: "string",
         label: "CI Run URL",
-        placeholder: "https://github.com/org/repo/actions/runs/...",
+        placeholder: "Paste Actions run URL…",
         required: true,
       },
       notes: {
@@ -1479,6 +1479,41 @@ function buildWorkflowPreviewFixture(input) {
     workflowPolicy === "strict" &&
     !fallbackOverride &&
     sourceKind === "repo";
+  const explicitPresetId =
+    typeof input.presetId === "string" && input.presetId.trim()
+      ? input.presetId.trim()
+      : null;
+  const explicitPreset = explicitPresetId
+    ? teamPresets.find((item) => item.id === explicitPresetId) ?? null
+    : null;
+  if (explicitPresetId && !explicitPreset) {
+    return {
+      policy,
+      bindingReport: [],
+      bindingWarnings: [],
+      errors: [
+        {
+          code: "PRESET_NOT_FOUND",
+          path: "team.preset",
+          message: `Team preset '${explicitPresetId}' not found`,
+        },
+      ],
+      requiresFallbackConfirmation: false,
+    };
+  }
+  const defaultPresetRef = wf?.team?.preset ?? null;
+  const defaultPreset = defaultPresetRef
+    ? teamPresets.find((item) => item.id === defaultPresetRef) ?? null
+    : null;
+  const presetWarning =
+    !explicitPresetId && defaultPresetRef && !defaultPreset
+      ? {
+          code: "UNRESOLVED_TEAM_PRESET",
+          layer: "team.preset",
+          reference: defaultPresetRef,
+          reason: "team preset is not available on this host",
+        }
+      : null;
   const strictError = {
     code: "UNKNOWN_AGENT_KIND",
     path: "roles.reviewer.agentKind",
@@ -1566,18 +1601,52 @@ function buildWorkflowPreviewFixture(input) {
       },
     },
   ];
-  const fallbackWarnings = [
-    {
-      code: "UNRESOLVED_TEAM_PRESET",
-      layer: "team.preset",
-      reference: wf?.team?.preset ?? "full-stack-eng",
-      reason: "team preset is not available on this host",
-    },
-  ];
+  const explicitPresetRoles = explicitPreset
+    ? (() => {
+        try {
+          const parsedRoles = JSON.parse(explicitPreset.roles_json || "[]");
+          return Array.isArray(parsedRoles)
+            ? parsedRoles.filter((role) => role && role.enabled !== false)
+            : [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
+  const resolvedFallbackPlan =
+    explicitPreset && explicitPresetRoles.length > 0
+      ? explicitPresetRoles.map((role, idx) => {
+          const matchedAgent =
+            agents.find((agent) => agent.id === role.agentConnectionId) ??
+            localAgent;
+          return {
+            actor: `stages[${idx}].steps[0] (role: ${role.role})`,
+            role: role.role,
+            agent: {
+              refKind: "id",
+              ref: role.agentConnectionId ?? "default",
+              resolvedId: matchedAgent.id ?? "agent-claude",
+              resolvedName: matchedAgent.name ?? "Claude Code",
+              resolvedKind: matchedAgent.agent_kind ?? "claude-code",
+              source: `presetRole:${role.role}`,
+              pinned: false,
+              status: "resolved",
+            },
+            model: {
+              ref: "homelab/auto",
+              resolvedValue: "homelab/auto",
+              displayName: "Auto (Homelab)",
+              source: `presetRole:${role.role}`,
+              status: "canonical",
+            },
+          };
+        })
+      : fallbackPlan;
+  const fallbackWarnings = presetWarning ? [presetWarning] : [];
   if (policy === "fallback") {
     return {
       policy: "fallback",
-      bindingReport: fallbackPlan,
+      bindingReport: resolvedFallbackPlan,
       bindingWarnings: fallbackWarnings,
       errors: [],
       requiresFallbackConfirmation: false,
@@ -1586,7 +1655,7 @@ function buildWorkflowPreviewFixture(input) {
   if (requiresConfirmation) {
     return {
       policy: "strict",
-      bindingReport: fallbackPlan,
+      bindingReport: resolvedFallbackPlan,
       bindingWarnings: fallbackWarnings,
       errors: [strictError],
       requiresFallbackConfirmation: true,

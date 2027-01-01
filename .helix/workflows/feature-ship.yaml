@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-ship
 name: Helix Feature Ship Pipeline
-description: Spec -> Human Approval Gate -> Parallel Rust & Frontend Worktrees -> Deterministic Verification -> Bounded Review-Fix Loop -> Open PR
+description: Plan the feature, get human approval on the spec, implement in parallel worktrees, run automated checks, then review, fix, and open a PR.
 version: 1
 category: shipping
 mode: strict

@@ -1,14 +1,53 @@
 import type {
   Project,
   WorkflowInputSpec,
-  WorkflowStagePreview,
-  WorkflowStepKind,
   WorkflowSummary,
 } from "../types";
 
 export interface PrimaryWorkflowInput {
   key: string;
   spec: WorkflowInputSpec;
+}
+
+export interface WorkflowRunInputChip {
+  key: string;
+  label: string;
+  value: unknown;
+  isBoolean: boolean;
+}
+
+function isEmptyRunInputValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (typeof value === "number") return !Number.isFinite(value);
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * Build human-readable input chips for workflow runs: drops the primary prompt
+ * (rendered separately), skips empty optional values, and resolves display
+ * labels from the workflow input schema when available.
+ */
+export function buildWorkflowRunInputChips(
+  rawInputs: Record<string, unknown>,
+  workflow?: WorkflowSummary | null,
+): WorkflowRunInputChip[] {
+  const chips: WorkflowRunInputChip[] = [];
+  for (const [key, value] of Object.entries(rawInputs)) {
+    const spec = workflow?.inputs?.[key];
+    if (spec?.primary) continue;
+    if (isEmptyRunInputValue(value)) continue;
+    const rawLabel = spec?.label?.trim() || key.replace(/_/g, " ");
+    chips.push({
+      key,
+      label: formatWorkflowInputLabel(rawLabel) || rawLabel,
+      value,
+      isBoolean: typeof value === "boolean",
+    });
+  }
+  return chips;
 }
 
 export interface WorkflowInputValidationResult {
@@ -354,69 +393,6 @@ export function collectWorkflowLaunchInputs(
   }
 
   return payload;
-}
-
-function stepKindFallbackLabel(kind: WorkflowStepKind | undefined): string {
-  switch (kind) {
-    case "human_gate":
-      return "Gate";
-    case "check":
-      return "Check";
-    case "loop":
-      return "Loop";
-    case "agent":
-    default:
-      return "Stage";
-  }
-}
-
-function formatStagePreviewToken(stage: WorkflowStagePreview): string {
-  const rawName = (stage.name || stage.id || "").trim();
-  const baseName = rawName || stepKindFallbackLabel(stage.stepKinds?.[0]);
-
-  if (
-    stage.stepCount > 1 &&
-    stage.stepKinds?.includes("agent") &&
-    !/^\d/.test(baseName)
-  ) {
-    const withoutParallel = baseName.replace(/^parallel\s+/i, "").trim();
-    return `${stage.stepCount}|| ${withoutParallel || baseName}`;
-  }
-
-  return baseName;
-}
-
-/**
- * Format a concise inline stage pipeline summary for picker rows & cards, e.g.:
- * `Spec → Gate → 2|| Impl → Check → Loop(3) → PR`.
- * Falls back to stage/gate/check/loop counts when `stages` previews are absent.
- */
-export function formatWorkflowPipelineSummary(
-  workflow: WorkflowSummary,
-): string {
-  if (workflow.stages && workflow.stages.length > 0) {
-    return workflow.stages.map(formatStagePreviewToken).join(" → ");
-  }
-
-  const parts: string[] = [
-    `${workflow.stageCount} ${workflow.stageCount === 1 ? "stage" : "stages"}`,
-  ];
-  if (workflow.gateCount > 0) {
-    parts.push(
-      `${workflow.gateCount} ${workflow.gateCount === 1 ? "gate" : "gates"}`,
-    );
-  }
-  if (workflow.checkCount > 0) {
-    parts.push(
-      `${workflow.checkCount} ${workflow.checkCount === 1 ? "check" : "checks"}`,
-    );
-  }
-  if (workflow.loopCount > 0) {
-    parts.push(
-      `${workflow.loopCount} ${workflow.loopCount === 1 ? "loop" : "loops"}`,
-    );
-  }
-  return parts.join(" · ");
 }
 
 function tokenizeSearchTarget(text: string): string[] {

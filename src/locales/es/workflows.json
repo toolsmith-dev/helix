@@ -6,6 +6,8 @@
     "mobileTitle": "Elegir flujo de trabajo",
     "closeAria": "Cerrar selector de orquestación",
     "shortcutHint": "/wf",
+    "scrollMore": "Hay más flujos abajo",
+    "workflowAutoTeamNote": "El equipo automático está activado. Elegir un flujo cambia del equipo automático a ese flujo.",
     "tabs": {
       "ariaLabel": "Pestañas de modo de orquestación",
       "workflows": "Flujos",
@@ -40,6 +42,12 @@
       "checks_other": "{{count}} verificaciones",
       "loops_one": "{{count}} bucle",
       "loops_other": "{{count}} bucles",
+      "steps_one": "{{count}} paso",
+      "steps_other": "{{count}} pasos",
+      "approvals_one": "{{count}} aprobación",
+      "approvals_other": "{{count}} aprobaciones",
+      "inputs_one": "{{count}} entrada",
+      "inputs_other": "{{count}} entradas",
       "invalidBadge": "No válido"
     },
     "autoPanel": {
@@ -52,7 +60,14 @@
     "empty": {
       "noWorkflows": "Aún no se encontraron flujos de trabajo.",
       "noSearchMatches": "Ningún flujo coincide con \"{{query}}\".",
-      "createHint": "Agrega flujos YAML en .helix/workflows/ o crea uno en la biblioteca."
+      "createHint": "Agrega flujos YAML en .helix/workflows/ o crea uno en la biblioteca.",
+      "clearSearch": "Limpiar búsqueda",
+      "browseLibrary": "Ver biblioteca",
+      "newWorkflow": "+ Nuevo flujo"
+    },
+    "presets": {
+      "defaultBadge": "Predeterminado",
+      "selectCue": "Seleccionar"
     },
     "footer": {
       "autoTeamToggle": "Equipo auto",
@@ -74,6 +89,7 @@
   "launchBar": {
     "ariaLabel": "Parámetros de inicio del flujo",
     "requiredBadge": "Obligatorio",
+    "optionalBadge": "Opcional",
     "requiredAria": "{{label}} (obligatorio)",
     "booleanOn": "Sí",
     "booleanOff": "No",
@@ -85,6 +101,12 @@
     "teamOverrideAria": "Reemplazo de preajuste de equipo",
     "missingFields_one": "Falta {{count}} campo",
     "missingFields_other": "Faltan {{count}} campos",
+    "missingFieldCue": "Falta {{field}}",
+    "missingFieldFooter": "Agrega {{field}} para iniciar",
+    "moreOptions": "Más opciones (+{{count}})",
+    "moreOptionsAria": "Mostrar más opciones del flujo",
+    "moreOptionsTitle": "Más opciones",
+    "presetUnavailable": "No disponible",
     "allFieldsReady": "Listo para iniciar",
     "tapToEdit": "Toca para editar",
     "parametersCount_one": "{{count}} parámetro",
@@ -103,6 +125,23 @@
       "closeAria": "Cerrar verificación de bindings",
       "policyStrict": "Estricto",
       "policyFallback": "Fallback",
+      "readyHeadline": "Listo para lanzar",
+      "localDefaultsHeadline": "Este lanzamiento necesita valores locales predeterminados",
+      "blockedHeadline": "Aún no se puede lanzar este flujo",
+      "roleNeedsAgent_one": "{{role}} necesita un agente que no se encontró en esta máquina.",
+      "roleNeedsAgent_other": "{{roles}} necesitan agentes que no se encontraron en esta máquina.",
+      "fallbackBindings_one": "{{count}} binding de fallback usará tus valores locales predeterminados.",
+      "fallbackBindings_other": "{{count}} bindings de fallback usarán tus valores locales predeterminados.",
+      "fallbackPolicyWithNotices_one": "Todos los roles se resolvieron con valores locales predeterminados ({{count}} aviso).",
+      "fallbackPolicyWithNotices_other": "Todos los roles se resolvieron con valores locales predeterminados ({{count}} avisos).",
+      "fallbackPolicyResolved": "Todos los roles se resolvieron con valores locales predeterminados.",
+      "blockedWithAgent": "No se puede lanzar: {{role}} requiere un agente ({{agent}}) que no está configurado en esta máquina.",
+      "blockedRole": "No se puede lanzar: {{role}} necesita un agente que no está configurado en esta máquina.",
+      "blockedMore_one": "{{count}} problema bloqueante más.",
+      "blockedMore_other": "{{count}} problemas bloqueantes más.",
+      "technicalDetails": "Detalles técnicos ({{count}})",
+      "openAgentSettings": "Abrir ajustes de agentes",
+      "editWorkflow": "Editar flujo",
       "errorsBlockingTitle": "Lanzamiento bloqueado por errores de binding",
       "errorsFallbackTitle": "Los bindings estrictos requieren un fallback",
       "fallbackSummaryTitle": "Bindings de fallback que se usarán",
@@ -115,16 +154,15 @@
       "modelDefault": "Predeterminado del agente",
       "skippedLayer": "{{code}} · {{layer}} — {{reason}}",
       "warningItem": "{{code}} · {{layer}} · {{reference}} — {{reason}}",
-      "fallbackConfirmLabel": "Usar mis valores predeterminados para los bindings faltantes",
-      "fallbackConfirmHint": "Este flujo es estricto. Confirma para permitir explícitamente el fallback en este lanzamiento.",
-      "confirmFallbackButton": "Lanzar con fallback",
+      "fallbackConfirmLabel": "Permitir valores locales predeterminados para este lanzamiento",
+      "confirmFallbackButton": "Lanzar con valores predeterminados",
       "confirmButton": "Lanzar",
       "cancelButton": "Cancelar"
     }
   },
   "slash": {
     "headerTitle": "Flujos de trabajo",
-    "headerHint": "Selecciona un flujo para adjuntar",
+    "headerHint": "Escribe para filtrar · ↑↓ navegar · Enter adjuntar",
     "emptyTitle": "Sin flujos coincidentes",
     "emptyQuery": "No hay flujos que coincidan con \"{{query}}\"",
     "keyboardHint": "↑↓ navegar · Enter seleccionar · Esc cerrar"
@@ -138,7 +176,9 @@
     "validationMissingFields": "Completa los campos obligatorios antes de iniciar: {{fields}}",
     "validationMissingPrimary": "Ingresa {{field}} antes de iniciar este flujo.",
     "launchFailed": "No se pudo iniciar el flujo: {{error}}",
-    "preflightFailed": "No se pudieron previsualizar los bindings del flujo: {{error}}",
+    "preflightFailed": "No se pudieron comprobar los bindings de agentes: {{error}}",
+    "previewRetry": "Reintentar",
+    "checkingBindings": "Comprobando bindings de agentes…",
     "launchStarted": "Flujo {{name}} iniciado"
   },
   "library": {

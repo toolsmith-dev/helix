@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Bug,
   Check,
+  ChevronDown,
   Copy,
   Folder,
   Layers,
@@ -39,7 +40,6 @@ import { cn } from "../../lib/utils";
 import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
 import {
   filterWorkflowsForPicker,
-  formatWorkflowPipelineSummary,
   resolveWorkflowProjectName,
 } from "../../utils/workflowComposer";
 import {
@@ -356,6 +356,9 @@ export default function TeamworkComposerControl({
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<OrchestrationTab>("workflows");
   const [searchQuery, setSearchQuery] = useState("");
+  const [showScrollCue, setShowScrollCue] = useState(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const effectiveIsMobile = useIsMobileViewport(isMobile);
 
   const isMenuOpen = menuOpen !== undefined ? menuOpen : internalMenuOpen;
@@ -435,14 +438,14 @@ export default function TeamworkComposerControl({
         Math.round(containerRect.top - formRect.top),
       );
       const viewportWidth = window.innerWidth || 1280;
-      const desiredWidth = Math.min(440, Math.max(280, viewportWidth - 32));
+      const desiredWidth = Math.min(480, Math.max(280, viewportWidth - 32));
       const clampedViewportLeft = Math.max(
         16,
         Math.min(formRect.left, viewportWidth - desiredWidth - 16),
       );
       const leftOffset = Math.round(clampedViewportLeft - containerRect.left);
       const availableAbove = Math.round(formRect.top - 16);
-      const maxHeight = Math.max(220, Math.min(500, availableAbove));
+      const maxHeight = Math.max(220, Math.min(560, availableAbove));
       setDesktopPopoverStyle({
         bottom: `calc(100% + ${extraBottom + 8}px)`,
         left: `${leftOffset}px`,
@@ -463,6 +466,34 @@ export default function TeamworkComposerControl({
       observer?.disconnect();
     };
   }, [hasUnifiedPicker, effectiveIsMobile, isMenuOpen]);
+
+  useEffect(() => {
+    if (!isMenuOpen) {
+      setShowScrollCue(false);
+      return;
+    }
+    const el = bodyScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      setShowScrollCue(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, [
+    isMenuOpen,
+    activeTab,
+    searchQuery,
+    workflows,
+    presets,
+    effectiveIsMobile,
+  ]);
 
   // Click-outside & Escape close handling
   useEffect(() => {
@@ -526,16 +557,14 @@ export default function TeamworkComposerControl({
 
   const formatWorkflowMeta = (wf: WorkflowSummary): string => {
     const parts: string[] = [
-      tWf("picker.meta.stages", { count: wf.stageCount }),
+      tWf("picker.meta.steps", { count: wf.stepCount }),
     ];
     if (wf.gateCount > 0) {
-      parts.push(tWf("picker.meta.gates", { count: wf.gateCount }));
+      parts.push(tWf("picker.meta.approvals", { count: wf.gateCount }));
     }
-    if (wf.checkCount > 0) {
-      parts.push(tWf("picker.meta.checks", { count: wf.checkCount }));
-    }
-    if (wf.loopCount > 0) {
-      parts.push(tWf("picker.meta.loops", { count: wf.loopCount }));
+    const inputCount = wf.inputs ? Object.keys(wf.inputs).length : 0;
+    if (inputCount > 0) {
+      parts.push(tWf("picker.meta.inputs", { count: inputCount }));
     }
     return parts.join(" · ");
   };
@@ -606,7 +635,7 @@ export default function TeamworkComposerControl({
                   type="button"
                   role="menuitem"
                   onClick={() => handleSelectPresetItem(preset)}
-                  className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-xl cursor-pointer"
+                  className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-xl cursor-pointer"
                 >
                   <span className="min-w-0 flex flex-col gap-0.5">
                     <span className="min-w-0 flex items-center gap-1.5">
@@ -618,14 +647,27 @@ export default function TeamworkComposerControl({
                           {t("composer.builtIn")}
                         </span>
                       )}
+                      {preset.is_default && (
+                        <span
+                          data-testid={`team-preset-default-badge-${preset.id}`}
+                          className="px-1.5 py-0.5 rounded-full border border-success/35 bg-success/12 text-success text-[9.5px] font-semibold shrink-0 leading-none"
+                        >
+                          {tWf("picker.presets.defaultBadge")}
+                        </span>
+                      )}
                     </span>
                     {preset.description && (
-                      <span className="text-[10.5px] font-normal text-muted-foreground truncate">
+                      <span className="text-[10.5px] font-normal leading-snug text-muted-foreground whitespace-normal break-words line-clamp-2">
                         {preset.description}
                       </span>
                     )}
                   </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {!isSelected && (
+                      <span className="text-[10px] font-semibold text-primary/80 whitespace-nowrap">
+                        {tWf("picker.presets.selectCue")}
+                      </span>
+                    )}
                     {roleCount > 0 && (
                       <span className="px-1.5 py-0.5 rounded-full border border-loop/30 bg-loop/10 text-loop text-[10px] font-medium">
                         {t("composer.rolesCount", { count: roleCount })}
@@ -728,7 +770,11 @@ export default function TeamworkComposerControl({
   );
 
   const renderUnifiedBody = () => (
-    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 space-y-2">
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div
+        ref={bodyScrollRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 space-y-2"
+      >
       {activeTab === "workflows" && (
         <div
           id="orchestration-panel-workflows"
@@ -736,6 +782,18 @@ export default function TeamworkComposerControl({
           aria-labelledby="orchestration-tab-workflows"
           className="space-y-2"
         >
+          {isAutoTeamActive && workflowList.length > 0 && (
+            <div
+              data-testid="orchestration-workflow-auto-note"
+              className="rounded-lg border border-loop/30 bg-loop/10 px-2.5 py-1.5 text-[10.5px] leading-snug text-loop flex items-start gap-1.5"
+            >
+              <Sparkles
+                className="h-3 w-3 mt-0.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{tWf("picker.workflowAutoTeamNote")}</span>
+            </div>
+          )}
           {workflowList.length > 0 && (
             <div className="relative flex items-center">
               <Search
@@ -743,6 +801,7 @@ export default function TeamworkComposerControl({
                 aria-hidden="true"
               />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -756,7 +815,10 @@ export default function TeamworkComposerControl({
                   type="button"
                   aria-label={tWf("picker.search.clearAria")}
                   data-testid="orchestration-workflow-search-clear"
-                  onClick={() => setSearchQuery("")}
+                  onClick={() => {
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
+                  }}
                   className="absolute right-1.5 h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="h-3 w-3" />
@@ -768,7 +830,7 @@ export default function TeamworkComposerControl({
           {groupedWorkflows.length === 0 ? (
             <div
               data-testid="orchestration-workflows-empty"
-              className="rounded-xl border border-dashed border-border/80 bg-muted/20 px-3 py-5 text-center space-y-1"
+              className="rounded-xl border border-dashed border-border/80 bg-muted/20 px-3 py-4 text-center space-y-2"
             >
               <div className="text-xs font-medium text-foreground">
                 {searchQuery.trim()
@@ -782,6 +844,47 @@ export default function TeamworkComposerControl({
                   {tWf("picker.empty.createHint")}
                 </div>
               )}
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    data-testid="orchestration-empty-clear-search"
+                    onClick={() => {
+                      setSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                    className="inline-flex items-center h-7 px-2.5 rounded-lg border border-border bg-background hover:bg-accent text-[11px] font-semibold text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {tWf("picker.empty.clearSearch")}
+                  </button>
+                )}
+                {onBrowseWorkflowLibrary && (
+                  <button
+                    type="button"
+                    data-testid="orchestration-empty-browse-library"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onBrowseWorkflowLibrary();
+                    }}
+                    className="inline-flex items-center h-7 px-2.5 rounded-lg border border-border bg-background hover:bg-accent text-[11px] font-semibold text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {tWf("picker.empty.browseLibrary")}
+                  </button>
+                )}
+                {onCreateNewWorkflow && (
+                  <button
+                    type="button"
+                    data-testid="orchestration-empty-new-workflow"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onCreateNewWorkflow();
+                    }}
+                    className="inline-flex items-center h-7 px-2.5 rounded-lg border border-border bg-background hover:bg-accent text-[11px] font-semibold text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {tWf("picker.empty.newWorkflow")}
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div
@@ -806,7 +909,6 @@ export default function TeamworkComposerControl({
                     {items.map((wf) => {
                       const isSelected =
                         selectedWorkflow?.workflowId === wf.workflowId;
-                      const pipelineSummary = formatWorkflowPipelineSummary(wf);
                       const metaLine = formatWorkflowMeta(wf);
                       const projectName = resolveWorkflowProjectName(
                         wf,
@@ -831,9 +933,9 @@ export default function TeamworkComposerControl({
                           )}
                         >
                           <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               {renderWorkflowIcon(wf)}
-                              <span className="text-[12.5px] font-semibold text-foreground truncate max-w-full">
+                              <span className="text-[12.5px] font-semibold text-foreground truncate min-w-0">
                                 {wf.name}
                               </span>
                               <span
@@ -868,21 +970,22 @@ export default function TeamworkComposerControl({
                               )}
                             </div>
 
-                            {effectiveIsMobile ? (
-                              <div className="text-[10.5px] text-muted-foreground truncate">
-                                {metaLine}
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  data-testid={`workflow-pipeline-${wf.slug}`}
-                                  title={pipelineSummary}
-                                  className="inline-block max-w-full truncate font-mono text-[10px] leading-snug text-foreground/85 bg-background/85 border border-border/80 px-1.5 py-0.5 rounded-md"
-                                >
-                                  {pipelineSummary}
-                                </span>
+                            {wf.description && (
+                              <div
+                                data-testid={`workflow-description-${wf.slug}`}
+                                className="text-[11px] leading-snug text-muted-foreground truncate"
+                              >
+                                {wf.description}
                               </div>
                             )}
+                            {effectiveIsMobile ? (
+                              <div
+                                data-testid={`workflow-meta-${wf.slug}`}
+                                className="text-[10px] text-muted-foreground whitespace-nowrap"
+                              >
+                                {metaLine}
+                              </div>
+                            ) : null}
                           </div>
 
                           <div className="flex flex-col items-end justify-between gap-1 shrink-0 self-stretch">
@@ -896,7 +999,10 @@ export default function TeamworkComposerControl({
                               </span>
                             )}
                             {!effectiveIsMobile && (
-                              <span className="text-[10px] text-muted-foreground whitespace-nowrap mt-auto">
+                              <span
+                                data-testid={`workflow-meta-${wf.slug}`}
+                                className="text-[10px] text-muted-foreground whitespace-nowrap mt-auto"
+                              >
                                 {metaLine}
                               </span>
                             )}
@@ -1006,6 +1112,16 @@ export default function TeamworkComposerControl({
             {tWf("picker.sections.presets")}
           </div>
           {renderPresetsList()}
+        </div>
+      )}
+      </div>
+      {showScrollCue && (
+        <div
+          data-testid="orchestration-scroll-cue"
+          className="shrink-0 flex items-center justify-center gap-1 py-1 border-t border-border/60 bg-muted/30 text-[10px] font-medium text-muted-foreground"
+        >
+          <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{tWf("picker.scrollMore")}</span>
         </div>
       )}
     </div>
@@ -1213,9 +1329,9 @@ export default function TeamworkComposerControl({
         data-orchestration-popover="true"
         style={desktopPopoverStyle}
         className={cn(
-          "absolute w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col",
+          "absolute w-[480px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col",
           !desktopPopoverStyle &&
-            "bottom-full left-0 mb-2 max-h-[min(520px,calc(100dvh-6rem))]",
+            "bottom-full left-0 mb-2 max-h-[min(560px,calc(100dvh-6rem))]",
         )}
       >
         <div className="px-3 py-2.5 bg-muted/40 border-b border-border flex items-center justify-between gap-2 shrink-0">

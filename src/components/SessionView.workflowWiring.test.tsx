@@ -367,6 +367,9 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       within(wfListbox).getByTestId("slash-workflow-option-feature-ship"),
     ).toBeInTheDocument();
     expect(
+      within(wfListbox).getByTestId("slash-workflow-option-feature-ship"),
+    ).not.toHaveAttribute("title");
+    expect(
       within(wfListbox).getByTestId("slash-workflow-option-pr-review-fix"),
     ).toBeInTheDocument();
 
@@ -419,6 +422,54 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       "placeholder",
       "Describe the feature to ship...",
     );
+  });
+
+  it("shows the /wf scroll cue only while more workflow rows are below", async () => {
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.change(textarea, { target: { value: "/wf ", selectionStart: 4 } });
+    const wfListbox = await screen.findByTestId("slash-workflow-picker");
+    expect(
+      screen.queryByTestId("slash-workflow-scroll-cue"),
+    ).not.toBeInTheDocument();
+
+    Object.defineProperty(wfListbox, "scrollHeight", {
+      configurable: true,
+      value: 420,
+    });
+    Object.defineProperty(wfListbox, "clientHeight", {
+      configurable: true,
+      value: 248,
+    });
+    Object.defineProperty(wfListbox, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+    fireEvent.scroll(wfListbox);
+    expect(
+      await screen.findByTestId("slash-workflow-scroll-cue"),
+    ).toHaveTextContent("More workflows below");
+
+    wfListbox.scrollTop = 172;
+    fireEvent.scroll(wfListbox);
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("slash-workflow-scroll-cue"),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("blocks invalid workflow submission, highlights missing fields, and focuses first missing secondary or primary input", async () => {
@@ -528,10 +579,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       await screen.findByTestId("workflow-option-feature-ship"),
     );
 
-    // Edit typed params: issue string, passes number, include_ui boolean, and Team preset override
+    // Edit typed params: issue string is visible; overflow options live in More options.
     fireEvent.change(screen.getByTestId("workflow-param-input-issue"), {
       target: { value: "#370" },
     });
+    fireEvent.click(screen.getByTestId("workflow-more-options-btn"));
     fireEvent.change(screen.getByTestId("workflow-param-input-max_passes"), {
       target: { value: "5" },
     });
@@ -1910,6 +1962,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     const panel = await screen.findByTestId("workflow-launch-preflight");
     expect(panel).toHaveAttribute("data-requires-confirmation", "true");
     expect(panel).toHaveAttribute("data-blocked", "false");
+    expect(panel).toHaveTextContent("Local defaults needed for this launch");
+    expect(panel).not.toHaveTextContent("PINNED_AGENT_ID_NOT_FOUND");
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-technical-toggle"),
+    );
     expect(panel).toHaveTextContent("Oh My Pi (OMP)");
     expect(panel).toHaveTextContent("Auto (Homelab)");
     expect(panel).toHaveTextContent("projectDefault");
@@ -1991,6 +2048,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
 
     const panel = await screen.findByTestId("workflow-launch-preflight");
     expect(panel).toHaveAttribute("data-blocked", "true");
+    expect(panel).toHaveTextContent("Can't launch this workflow yet");
+    expect(panel).not.toHaveTextContent("NO_LOCAL_AGENT");
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-technical-toggle"),
+    );
     expect(panel).toHaveTextContent("No local agent connection is available");
     expect(panel).toHaveTextContent("NO_LOCAL_AGENT");
     expect(
@@ -2068,6 +2130,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     const panel = await screen.findByTestId("workflow-launch-preflight");
     expect(panel).toHaveAttribute("data-policy", "fallback");
     expect(panel).toHaveAttribute("data-requires-confirmation", "false");
+    expect(panel).toHaveTextContent("Ready to launch");
+    expect(panel).not.toHaveTextContent("UNRESOLVED_TEAM_PRESET");
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-technical-toggle"),
+    );
     expect(panel).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
     expect(panel).toHaveTextContent("Claude Code");
     expect(
@@ -2090,5 +2157,84 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(payload.presetId).toBeNull();
     expect(payload.agentConnectionId).toBeNull();
     expect(payload.configOptions).toBeNull();
+  });
+
+  it("humanizes preview failures with Retry and offers recovery actions in empty slash searches", async () => {
+    const onBrowseWorkflowLibrary = vi.fn();
+    const onCreateNewWorkflow = vi.fn();
+    vi.mocked(api.previewWorkflowRun)
+      .mockRejectedValueOnce(new Error("simulated preview failure"))
+      .mockResolvedValueOnce({
+        policy: "strict",
+        requiresFallbackConfirmation: false,
+        bindingReport: [],
+        bindingWarnings: [],
+        errors: [],
+      });
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+        onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+        onCreateNewWorkflow={onCreateNewWorkflow}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.change(textarea, {
+      target: { value: "/wf zzz", selectionStart: 7 },
+    });
+    const empty = await screen.findByTestId("slash-workflow-empty");
+    expect(
+      within(empty).getByTestId("slash-workflow-empty-clear"),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).getByTestId("slash-workflow-empty-browse"),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).getByTestId("slash-workflow-empty-new"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(empty).getByTestId("slash-workflow-empty-clear"));
+    expect(textarea).toHaveValue("/wf ");
+    expect(
+      await screen.findByTestId("slash-workflow-option-feature-ship"),
+    ).toBeInTheDocument();
+
+    fireEvent.change(textarea, {
+      target: { value: "/wf zzz", selectionStart: 7 },
+    });
+    fireEvent.click(screen.getByTestId("slash-workflow-empty-browse"));
+    expect(onBrowseWorkflowLibrary).toHaveBeenCalledWith("proj-helix");
+    expect(textarea).toHaveValue("");
+
+    fireEvent.change(textarea, {
+      target: { value: "/wf release", selectionStart: 11 },
+    });
+    fireEvent.click(
+      await screen.findByTestId("slash-workflow-option-release-cut"),
+    );
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    const errorBanner = await screen.findByTestId("workflow-preview-error");
+    expect(errorBanner).toHaveTextContent(
+      "Could not check agent bindings: simulated preview failure",
+    );
+    expect(api.startWorkflowRun).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("workflow-preview-retry"));
+    await waitFor(() => {
+      expect(api.previewWorkflowRun).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
   });
 });
