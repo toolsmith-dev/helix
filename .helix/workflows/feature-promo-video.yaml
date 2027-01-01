@@ -378,7 +378,7 @@ stages:
           - check_storyboard_text
         command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
         expect: exit_0
-        timeoutSeconds: 1200
+        timeoutSeconds: 3600
         onFail:
           action: fail
 
@@ -557,7 +557,7 @@ stages:
           title: Re-render Video After Fix
           command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
           expect: exit_0
-          timeoutSeconds: 1200
+          timeoutSeconds: 3600
 
   - id: report
     name: Promo Video Report
