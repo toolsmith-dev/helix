@@ -1,0 +1,369 @@
+apiVersion: helix.workflow/v1
+id: ui-screen-feedback-audit
+name: Full App UI Feedback Audit
+description: Build and run the app -> capture desktop (1440x900) and mobile (390x844) screenshots of every reachable screen for the selected theme(s) -> describe each screen -> review every screenshot with GitHub Copilot CLI + gemini-4-hydrogen -> write a report-only feedback report. Makes no code changes.
+version: 1
+category: review
+mode: strict
+
+# -- Configure your agent/model here -------------------------------------------
+# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
+# capture, screen describer, and reporter agents, and GitHub Copilot CLI +
+# gemini-4-hydrogen for the UI reviewer. To use another stack, change
+# team.defaultAgentKind / team.defaultModel
+# (and the ui_engineer `thinking` option), and point roles.ui_describer and
+# roles.ui_reviewer at the agents/models you want. bindingPolicy: fallback skips
+# layers that do not resolve on the executing machine and lets session/project
+# defaults apply instead. Do not add team.preset or machine-local UUID pins to
+# this shared repo workflow.
+bindingPolicy: fallback
+
+team:
+  maxParallelWorkers: 1
+  maxRetries: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+  defaultAgentKind: omp
+  defaultModel: homelab/auto
+
+roles:
+  ui_engineer:
+    configOptions:
+      thinking: auto
+  ui_describer:
+    agentKind: omp
+    model: homelab/auto
+  ui_reviewer:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-hydrogen
+  ui_reporter:
+    agentKind: omp
+    model: homelab/auto
+
+inputs:
+  screens:
+    type: text
+    label: Screens to Audit
+    placeholder: "all screens (or comma-separated: Chat, Mission Control, Settings, Workflows, Inbox, Pull Requests, Issues)"
+    description: "Leave blank or enter 'all screens' to audit every reachable screen in the app, or provide a comma-separated list of screen, view, panel, or dialog names to narrow the audit."
+    default: "all screens"
+    primary: true
+  themes:
+    type: enum
+    label: Theme(s) to Capture and Review
+    placeholder: "dark (default) | light | both"
+    description: "Theme(s) to capture and review: dark (default) captures dark only, light captures light only, both captures dark and light."
+    default: dark
+    values: [dark, light, both]
+
+stages:
+  - id: build
+    name: Build Application
+    description: Install Node dependencies and build the frontend before capturing UI screens.
+    steps:
+      - id: check_repo_root
+        kind: check
+        title: Verify Repository Checkout
+        command: git rev-parse --is-inside-work-tree
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        dependsOn:
+          - check_repo_root
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+      - id: check_build
+        kind: check
+        title: Frontend Production Build
+        dependsOn:
+          - check_node_deps
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+  - id: capture
+    name: Capture Every Screen at Desktop and Mobile
+    description: Runs the built app in QA mode, walks every reachable screen for the selected theme(s) at desktop 1440x900 and mobile 390x844, saves screenshots, and writes a manifest. No code changes.
+    steps:
+      - id: capture_screens
+        kind: agent
+        title: Capture Every Screen at Desktop and Mobile
+        role: ui_engineer
+        useWorktree: false
+        prompt: |
+          Capture a full read-only visual inventory of the Helix app for these screens:
+          ${{ inputs.screens }}
+
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+          Capture ONLY the selected theme(s); do not capture other themes.
+
+          The frontend build and node_modules are already prepared in this worktree. This is a read-only
+          audit: do not edit tracked application files and do not commit screenshots or scratch scripts.
+
+          1. Start the seeded QA backend that serves the built app in the background:
+             `node scripts/qa-mock-server.mjs --port 0`
+             (it prints `QA_SERVER_READY http://127.0.0.1:<port>`; `pnpm run qa:serve -- --port 0` is equivalent).
+             If a screen needs real backend data, start
+             `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` instead and record that
+             in the manifest.
+          2. Launch headless Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs`
+             shows a working zero-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
+             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load: `dark` or
+             `light`). Do not require Playwright. For each selected theme, inject that theme before load.
+          3. Determine the screen list:
+             - If `${{ inputs.screens }}` is blank, `all screens`, or `all`, enumerate EVERY screen, view,
+               panel, tab, modal, dialog, and popover reachable in the app.
+             - Otherwise cover the listed screens (comma-separated) and note any requested screen you could
+               not reach in the manifest.
+             Cover at minimum all reachable surfaces:
+             - Advanced mode and Simple mode shells (title bar, sidebar, tab bar, simple mode bar, inbox/attention)
+             - every Settings tab
+             - every Mission Control tab
+             - Workflow Library, workflow editor, launch/prefill, and workflow execution surfaces
+             - Inbox, Pull Requests, Issues, and session screens
+             - session panels: Chat, Execution Graph, Plans, Internal Log, and any other side panel or tab
+             - core dialog, modal, picker, and dropdown screens (searchable selects, model picker, slash
+               workflow picker, first-run wizard, confirmation dialogs, etc.)
+             Exercise safe seeded states and capture each screen's primary/default state; capture meaningful
+             empty, loading, error, or modal states where they are distinct screens.
+          4. For EVERY screen, at BOTH viewports, for each selected theme:
+             - desktop: 1440x900
+             - mobile: 390x844 portrait; set mobile device metrics / touch emulation and DPR 2 where useful
+             Save screenshots under
+             `${{ run.artifactsDir }}/ui-screen-screenshots/<screen-slug>/desktop-<theme>.png`
+             and
+             `${{ run.artifactsDir }}/ui-screen-screenshots/<screen-slug>/mobile-<theme>.png`
+             (an optional `<NN>` prefix such as `01-desktop-dark.png` is allowed). Capture one theme pair
+             per selected theme: only `dark` or `light` when one theme is selected, both when `themes` is
+             `both`. Wait ~500ms for animations/layout to settle before each capture.
+          5. Write `${{ run.artifactsDir }}/ui-screen-screenshots/manifest.json` recording:
+             - `themes`: the theme(s) captured, in order (one of `["dark"]`, `["light"]`, `["dark", "light"]`)
+             - `screens`: for each screen its `name`, `slug`, `description`, `route` or navigation path,
+               `state` (what seeded state was shown), and for each captured theme both the `desktop` and
+               `mobile` screenshot paths
+             - `missing`: any screens that could not be captured, with the reason
+          6. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
+             and never commit screenshots or scratch scripts.
+          7. Return `screenshot_dir` (the screenshots directory), `manifest_path`, and `screenshot_files`
+             (every PNG captured for the selected theme(s)).
+        outputs:
+          screenshot_dir:
+            type: file_path
+            required: true
+            description: Directory holding the desktop and mobile screenshots
+          manifest_path:
+            type: file_path
+            required: true
+            description: JSON manifest mapping screens and theme/viewport pairs to screenshot files
+          screenshot_files:
+            type: file_path_array
+            required: false
+            description: Every PNG screenshot captured
+
+  - id: describe
+    name: Describe Screens
+    description: Inspects every desktop and mobile screenshot and writes a factual description of each screen.
+    steps:
+      - id: describe_screens
+        kind: agent
+        title: Describe Every Screen
+        role: ui_describer
+        useWorktree: false
+        prompt: |
+          You are describing every screen of the Helix app, using the captured desktop and mobile screenshots
+          for these screens:
+          ${{ inputs.screens }}
+
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+
+          Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
+          Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
+
+          Read the manifest, then open and visually inspect EVERY desktop and mobile screenshot for the
+          selected theme(s) (`${{ inputs.themes }}`) with your image-reading tool. Do not expect screenshots
+          for unselected themes. This is a read-only audit: do not edit tracked files.
+
+          For each screen, write a clear, factual description covering:
+          - purpose and main job of the screen
+          - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
+          - data shown and where it comes from (seeded QA data)
+          - desktop vs mobile differences (layout, navigation, wrapping, truncation, hidden or collapsed controls)
+          - anything broken, clipped, overlapping, illegible, or confusing
+
+          Write the full descriptions to `${{ run.artifactsDir }}/screen-descriptions.md` (organized by
+          screen, covering both desktop and mobile) and return `descriptions_path` and `summary`.
+        outputs:
+          descriptions_path:
+            type: file_path
+            required: true
+            description: Markdown file describing each screen on desktop and mobile
+          summary:
+            type: string
+            required: false
+            description: One-paragraph summary of the screens described
+
+  - id: review
+    name: Review Screens with Gemini Hydrogen
+    description: Sends every screenshot plus its description to GitHub Copilot CLI + gemini-4-hydrogen for structured per-screen feedback. Makes no code changes.
+    steps:
+      - id: review_screens
+        kind: agent
+        title: Review Every Screenshot and Write Structured Feedback
+        role: ui_reviewer
+        useWorktree: false
+        prompt: |
+          You are the UI feedback reviewer for the Helix app, covering these screens:
+          ${{ inputs.screens }}
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+
+          Screen descriptions written by the describer:
+          `${{ steps.describe_screens.outputs.descriptions_path }}`
+
+          Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
+          Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
+
+          Read the manifest and the screen descriptions first so you understand what each screen does, then
+          visually inspect EVERY desktop and mobile screenshot one screen at a time with your image-reading
+          tool. Review only the theme(s) that were captured (`${{ inputs.themes }}`); do not flag missing
+          screenshots for themes that were not selected.
+
+          This is a report-only audit. Do NOT edit app code, workflow files, or any tracked files. Do not
+          commit anything.
+
+          For every screen, produce feedback on desktop and mobile covering:
+          - visual hierarchy, layout, spacing, alignment, and typography
+          - color contrast, accessibility, focus/affordance clarity, and text legibility
+          - microcopy, labels, and empty/loading/error states
+          - consistency with the design system across screens
+          - mobile responsiveness and touch target sizing
+
+          Write structured feedback to `${{ run.artifactsDir }}/screen-feedback.json` as JSON (an array or
+          object) with one entry per screen:
+          {
+            "screens": [
+              {
+                "name": "Screen name",
+                "slug": "screen-slug",
+                "description": "What this screen is and what state was reviewed",
+                "desktop": {
+                  "screenshot_path": "/path/to/desktop-<theme>.png",
+                  "strengths": ["What works well on desktop"],
+                  "issues": [
+                    {
+                      "severity": "high | medium | low",
+                      "area": "Layout / Typography / Contrast / Microcopy / Accessibility / Consistency / States / Mobile",
+                      "feedback": "What is wrong or could be improved",
+                      "concrete_suggestion": "Specific, actionable change to consider"
+                    }
+                  ]
+                },
+                "mobile": {
+                  "screenshot_path": "/path/to/mobile-<theme>.png",
+                  "strengths": ["What works well on mobile"],
+                  "issues": [
+                    {
+                      "severity": "high | medium | low",
+                      "area": "Layout / Typography / Contrast / Microcopy / Accessibility / Consistency / States / Mobile",
+                      "feedback": "What is wrong or could be improved",
+                      "concrete_suggestion": "Specific, actionable change to consider"
+                    }
+                  ]
+                },
+                "cross_viewport_notes": "Desktop vs mobile comparison and consistency notes"
+              }
+            ],
+            "coverage": {
+              "reviewed_count": 0,
+              "missing_or_unreadable": [
+                { "screen": "Screen name", "viewport": "desktop | mobile", "reason": "Why it could not be reviewed" }
+              ]
+            }
+          }
+
+          You must inspect every screen on both desktop and mobile. If a screenshot is missing, unreadable, or
+          does not render, include it in the coverage `missing_or_unreadable` list with the reason instead of
+          guessing.
+
+          Return:
+          - `feedback_path`: `${{ run.artifactsDir }}/screen-feedback.json`
+          - `reviewed_count`: number of screens fully reviewed (desktop + mobile)
+          - `missing_count`: number of screens or views missing or unreadable (optional)
+          - `summary`: one-paragraph summary of the feedback (optional)
+        outputs:
+          feedback_path:
+            type: file_path
+            required: true
+            description: JSON file with structured per-screen desktop and mobile feedback
+          reviewed_count:
+            type: number
+            required: true
+            description: Number of screens fully reviewed on desktop and mobile
+          missing_count:
+            type: number
+            required: false
+            description: Number of screens or views that were missing or unreadable
+          summary:
+            type: string
+            required: false
+            description: One-paragraph summary of the review feedback
+
+  - id: report
+    name: Write Screen Feedback Report
+    description: Combines the manifest, screen descriptions, and Gemini feedback into a single report-only markdown document. No code changes.
+    steps:
+      - id: write_report
+        kind: agent
+        title: Write Final Screen Feedback Report
+        role: ui_reporter
+        useWorktree: false
+        prompt: |
+          The read-only UI feedback audit finished for these screens:
+          ${{ inputs.screens }}
+          Theme(s) reviewed: `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light)
+
+          Artifacts:
+          - Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
+          - Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
+          - Screen descriptions: `${{ steps.describe_screens.outputs.descriptions_path }}`
+          - Gemini feedback JSON: `${{ steps.review_screens.outputs.feedback_path }}`
+          - Screens reviewed: ${{ steps.review_screens.outputs.reviewed_count }}
+          - Screens missing or unreadable: ${{ steps.review_screens.outputs.missing_count }}
+
+          Read the manifest, the screen descriptions, and the structured feedback JSON, then write the final
+          report to `${{ run.artifactsDir }}/screen-feedback-report.md`. This is a report-only audit: do NOT
+          edit tracked files or app code.
+
+          The report MUST include:
+          - An explicit statement that NO code changes were made by this workflow; the report is feedback
+            only for the reader to decide what to change.
+          - Scope: which screens were audited, the selected theme(s), the viewports (desktop 1440x900 and
+            mobile 390x844), and the screenshot and review counts.
+          - An executive summary and the top cross-cutting recommendations.
+          - For EVERY screen:
+            - the screen description (purpose, layout, controls, data, desktop vs mobile differences)
+            - the desktop screenshot path plus the Gemini feedback for desktop: strengths, issues, and
+              concrete improvement suggestions
+            - the mobile screenshot path plus the Gemini feedback for mobile: strengths, issues, and
+              concrete improvement suggestions
+            - desktop vs mobile comparison notes
+          - A coverage and missing/unreadable screens section listing anything that was not captured or not
+            reviewed, with reasons.
+
+          Do NOT edit tracked application files in this step. Return the report path.
+        outputs:
+          report_path:
+            type: file_path
+            required: true
+            description: Path to the generated screen feedback report

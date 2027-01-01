@@ -51,6 +51,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
         "feature-development",
         "release-qa",
         "ux-world-class-iteration",
+        "ui-screen-feedback-audit",
         "feature-promo-video",
     ];
     for slug in expected_slugs {
@@ -965,6 +966,399 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         assert!(actor.target_node_id.is_none());
                     }
                 }
+            }
+            "ui-screen-feedback-audit" => {
+                assert_eq!(def.category, "review");
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+
+                let screens_input = def
+                    .inputs
+                    .get("screens")
+                    .expect("ui-screen-feedback-audit must declare a 'screens' input");
+                assert_eq!(screens_input.input_type, WorkflowInputType::Text);
+                assert!(screens_input.primary);
+                assert!(
+                    !screens_input.required,
+                    "screens input must be optional so omitted inputs default to all screens"
+                );
+                assert_eq!(
+                    screens_input.label.as_deref(),
+                    Some("Screens to Audit")
+                );
+                assert_eq!(
+                    screens_input.default,
+                    Some(serde_json::json!("all screens"))
+                );
+                assert!(
+                    screens_input
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("all screens"),
+                    "screens description must explain the all screens default"
+                );
+
+                let themes_input = def
+                    .inputs
+                    .get("themes")
+                    .expect("ui-screen-feedback-audit must declare a 'themes' input");
+                assert_eq!(themes_input.input_type, WorkflowInputType::Enum);
+                assert!(
+                    !themes_input.required,
+                    "themes input must be optional so it defaults to dark"
+                );
+                assert!(!themes_input.primary);
+                assert_eq!(
+                    themes_input.values,
+                    vec![
+                        "dark".to_string(),
+                        "light".to_string(),
+                        "both".to_string()
+                    ]
+                );
+                assert_eq!(themes_input.default, Some(serde_json::json!("dark")));
+
+                let team = def.team.as_ref().expect("ui-screen-feedback-audit team defaults");
+                assert!(
+                    team.preset.is_none(),
+                    "repo workflows must not use local team.preset"
+                );
+                assert_eq!(team.max_parallel_workers, Some(1));
+                assert_eq!(team.max_retries, Some(3));
+                assert_eq!(team.auto_merge_worktrees, Some(true));
+                assert_eq!(team.auto_approve_workers, Some(true));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+
+                let engineer_role = def
+                    .roles
+                    .get("ui_engineer")
+                    .expect("ui-screen-feedback-audit must declare a 'ui_engineer' role");
+                assert_eq!(
+                    engineer_role.config_options.get("thinking").map(String::as_str),
+                    Some("auto")
+                );
+
+                let describer_role = def
+                    .roles
+                    .get("ui_describer")
+                    .expect("ui-screen-feedback-audit must declare a 'ui_describer' role");
+                assert_eq!(describer_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(describer_role.agent_name, None);
+                assert_eq!(describer_role.model.as_deref(), Some("homelab/auto"));
+
+                let reviewer_role = def
+                    .roles
+                    .get("ui_reviewer")
+                    .expect("ui-screen-feedback-audit must declare a 'ui_reviewer' role");
+                assert_eq!(reviewer_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    reviewer_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(reviewer_role.model.as_deref(), Some("gemini-4-hydrogen"));
+
+                let reporter_role = def
+                    .roles
+                    .get("ui_reporter")
+                    .expect("ui-screen-feedback-audit must declare a 'ui_reporter' role");
+                assert_eq!(reporter_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(reporter_role.agent_name, None);
+                assert_eq!(reporter_role.model.as_deref(), Some("homelab/auto"));
+
+                assert_eq!(
+                    def.stages.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                    vec!["build", "capture", "describe", "review", "report"],
+                    "ui-screen-feedback-audit must run build -> capture -> describe -> review -> report"
+                );
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+                let stage_idx = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+
+                let repo_root_check = find_step("check_repo_root");
+                assert_eq!(repo_root_check.kind, WorkflowStepKind::Check);
+                assert_eq!(repo_root_check.title, "Verify Repository Checkout");
+                assert_eq!(
+                    repo_root_check.command.as_deref(),
+                    Some("git rev-parse --is-inside-work-tree")
+                );
+                assert_eq!(repo_root_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(repo_root_check.timeout_seconds, Some(60));
+                assert_eq!(
+                    repo_root_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                let build_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "build")
+                    .expect("ui-screen-feedback-audit must have a 'build' stage");
+                assert_eq!(
+                    build_stage.steps.first().map(|s| s.id.as_str()),
+                    Some("check_repo_root"),
+                    "check_repo_root must be the first build-stage step"
+                );
+
+                let node_deps = find_step("check_node_deps");
+                assert_eq!(node_deps.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    node_deps.command.as_deref(),
+                    Some("pnpm install --frozen-lockfile")
+                );
+                assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(node_deps.timeout_seconds, Some(600));
+                assert_eq!(
+                    node_deps.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_node_deps must depend on check_repo_root"
+                );
+
+                let build_check = find_step("check_build");
+                assert_eq!(build_check.kind, WorkflowStepKind::Check);
+                assert_eq!(build_check.command.as_deref(), Some("pnpm run build"));
+                assert_eq!(build_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(build_check.timeout_seconds, Some(600));
+                assert_eq!(
+                    build_check.depends_on,
+                    vec!["check_node_deps".to_string()],
+                    "check_build must depend on check_node_deps"
+                );
+
+                let capture = find_step("capture_screens");
+                assert_eq!(capture.kind, WorkflowStepKind::Agent);
+                assert_eq!(capture.role.as_deref(), Some("ui_engineer"));
+                assert_eq!(capture.use_worktree, Some(false));
+                let capture_prompt = capture.prompt.as_deref().unwrap_or("");
+                assert!(
+                    capture_prompt.contains("${{ inputs.screens }}"),
+                    "capture prompt must reference inputs.screens"
+                );
+                assert!(
+                    capture_prompt.contains("${{ inputs.themes }}"),
+                    "capture prompt must reference inputs.themes"
+                );
+                assert!(
+                    capture_prompt.contains("manifest.json"),
+                    "capture prompt must write a screen manifest"
+                );
+                assert!(
+                    capture_prompt.contains("1440x900"),
+                    "capture prompt must capture desktop at 1440x900"
+                );
+                assert!(
+                    capture_prompt.contains("390x844"),
+                    "capture prompt must capture mobile at 390x844"
+                );
+                assert!(
+                    capture_prompt.contains("desktop") && capture_prompt.contains("mobile"),
+                    "capture prompt must capture both desktop and mobile"
+                );
+                assert!(
+                    capture_prompt.contains("qa-mock-server.mjs")
+                        && capture_prompt.contains("qa-screenshot.mjs"),
+                    "capture prompt must reference the seeded QA server and CDP screenshot pattern"
+                );
+                let screenshot_dir_out = capture
+                    .outputs
+                    .get("screenshot_dir")
+                    .expect("capture step must emit screenshot_dir");
+                assert_eq!(screenshot_dir_out.output_type, WorkflowOutputType::FilePath);
+                assert!(screenshot_dir_out.required);
+                let manifest_out = capture
+                    .outputs
+                    .get("manifest_path")
+                    .expect("capture step must emit manifest_path");
+                assert_eq!(manifest_out.output_type, WorkflowOutputType::FilePath);
+                assert!(manifest_out.required);
+                let screenshot_files_out = capture
+                    .outputs
+                    .get("screenshot_files")
+                    .expect("capture step must emit screenshot_files");
+                assert_eq!(
+                    screenshot_files_out.output_type,
+                    WorkflowOutputType::FilePathArray
+                );
+                assert!(!screenshot_files_out.required);
+
+                let describe = find_step("describe_screens");
+                assert_eq!(describe.kind, WorkflowStepKind::Agent);
+                assert_eq!(describe.role.as_deref(), Some("ui_describer"));
+                assert_eq!(describe.use_worktree, Some(false));
+                let describe_prompt = describe.prompt.as_deref().unwrap_or("");
+                assert!(
+                    describe_prompt.contains("steps.capture_screens.outputs.manifest_path"),
+                    "describe prompt must read the capture manifest"
+                );
+                assert!(
+                    describe_prompt.contains("desktop") && describe_prompt.contains("mobile"),
+                    "describe prompt must inspect desktop and mobile screenshots"
+                );
+                let descriptions_out = describe
+                    .outputs
+                    .get("descriptions_path")
+                    .expect("describe step must emit descriptions_path");
+                assert_eq!(descriptions_out.output_type, WorkflowOutputType::FilePath);
+                assert!(descriptions_out.required);
+                let describe_summary = describe
+                    .outputs
+                    .get("summary")
+                    .expect("describe step must emit summary");
+                assert_eq!(describe_summary.output_type, WorkflowOutputType::String);
+                assert!(!describe_summary.required);
+
+                let review = find_step("review_screens");
+                assert_eq!(review.kind, WorkflowStepKind::Agent);
+                assert_eq!(review.role.as_deref(), Some("ui_reviewer"));
+                assert_eq!(review.use_worktree, Some(false));
+                let review_prompt = review.prompt.as_deref().unwrap_or("");
+                assert!(
+                    review_prompt.contains("steps.describe_screens.outputs.descriptions_path"),
+                    "review prompt must read the screen descriptions"
+                );
+                assert!(
+                    review_prompt.contains("steps.capture_screens.outputs.manifest_path"),
+                    "review prompt must read the capture manifest"
+                );
+                assert!(
+                    review_prompt.contains("screen-feedback.json"),
+                    "review prompt must write screen-feedback.json"
+                );
+                assert!(
+                    review_prompt.contains("\"desktop\"") && review_prompt.contains("\"mobile\""),
+                    "review prompt must require desktop and mobile feedback"
+                );
+                assert!(
+                    review_prompt.contains("Do NOT edit"),
+                    "review prompt must state that app code must not be edited"
+                );
+                let feedback_out = review
+                    .outputs
+                    .get("feedback_path")
+                    .expect("review step must emit feedback_path");
+                assert_eq!(feedback_out.output_type, WorkflowOutputType::FilePath);
+                assert!(feedback_out.required);
+                let reviewed_count_out = review
+                    .outputs
+                    .get("reviewed_count")
+                    .expect("review step must emit reviewed_count");
+                assert_eq!(reviewed_count_out.output_type, WorkflowOutputType::Number);
+                assert!(reviewed_count_out.required);
+                let missing_count_out = review
+                    .outputs
+                    .get("missing_count")
+                    .expect("review step must emit missing_count");
+                assert_eq!(missing_count_out.output_type, WorkflowOutputType::Number);
+                assert!(!missing_count_out.required);
+
+                let report = find_step("write_report");
+                assert_eq!(report.kind, WorkflowStepKind::Agent);
+                assert_eq!(report.role.as_deref(), Some("ui_reporter"));
+                assert_eq!(report.use_worktree, Some(false));
+                let report_prompt = report.prompt.as_deref().unwrap_or("");
+                assert!(
+                    report_prompt.contains("steps.review_screens.outputs.feedback_path"),
+                    "report prompt must read the Gemini feedback JSON"
+                );
+                assert!(
+                    report_prompt.contains("screen-feedback-report.md"),
+                    "report prompt must write screen-feedback-report.md"
+                );
+                assert!(
+                    report_prompt.contains("steps.describe_screens.outputs.descriptions_path"),
+                    "report prompt must read the screen descriptions"
+                );
+                assert!(
+                    report_prompt.contains("desktop") && report_prompt.contains("mobile"),
+                    "report prompt must cover desktop and mobile per screen"
+                );
+                let report_out = report
+                    .outputs
+                    .get("report_path")
+                    .expect("report step must emit report_path");
+                assert_eq!(report_out.output_type, WorkflowOutputType::FilePath);
+                assert!(report_out.required);
+
+                assert!(stage_idx("check_build") < stage_idx("capture_screens"));
+                assert!(stage_idx("capture_screens") < stage_idx("describe_screens"));
+                assert!(stage_idx("describe_screens") < stage_idx("review_screens"));
+                assert!(stage_idx("review_screens") < stage_idx("write_report"));
+
+                // Report-only guarantee: no loop, optimizer, human gate, or worktree code-writing step.
+                for step in &all_steps {
+                    assert!(
+                        matches!(step.kind, WorkflowStepKind::Agent | WorkflowStepKind::Check),
+                        "step '{}' must be an agent or check step (no loop or human_gate)",
+                        step.id
+                    );
+                    assert_ne!(
+                        step.use_worktree,
+                        Some(true),
+                        "step '{}' must not use a worktree",
+                        step.id
+                    );
+                    assert!(
+                        step.evaluator.is_none()
+                            && step.optimizer.is_none()
+                            && step.post_fix_check.is_none(),
+                        "step '{}' must not define a loop evaluator/optimizer/postFixCheck",
+                        step.id
+                    );
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                }
+
+                // Omitted inputs resolve to all screens + dark; explicit values pass through.
+                let resolved_default = validate_and_resolve_inputs(&def, &BTreeMap::new(), None)
+                    .expect("omitted inputs should resolve to the defaults");
+                assert_eq!(
+                    resolved_default.get("screens"),
+                    Some(&serde_json::json!("all screens"))
+                );
+                assert_eq!(resolved_default.get("themes"), Some(&serde_json::json!("dark")));
+
+                let mut inputs = BTreeMap::from([(
+                    "screens".to_string(),
+                    serde_json::json!("all screens"),
+                )]);
+                let resolved_all = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("screens='all screens' should resolve");
+                assert_eq!(
+                    resolved_all.get("screens"),
+                    Some(&serde_json::json!("all screens"))
+                );
+                for value in ["dark", "light", "both"] {
+                    inputs.insert("themes".to_string(), serde_json::json!(value));
+                    let resolved = validate_and_resolve_inputs(&def, &inputs, None)
+                        .unwrap_or_else(|e| panic!("themes='{}' should resolve: {}", value, e));
+                    assert_eq!(resolved.get("themes"), Some(&serde_json::json!(value)));
+                }
+                inputs.insert(
+                    "screens".to_string(),
+                    serde_json::json!("Chat, Settings, Mission Control"),
+                );
+                inputs.insert("themes".to_string(), serde_json::json!("both"));
+                let resolved_list = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("screens list with themes=both should resolve");
+                assert_eq!(
+                    resolved_list.get("screens"),
+                    Some(&serde_json::json!("Chat, Settings, Mission Control"))
+                );
+                assert_eq!(resolved_list.get("themes"), Some(&serde_json::json!("both")));
             }
             "feature-promo-video" => {
                 assert_eq!(def.category, "media");
