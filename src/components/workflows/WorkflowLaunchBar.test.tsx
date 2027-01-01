@@ -701,22 +701,41 @@ describe("WorkflowLaunchBar", () => {
     expect(panel).toHaveTextContent(
       "Cannot launch: Reviewer needs an agent that isn't configured on this machine.",
     );
+    expect(panel).toHaveTextContent(
+      "Implementer: Oh My Pi (OMP) · Auto (Homelab)",
+    );
+    expect(panel).not.toHaveTextContent("AGENT_LAYER_SKIPPED");
     expect(
       screen.queryByTestId("workflow-preflight-technical-details"),
     ).not.toBeInTheDocument();
     expect(panel).not.toHaveTextContent("BINDING_UNRESOLVED");
 
+    const infoBtn = screen.getByTestId("workflow-preflight-actor-0-info-btn");
+    expect(infoBtn).toHaveAttribute("aria-expanded", "false");
+
     fireEvent.click(
       screen.getByTestId("workflow-preflight-technical-toggle"),
     );
-    expect(panel).toHaveTextContent("Oh My Pi (OMP)");
-    expect(panel).toHaveTextContent("omp");
-    expect(panel).toHaveTextContent("Auto (Homelab)");
-    expect(panel).toHaveTextContent("workflowRole:implementer");
-    expect(panel).toHaveTextContent("AGENT_LAYER_SKIPPED");
-    expect(panel).toHaveTextContent("unknown agent kind 'claude-code'");
+    expect(panel).toHaveTextContent("UNKNOWN_AGENT_KIND");
+    expect(panel).toHaveTextContent(
+      "claude-code is not installed on this machine",
+    );
     expect(panel).toHaveTextContent("could not resolve reviewer binding");
     expect(panel).toHaveTextContent("BINDING_UNRESOLVED");
+    expect(panel).not.toHaveTextContent("unknown agent kind 'claude-code'");
+
+    fireEvent.mouseEnter(infoBtn);
+    expect(infoBtn).toHaveAttribute("aria-expanded", "true");
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Oh My Pi (OMP)");
+    expect(tooltip).toHaveTextContent("omp");
+    expect(tooltip).toHaveTextContent("Auto (Homelab)");
+    expect(tooltip).toHaveTextContent("workflowRole:implementer");
+    expect(tooltip).toHaveTextContent("AGENT_LAYER_SKIPPED");
+    expect(tooltip).toHaveTextContent("unknown agent kind 'claude-code'");
+    expect(tooltip).toHaveTextContent("presetRole:reviewer");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("workflow-preflight-confirm-btn"),
     ).not.toBeInTheDocument();
@@ -856,7 +875,9 @@ describe("WorkflowLaunchBar", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("workflow-launch-preflight"),
-    ).toHaveTextContent("All roles resolved using local defaults (1 notice).");
+    ).toHaveTextContent(
+      "Actor: Oh My Pi (OMP) · Agent default",
+    );
     expect(
       screen.queryByTestId("workflow-preflight-technical-details"),
     ).not.toBeInTheDocument();
@@ -866,10 +887,317 @@ describe("WorkflowLaunchBar", () => {
     expect(
       screen.getByTestId("workflow-launch-preflight"),
     ).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
+    expect(
+      screen.getByTestId("workflow-launch-preflight"),
+    ).toHaveTextContent(
+      "Team preset missing-preset isn't available on this machine",
+    );
     const fallbackBtn = screen.getByTestId("workflow-preflight-confirm-btn");
     expect(fallbackBtn).toBeEnabled();
     fireEvent.click(fallbackBtn);
     expect(fallbackConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a compact fallback summary and raw binding details behind the info tooltip", () => {
+    const agentWarning = {
+      code: "UNKNOWN_AGENT_KIND",
+      layer: "workflowRole:ux_reviewer",
+      reference: "copilot",
+      reason:
+        "unknown agent kind 'copilot'; available kinds on this machine: antigravity, claude-code, deepseek-harness, devin-desktop, gemini-cli, hermes, jcode, omp, opencode",
+    };
+    const modelWarning = {
+      code: "MODEL_FALLBACK",
+      layer: "workflowRole:ux_reviewer",
+      reference: "gemini-4-hydrogen",
+      reason:
+        "model 'gemini-4-hydrogen' is not available on agent Oh My Pi (OMP) (omp). Valid models: nvidia/... and 205 more (skipping this model layer under bindingPolicy: fallback)",
+    };
+    const preview: WorkflowBindingPreview = {
+      policy: "strict",
+      requiresFallbackConfirmation: true,
+      bindingReport: [
+        {
+          actor: "stages[3].steps[0] (role: ux_reviewer)",
+          role: "ux_reviewer",
+          agent: {
+            refKind: "kind",
+            ref: "copilot",
+            resolvedId: "agent-omp",
+            resolvedName: "Oh My Pi (OMP)",
+            resolvedKind: "omp",
+            source: "teamDefaults",
+            pinned: false,
+            status: "resolved",
+          },
+          model: {
+            ref: "gemini-4-hydrogen",
+            resolvedValue: "homelab/auto",
+            displayName: "Auto (Homelab)",
+            source: "teamDefaults",
+            status: "unknown",
+          },
+          warnings: [agentWarning, modelWarning],
+        },
+      ],
+      bindingWarnings: [agentWarning, modelWarning],
+      errors: [],
+    };
+    const onConfirm = vi.fn();
+    const { rerender } = render(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview,
+          confirmedFallback: false,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm,
+          onCancel: vi.fn(),
+        }}
+      />,
+    );
+
+    const panel = screen.getByTestId("workflow-launch-preflight");
+    expect(panel).toHaveTextContent("Local defaults needed for this launch");
+    expect(
+      screen.getByTestId("workflow-preflight-summary-line-0"),
+    ).toHaveTextContent(
+      "UX Reviewer: copilot + gemini-4-hydrogen not found → Oh My Pi (OMP) · Auto (Homelab)",
+    );
+    expect(
+      screen.getAllByTestId(/^workflow-preflight-summary-line-/),
+    ).toHaveLength(1);
+    expect(panel).not.toHaveTextContent("Valid models:");
+    expect(panel).not.toHaveTextContent("available kinds on this machine");
+    expect(panel).not.toHaveTextContent("UNKNOWN_AGENT_KIND");
+    expect(panel).not.toHaveTextContent("MODEL_FALLBACK");
+    expect(
+      screen.queryByTestId("workflow-preflight-technical-toggle"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    const infoBtn = screen.getByTestId("workflow-preflight-actor-0-info-btn");
+    expect(infoBtn).toHaveAttribute(
+      "aria-label",
+      "Show binding details for UX Reviewer",
+    );
+    expect(infoBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.mouseEnter(infoBtn);
+    expect(infoBtn).toHaveAttribute("aria-expanded", "true");
+    expect(infoBtn).toHaveAttribute(
+      "aria-label",
+      "Hide binding details for UX Reviewer",
+    );
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Requested agent");
+    expect(tooltip).toHaveTextContent("copilot (kind)");
+    expect(tooltip).toHaveTextContent("Requested model");
+    expect(tooltip).toHaveTextContent("gemini-4-hydrogen");
+    expect(tooltip).toHaveTextContent("Layers");
+    expect(tooltip).toHaveTextContent("workflowRole:ux_reviewer");
+    expect(tooltip).toHaveTextContent("Resolved agent");
+    expect(tooltip).toHaveTextContent("Oh My Pi (OMP)");
+    expect(tooltip).toHaveTextContent("Auto (Homelab)");
+    expect(tooltip).toHaveTextContent("workflow default (teamDefaults)");
+    expect(tooltip).toHaveTextContent("UNKNOWN_AGENT_KIND");
+    expect(tooltip).toHaveTextContent("MODEL_FALLBACK");
+    expect(tooltip).toHaveTextContent("Valid models:");
+    expect(tooltip).toHaveTextContent("available kinds on this machine");
+    const agentWarningRow = within(tooltip).getByTestId(
+      "workflow-preflight-actor-0-warning-0",
+    );
+    expect(agentWarningRow).toHaveTextContent(
+      "UNKNOWN_AGENT_KIND · workflowRole:ux_reviewer · copilot",
+    );
+    expect(agentWarningRow).toHaveTextContent(
+      "unknown agent kind 'copilot'",
+    );
+    expect(agentWarningRow).toHaveTextContent(
+      "available kinds on this machine: antigravity, claude-code, deepseek-harness, devin-desktop, gemini-cli, hermes, jcode, omp, opencode",
+    );
+    const modelWarningRow = within(tooltip).getByTestId(
+      "workflow-preflight-actor-0-warning-1",
+    );
+    expect(modelWarningRow).toHaveTextContent(
+      "MODEL_FALLBACK · workflowRole:ux_reviewer · gemini-4-hydrogen",
+    );
+    expect(modelWarningRow).toHaveTextContent(
+      "model 'gemini-4-hydrogen' is not available on agent Oh My Pi (OMP)",
+    );
+    expect(modelWarningRow).toHaveTextContent("Valid models:");
+    expect(panel).not.toHaveTextContent("Valid models:");
+    expect(panel).not.toHaveTextContent("available kinds on this machine");
+    expect(
+      screen.queryByTestId("workflow-preflight-warning-0"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(infoBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.focus(infoBtn);
+    expect(infoBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    fireEvent.click(infoBtn);
+    expect(infoBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.mouseLeave(infoBtn);
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    fireEvent.click(infoBtn);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
+    expect(confirmBtn).toBeDisabled();
+    expect(confirmBtn).toHaveTextContent("Launch with defaults");
+    fireEvent.click(
+      screen.getByTestId("workflow-preflight-fallback-confirm"),
+    );
+
+    rerender(
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview,
+          confirmedFallback: true,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm,
+          onCancel: vi.fn(),
+        }}
+      />,
+    );
+    expect(
+      screen.getByTestId("workflow-preflight-confirm-btn"),
+    ).toBeEnabled();
+    fireEvent.click(screen.getByTestId("workflow-preflight-confirm-btn"));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("covers agent-only, model-only, and unverified model fallback summaries", () => {
+    type ReportEntry = NonNullable<
+      WorkflowBindingPreview["bindingReport"]
+    >[number];
+    const baseEntry: ReportEntry = {
+      actor: "stages[3].steps[0] (role: ux_reviewer)",
+      role: "ux_reviewer",
+      agent: {
+        refKind: "kind",
+        ref: "copilot",
+        resolvedId: "agent-omp",
+        resolvedName: "Oh My Pi (OMP)",
+        resolvedKind: "omp",
+        source: "teamDefaults",
+        pinned: false,
+        status: "resolved",
+      },
+      model: {
+        ref: "gemini-4-hydrogen",
+        resolvedValue: "homelab/auto",
+        displayName: "Auto (Homelab)",
+        source: "teamDefaults",
+        status: "canonical",
+      },
+      warnings: [],
+    };
+    const agentWarning = {
+      code: "UNKNOWN_AGENT_KIND",
+      layer: "workflowRole:ux_reviewer",
+      reference: "copilot",
+      reason: "unknown agent kind 'copilot'",
+    };
+    const modelWarning = {
+      code: "MODEL_FALLBACK",
+      layer: "workflowRole:ux_reviewer",
+      reference: "gemini-4-hydrogen",
+      reason: "model is not available on agent Oh My Pi (OMP)",
+    };
+    const makePreview = (entry: ReportEntry): WorkflowBindingPreview => ({
+      policy: "fallback",
+      requiresFallbackConfirmation: false,
+      bindingReport: [entry],
+      bindingWarnings: [],
+      errors: [],
+    });
+    const renderWithPreview = (preview: WorkflowBindingPreview) => (
+      <WorkflowLaunchBar
+        workflow={primaryOnlyWorkflow}
+        values={{}}
+        onChangeValue={vi.fn()}
+        preflight={{
+          preview,
+          confirmedFallback: false,
+          onConfirmedFallbackChange: vi.fn(),
+          onConfirm: vi.fn(),
+          onCancel: vi.fn(),
+        }}
+      />
+    );
+
+    const { rerender } = render(
+      renderWithPreview(
+        makePreview({
+          ...baseEntry,
+          warnings: [agentWarning],
+        }),
+      ),
+    );
+    expect(
+      screen.getByTestId("workflow-preflight-summary-line-0"),
+    ).toHaveTextContent(
+      "UX Reviewer: copilot not found → Oh My Pi (OMP) · Auto (Homelab)",
+    );
+
+    rerender(
+      renderWithPreview(
+        makePreview({
+          ...baseEntry,
+          warnings: [modelWarning],
+        }),
+      ),
+    );
+    expect(
+      screen.getByTestId("workflow-preflight-summary-line-0"),
+    ).toHaveTextContent(
+      "UX Reviewer: gemini-4-hydrogen not found → Oh My Pi (OMP) · Auto (Homelab)",
+    );
+
+    rerender(
+      renderWithPreview(
+        makePreview({
+          ...baseEntry,
+          model: {
+            ref: "gemini-4-hydrogen",
+            resolvedValue: "gemini-4-hydrogen",
+            displayName: null,
+            source: "teamDefaults",
+            status: "unverified",
+          },
+          warnings: [
+            {
+              code: "MODEL_UNVERIFIED",
+              layer: "workflowRole:ux_reviewer",
+              reference: "gemini-4-hydrogen",
+              reason:
+                "agent Oh My Pi (OMP) has no cached model catalog yet; model 'gemini-4-hydrogen' was passed through unverified",
+            },
+          ],
+        }),
+      ),
+    );
+    expect(
+      screen.getByTestId("workflow-preflight-summary-line-0"),
+    ).toHaveTextContent(
+      "UX Reviewer: gemini-4-hydrogen could not be verified → Oh My Pi (OMP) · gemini-4-hydrogen",
+    );
+    expect(
+      screen.getByTestId("workflow-launch-preflight"),
+    ).not.toHaveTextContent("not found");
   });
 
   it("marks unavailable presets in the Team dropdown and renders mobile preflight as a bottom sheet", () => {

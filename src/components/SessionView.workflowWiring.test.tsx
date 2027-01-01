@@ -1963,17 +1963,34 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(panel).toHaveAttribute("data-requires-confirmation", "true");
     expect(panel).toHaveAttribute("data-blocked", "false");
     expect(panel).toHaveTextContent("Local defaults needed for this launch");
+    expect(panel).toHaveTextContent(
+      "Implementer: omp not found → Oh My Pi (OMP) · Auto (Homelab)",
+    );
     expect(panel).not.toHaveTextContent("PINNED_AGENT_ID_NOT_FOUND");
     fireEvent.click(
       screen.getByTestId("workflow-preflight-technical-toggle"),
     );
-    expect(panel).toHaveTextContent("Oh My Pi (OMP)");
-    expect(panel).toHaveTextContent("Auto (Homelab)");
-    expect(panel).toHaveTextContent("projectDefault");
-    expect(panel).toHaveTextContent("PINNED_AGENT_ID_NOT_FOUND");
+    expect(panel).toHaveTextContent("UNKNOWN_AGENT_KIND");
+    expect(panel).toHaveTextContent(
+      "claude-codex is not installed on this machine",
+    );
     expect(panel).toHaveTextContent(
       "no local agent connection has kind 'claude-codex'",
     );
+    const infoBtn = screen.getByTestId("workflow-preflight-actor-0-info-btn");
+    fireEvent.focus(infoBtn);
+    const tooltip = screen.getByTestId("workflow-preflight-actor-0-tooltip");
+    expect(tooltip).toHaveTextContent("Oh My Pi (OMP)");
+    expect(tooltip).toHaveTextContent("Auto (Homelab)");
+    expect(tooltip).toHaveTextContent("projectDefault");
+    expect(tooltip).toHaveTextContent("PINNED_AGENT_ID_NOT_FOUND");
+    expect(tooltip).toHaveTextContent(
+      "pinned agent connection id was not found",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByTestId("workflow-preflight-actor-0-tooltip"),
+    ).not.toBeInTheDocument();
 
     const confirmBtn = screen.getByTestId("workflow-preflight-confirm-btn");
     expect(confirmBtn).toBeDisabled();
@@ -2131,12 +2148,17 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(panel).toHaveAttribute("data-policy", "fallback");
     expect(panel).toHaveAttribute("data-requires-confirmation", "false");
     expect(panel).toHaveTextContent("Ready to launch");
+    expect(panel).toHaveTextContent(
+      "All roles resolved using local defaults (1 notice).",
+    );
     expect(panel).not.toHaveTextContent("UNRESOLVED_TEAM_PRESET");
     fireEvent.click(
       screen.getByTestId("workflow-preflight-technical-toggle"),
     );
     expect(panel).toHaveTextContent("UNRESOLVED_TEAM_PRESET");
-    expect(panel).toHaveTextContent("Claude Code");
+    expect(panel).toHaveTextContent(
+      "Team preset missing-preset isn't available on this machine",
+    );
     expect(
       screen.queryByTestId("workflow-preflight-fallback-confirm"),
     ).not.toBeInTheDocument();

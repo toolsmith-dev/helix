@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   Check,
   ChevronRight,
+  Info,
   Loader2,
   Pencil,
   SlidersHorizontal,
@@ -27,6 +28,8 @@ import {
 import type {
   TeamPreset,
   WorkflowBindingPreview,
+  WorkflowBindingReportEntry,
+  WorkflowBindingWarning,
   WorkflowInputSpec,
   WorkflowSummary,
 } from "../../types";
@@ -88,23 +91,157 @@ export interface WorkflowLaunchBarProps {
   disabled?: boolean;
 }
 
+const ROLE_ACRONYMS: Record<string, string> = {
+  ux: "UX",
+  ui: "UI",
+  api: "API",
+  ci: "CI",
+  qa: "QA",
+  pr: "PR",
+};
+
+function formatHumanRole(raw: string): string {
+  const formatted = formatWorkflowInputLabel(raw.replace(/_/g, " "));
+  return formatted.replace(/\b[A-Za-z]{2,3}\b/g, (word) => {
+    const acronym = ROLE_ACRONYMS[word.toLowerCase()];
+    return acronym ?? word;
+  });
+}
+
 function humanizeActorRole(raw?: string | null): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return "";
   const roleInParens = /\(role:\s*([^)]+)\)/i.exec(trimmed);
   if (roleInParens?.[1]) {
-    return formatWorkflowInputLabel(roleInParens[1].replace(/_/g, " "));
+    return formatHumanRole(roleInParens[1]);
   }
   if (/^stages?\[/i.test(trimmed)) return "";
   const rolePath = /^roles?\.([^.]+)/i.exec(trimmed);
   if (rolePath?.[1]) {
-    return formatWorkflowInputLabel(rolePath[1].replace(/_/g, " "));
+    return formatHumanRole(rolePath[1]);
   }
   if (/[:./\[\]]/.test(trimmed)) {
     const tail = trimmed.split(/[:./\[\]]/).filter(Boolean).pop() ?? trimmed;
-    return formatWorkflowInputLabel(tail.replace(/_/g, " "));
+    return formatHumanRole(tail);
   }
-  return formatWorkflowInputLabel(trimmed.replace(/_/g, " "));
+  return formatHumanRole(trimmed);
+}
+
+const AGENT_REF_WARNING_CODES: Record<string, true> = {
+  UNKNOWN_AGENT_KIND: true,
+  AGENT_NOT_FOUND: true,
+  PINNED_AGENT_ID_NOT_FOUND: true,
+  AGENT_KIND_NAME_MISMATCH: true,
+  AGENT_AMBIGUOUS: true,
+  AMBIGUOUS_AGENT_KIND: true,
+};
+
+const MODEL_FALLBACK_WARNING_CODES: Record<string, true> = {
+  MODEL_FALLBACK: true,
+  UNKNOWN_MODEL: true,
+  AMBIGUOUS_MODEL: true,
+  MODEL_OPTION_UNAVAILABLE: true,
+};
+
+const MODEL_UNVERIFIED_CODE = "MODEL_UNVERIFIED";
+
+function requestedBindingRef(raw?: string | null): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "default") return null;
+  return trimmed;
+}
+
+function agentBindingRefDiffers(entry: WorkflowBindingReportEntry): boolean {
+  const ref = requestedBindingRef(entry.agent.ref);
+  if (!ref || entry.agent.refKind === "default") return false;
+  if (entry.agent.refKind === "id") {
+    return Boolean(entry.agent.resolvedId) && ref !== entry.agent.resolvedId;
+  }
+  if (entry.agent.refKind === "name") {
+    return (
+      Boolean(entry.agent.resolvedName) &&
+      ref.toLowerCase() !== (entry.agent.resolvedName ?? "").trim().toLowerCase()
+    );
+  }
+  if (entry.agent.refKind === "kind") {
+    return (
+      Boolean(entry.agent.resolvedKind) &&
+      ref.toLowerCase() !== (entry.agent.resolvedKind ?? "").trim().toLowerCase()
+    );
+  }
+  const resolved = [
+    entry.agent.resolvedName,
+    entry.agent.resolvedKind,
+    entry.agent.resolvedId,
+  ].filter((value): value is string => Boolean(value));
+  return resolved.length > 0 && !resolved.includes(ref);
+}
+
+function modelBindingRefDiffers(entry: WorkflowBindingReportEntry): boolean {
+  const ref = requestedBindingRef(entry.model.ref);
+  if (!ref) return false;
+  const resolvedValue = entry.model.resolvedValue;
+  const displayName = entry.model.displayName;
+  if (!resolvedValue && !displayName) return false;
+  return ref !== resolvedValue && ref !== displayName;
+}
+
+type PreflightSourceKey =
+  | "launchBar.preflight.sourceWorkflowRole"
+  | "launchBar.preflight.sourceTeamPreset"
+  | "launchBar.preflight.sourceReviewLoop"
+  | "launchBar.preflight.sourceStep"
+  | "launchBar.preflight.sourceLaunchSelection"
+  | "launchBar.preflight.sourceWorkflowDefault"
+  | "launchBar.preflight.sourceSessionDefault"
+  | "launchBar.preflight.sourceProjectDefault"
+  | "launchBar.preflight.sourceAgentDefault"
+  | "launchBar.preflight.sourceGlobalDefault"
+  | "launchBar.preflight.sourceRemoteTask";
+
+function bindingSourceKey(raw?: string | null): PreflightSourceKey | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("workflowRole:")) {
+    return "launchBar.preflight.sourceWorkflowRole";
+  }
+  if (trimmed.startsWith("presetRole:")) {
+    return "launchBar.preflight.sourceTeamPreset";
+  }
+  switch (trimmed) {
+    case "loopSpec":
+      return "launchBar.preflight.sourceReviewLoop";
+    case "step":
+      return "launchBar.preflight.sourceStep";
+    case "runDefaults":
+      return "launchBar.preflight.sourceLaunchSelection";
+    case "teamDefaults":
+      return "launchBar.preflight.sourceWorkflowDefault";
+    case "runtimeDefaults":
+      return "launchBar.preflight.sourceSessionDefault";
+    case "projectDefaults":
+    case "projectDefault":
+      return "launchBar.preflight.sourceProjectDefault";
+    case "agentDefaults":
+      return "launchBar.preflight.sourceAgentDefault";
+    case "globalDefault":
+      return "launchBar.preflight.sourceGlobalDefault";
+    case "remoteTaskSpec":
+      return "launchBar.preflight.sourceRemoteTask";
+    case "team.preset":
+      return "launchBar.preflight.sourceTeamPreset";
+    default:
+      return null;
+  }
+}
+
+function warningIdentity(warning: WorkflowBindingWarning): string {
+  return [
+    warning.code ?? "",
+    warning.layer ?? "",
+    warning.reference ?? "",
+    warning.reason ?? "",
+  ].join("\u001f");
 }
 
 function extractBlockedAgentRef(
@@ -118,6 +255,324 @@ function extractBlockedAgentRef(
     if (match?.[1]) return match[1];
   }
   return null;
+}
+
+interface ActorSummaryItem {
+  entry: WorkflowBindingReportEntry;
+  entryIndex: number;
+  roleLabel: string;
+  text: string;
+}
+
+function ActorBindingInfoButton({
+  entry,
+  entryIndex,
+  roleLabel,
+}: {
+  entry: WorkflowBindingReportEntry;
+  entryIndex: number;
+  roleLabel: string;
+}) {
+  const { t } = useTranslation("workflows");
+  const tooltipId = useId();
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pointerInTooltip, setPointerInTooltip] = useState(false);
+  const [position, setPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const open = pinned || hovered || focused || pointerInTooltip;
+
+  const clearHideTimer = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+
+  const scheduleHideAfterHover = () => {
+    clearHideTimer();
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      setHovered(false);
+      setPointerInTooltip(false);
+    }, 120);
+  };
+
+  const close = () => {
+    clearHideTimer();
+    setPinned(false);
+    setHovered(false);
+    setFocused(false);
+    setPointerInTooltip(false);
+  };
+
+  useEffect(
+    () => () => {
+      clearHideTimer();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (buttonRef.current?.contains(target)) return;
+      if (tooltipRef.current?.contains(target)) return;
+      close();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [pinned]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPosition(null);
+      return;
+    }
+    const updatePosition = () => {
+      const button = buttonRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const margin = 8;
+      const viewportWidth =
+        window.innerWidth || document.documentElement.clientWidth || 1024;
+      const viewportHeight =
+        window.innerHeight || document.documentElement.clientHeight || 768;
+      const width = Math.min(340, Math.max(200, viewportWidth - margin * 2));
+      let left = rect.left;
+      if (left + width > viewportWidth - margin) {
+        left = viewportWidth - margin - width;
+      }
+      if (left < margin) left = margin;
+      const tooltipHeight = tooltipRef.current?.offsetHeight ?? 0;
+      let top = rect.bottom + 6;
+      if (tooltipHeight > 0 && top + tooltipHeight > viewportHeight - margin) {
+        const above = rect.top - 6 - tooltipHeight;
+        top =
+          above >= margin
+            ? above
+            : Math.max(margin, viewportHeight - margin - tooltipHeight);
+      }
+      setPosition({ top, left, width });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open, entryIndex]);
+
+  const formatSource = (raw?: string | null): string => {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed) return t("launchBar.preflight.sourceFallback");
+    const key = bindingSourceKey(trimmed);
+    return key ? `${t(key)} (${trimmed})` : trimmed;
+  };
+
+  const entryWarnings = entry.warnings ?? [];
+  const layers = Array.from(
+    new Set(
+      [
+        ...entryWarnings.map((warning) => (warning.layer ?? "").trim()),
+        ...(entry.agent.source?.includes(":")
+          ? [entry.agent.source.trim()]
+          : []),
+        ...(entry.model.source?.includes(":")
+          ? [entry.model.source.trim()]
+          : []),
+      ].filter(Boolean),
+    ),
+  );
+  const requestedAgentRef = (entry.agent.ref ?? "").trim();
+  const requestedAgentKind = (entry.agent.refKind ?? "").trim();
+  const requestedAgentText = requestedAgentRef
+    ? requestedAgentKind && requestedAgentKind !== "default"
+      ? `${requestedAgentRef} (${requestedAgentKind})`
+      : requestedAgentRef
+    : t("launchBar.preflight.notSpecified");
+  const requestedModelText =
+    (entry.model.ref ?? "").trim() || t("launchBar.preflight.notSpecified");
+  const resolvedAgentPrimary =
+    entry.agent.resolvedName ||
+    entry.agent.resolvedKind ||
+    t("launchBar.preflight.agentUnresolved");
+  const resolvedAgentText = [
+    resolvedAgentPrimary,
+    entry.agent.resolvedKind &&
+    entry.agent.resolvedKind !== resolvedAgentPrimary
+      ? entry.agent.resolvedKind
+      : null,
+    entry.agent.resolvedId &&
+    entry.agent.resolvedId !== resolvedAgentPrimary
+      ? entry.agent.resolvedId
+      : null,
+    entry.agent.pinned ? t("launchBar.preflight.pinnedLabel") : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const resolvedModelPrimary =
+    entry.model.displayName ||
+    entry.model.resolvedValue ||
+    t("launchBar.preflight.modelDefault");
+  const resolvedModelText = [
+    resolvedModelPrimary,
+    entry.model.resolvedValue &&
+    entry.model.resolvedValue !== resolvedModelPrimary
+      ? entry.model.resolvedValue
+      : null,
+    entry.model.status || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const agentSourceRaw = (entry.agent.source ?? "").trim();
+  const modelSourceRaw = (entry.model.source ?? "").trim();
+  const sourceText = [
+    `${t("launchBar.preflight.agentLabel")}: ${formatSource(agentSourceRaw)}`,
+    modelSourceRaw && modelSourceRaw !== agentSourceRaw
+      ? `${t("launchBar.preflight.modelLabel")}: ${formatSource(modelSourceRaw)}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <span className="inline-flex items-center shrink-0">
+      <button
+        ref={buttonRef}
+        type="button"
+        data-testid={`workflow-preflight-actor-${entryIndex}-info-btn`}
+        aria-label={
+          open
+            ? t("launchBar.preflight.hideDetailsAria", { role: roleLabel })
+            : t("launchBar.preflight.showDetailsAria", { role: roleLabel })
+        }
+        aria-expanded={open}
+        aria-controls={tooltipId}
+        aria-describedby={open ? tooltipId : undefined}
+        onMouseEnter={() => {
+          clearHideTimer();
+          setHovered(true);
+        }}
+        onMouseLeave={scheduleHideAfterHover}
+        onFocus={() => {
+          clearHideTimer();
+          setFocused(true);
+        }}
+        onBlur={() => setFocused(false)}
+        onClick={() => {
+          clearHideTimer();
+          if (pinned) {
+            close();
+          } else {
+            setPinned(true);
+          }
+        }}
+        className="inline-flex items-center justify-center h-4 w-4 rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Info className="h-3 w-3" aria-hidden="true" />
+      </button>
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            data-testid={`workflow-preflight-actor-${entryIndex}-tooltip`}
+            onMouseEnter={() => {
+              clearHideTimer();
+              setPointerInTooltip(true);
+            }}
+            onMouseLeave={scheduleHideAfterHover}
+            style={{
+              position: "fixed",
+              top: position?.top ?? 0,
+              left: position?.left ?? 0,
+              width: position?.width ?? 340,
+              visibility: position ? "visible" : "hidden",
+            }}
+            className="z-[120] max-h-[min(60vh,360px)] overflow-y-auto rounded-lg border border-border bg-popover p-2.5 text-[10.5px] leading-snug text-popover-foreground shadow-lg break-words"
+          >
+            <div className="font-semibold text-foreground">{roleLabel}</div>
+            <div className="mt-1 space-y-0.5 text-muted-foreground">
+              <div data-testid={`workflow-preflight-actor-${entryIndex}-requested-agent`}>
+                {t("launchBar.preflight.tooltipRequestedAgent")}:{" "}
+                <span className="text-foreground">{requestedAgentText}</span>
+              </div>
+              <div data-testid={`workflow-preflight-actor-${entryIndex}-requested-model`}>
+                {t("launchBar.preflight.tooltipRequestedModel")}:{" "}
+                <span className="text-foreground">{requestedModelText}</span>
+              </div>
+              {layers.length > 0 && (
+                <div data-testid={`workflow-preflight-actor-${entryIndex}-layers`}>
+                  {t("launchBar.preflight.tooltipLayers")}:{" "}
+                  <span className="text-foreground">{layers.join(", ")}</span>
+                </div>
+              )}
+            </div>
+            {entryWarnings.length > 0 && (
+              <div className="mt-1.5 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
+                  {t("launchBar.preflight.tooltipWarnings")}
+                </div>
+                {entryWarnings.map((warning, warnIdx) => (
+                  <div
+                    key={`${warning.code}-${warning.layer}-${warnIdx}`}
+                    data-testid={`workflow-preflight-actor-${entryIndex}-warning-${warnIdx}`}
+                    className="rounded border border-warning/35 bg-warning/10 px-1.5 py-1 text-warning"
+                  >
+                    <div className="font-semibold">
+                      {warning.code} · {warning.layer} · {warning.reference}
+                    </div>
+                    <div className="mt-0.5 text-foreground">
+                      {warning.reason}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="mt-1.5 space-y-0.5 text-muted-foreground">
+              <div data-testid={`workflow-preflight-actor-${entryIndex}-resolved-agent`}>
+                {t("launchBar.preflight.tooltipResolvedAgent")}:{" "}
+                <span className="text-foreground">{resolvedAgentText}</span>
+              </div>
+              <div data-testid={`workflow-preflight-actor-${entryIndex}-resolved-model`}>
+                {t("launchBar.preflight.tooltipResolvedModel")}:{" "}
+                <span className="text-foreground">{resolvedModelText}</span>
+              </div>
+              <div data-testid={`workflow-preflight-actor-${entryIndex}-source`}>
+                {t("launchBar.preflight.sourceLabel")}:{" "}
+                <span className="text-foreground">{sourceText}</span>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </span>
+  );
 }
 
 function formatPillDisplayValue(label: string, rawValue: string): string {
@@ -156,6 +611,192 @@ export function WorkflowLaunchPreflightPanel({
     Boolean(preflight.isLaunching) ||
     (requiresConfirmation && !preflight.confirmedFallback);
 
+  const layerLabelFor = (raw?: string | null): string => {
+    const trimmed = (raw ?? "").trim();
+    const key = bindingSourceKey(trimmed);
+    return key ? t(key) : trimmed;
+  };
+
+  const warningTitle = (warning: WorkflowBindingWarning): string | undefined => {
+    const parts = [warning.layer?.trim(), warning.reason?.trim()].filter(Boolean);
+    return parts.length > 0 ? parts.join(": ") : undefined;
+  };
+
+  const warningText = (
+    warning: WorkflowBindingWarning,
+    resolvedAgentLabel?: string,
+  ): string => {
+    const fallbackReference = t("launchBar.preflight.warningFallbackReference");
+    const reference =
+      (warning.reference ?? "").trim() || fallbackReference;
+    const agent = resolvedAgentLabel || t("launchBar.preflight.thisAgent");
+    const layer = layerLabelFor(warning.layer) || fallbackReference;
+    switch (warning.code) {
+      case "UNKNOWN_AGENT_KIND":
+      case "AGENT_NOT_FOUND":
+        return t("launchBar.preflight.warningAgentNotInstalled", {
+          reference,
+        });
+      case "PINNED_AGENT_ID_NOT_FOUND":
+        return t("launchBar.preflight.warningPinnedAgentNotFound", {
+          reference,
+        });
+      case "AGENT_KIND_NAME_MISMATCH":
+        return t("launchBar.preflight.warningAgentKindNameMismatch", {
+          reference,
+        });
+      case "AGENT_AMBIGUOUS":
+      case "AMBIGUOUS_AGENT_KIND":
+        return t("launchBar.preflight.warningAgentAmbiguous", { reference });
+      case "MODEL_FALLBACK":
+      case "UNKNOWN_MODEL":
+        return t("launchBar.preflight.warningModelUnavailable", {
+          reference,
+          agent,
+        });
+      case "AMBIGUOUS_MODEL":
+        return t("launchBar.preflight.warningModelAmbiguous", {
+          reference,
+          agent,
+        });
+      case "MODEL_OPTION_UNAVAILABLE":
+        return t("launchBar.preflight.warningModelOptionUnavailable", {
+          reference,
+          agent,
+        });
+      case "MODEL_UNVERIFIED":
+        return t("launchBar.preflight.warningModelUnverified", {
+          reference,
+          agent,
+        });
+      case "MODEL_APPLY_FAILED":
+        return t("launchBar.preflight.warningModelApplyFailed", {
+          reference,
+          agent,
+        });
+      case "AGENT_CATALOG_UNAVAILABLE":
+        return t("launchBar.preflight.warningAgentCatalogUnavailable", {
+          reference,
+          agent,
+        });
+      case "UNRESOLVED_TEAM_PRESET":
+        return t("launchBar.preflight.warningTeamPresetUnavailable", {
+          reference,
+        });
+      case "TARGET_NODE_FALLBACK_LOCAL":
+        return t("launchBar.preflight.warningTargetNodeFallbackLocal", {
+          reference,
+        });
+      case "BINDING_WOULD_FALLBACK":
+        return t("launchBar.preflight.warningBindingWouldFallback", {
+          reference,
+        });
+      case "NO_LOCAL_AGENT":
+        return t("launchBar.preflight.warningNoLocalAgent");
+      case "UNRESOLVED_DEFAULT_AGENT":
+        return t("launchBar.preflight.warningUnresolvedDefaultAgent", {
+          reference,
+        });
+      case "NON_PORTABLE_AGENT_ID":
+        return t("launchBar.preflight.warningNonPortableAgentId", {
+          reference,
+        });
+      case "NON_PORTABLE_TARGET_NODE":
+        return t("launchBar.preflight.warningNonPortableTargetNode", {
+          reference,
+        });
+      case "NON_PORTABLE_TEAM_PRESET":
+        return t("launchBar.preflight.warningNonPortableTeamPreset", {
+          reference,
+        });
+      default:
+        return t("launchBar.preflight.warningGeneric", { reference, layer });
+    }
+  };
+
+  const buildActorSummary = (
+    entry: WorkflowBindingReportEntry,
+    entryIndex: number,
+  ): ActorSummaryItem | null => {
+    const entryWarnings = entry.warnings ?? [];
+    const hasAgentWarning = entryWarnings.some((warning) =>
+      Boolean(AGENT_REF_WARNING_CODES[warning.code]),
+    );
+    const hasModelFallbackWarning = entryWarnings.some((warning) =>
+      Boolean(MODEL_FALLBACK_WARNING_CODES[warning.code]),
+    );
+    const hasModelUnverified = entryWarnings.some(
+      (warning) => warning.code === MODEL_UNVERIFIED_CODE,
+    );
+    const hasModelWarning = hasModelFallbackWarning || hasModelUnverified;
+    if (
+      entryWarnings.length === 0 &&
+      !agentBindingRefDiffers(entry) &&
+      !modelBindingRefDiffers(entry)
+    ) {
+      return null;
+    }
+
+    const roleLabel =
+      humanizeActorRole(entry.actor) ||
+      (entry.role ? humanizeActorRole(entry.role) : "") ||
+      t("launchBar.preflight.actorFallback");
+    const agentLabel =
+      entry.agent.resolvedName ||
+      entry.agent.resolvedKind ||
+      t("launchBar.preflight.agentUnresolved");
+    const modelLabel =
+      entry.model.displayName ||
+      entry.model.resolvedValue ||
+      t("launchBar.preflight.modelDefault");
+    const agentRef =
+      hasAgentWarning && entry.agent.refKind !== "default"
+        ? requestedBindingRef(entry.agent.ref)
+        : null;
+    const modelRef = hasModelWarning
+      ? requestedBindingRef(entry.model.ref)
+      : null;
+    const fallbackModelRef = hasModelFallbackWarning ? modelRef : null;
+    const requestedParts = [agentRef, fallbackModelRef].filter(
+      (part): part is string => Boolean(part),
+    );
+    const requested =
+      requestedParts.length === 2
+        ? t("launchBar.preflight.requestedBoth", {
+            first: requestedParts[0],
+            second: requestedParts[1],
+          })
+        : (requestedParts[0] ?? "");
+    const unverifiedRequested =
+      hasModelUnverified && !hasModelFallbackWarning
+        ? requestedBindingRef(entry.model.ref) || modelLabel
+        : "";
+    const text = requested
+      ? t("launchBar.preflight.summaryActorNotFound", {
+          role: roleLabel,
+          requested,
+          agent: agentLabel,
+          model: modelLabel,
+        })
+      : unverifiedRequested
+        ? t("launchBar.preflight.summaryActorUnverified", {
+            role: roleLabel,
+            requested: unverifiedRequested,
+            agent: agentLabel,
+            model: modelLabel,
+          })
+        : t("launchBar.preflight.summaryActorFallback", {
+            role: roleLabel,
+            agent: agentLabel,
+            model: modelLabel,
+          });
+    return { entry, entryIndex, roleLabel, text };
+  };
+
+  const actorSummaries = report
+    .map((entry, entryIndex) => buildActorSummary(entry, entryIndex))
+    .filter((item): item is ActorSummaryItem => Boolean(item));
+
   const roleLabels = useMemo(() => {
     const seen = new Set<string>();
     const labels: string[] = [];
@@ -186,10 +827,22 @@ export function WorkflowLaunchPreflightPanel({
     (sum, entry) => sum + (entry.warnings?.length ?? 0),
     0,
   );
-  const noticeCount = warnings.length + actorWarningsCount;
   const fallbackCount = report.length;
-  const technicalCount =
-    errors.length + report.length + warnings.length + actorWarningsCount;
+  const seenWarningKeys = new Set<string>();
+  for (const entry of report) {
+    for (const warning of entry.warnings ?? []) {
+      seenWarningKeys.add(warningIdentity(warning));
+    }
+  }
+  const visibleWarnings: WorkflowBindingWarning[] = [];
+  for (const warning of warnings) {
+    const key = warningIdentity(warning);
+    if (seenWarningKeys.has(key)) continue;
+    seenWarningKeys.add(key);
+    visibleWarnings.push(warning);
+  }
+  const noticeCount = visibleWarnings.length + actorWarningsCount;
+  const technicalCount = errors.length + visibleWarnings.length;
   const blockedAgentRef = extractBlockedAgentRef(errors);
 
   const headline = requiresConfirmation
@@ -198,27 +851,31 @@ export function WorkflowLaunchPreflightPanel({
       ? t("launchBar.preflight.blockedHeadline")
       : t("launchBar.preflight.readyHeadline");
 
-  const summaryLines: string[] = [];
+  const summaryLines: Array<string | ActorSummaryItem> = [];
   if (requiresConfirmation) {
-    if (roleLabels.length > 0) {
+    if (actorSummaries.length > 0) {
+      summaryLines.push(...actorSummaries);
+    } else {
+      if (roleLabels.length > 0) {
+        summaryLines.push(
+          roleLabels.length === 1
+            ? t("launchBar.preflight.roleNeedsAgent_one", { role: rolesText })
+            : t("launchBar.preflight.roleNeedsAgent_other", {
+                count: roleLabels.length,
+                roles: rolesText,
+              }),
+        );
+      }
       summaryLines.push(
-        roleLabels.length === 1
-          ? t("launchBar.preflight.roleNeedsAgent_one", { role: rolesText })
-          : t("launchBar.preflight.roleNeedsAgent_other", {
-              count: roleLabels.length,
-              roles: rolesText,
+        fallbackCount === 1
+          ? t("launchBar.preflight.fallbackBindings_one", {
+              count: fallbackCount,
+            })
+          : t("launchBar.preflight.fallbackBindings_other", {
+              count: fallbackCount,
             }),
       );
     }
-    summaryLines.push(
-      fallbackCount === 1
-        ? t("launchBar.preflight.fallbackBindings_one", {
-            count: fallbackCount,
-          })
-        : t("launchBar.preflight.fallbackBindings_other", {
-            count: fallbackCount,
-          }),
-    );
   } else if (hardBlocked) {
     const primaryRole = roleLabels[0] ?? blockedAgentRef ?? "";
     const displayRoles =
@@ -242,6 +899,11 @@ export function WorkflowLaunchPreflightPanel({
             }),
       );
     }
+    if (actorSummaries.length > 0) {
+      summaryLines.push(...actorSummaries);
+    }
+  } else if (actorSummaries.length > 0) {
+    summaryLines.push(...actorSummaries);
   } else if (noticeCount === 0) {
     summaryLines.push(t("launchBar.preflight.fallbackPolicyResolved"));
   } else {
@@ -271,7 +933,7 @@ export function WorkflowLaunchPreflightPanel({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [isMobile, preflight]);
 
-  const rawDetails = (
+  const detailsContent = (
     <>
       {errors.length > 0 && (
         <div data-testid="workflow-preflight-errors" className="space-y-1">
@@ -298,111 +960,32 @@ export function WorkflowLaunchPreflightPanel({
         </div>
       )}
 
-      {(report.length > 0 || warnings.length > 0) && (
+      {visibleWarnings.length > 0 && (
         <div className="space-y-1">
           <div className="text-[10px] font-bold uppercase tracking-[0.055em] text-muted-foreground">
             {requiresConfirmation
               ? t("launchBar.preflight.fallbackSummaryTitle")
               : t("launchBar.preflight.resolvedTitle")}
           </div>
-          {report.map((entry, idx) => {
-            const actorWarnings = entry.warnings ?? [];
-            const agentLabel =
-              entry.agent.resolvedName ||
-              entry.agent.ref ||
-              t("launchBar.preflight.agentUnresolved");
-            const agentKind = entry.agent.resolvedKind || entry.agent.refKind;
-            const modelLabel =
-              entry.model.displayName ||
-              entry.model.resolvedValue ||
-              entry.model.ref ||
-              t("launchBar.preflight.modelDefault");
-            const modelValue =
-              entry.model.resolvedValue &&
-              entry.model.displayName &&
-              entry.model.resolvedValue !== entry.model.displayName
-                ? ` (${entry.model.resolvedValue})`
-                : "";
+          {visibleWarnings.map((warning, idx) => {
+            const shortText = warningText(warning);
+            const reference = (warning.reference ?? "").trim();
+            const showReference = Boolean(reference) && !shortText.includes(reference);
             return (
               <div
-                key={`${entry.actor}-${idx}`}
-                data-testid={`workflow-preflight-actor-${idx}`}
-                className="rounded border border-border/70 bg-background/70 px-2 py-1 min-w-0"
+                key={`${warning.code}-${warning.layer}-${idx}`}
+                data-testid={`workflow-preflight-warning-${idx}`}
+                title={warningTitle(warning)}
+                className="rounded border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning break-words"
               >
-                <div className="font-semibold text-foreground break-words">
-                  {entry.actor}
-                </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
-                  <span
-                    data-testid={`workflow-preflight-actor-${idx}-agent`}
-                    className="break-words"
-                  >
-                    {t("launchBar.preflight.agentLabel")}:{" "}
-                    <span className="text-foreground font-medium">
-                      {agentLabel}
-                    </span>
-                    {agentKind ? ` · ${agentKind}` : ""}
-                    {entry.agent.pinned
-                      ? ` · ${t("launchBar.preflight.pinnedLabel")}`
-                      : ""}
-                  </span>
-                  <span className="break-words">
-                    {t("launchBar.preflight.sourceLabel")}:{" "}
-                    {entry.agent.source}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
-                  <span
-                    data-testid={`workflow-preflight-actor-${idx}-model`}
-                    className="break-words"
-                  >
-                    {t("launchBar.preflight.modelLabel")}:{" "}
-                    <span className="text-foreground font-medium">
-                      {modelLabel}
-                    </span>
-                    {modelValue}
-                  </span>
-                  {entry.model.source && (
-                    <span className="break-words">
-                      {t("launchBar.preflight.sourceLabel")}:{" "}
-                      {entry.model.source}
-                    </span>
-                  )}
-                </div>
-                {actorWarnings.length > 0 && (
-                  <div className="mt-1 space-y-0.5">
-                    {actorWarnings.map((warning, warnIdx) => (
-                      <div
-                        key={`${warning.code}-${warning.layer}-${warnIdx}`}
-                        data-testid={`workflow-preflight-actor-${idx}-warning-${warnIdx}`}
-                        className="text-[10px] leading-snug text-warning break-words"
-                      >
-                        {t("launchBar.preflight.skippedLayer", {
-                          code: warning.code,
-                          layer: warning.layer,
-                          reason: warning.reason,
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <span>{shortText}</span>
+                <span className="ml-1.5 text-muted-foreground">
+                  · {warning.code}
+                  {showReference ? ` · ${reference}` : ""}
+                </span>
               </div>
             );
           })}
-          {warnings.map((warning, idx) => (
-            <div
-              key={`${warning.code}-${warning.layer}-${idx}`}
-              data-testid={`workflow-preflight-warning-${idx}`}
-              className="rounded border border-warning/35 bg-warning/10 px-2 py-1 text-[10.5px] text-warning break-words"
-            >
-              {t("launchBar.preflight.warningItem", {
-                code: warning.code,
-                layer: warning.layer,
-                reference: warning.reference,
-                reason: warning.reason,
-              })}
-            </div>
-          ))}
         </div>
       )}
     </>
@@ -504,15 +1087,30 @@ export function WorkflowLaunchPreflightPanel({
               >
                 {headline}
               </div>
-              {summaryLines.map((line, idx) => (
-                <p
-                  key={`${idx}-${line}`}
-                  data-testid={`workflow-preflight-summary-line-${idx}`}
-                  className="text-[10.5px] leading-snug text-muted-foreground mt-0.5 break-words"
-                >
-                  {line}
-                </p>
-              ))}
+              {summaryLines.map((line, idx) =>
+                typeof line === "string" ? (
+                  <p
+                    key={`${idx}-${line}`}
+                    data-testid={`workflow-preflight-summary-line-${idx}`}
+                    className="text-[10.5px] leading-snug text-muted-foreground mt-0.5 break-words"
+                  >
+                    {line}
+                  </p>
+                ) : (
+                  <div
+                    key={`${idx}-${line.entryIndex}-${line.text}`}
+                    data-testid={`workflow-preflight-summary-line-${idx}`}
+                    className="flex items-start gap-1 text-[10.5px] leading-snug text-muted-foreground mt-0.5 min-w-0"
+                  >
+                    <span className="min-w-0 break-words">{line.text}</span>
+                    <ActorBindingInfoButton
+                      entry={line.entry}
+                      entryIndex={line.entryIndex}
+                      roleLabel={line.roleLabel}
+                    />
+                  </div>
+                ),
+              )}
             </div>
           </div>
         </div>
@@ -562,7 +1160,7 @@ export function WorkflowLaunchPreflightPanel({
                 data-testid="workflow-preflight-technical-details"
                 className="mt-1.5 space-y-1.5"
               >
-                {rawDetails}
+                {detailsContent}
               </div>
             )}
           </div>
