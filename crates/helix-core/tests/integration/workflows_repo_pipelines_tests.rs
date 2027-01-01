@@ -1190,6 +1190,24 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         && capture_prompt.contains("qa-screenshot.mjs"),
                     "capture prompt must reference the seeded QA server and CDP screenshot pattern"
                 );
+                assert!(
+                    capture_prompt.contains("DOM/accessibility")
+                        && capture_prompt.contains("network/API")
+                        && capture_prompt.contains("layout metrics"),
+                    "capture prompt must describe screens from live DOM/accessibility, network/API, and layout metrics"
+                );
+                assert!(
+                    capture_prompt.contains("Do NOT open or re-read the captured PNGs"),
+                    "capture prompt must forbid re-opening captured PNGs"
+                );
+                assert!(
+                    !capture_prompt.contains("image-reading tool"),
+                    "capture prompt must not instruct image-reading of screenshots"
+                );
+                assert!(
+                    !capture_prompt.to_lowercase().contains("visually inspect"),
+                    "capture prompt must not instruct visual inspection of screenshots"
+                );
                 let screenshot_dir_out = capture
                     .outputs
                     .get("screenshot_dir")
@@ -1252,6 +1270,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(
                     review_prompt.contains("Do NOT edit"),
                     "review prompt must state that app code must not be edited"
+                );
+                assert!(
+                    review_prompt.contains("visually inspect EVERY desktop and mobile screenshot")
+                        && review_prompt.contains("image-reading"),
+                    "review prompt must visually inspect screenshots with an image-reading tool"
                 );
                 let feedback_out = review
                     .outputs

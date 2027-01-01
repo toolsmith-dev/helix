@@ -146,14 +146,20 @@ stages:
              per selected theme: only `dark` or `light` when one theme is selected, both when `themes` is
              `both`. Wait ~500ms for animations/layout to settle before each capture.
           5. Immediately after capturing a screen's desktop and mobile screenshots for the selected theme(s),
-             open and visually inspect that screen's screenshots with your image-reading tool and write its
-             factual description BEFORE moving on to the next screen. Do not expect screenshots for unselected
-             themes. Each description must cover:
+             write its factual description from the live app you are already driving, BEFORE moving on to
+             the next screen. Do NOT open or re-read the captured PNGs; the Gemini reviewer is the only step
+             that inspects screenshots visually. Derive the description from the live UI and runtime:
+             DOM/accessibility tree, visible text/labels/roles, controls and routes, network/API responses
+             and seeded QA data, before/after changes observed while exercising interactions, and layout
+             metrics at both viewports (bounding boxes, overflow, truncation, hidden/collapsed controls). Do
+             not expect screenshots for unselected themes. Each description must cover:
              - purpose and main job of the screen
              - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
              - data shown and where it comes from (seeded QA data)
              - desktop vs mobile differences (layout, navigation, wrapping, truncation, hidden or collapsed controls)
-             - anything broken, clipped, overlapping, illegible, or confusing
+             - anything broken, clipped, overlapping, illegible, or confusing; infer visual anomalies from
+               DOM/layout metrics and observed behavior, and note them so the reviewer confirms visual issues
+               from the screenshots
              Accumulate all descriptions into `${{ run.artifactsDir }}/screen-descriptions.md`, organized by
              screen and covering both desktop and mobile for the selected theme(s).
           6. Write `${{ run.artifactsDir }}/ui-screen-screenshots/manifest.json` recording:
