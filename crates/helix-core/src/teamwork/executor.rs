@@ -634,13 +634,22 @@ where
 
     before_guard_check().await;
 
+    // Loop substeps (review/fix loop children) must never be held hostage by a
+    // self-scheduled wakeup: the loop advances on the child reporting its result
+    // or finishing its turn, so the pending-wakeup guard is skipped for them.
+    // An active turn and an in-flight wakeup dispatch are still waited on (never
+    // nudge a working agent or race a wakeup prompt). Non-loop workers keep the
+    // original wakeup-aware pause. Loop substeps reuse the parent loop task row,
+    // whose persisted `node_kind` stays `"loop"` (the in-memory substep struct
+    // carries `"loop_substep"`), so both spellings identify a loop child here.
+    let is_loop_substep = matches!(current.node_kind.as_str(), "loop" | "loop_substep");
     let has_pending = crate::captain_wakeups::has_pending_wakeup(db, child_session_id)
         .await
         .unwrap_or(false);
     let wakeup_in_flight = acp_manager.has_in_flight_wakeup_dispatch(child_session_id);
     let turn_active = acp_manager.has_active_turn(child_session_id);
 
-    if has_pending || wakeup_in_flight || turn_active {
+    if turn_active || wakeup_in_flight || (!is_loop_substep && has_pending) {
         return ContinuationStepDecision::WaitForWakeup;
     }
 
@@ -1017,7 +1026,19 @@ impl WorkerExecutor for LocalWorkerExecutor {
                         }
                         continue;
                     }
-                    ContinuationStepDecision::SendNudge => {}
+                    ContinuationStepDecision::SendNudge => {
+                        if matches!(task.node_kind.as_str(), "loop" | "loop_substep") {
+                            // A loop child finishing its turn must not keep a
+                            // self-scheduled wakeup armed: cancel it so the loop can
+                            // only advance via `teamwork_report_task_result`.
+                            let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+                                &db,
+                                sink.as_ref(),
+                                std::slice::from_ref(&child_session.id),
+                            )
+                            .await;
+                        }
+                    }
                 }
 
                 if continuations_used >= max_continuations {
@@ -1032,6 +1053,8 @@ impl WorkerExecutor for LocalWorkerExecutor {
                         "[Helix Orchestrator] Your previous `teamwork_report_task_result` call was rejected due to structured output validation errors:\n{}\n\nFix these missing or invalid fields (ensuring any declared `file_path` / `file_path_array` paths exist on disk) and call `teamwork_report_task_result` again with valid `outputs`.",
                         val_err
                     )
+                } else if matches!(task.node_kind.as_str(), "loop" | "loop_substep") {
+                    "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. This task runs inside a review/fix loop: the loop engine advances as soon as you report, and it runs the `postFixCheck` verification itself after your turn. Do not schedule wakeups or start background/detached processes to wait on long-running work; run only quick synchronous checks, then call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string()
                 } else {
                     "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or schedule a wakeup with `app_schedule_wakeup` if waiting on a long-running command or external condition), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string()
                 };

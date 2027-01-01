@@ -1475,7 +1475,6 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(optimizer_prompt.contains("steps.write_storyboard.outputs.storyboard_path"));
                 assert!(optimizer_prompt.contains("loop.lastEvaluatorOutputs.improvements"));
                 assert!(optimizer_prompt.contains("scripts/promo-video/render-promo-video.mjs"));
-                assert!(optimizer_prompt.contains("iterations/iteration-${{ loop.iteration }}"));
                 assert!(optimizer_prompt.contains("${{ inputs.voiceover }}"));
                 assert!(optimizer_prompt.contains("${{ inputs.narration_voice }}"));
                 assert!(
@@ -1483,15 +1482,18 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "optimizer prompt must allow editing narration text"
                 );
                 assert!(
-                    optimizer_prompt.contains("--voiceover \"${{ inputs.voiceover }}\"")
-                        && optimizer_prompt.contains("--voice \"${{ inputs.narration_voice }}\""),
-                    "optimizer render command must pass voiceover/voice flags"
+                    optimizer_prompt.contains("postFixCheck")
+                        && optimizer_prompt.contains("owns the final verification run"),
+                    "optimizer prompt must carry the postFixCheck ownership rule"
                 );
                 assert!(
-                    optimizer_prompt.contains(
-                        "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
-                    ),
-                    "optimizer prompt must re-render to the canonical title-derived video path"
+                    optimizer_prompt.contains("Do NOT run the full promo render yourself")
+                        && optimizer_prompt.contains("do NOT start detached or background processes"),
+                    "optimizer prompt must forbid competing renders and detached/background processes"
+                );
+                assert!(
+                    !optimizer_prompt.contains("PROMO_VIDEO_RENDERED"),
+                    "optimizer prompt must not instruct the fixer to run the full render (the engine's postFixCheck owns it)"
                 );
                 assert!(
                     optimizer_prompt.contains("Never use em-dashes (U+2014)"),

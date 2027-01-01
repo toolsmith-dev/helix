@@ -489,7 +489,7 @@ stages:
               description: looking good only when every requirement meets the bar
         optimizer:
           kind: agent
-          title: Apply Video Fixes and Re-render
+          title: Apply Video Fixes
           role: video_engineer
           useWorktree: true
           prompt: |
@@ -526,19 +526,21 @@ stages:
             - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, or the
               captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
 
-            Re-render the canonical video and review artifacts in a single invocation (keep the canonical output
-            filename `${{ steps.write_storyboard.outputs.video_filename }}`; do not rename or hard-code another):
-            1. Run
-               `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"`
-               and fix any render error until it exits 0 and prints `PROMO_VIDEO_RENDERED`.
-            2. Archive this iteration's inputs and outputs into
-               `${{ run.artifactsDir }}/promo-video/iterations/iteration-${{ loop.iteration }}/` by copying
-               `storyboard.json`, `${{ steps.write_storyboard.outputs.video_filename }}`, and the `review/` directory there. Keep the canonical paths above
-               pointing at the newest render.
-            3. Remove any temporary files you created outside the run artifacts directory.
+            The workflow engine runs the `postFixCheck` render after your turn ends and
+            owns the final verification run. Do NOT run the full promo render yourself,
+            do NOT start detached or background processes (no Start-Process, nohup, Windows
+            Scheduled Task, or trailing `&`), and do NOT write the canonical output paths
+            (`${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}`
+            and `${{ run.artifactsDir }}/promo-video/review/`): leave the long render to the
+            engine's postFixCheck, whose output the next reviewer iteration inspects. Run only
+            quick synchronous checks needed to develop your fix (for example
+            `node --check scripts/promo-video/render-promo-video.mjs` after editing renderer
+            files), and remove any temporary files you created outside the run artifacts directory.
 
             Return `summary` (what changed and why), `updated_files` (tracked files changed in this worktree),
-            and `output_video_path` (the rendered MP4 path).
+            and `output_video_path` (the canonical MP4 path
+            `${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}`, already
+            produced by the render stage or a previous postFixCheck).
           outputs:
             summary:
               type: string
@@ -551,7 +553,7 @@ stages:
             output_video_path:
               type: file_path
               required: true
-              description: Path to the re-rendered promo MP4
+              description: Canonical promo MP4 path (produced by the render stage or the engine's postFixCheck)
         postFixCheck:
           kind: check
           title: Re-render Video After Fix

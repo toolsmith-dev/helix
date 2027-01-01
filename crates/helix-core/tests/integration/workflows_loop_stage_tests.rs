@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
+use uuid::Uuid;
 
 use helix_core::activity::{get_inbox_summary, list_action_needed_items, ActionNeededKind};
+use helix_core::captain_wakeups::has_pending_wakeup;
 use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
 use helix_core::secrets::SecretStore;
@@ -22,7 +24,8 @@ use helix_core::teamwork::engine::{
     reconcile_interrupted_teamwork_runs, resolve_effective_loop_max_iterations,
     resolve_workflow_gate, retry_teamwork_task, LoopIterationRecord, LoopPostFixCheckRecord,
     LoopSubstepPhase, LoopSubstepRequest, LoopSubstepResult, LoopSubstepRunner,
-    LoopSubstepTelemetry,
+    LoopSubstepTelemetry, LOOP_OPTIMIZER_POST_FIX_CHECK_GUIDANCE, PostFixCheckLease,
+    post_fix_check_lease_path, teamwork_run_artifacts_dir,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_run_snapshot, get_teamwork_run_stats, get_teamwork_task,
@@ -3825,4 +3828,300 @@ stages:
         retried_cfg["evaluator"]["model"], "pass2-model",
         "retrying with an optimizer override must keep the evaluator config"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Loop hardening: optimizer prompt postFixCheck ownership guidance, child
+// wakeup cleanup on loop termination, and postFixCheck lease serialization.
+// ---------------------------------------------------------------------------
+
+/// Minimal loop workflow: evaluator needs rework on iteration 1, optimizer runs
+/// once, evaluator approves on iteration 2. `with_postfix` toggles the
+/// `postFixCheck` block so guidance-injection behavior can be compared.
+fn loop_hardening_yaml(id: &str, with_postfix: bool) -> String {
+    let postfix = if with_postfix {
+        format!(
+            "        postFixCheck:\n          title: Verify Fix\n          command: |\n            {}\n          expect: exit_0\n          timeoutSeconds: 60\n",
+            cmd_echo_stdout("POSTFIX_OK")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: {id}
+name: Loop Hardening
+version: 1
+mode: strict
+stages:
+  - id: quality_loop
+    name: Review-Fix Loop
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Code Review & Fix Cycle
+        maxIterations: 3
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: |
+            Review iteration ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+        optimizer:
+          role: implementer
+          useWorktree: false
+          prompt: |
+            Fix iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}
+{postfix}"#
+    )
+}
+
+fn hardening_telemetry() -> LoopSubstepTelemetry {
+    LoopSubstepTelemetry {
+        turns: 1,
+        steps: 2,
+        input_tokens: 100,
+        output_tokens: 50,
+        cached_read_tokens: 0,
+        total_tokens: 150,
+        llm_ms: 20,
+        tool_ms: 5,
+    }
+}
+
+/// Evaluator needs rework on iter 1, optimizer completes (optionally claiming a
+/// child session id for wakeup-cleanup assertions), evaluator approves on iter 2.
+fn hardening_pass_runner(child_session: Option<String>) -> Arc<ScriptedLoopRunner> {
+    ScriptedLoopRunner::new(move |req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "needs work",
+            Some(json!({ "verdict": "NEEDS_FIX", "findings": ["fix it"] })),
+            hardening_telemetry(),
+            10,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => {
+            let mut res =
+                ok_substep_result("fixed", None, hardening_telemetry(), 10);
+            res.worker_session_id = child_session.clone();
+            Ok(res)
+        }
+        (LoopSubstepPhase::Evaluator, 2) => Ok(ok_substep_result(
+            "approved",
+            Some(json!({ "verdict": "APPROVE", "findings": [] })),
+            hardening_telemetry(),
+            10,
+        )),
+        other => panic!("unexpected substep invocation: {:?}", other),
+    })
+}
+
+/// Same shape, but the iteration 2 evaluator fails so the loop task ends `failed`.
+fn hardening_fail_runner(child_session: String) -> Arc<ScriptedLoopRunner> {
+    ScriptedLoopRunner::new(move |req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "needs work",
+            Some(json!({ "verdict": "NEEDS_FIX", "findings": ["fix it"] })),
+            hardening_telemetry(),
+            10,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => {
+            let mut res = ok_substep_result("fixed", None, hardening_telemetry(), 10);
+            res.worker_session_id = Some(child_session.clone());
+            Ok(res)
+        }
+        (LoopSubstepPhase::Evaluator, 2) => Ok(LoopSubstepResult {
+            status: "failed".to_string(),
+            summary: "evaluator blew up".to_string(),
+            outputs: None,
+            error: Some("synthetic evaluator failure".to_string()),
+            worker_session_id: None,
+            worktree_branch: None,
+            worktree_path: None,
+            duration_ms: 10,
+            telemetry: hardening_telemetry(),
+        }),
+        other => panic!("unexpected substep invocation: {:?}", other),
+    })
+}
+
+/// Inserts a far-future `pending` wakeup row for `session_id` (FK requires a real session).
+async fn seed_pending_wakeup(db: &Db, session_id: &str) {
+    sqlx::query(
+        "INSERT INTO captain_wakeups (id, session_id, reason, fire_at, status) VALUES (?, ?, 'loop child wakeup', ?, 'pending')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(session_id)
+    .bind(Utc::now() + ChronoDuration::seconds(3600))
+    .execute(db)
+    .await
+    .expect("seed pending wakeup");
+}
+
+#[tokio::test]
+async fn loop_optimizer_prompt_carries_postfix_check_ownership_guidance() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-guidance");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Guidance").await;
+
+    // With postFixCheck: the engine appends the ownership guidance to the optimizer prompt.
+    let with_check = loop_hardening_yaml("loop-guidance-check", true);
+    let (run, _tasks) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &with_check, BTreeMap::new()).await;
+    let runner = hardening_pass_runner(None);
+    let acp = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(None, db.clone(), acp, run.id.clone(), runner.clone())
+        .await;
+    let opt = runner.optimizer_calls();
+    assert_eq!(opt.len(), 1, "optimizer should run exactly once");
+    assert!(
+        opt[0]
+            .interpolated_prompt
+            .contains(LOOP_OPTIMIZER_POST_FIX_CHECK_GUIDANCE),
+        "optimizer prompt must carry the engine postFixCheck ownership guidance"
+    );
+    assert!(
+        opt[0].interpolated_prompt.contains("Fix iter=1/3"),
+        "authored optimizer prompt must still be present (guidance is additive)"
+    );
+    assert!(
+        !post_fix_check_lease_path(&run.id, "review_fix").exists(),
+        "postFixCheck lease must be released after the loop run"
+    );
+
+    // Without postFixCheck: no guidance is injected.
+    let without_check = loop_hardening_yaml("loop-guidance-none", false);
+    let (run2, _tasks2) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &without_check, BTreeMap::new()).await;
+    let runner2 = hardening_pass_runner(None);
+    let acp2 = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(None, db.clone(), acp2, run2.id.clone(), runner2.clone())
+        .await;
+    let opt2 = runner2.optimizer_calls();
+    assert_eq!(opt2.len(), 1);
+    assert!(
+        !opt2[0].interpolated_prompt.contains("postFixCheck"),
+        "optimizer prompt must not carry postFixCheck guidance when the loop has none"
+    );
+}
+
+#[tokio::test]
+async fn loop_terminal_state_cancels_pending_child_wakeups() {
+    // Subcase A: loop completes -> pending wakeups on its child sessions are cancelled.
+    {
+        let db = init_memory_db().await.expect("init db");
+        let temp_dir = TempDir::new("helix-loop-wakeup-cancel");
+        let (project_id, session_id, _) =
+            setup_project_and_session(&db, &temp_dir.path, "Wakeup Cancel").await;
+        seed_pending_wakeup(&db, &session_id).await;
+        assert!(has_pending_wakeup(&db, &session_id).await.unwrap());
+
+        let wf = loop_hardening_yaml("loop-wakeup-cancel", false);
+        let (run, _tasks) =
+            save_and_compile_yaml(&db, &project_id, &session_id, &wf, BTreeMap::new()).await;
+        let runner = hardening_pass_runner(Some(session_id.clone()));
+        let acp = new_ephemeral_acp_manager();
+        execute_teamwork_dag_with_loop_runner(None, db.clone(), acp, run.id.clone(), runner).await;
+
+        let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+            .await
+            .expect("snapshot");
+        let loop_task = snap
+            .tasks
+            .iter()
+            .find(|t| t.task_key == "review_fix")
+            .expect("loop task");
+        assert_eq!(loop_task.status, "completed");
+        assert!(
+            !has_pending_wakeup(&db, &session_id).await.unwrap(),
+            "loop completion must cancel pending wakeups on its child sessions"
+        );
+    }
+
+    // Subcase B: loop fails on iteration 2 -> pending wakeups are still cancelled.
+    {
+        let db = init_memory_db().await.expect("init db");
+        let temp_dir = TempDir::new("helix-loop-wakeup-fail");
+        let (project_id, session_id, _) =
+            setup_project_and_session(&db, &temp_dir.path, "Wakeup Fail").await;
+        seed_pending_wakeup(&db, &session_id).await;
+
+        let wf = loop_hardening_yaml("loop-wakeup-fail", false);
+        let (run, _tasks) =
+            save_and_compile_yaml(&db, &project_id, &session_id, &wf, BTreeMap::new()).await;
+        let runner = hardening_fail_runner(session_id.clone());
+        let acp = new_ephemeral_acp_manager();
+        execute_teamwork_dag_with_loop_runner(None, db.clone(), acp, run.id.clone(), runner).await;
+
+        let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+            .await
+            .expect("snapshot");
+        let loop_task = snap
+            .tasks
+            .iter()
+            .find(|t| t.task_key == "review_fix")
+            .expect("loop task");
+        assert_eq!(loop_task.status, "failed");
+        assert!(
+            !has_pending_wakeup(&db, &session_id).await.unwrap(),
+            "loop failure must cancel pending wakeups on its child sessions"
+        );
+    }
+}
+
+#[test]
+fn post_fix_check_lease_serializes_concurrent_runs_and_releases() {
+    let run_id = format!("lease-run-{}", Uuid::new_v4().simple());
+    let task_key = "Video Review Loop";
+    let path = post_fix_check_lease_path(&run_id, task_key);
+
+    // First acquire wins; a second live acquire is rejected with a clear message.
+    let lease = PostFixCheckLease::acquire(&run_id, task_key, 30).expect("first acquire must win");
+    assert!(path.exists(), "lease file must exist while held");
+    let err = PostFixCheckLease::acquire(&run_id, task_key, 30)
+        .expect_err("a second live acquire must be rejected");
+    assert!(
+        err.contains("held by another live run"),
+        "unexpected contention error: {err}"
+    );
+    assert!(err.contains(task_key), "contention error must name the loop task: {err}");
+
+    // Dropping the lease releases it; a subsequent acquire succeeds.
+    drop(lease);
+    assert!(
+        !path.exists(),
+        "dropping the lease must remove the lock file"
+    );
+    assert!(
+        PostFixCheckLease::acquire(&run_id, task_key, 30).is_ok(),
+        "re-acquire after release must succeed"
+    );
+
+    // A stale lock from a crashed holder (older than timeout + grace) is stolen.
+    {
+        use std::io::Write;
+        let mut stale = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .expect("recreate stale lock");
+        stale
+            .write_all(b"{\"pid\":999999,\"runId\":\"dead\"}")
+            .expect("write stale lock");
+        stale
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .expect("age the stale lock");
+    }
+    let stolen =
+        PostFixCheckLease::acquire(&run_id, task_key, 30).expect("stale lease must be stolen");
+    assert!(path.exists());
+    drop(stolen);
+
+    let _ = std::fs::remove_dir_all(teamwork_run_artifacts_dir(&run_id));
 }

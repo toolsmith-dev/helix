@@ -5872,6 +5872,59 @@ fn restore_loop_history_from_outputs(outputs_json: Option<&str>) -> Vec<LoopIter
         .unwrap_or_default()
 }
 
+/// Every ACP session a loop task ever dispatched: its current worker session plus
+/// the evaluator/optimizer child sessions recorded in the iteration history. Used
+/// for best-effort wakeup cleanup when the loop reaches a terminal or paused state.
+fn loop_child_session_ids(task: &TeamworkTask, history: &[LoopIterationRecord]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(wsid) = task
+        .worker_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        ids.push(wsid.to_string());
+    }
+    let mut push_history = |records: &[LoopIterationRecord]| {
+        for rec in records {
+            for sid in [rec.evaluator_session_id.clone(), rec.optimizer_session_id.clone()]
+                .into_iter()
+                .flatten()
+            {
+                let trimmed = sid.trim().to_string();
+                if !trimmed.is_empty() && !ids.contains(&trimmed) {
+                    ids.push(trimmed);
+                }
+            }
+        }
+    };
+    push_history(history);
+    push_history(&restore_loop_history_from_outputs(task.outputs_json.as_deref()));
+    ids
+}
+
+/// Best-effort: cancels pending scheduled wakeups on every session a loop task
+/// dispatched (current worker session + iteration-history children) so a child's
+/// self-scheduled wakeup can never resume a loop that already completed, failed,
+/// was skipped, or was cancelled. Non-loop tasks are ignored.
+async fn cancel_loop_child_wakeups(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    task: &TeamworkTask,
+    history: &[LoopIterationRecord],
+) {
+    if task.node_kind != "loop" {
+        return;
+    }
+    let session_ids = loop_child_session_ids(task, history);
+    if session_ids.is_empty() {
+        return;
+    }
+    let _ =
+        crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(db, sink, &session_ids)
+            .await;
+}
+
 fn build_loop_context_from_history(
     iteration: u32,
     max_iterations: u32,
@@ -6224,6 +6277,144 @@ fn sanitize_loop_branch_segment(raw: &str) -> String {
     }
 }
 
+/// Grace added to a `postFixCheck` timeout before its lock file is treated as
+/// stale: a live holder is always killed by the check timeout itself and
+/// releases via `Drop`, so an older lock belongs to a dead or crashed holder.
+pub const POST_FIX_CHECK_LOCK_STALE_GRACE_SECS: u64 = 60;
+
+/// Path of the exclusive `postFixCheck` lease for a loop task, scoped to the run's
+/// artifact directory so two post-fix renders can never share canonical paths.
+pub fn post_fix_check_lease_path(run_id: &str, task_key: &str) -> PathBuf {
+    teamwork_run_artifacts_dir(run_id)
+        .join("locks")
+        .join(format!(
+            "{}.postfix-check.lock",
+            sanitize_loop_branch_segment(task_key)
+        ))
+}
+
+/// Exclusive on-disk lease around a loop `postFixCheck` shell command.
+///
+/// Promo-run failure mode this prevents: the engine's `postFixCheck` render and a
+/// fixer-started detached render writing the same canonical artifact paths
+/// concurrently (truncated MP4, `moov atom not found`). The lease is released on
+/// drop (success, error, panic, or timeout) and stale locks left by crashed
+/// holders are stolen after `timeout_secs + grace`.
+#[derive(Debug)]
+pub struct PostFixCheckLease {
+    path: PathBuf,
+}
+
+impl PostFixCheckLease {
+    /// Acquires the lease, failing with a clear message when another live run holds it.
+    pub fn acquire(run_id: &str, task_key: &str, timeout_secs: u64) -> Result<Self, String> {
+        let path = post_fix_check_lease_path(run_id, task_key);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create postFixCheck lease directory: {}", e))?;
+        }
+        let stale_after =
+            Duration::from_secs(timeout_secs.saturating_add(POST_FIX_CHECK_LOCK_STALE_GRACE_SECS));
+        for _attempt in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let holder = json!({
+                        "pid": std::process::id(),
+                        "runId": run_id,
+                        "taskId": task_key,
+                        "acquiredAt": Utc::now().to_rfc3339(),
+                    });
+                    let _ = std::io::Write::write_all(
+                        &mut file,
+                        serde_json::to_string(&holder)
+                            .unwrap_or_default()
+                            .as_bytes(),
+                    );
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if is_stale_post_fix_check_lease(&path, stale_after) {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                    let holder = holder.trim();
+                    return Err(format!(
+                        "postFixCheck lease for loop task '{}' is held by another live run ({}); concurrent post-fix checks are not allowed. Holder: {}",
+                        task_key,
+                        path.display(),
+                        if holder.is_empty() {
+                            "unknown".to_string()
+                        } else {
+                            holder.to_string()
+                        }
+                    ));
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "Failed to acquire postFixCheck lease for loop task '{}': {}",
+                        task_key, err
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "postFixCheck lease for loop task '{}' could not be acquired",
+            task_key
+        ))
+    }
+}
+
+impl Drop for PostFixCheckLease {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn is_stale_post_fix_check_lease(path: &Path, stale_after: Duration) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| {
+            meta.modified()
+                .map(|modified| {
+                    modified
+                        .elapsed()
+                        .map(|age| age > stale_after)
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true)
+        })
+        .unwrap_or(false)
+}
+
+/// Standard engine guidance appended to loop optimizer (fixer) prompts whenever the
+/// loop declares a `postFixCheck`. The engine owns the post-turn verification run,
+/// so the fixer must not compete with it (detached renders, canonical artifact
+/// paths, wakeup-based waiting on long renders). Additive: authored prompts keep
+/// working unchanged.
+pub const LOOP_OPTIMIZER_POST_FIX_CHECK_GUIDANCE: &str = "[Helix Workflow Engine] This loop runs a `postFixCheck` verification command after your turn ends, and the engine owns that final verification run. Do not start detached or background processes (no Start-Process, nohup, Windows Scheduled Task, or trailing `&`), do not write the postFixCheck's canonical output paths, and do not schedule wakeups to wait on long renders. Run only quick synchronous checks needed to develop your fix, then call `teamwork_report_task_result`; the engine re-runs the canonical verification itself.";
+
+/// Appends [`LOOP_OPTIMIZER_POST_FIX_CHECK_GUIDANCE`] to an interpolated optimizer
+/// prompt when (and only when) the loop has a non-empty `postFixCheck` command.
+pub fn with_post_fix_check_optimizer_guidance(
+    prompt: String,
+    check: Option<&LoopCheckSpec>,
+) -> String {
+    let Some(check) = check else {
+        return prompt;
+    };
+    if check.command.trim().is_empty() {
+        return prompt;
+    }
+    format!(
+        "{}\n\n{}",
+        prompt, LOOP_OPTIMIZER_POST_FIX_CHECK_GUIDANCE
+    )
+}
+
 async fn auto_commit_and_merge_loop_fixer_worktree(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -6403,6 +6594,7 @@ async fn fail_loop_task(
     .await;
     if let Ok(updated) = get_teamwork_task(db, task_id).await {
         emit_task_updated(sink, &updated);
+        cancel_loop_child_wakeups(db, sink, &updated, &[]).await;
     }
     let _ = add_teamwork_note(
         db,
@@ -6482,6 +6674,7 @@ async fn trigger_loop_exhausted(
 
             if let Ok(updated) = get_teamwork_task(db, &task.id).await {
                 emit_task_updated(sink, &updated);
+                cancel_loop_child_wakeups(db, sink, &updated, history).await;
             }
             let findings_note = if remaining_findings.is_empty() {
                 "none reported".to_string()
@@ -7346,6 +7539,7 @@ pub async fn execute_loop_task_with_runner(
 
             if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
                 emit_task_updated(sink.as_ref(), &updated);
+                cancel_loop_child_wakeups(&db, sink.as_ref(), &updated, &history).await;
             }
             let _ = add_teamwork_note(
                 &db,
@@ -7488,7 +7682,7 @@ pub async fn execute_loop_task_with_runner(
         opt_template_ctx.loop_ctx = Some(loop_ctx.clone());
         let optimizer_prompt = match interpolate_template(&optimizer_spec.prompt, &opt_template_ctx)
         {
-            Ok(p) => p,
+            Ok(p) => with_post_fix_check_optimizer_guidance(p, post_fix_check_spec.as_ref()),
             Err(err) => {
                 history.push(iter_record);
                 let msg = format!(
@@ -7803,6 +7997,7 @@ pub async fn execute_loop_task_with_runner(
                     .await;
                     if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
                         emit_task_updated(sink.as_ref(), &updated);
+                        cancel_loop_child_wakeups(&db, sink.as_ref(), &updated, &history).await;
                     }
                     let _ = add_teamwork_note(
                         &db,
@@ -7990,14 +8185,53 @@ pub async fn execute_loop_task_with_runner(
                     }
                 };
 
+                let lease =
+                    match PostFixCheckLease::acquire(&run.id, &task.task_key, check_timeout) {
+                        Ok(lease) => lease,
+                        Err(err) => {
+                            iter_record.completed_at = Utc::now().to_rfc3339();
+                            iter_record.duration_ms =
+                                iter_started_instant.elapsed().as_millis() as u64;
+                            history.push(iter_record);
+                            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                                &verdict_label,
+                                false,
+                                false,
+                                iter,
+                                max_iterations,
+                                &findings,
+                                &eval_outputs_map,
+                                &history,
+                            ))
+                            .ok();
+                            return fail_loop_task(
+                                &db,
+                                sink.as_ref(),
+                                &run.id,
+                                &task_id,
+                                &task.task_key,
+                                iter,
+                                max_iterations,
+                                out_json,
+                                err.clone(),
+                                err,
+                            )
+                            .await;
+                        }
+                    };
                 let Some(exec) = await_or_cancel(
                     run_shell_check_command(&check_cmd, check_cwd.as_deref(), check_timeout),
                     cancel_rx.as_mut(),
                 )
                 .await
                 else {
+                    // Lease drops here, releasing the lock on cancellation.
                     return task_id;
                 };
+                // The check process has exited and its stdout/stderr were read to EOF
+                // inside `run_shell_check_command`; release the lease before the next
+                // iteration's evaluator starts.
+                drop(lease);
                 if is_loop_cancelled(&db, &run.id, &task_id, cancel_rx.as_ref()).await {
                     return task_id;
                 }
@@ -9642,10 +9876,19 @@ pub async fn cancel_teamwork_run(
 
     let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(&db, &run_id).await?;
-    let worker_session_ids: Vec<String> = tasks
+    let mut worker_session_ids: Vec<String> = tasks
         .iter()
         .filter_map(|t| t.worker_session_id.clone())
         .collect();
+    for t in &tasks {
+        if t.node_kind == "loop" {
+            for sid in loop_child_session_ids(t, &[]) {
+                if !worker_session_ids.contains(&sid) {
+                    worker_session_ids.push(sid);
+                }
+            }
+        }
+    }
     let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
         &db,
         sink.as_ref(),
@@ -9746,10 +9989,19 @@ pub async fn cancel_teamwork_run_db_only(
     }
     let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(db, run_id).await?;
-    let worker_session_ids: Vec<String> = tasks
+    let mut worker_session_ids: Vec<String> = tasks
         .iter()
         .filter_map(|t| t.worker_session_id.clone())
         .collect();
+    for t in &tasks {
+        if t.node_kind == "loop" {
+            for sid in loop_child_session_ids(t, &[]) {
+                if !worker_session_ids.contains(&sid) {
+                    worker_session_ids.push(sid);
+                }
+            }
+        }
+    }
     let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
         db,
         sink,
@@ -10215,6 +10467,7 @@ pub async fn skip_teamwork_task(
         .map_err(|e| e.to_string())?;
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
+    cancel_loop_child_wakeups(&db, sink.as_ref(), &updated, &[]).await;
     if let Ok(run) = get_teamwork_run(&db, &updated.run_id).await {
         if was_awaiting_gate {
             let project_id = resolve_session_project_id(&db, &run.session_id).await;

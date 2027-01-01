@@ -1261,3 +1261,163 @@ async fn continuation_step_rechecks_task_status_after_wakeup_guard_drop_preventi
         );
     }
 }
+
+/// Inserts a far-future `pending` wakeup row for `session_id` (FK requires a real session).
+async fn seed_pending_wakeup(db: &helix_core::db::Db, session_id: &str) {
+    sqlx::query(
+        "INSERT INTO captain_wakeups (id, session_id, reason, fire_at, status) VALUES (?, ?, 'loop child wakeup', ?, 'pending')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(session_id)
+    .bind(Utc::now() + ChronoDuration::seconds(3600))
+    .execute(db)
+    .await
+    .expect("seed pending wakeup");
+}
+
+#[tokio::test]
+async fn continuation_step_loop_substep_ignores_pending_wakeup_guard() {
+    // Loop substep + pending wakeup -> SendNudge: the loop advances on turn completion.
+    {
+        let db = init_memory_db().await.unwrap();
+        let acp = Arc::new(AcpSessionManager::default());
+        let (run, _cfg, task) = setup_run_and_task(&db, None, 2).await;
+        // Production fidelity: a loop substep reuses the parent loop task row, whose
+        // persisted `node_kind` stays `"loop"`.
+        sqlx::query("UPDATE teamwork_tasks SET node_kind = 'loop' WHERE id = ?")
+            .bind(&task.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let child = service::create_session(&db, None, "Loop Child".into(), None)
+            .await
+            .unwrap();
+        seed_pending_wakeup(&db, &child.id).await;
+        assert!(has_pending_wakeup(&db, &child.id).await.unwrap());
+
+        let decision = evaluate_worker_continuation_step(
+            &db,
+            &acp,
+            &run.id,
+            &task.id,
+            &child.id,
+            None,
+            || async {},
+        )
+        .await;
+        assert_eq!(
+            decision,
+            ContinuationStepDecision::SendNudge,
+            "loop substep with a pending wakeup must advance via nudge, not wait"
+        );
+    }
+
+    // Non-loop task + pending wakeup -> WaitForWakeup (wakeup-aware pause preserved).
+    {
+        let db = init_memory_db().await.unwrap();
+        let acp = Arc::new(AcpSessionManager::default());
+        let (run, _cfg, task) = setup_run_and_task(&db, None, 2).await;
+        let child = service::create_session(&db, None, "Worker Child".into(), None)
+            .await
+            .unwrap();
+        seed_pending_wakeup(&db, &child.id).await;
+
+        let decision = evaluate_worker_continuation_step(
+            &db,
+            &acp,
+            &run.id,
+            &task.id,
+            &child.id,
+            None,
+            || async {},
+        )
+        .await;
+        assert_eq!(
+            decision,
+            ContinuationStepDecision::WaitForWakeup,
+            "non-loop worker must keep pausing for pending wakeups"
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_worker_executor_loop_substep_advances_on_turn_end_despite_pending_wakeup() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    // The child schedules a far-future wakeup and ends its turn. A loop substep
+    // must NOT pause for it: the executor nudges, the child reports, the loop advances.
+    let state = MockWorkerState::new(vec![
+        MockTurnAction::ScheduleWakeup {
+            delay_seconds: 300,
+            reason: "Wait for the render exit file".into(),
+            dedupe_key: Some("promo-render-iter2".into()),
+            interval_seconds: None,
+            max_fires: None,
+        },
+        MockTurnAction::ReportCompleted {
+            summary: "Fix applied; the engine owns the render".into(),
+        },
+    ]);
+    let ws_url = start_scripted_ws_acp_agent(Arc::clone(&state)).await;
+    let agent = service::create_agent_connection(
+        &db,
+        "Mock Loop Child Agent".into(),
+        "websocket".into(),
+        json!({ "url": ws_url }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (run, cfg, mut task) = setup_run_and_task(&db, Some(agent.id.clone()), 2).await;
+    let task_id = task.id.clone();
+    // Production fidelity: the in-memory substep struct carries `"loop_substep"` while
+    // the reused parent loop task row keeps persisted `node_kind = 'loop'`.
+    task.node_kind = "loop_substep".to_string();
+    sqlx::query("UPDATE teamwork_tasks SET node_kind = 'loop' WHERE id = ?")
+        .bind(&task_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(60),
+        LocalWorkerExecutor.execute(WorkerExecContext {
+            sink: Some(sink_dyn),
+            db: db.clone(),
+            acp_manager: acp,
+            run,
+            cfg,
+            task,
+        }),
+    )
+    .await
+    .expect("loop substep must not hang on its self-scheduled wakeup");
+    assert_eq!(outcome.status, "completed");
+
+    let prompts = state.prompts();
+    assert!(
+        prompts.len() >= 2,
+        "expected initial prompt + loop continuation nudge, got {}",
+        prompts.len()
+    );
+    assert!(
+        prompts[1].contains("review/fix loop") && prompts[1].contains("postFixCheck"),
+        "expected the loop-aware continuation nudge, got: {}",
+        prompts[1]
+    );
+    assert!(
+        !prompts
+            .iter()
+            .any(|p| p.contains("[Scheduled Wakeup")),
+        "the far-future wakeup must never fire while the loop advances"
+    );
+    let child_session_id = wait_for_worker_session_id(&db, &task_id).await;
+    assert!(
+        !has_pending_wakeup(&db, &child_session_id).await.unwrap(),
+        "loop child's pending wakeup must be cancelled when the loop advances"
+    );
+}
