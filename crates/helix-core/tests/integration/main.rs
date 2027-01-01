@@ -109,6 +109,7 @@ mod secrets_mcp_tests;
 mod session_config_and_catalog_tests;
 mod session_git_diff_view_tests;
 mod secrets_tests;
+mod service_probe_cwd_tests;
 mod session_and_project_lifecycle_cleanup_tests;
 mod session_title_tests;
 mod session_wakeups_tests;

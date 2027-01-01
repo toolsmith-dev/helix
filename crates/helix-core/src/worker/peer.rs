@@ -1117,6 +1117,15 @@ async fn run_remote_task(
             return Ok("cancelled");
         }
 
+        if !working_dir.trim().is_empty() {
+            std::fs::create_dir_all(Path::new(&working_dir)).map_err(|e| {
+                format!(
+                    "Failed to create remote working directory '{}': {}",
+                    working_dir, e
+                )
+            })?;
+        }
+
         emit_worker_status(
             &event_sink,
             &remote_task_id,

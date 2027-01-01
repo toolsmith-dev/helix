@@ -26,7 +26,7 @@ Open **Settings → Worker Nodes** and click **Add Node** (or import an already-
 | Worker Kind | Best For | What You Configure |
 |---|---|---|
 | **SSH Tunnel (`ssh_remote`)** | Linux / macOS boxes, Proxmox LXCs, VPS hosts | SSH destination (`user@host` or `~/.ssh/config` alias), optional port/identity key, optional default working dir. Helix opens an SSH `-L` tunnel and launches or reuses `helix-server` on loopback automatically. |
-| **Remote Helix (`remote_helix`)** | Always-on `helix-server` on LAN, VPN, or Tailscale | Remote server URL (e.g., `http://10.0.0.5:7878`) + 8-character pairing code (or bearer token). |
+| **Remote Helix (`remote_helix`)** | Always-on `helix-server` (or Helix desktop with Remote Access enabled) on LAN, VPN, or Tailscale | Remote server URL (e.g., `http://10.0.0.5:7878`) + 8-character pairing code (or bearer token). |
 | **Container Profile (`container_profile`)** | Clean, throwaway Linux environments via Docker/Podman | Runtime (`docker` or `podman`), worker image (built from `Dockerfile.worker`), optional volumes/env vars. Containers are automatically removed on task exit. |
 
 ### Labels, Security & Health Probing
@@ -40,7 +40,8 @@ Open **Settings → Worker Nodes** and click **Add Node** (or import an already-
 
 By default, **you do not need to configure per-project paths** to get started:
 
-- **Zero-config default**: When no explicit mapping exists for a project on a worker node, Helix automatically syncs into `~/helix-workspaces/<project-name>` using `git_bundle` push and runs `git init` on the remote host if the directory doesn't exist yet.
+- **Zero-config default**: When no explicit mapping exists for a project on a worker node, Helix automatically syncs into `~/helix-workspaces/<project-name>` using `git_bundle` push and runs `git init` on the remote host if the directory doesn't exist yet. When sync is skipped or the local project is not a git repository, the worker still creates the default `~/helix-workspaces/<project-name>` directory automatically before starting the ACP session.
+- **Desktop as a worker**: The Helix desktop app with **Remote Access (This Machine)** enabled can act as a `remote_helix` worker node; its default `~/helix-workspaces/<project-name>` directory is created automatically if missing.
 - **Custom project mappings (*Settings → Worker Nodes → Paths*)**: Add a mapping when you want to target a specific existing checkout (for example, `/srv/helix-acp` with warm build caches), override the remote default ACP agent, or switch the sync strategy:
   - **`git_bundle`** *(Default)*: Pushes your local branch + uncommitted edits directly over HTTP/SSH, with no shared git remote required.
   - **`git_remote`**: Pushes an ephemeral branch to `origin` and fetches it on the worker.

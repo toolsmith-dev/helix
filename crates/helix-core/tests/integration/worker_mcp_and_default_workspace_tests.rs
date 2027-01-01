@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,8 +9,8 @@ use helix_core::events::EventSink;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::worker::{
-    default_remote_working_dir, delegate_remote_task, DelegateRemoteTaskInput, RemoteTaskSpec,
-    WorkerDelegationContext, WorkerMcpServer,
+    default_remote_working_dir, delegate_remote_task, DelegateRemoteTaskInput, PeerWorkerManager,
+    RemoteSyncSpec, RemoteTaskSpec, WorkerDelegationContext, WorkerMcpServer,
 };
 use helix_core::worker_nodes::{
     create_worker_node, UpsertWorkerNodeInput, WORKER_KIND_REMOTE_HELIX,
@@ -20,6 +20,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use uuid::Uuid;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Default)]
 struct CollectingEventSink {
@@ -289,6 +310,123 @@ async fn delegate_remote_task_uses_default_workspace_fallback_without_project_ma
     let specs = received_specs.lock().unwrap();
     assert_eq!(specs.len(), 1);
     assert_eq!(specs[0].working_dir, "~/helix-workspaces/Helix-ACP");
+}
+
+#[tokio::test]
+async fn peer_worker_start_task_creates_missing_working_dir_when_sync_is_none() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let sink = Arc::new(CollectingEventSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+    let tmp = TempDirGuard::new("helix-worker-missing-wd");
+    let working_dir = tmp.path().join("helix-workspaces").join("default");
+    assert!(!working_dir.exists());
+
+    let missing_agent_cmd = tmp.path().join("missing-acp-agent-binary");
+    let agent = service::create_agent_connection_with_kind(
+        &db,
+        "Missing Agent".to_string(),
+        "stdio".to_string(),
+        json!({
+            "command": missing_agent_cmd.to_string_lossy(),
+            "args": []
+        })
+        .to_string(),
+        None,
+        Some("omp".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let remote_task_id = format!("rt-{}", Uuid::new_v4().simple());
+    let spec = RemoteTaskSpec {
+        remote_task_id: remote_task_id.clone(),
+        run_id: String::new(),
+        task_id: remote_task_id.clone(),
+        task_key: "T1".to_string(),
+        title: "Missing working dir regression".to_string(),
+        prompt: "Say ok".to_string(),
+        working_dir: working_dir.to_string_lossy().to_string(),
+        sync: RemoteSyncSpec::None,
+        use_worktree: false,
+        agent_connection_id: Some(agent.id.clone()),
+        agent_kind: Some("omp".to_string()),
+        agent_name: None,
+        model: None,
+        config_options: HashMap::new(),
+        binding_policy: "strict".to_string(),
+        binding_layers: Vec::new(),
+        coordinator_mcp_url: String::new(),
+        coordinator_mcp_token: String::new(),
+        mcp_via_ws: false,
+        auto_approve: true,
+        max_permission_mode: None,
+        max_continuations: 0,
+        keep_alive: false,
+        propagated_skills: Vec::new(),
+        inject_skills_catalog: None,
+    };
+
+    let mgr = PeerWorkerManager::new();
+    mgr.start_task(db.clone(), acp.clone(), sink_dyn, spec)
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let finished = loop {
+        let found = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, payload)| {
+                name == "worker:finished"
+                    && payload.get("remoteTaskId").and_then(|v| v.as_str())
+                        == Some(remote_task_id.as_str())
+            })
+            .map(|(_, payload)| payload.clone());
+        if let Some(payload) = found {
+            break payload;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for worker:finished; events={:?}",
+            sink.events.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    assert_eq!(finished["status"], json!("failed"), "finished={}", finished);
+    assert!(
+        working_dir.is_dir(),
+        "worker must create missing working dir '{}' before session/ACP use",
+        working_dir.display()
+    );
+    let created = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(name, payload)| {
+            name == "worker:session_created"
+                && payload.get("remoteTaskId").and_then(|v| v.as_str())
+                    == Some(remote_task_id.as_str())
+        })
+        .map(|(_, payload)| payload.clone())
+        .expect("worker:session_created must be emitted before the missing agent binary fails");
+    assert_eq!(
+        created["remoteWorkingDir"],
+        json!(working_dir.to_string_lossy().to_string())
+    );
+    let err = finished["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("failed to spawn agent command"),
+        "expected ACP spawn failure after working dir creation, err={}",
+        err
+    );
 }
 
 #[tokio::test]

@@ -9124,16 +9124,29 @@ pub async fn check_session_agent_auth(db: &Db, session_id: String) -> Result<boo
     Ok(check_devin_needs_auth(&agent.config).await)
 }
 
-fn resolve_probe_cwd(working_dir: Option<&str>) -> String {
-    working_dir
+/// Resolve the working directory used for ACP config probes. Expands a leading
+/// `~` and, for probe-only calls, falls back to the first existing directory
+/// among the requested path, current directory, home directory, and ".".
+pub fn resolve_probe_cwd(working_dir: Option<&str>) -> String {
+    let requested = working_dir
         .map(str::trim)
         .filter(|d| !d.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
-        })
+        .map(crate::worker::peer::expand_tilde);
+    if let Some(path) = requested.as_deref() {
+        if !path.trim().is_empty() && std::path::Path::new(path).is_dir() {
+            return path.to_string();
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.is_dir() {
+            return cwd.to_string_lossy().to_string();
+        }
+    }
+    let home = crate::worker::peer::expand_tilde("~");
+    if home != "~" && std::path::Path::new(&home).is_dir() {
+        return home;
+    }
+    ".".to_string()
 }
 
 fn agent_catalog_fingerprint(agent: &AgentConnection, probe_cwd: &str) -> String {
