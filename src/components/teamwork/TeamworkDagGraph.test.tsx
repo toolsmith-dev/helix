@@ -1838,10 +1838,12 @@ describe("TeamworkDagGraph", () => {
         routeTo: undefined,
       });
     });
-    expect(onGateResolved).toHaveBeenCalledWith(resolvedPayload);
-    expect(
-      within(gateHero).getByTestId("workflow-gate-resolved-banner"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(onGateResolved).toHaveBeenCalledWith(resolvedPayload);
+      expect(
+        within(gateHero).getByTestId("workflow-gate-resolved-banner"),
+      ).toBeInTheDocument();
+    });
 
     resolveSpy.mockRestore();
   });
@@ -1957,6 +1959,11 @@ describe("TeamworkDagGraph", () => {
         note: "Add error handling",
         routeTo: "spec",
       });
+    });
+    await waitFor(() => {
+      expect(
+        within(gateHero).getByTestId("workflow-gate-resolved-banner"),
+      ).toBeInTheDocument();
     });
 
     resolveSpy.mockRestore();
