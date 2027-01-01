@@ -1096,6 +1096,36 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
         status,
         body
     );
+
+    // 4. Attachments-only payload with an empty prompt passes input validation and
+    // reaches agent resolution (no configured agent gives the same clear error).
+    let (status, body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "generate_workflow_with_ai",
+        json!({
+            "input": {
+                "prompt": "",
+                "format": "yaml",
+                "attachments": [
+                    {
+                        "name": "notes.md",
+                        "mimeType": "text/markdown",
+                        "text": "Use cargo test before release."
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert!(!status.is_success());
+    assert!(
+        body.contains("No agent connection configured"),
+        "Expected attachments-only request to pass validation, got ({}): {}",
+        status,
+        body
+    );
 }
 
 #[tokio::test]

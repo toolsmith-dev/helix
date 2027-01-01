@@ -514,7 +514,6 @@
       "subtitle": "Beschreibe Phasen, Prüfungen, Freigabe-Gates oder Änderungen — prüfe das Ergebnis vor dem Speichern.",
       "modeGenerate": "Neuer Entwurf",
       "modeRefine": "Aktuellen verfeinern",
-      "agentLabel": "Agent",
       "agentDefault": "Standard-Agent",
       "promptAria": "Beschreibe den zu erstellenden oder zu verfeinernden Workflow",
       "placeholderGenerate": "Beschreibe den gewünschten Workflow (z. B. Repo-Tests ausführen, Freigabe pausieren, parallel umsetzen, PR öffnen)…",

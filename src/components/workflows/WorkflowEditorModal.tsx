@@ -837,7 +837,6 @@ export function WorkflowEditorModal({
     initialYaml,
     initialSlug,
     initialTitle,
-    hasGitProject,
     initialAiBuilderOpen,
   ]);
 

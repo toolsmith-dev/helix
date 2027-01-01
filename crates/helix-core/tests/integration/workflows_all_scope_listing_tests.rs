@@ -464,6 +464,19 @@ async fn workspace_and_builtins_listed_once_with_deterministic_shadowing() {
     let project_a = create_project_with_dir(&db, "Project A", &dir_a.path).await;
     let project_b = create_project_with_dir(&db, "Project B", &dir_b.path).await;
     let project_c = create_archived_project(&db, "Archived Project C", &dir_c.path).await;
+    // Non-archived project with an empty working dir is not in the eligible project set.
+    let project_d = service::create_project(
+        &db,
+        "Empty Dir Project D".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create empty-dir project");
 
     // Repo workflows shadow same-slug workspace/home/builtin records.
     write_repo_workflow(
@@ -481,6 +494,7 @@ async fn workspace_and_builtins_listed_once_with_deterministic_shadowing() {
     let a_ws = save_workspace_workflow(&db, Some(&project_a.id), "a-ws").await;
     let b_ws = save_workspace_workflow(&db, Some(&project_b.id), "b-ws").await;
     let c_ws = save_workspace_workflow(&db, Some(&project_c.id), "c-ws").await;
+    let d_ws = save_workspace_workflow(&db, Some(&project_d.id), "d-ws").await;
     let shared_a_ws = save_workspace_workflow(&db, Some(&project_a.id), "shared-ws").await;
 
     write_home_workflow(
@@ -500,6 +514,7 @@ async fn workspace_and_builtins_listed_once_with_deterministic_shadowing() {
     assert_eq!(count_by_id(&all, &a_ws.summary.workflow_id), 1);
     assert_eq!(count_by_id(&all, &b_ws.summary.workflow_id), 1);
     assert_eq!(count_by_id(&all, &c_ws.summary.workflow_id), 0);
+    assert_eq!(count_by_id(&all, &d_ws.summary.workflow_id), 0);
     assert_eq!(count_by_id(&all, &shared_a_ws.summary.workflow_id), 1);
     let global_ws_card = find_by_id(&all, &global_ws.summary.workflow_id);
     let a_ws_card = find_by_id(&all, &a_ws.summary.workflow_id);

@@ -514,7 +514,6 @@
       "subtitle": "Describe etapas, verificaciones, puertas de aprobación o cambios — revísalo antes de guardar.",
       "modeGenerate": "Nuevo borrador",
       "modeRefine": "Refinando actual",
-      "agentLabel": "Agente",
       "agentDefault": "Agente predeterminado",
       "promptAria": "Describe el flujo que deseas crear o refinar",
       "placeholderGenerate": "Describe el flujo que quieres (p. ej., ejecutar pruebas, pausar para aprobación, implementar en paralelo, abrir PR)…",

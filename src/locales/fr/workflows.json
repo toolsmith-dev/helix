@@ -514,7 +514,6 @@
       "subtitle": "Décrivez les étapes, contrôles, validations humaines ou modifications — vérifiez avant d'enregistrer.",
       "modeGenerate": "Nouveau brouillon",
       "modeRefine": "Affinage en cours",
-      "agentLabel": "Agent",
       "agentDefault": "Agent par défaut",
       "promptAria": "Décrivez le workflow à créer ou affiner",
       "placeholderGenerate": "Décrivez le workflow souhaité (ex. : exécuter les tests, pause de validation, implémentation parallèle, ouvrir une PR)…",

@@ -87,6 +87,53 @@ function decodeUtf8(bytes: Uint8Array): string {
   }
 }
 
+function utf8CodePointLength(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+/** UTF-8 byte length matching Rust's `String::len` after serialization. */
+function utf8ByteLength(text: string): number {
+  let total = 0;
+  for (const ch of text) {
+    total += utf8CodePointLength(ch.codePointAt(0) ?? 0);
+  }
+  return total;
+}
+
+/**
+ * Largest prefix length `<= maxBytes` that ends on a UTF-8 code point boundary.
+ * When `maxBytes` lands inside a multi-byte sequence, walk back to its lead byte.
+ */
+function utf8PrefixLength(bytes: Uint8Array, maxBytes: number): number {
+  if (bytes.length <= maxBytes) return bytes.length;
+  if (maxBytes <= 0) return 0;
+  if ((bytes[maxBytes] & 0xc0) !== 0x80) return maxBytes;
+  let end = maxBytes - 1;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return end;
+}
+
+/**
+ * Clamp text to a UTF-8 byte budget. Decoding invalid bytes can expand them into
+ * U+FFFD replacement characters, so the decoded text can exceed the byte prefix.
+ */
+function truncateUtf8Text(text: string, maxBytes: number): string {
+  let used = 0;
+  let end = 0;
+  for (const ch of text) {
+    const size = utf8CodePointLength(ch.codePointAt(0) ?? 0);
+    if (used + size > maxBytes) break;
+    used += size;
+    end += ch.length;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
 /**
  * Serialize composer attachments for the text-only AI workflow generator.
  * Text-like files carry decoded UTF-8 text capped at 32 KiB each and 96 KiB
@@ -107,14 +154,16 @@ export function serializePromptAttachmentsForAi(
     }
     const bytes = base64ToBytes(att.data);
     if (!bytes || bytes.length === 0) return metadata;
-    const take = Math.min(
-      bytes.length,
-      AI_ATTACHMENT_TEXT_LIMIT_BYTES,
-      remaining,
+    const budget = Math.min(AI_ATTACHMENT_TEXT_LIMIT_BYTES, remaining);
+    const prefixLength = utf8PrefixLength(bytes, budget);
+    if (prefixLength <= 0) return metadata;
+    const text = truncateUtf8Text(
+      decodeUtf8(bytes.subarray(0, prefixLength)),
+      budget,
     );
-    remaining -= take;
-    const text = decodeUtf8(bytes.subarray(0, take));
-    return text ? { ...metadata, text } : metadata;
+    if (!text) return metadata;
+    remaining -= utf8ByteLength(text);
+    return { ...metadata, text };
   });
 }
 

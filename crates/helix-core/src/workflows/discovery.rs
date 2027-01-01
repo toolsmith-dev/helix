@@ -715,7 +715,8 @@ pub async fn discover_workflows(
 /// 1. Repo workflows from every non-archived project with a non-empty `working_dir`, using
 ///    project-qualified ids (`repo:<project_id>:<slug>`). Shadowing is computed within each
 ///    project only, so different projects never shadow each other.
-/// 2. Workspace SQLite workflows: global rows plus rows of non-archived projects, once each.
+/// 2. Workspace SQLite workflows: global rows plus rows of eligible non-archived projects
+///    (non-empty `working_dir`), once each.
 /// 3. Home file workflows once.
 /// 4. Built-in blueprints once.
 ///
@@ -752,7 +753,10 @@ pub async fn discover_all_workflows(
     let db_rows: Vec<WorkflowDbRow> = query_as(
         "SELECT * FROM workflows
          WHERE project_id IS NULL
-            OR project_id IN (SELECT id FROM projects WHERE lifecycle_status != 'archived')
+            OR project_id IN (
+                SELECT id FROM projects
+                WHERE lifecycle_status != 'archived' AND TRIM(working_dir) != ''
+            )
          ORDER BY slug ASC,
                   CASE WHEN project_id IS NOT NULL THEN 0 ELSE 1 END ASC,
                   updated_at DESC,

@@ -1004,6 +1004,65 @@ describe("WorkflowEditorModal", () => {
     });
   });
 
+  it("preserves edited name, slug, and YAML when App flips hasGitProject after project selection", () => {
+    const onClose = vi.fn();
+    const onProjectChange = vi.fn();
+    const projects: Project[] = [
+      {
+        id: "proj-2",
+        name: "cloud-workers",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/cloud-workers",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const sharedProps = {
+      open: true,
+      onClose,
+      projects,
+      onProjectChange,
+      initialTitle: "New Release Flow",
+    };
+    const { rerender } = render(
+      <WorkflowEditorModal {...sharedProps} projectId={null} hasGitProject={false} />,
+    );
+
+    fireEvent.change(screen.getByTestId("workflow-editor-name-input"), {
+      target: { value: "My Release Flow" },
+    });
+    fireEvent.click(screen.getByTestId("workflow-editor-settings-toggle"));
+    fireEvent.change(screen.getByTestId("workflow-editor-slug-input"), {
+      target: { value: "my-release-flow" },
+    });
+
+    chooseSelectOption("workflow-editor-project-select", "cloud-workers");
+    expect(onProjectChange).toHaveBeenCalledWith("proj-2");
+
+    // App derives hasGitProject from the newly selected project and re-renders.
+    rerender(
+      <WorkflowEditorModal {...sharedProps} projectId="proj-2" hasGitProject={true} />,
+    );
+
+    expect(screen.getByTestId("workflow-editor-name-input")).toHaveValue(
+      "My Release Flow",
+    );
+    expect(screen.getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "cloud-workers · .helix/workflows/my-release-flow.yaml",
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const yaml = (
+      screen.getByTestId("workflow-yaml-textarea") as HTMLTextAreaElement
+    ).value;
+    expect(yaml).toContain("id: my-release-flow");
+    expect(yaml).toContain("name: My Release Flow");
+  });
+
   it("shows the preselected project and repo save target when created from a project context", () => {
     const project: Project = {
       id: "proj-1",
