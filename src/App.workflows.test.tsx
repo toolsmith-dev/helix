@@ -354,6 +354,12 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     expect(within(modal).getByTestId("workflow-editor-project-select")).toBeInTheDocument();
     expect(within(modal).getByTestId("workflow-ai-builder-panel")).not.toHaveAttribute("hidden");
 
+    // Edit the draft before selecting a project; App flipping hasGitProject on selection
+    // must not reset the editor back to a fresh starter.
+    fireEvent.change(within(modal).getByTestId("workflow-editor-name-input"), {
+      target: { value: "My Release Flow" },
+    });
+
     // Selecting a project refreshes team presets, updates the save target, and enables Save.
     fireEvent.click(within(modal).getByTestId("workflow-editor-project-select"));
     const listbox = document.querySelector(
@@ -373,6 +379,9 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     await waitFor(() => {
       expect(within(modal).getByTestId("workflow-save-btn")).not.toBeDisabled();
     });
+    expect(within(modal).getByTestId("workflow-editor-name-input")).toHaveValue(
+      "My Release Flow",
+    );
   });
 
   it("edits an All-scope repo card with its projectId and composite workflowId", async () => {

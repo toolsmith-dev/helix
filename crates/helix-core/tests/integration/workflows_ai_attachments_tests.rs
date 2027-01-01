@@ -200,6 +200,53 @@ async fn attachment_input_limits_are_enforced_before_running_the_model() {
 }
 
 #[tokio::test]
+async fn attachments_only_requests_with_empty_prompt_are_accepted() {
+    let input = GenerateWorkflowWithAiInput {
+        prompt: "  \n\t ".to_string(),
+        attachments: vec![attachment(
+            "requirements.md",
+            Some("text/markdown"),
+            Some("docs/requirements.md"),
+            Some("Require a human approval gate before release."),
+        )],
+        ..Default::default()
+    };
+    let mut seen_prompt = String::new();
+    let result = generate_workflow_with_runner(&input, RepoStackContext::default(), None, |prompt| {
+        seen_prompt = prompt.clone();
+        async move {
+            Ok(r#"Summary: Unsupported.
+
+```json
+{"status":"unsupported","message":"Not supported by fixture.","suggestions":["Try a staged workflow"]}
+```"#
+                .to_string())
+        }
+    })
+    .await
+    .expect("attachments-only request must pass input validation");
+    assert_eq!(result.outcome, WorkflowAiOutcome::Unsupported);
+    assert!(seen_prompt.contains("### Attached File: requirements.md (text/markdown, docs/requirements.md)"));
+    assert!(seen_prompt.contains("Require a human approval gate before release."));
+    assert!(seen_prompt.contains(
+        "## User Request\nUse the attached files to build or refine the workflow."
+    ));
+
+    let repair = build_workflow_repair_prompt(
+        &input,
+        WorkflowFormat::Yaml,
+        &RepoStackContext::default(),
+        "id: broken",
+        &[],
+        1,
+        3,
+    );
+    assert!(repair.contains(
+        "## Original User Request\nUse the attached files to build or refine the workflow."
+    ));
+}
+
+#[tokio::test]
 async fn attachments_are_surfaced_to_the_generation_runner_prompt() {
     let input = input_with(vec![attachment(
         "requirements.md",

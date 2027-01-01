@@ -16,6 +16,14 @@ import {
   serializePromptAttachmentsForAi,
 } from "./attachments";
 
+function base64Bytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
 describe("isTextLikeAttachment", () => {
   it("classifies text MIME types, known text extensions, and images/binaries", () => {
     expect(
@@ -165,6 +173,70 @@ describe("serializePromptAttachmentsForAi", () => {
     const [result] = serializePromptAttachmentsForAi([attachment]);
     expect(result.text).toBe("x".repeat(AI_ATTACHMENT_TEXT_LIMIT_BYTES));
     expect(result.text?.length).toBe(AI_ATTACHMENT_TEXT_LIMIT_BYTES);
+  });
+
+  it("truncates multi-byte UTF-8 at a code point boundary without exceeding AI_ATTACHMENT_TEXT_LIMIT_BYTES", () => {
+    const content = `a${"é".repeat(20_000)}`;
+    const [result] = serializePromptAttachmentsForAi([
+      {
+        kind: "file",
+        name: "unicode.txt",
+        mimeType: "text/plain",
+        data: base64Bytes(new TextEncoder().encode(content)),
+      },
+    ]);
+    const expectedChars = (AI_ATTACHMENT_TEXT_LIMIT_BYTES - 1) >> 1;
+    expect(result.text).toBe(`a${"é".repeat(expectedChars)}`);
+    expect(new TextEncoder().encode(result.text ?? "").byteLength).toBe(
+      AI_ATTACHMENT_TEXT_LIMIT_BYTES - 1,
+    );
+    expect(result.text).not.toContain("\uFFFD");
+  });
+
+  it("clamps decoded invalid UTF-8 replacement characters to the text byte budget", () => {
+    const invalid = new Uint8Array(AI_ATTACHMENT_TEXT_LIMIT_BYTES + 4096).fill(
+      0xff,
+    );
+    const [result] = serializePromptAttachmentsForAi([
+      {
+        kind: "file",
+        name: "noisy.txt",
+        mimeType: "text/plain",
+        data: base64Bytes(invalid),
+      },
+    ]);
+    expect(result.text?.length).toBeGreaterThan(0);
+    expect(new TextEncoder().encode(result.text ?? "").byteLength).toBeLessThanOrEqual(
+      AI_ATTACHMENT_TEXT_LIMIT_BYTES,
+    );
+  });
+
+  it("accounts for actual UTF-8 byte lengths when capping total attachment text", () => {
+    const content = `a${"é".repeat(20_000)}`;
+    const attachments: PromptAttachment[] = Array.from(
+      { length: 5 },
+      (_, index) => ({
+        kind: "file",
+        name: `unicode-${index}.txt`,
+        mimeType: "text/plain",
+        data: base64Bytes(new TextEncoder().encode(content)),
+      }),
+    );
+    const result = serializePromptAttachmentsForAi(attachments);
+    const bytesPerItem = result.map((item) =>
+      item.text ? new TextEncoder().encode(item.text).byteLength : 0,
+    );
+    for (const bytes of bytesPerItem) {
+      expect(bytes).toBeLessThanOrEqual(AI_ATTACHMENT_TEXT_LIMIT_BYTES);
+    }
+    // 3 full prefix chunks (32767 bytes each), then only 3 bytes fit "aé" in the
+    // remaining budget; the fifth attachment stays metadata-only.
+    expect(bytesPerItem).toEqual([32767, 32767, 32767, 3, 0]);
+    expect(bytesPerItem.reduce((sum, bytes) => sum + bytes, 0)).toBe(
+      AI_ATTACHMENT_TOTAL_TEXT_LIMIT_BYTES,
+    );
+    expect(result[4]).not.toHaveProperty("text");
+    expect(result.every((item) => !item.text?.includes("\uFFFD"))).toBe(true);
   });
 
   it("caps shared text at AI_ATTACHMENT_TOTAL_TEXT_LIMIT_BYTES and stops after the budget is spent", () => {

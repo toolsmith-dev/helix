@@ -798,6 +798,17 @@ fn response_protocol_prompt_section(format: WorkflowFormat) -> String {
     )
 }
 
+/// User request for model prompts: when only attachments were supplied, give the
+/// model an explicit instruction instead of an empty `User Request` section.
+fn effective_user_prompt(input: &GenerateWorkflowWithAiInput) -> &str {
+    let trimmed = input.prompt.trim();
+    if trimmed.is_empty() && !input.attachments.is_empty() {
+        "Use the attached files to build or refine the workflow."
+    } else {
+        trimmed
+    }
+}
+
 pub fn build_workflow_generation_prompt(
     input: &GenerateWorkflowWithAiInput,
     format: WorkflowFormat,
@@ -813,7 +824,7 @@ pub fn build_workflow_generation_prompt(
     };
     let history_section = conversation_history_prompt_section(&input.history);
     let attachments_section = attachments_prompt_section(&input.attachments);
-    let user_prompt = input.prompt.trim();
+    let user_prompt = effective_user_prompt(input);
 
     let current_section = match input
         .current_yaml
@@ -892,7 +903,7 @@ pub fn build_workflow_repair_prompt(
         diagnostics = diag_lines.join("\n"),
         fence_lang = fence_lang,
         failed_content = failed_content.trim(),
-        user_prompt = input.prompt.trim(),
+        user_prompt = effective_user_prompt(input),
         schema_section = schema_section,
         repo_section = repo_section,
         protocol_section = protocol_section,
@@ -1854,7 +1865,7 @@ fn synthesize_summary(
 
 fn validate_input(input: &GenerateWorkflowWithAiInput) -> Result<(), String> {
     let trimmed_prompt = input.prompt.trim();
-    if trimmed_prompt.is_empty() {
+    if trimmed_prompt.is_empty() && input.attachments.is_empty() {
         return Err(
             "Describe the workflow you want to build or how to refine the current workflow."
                 .to_string(),
