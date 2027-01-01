@@ -74,7 +74,7 @@ describe("App (simple mode, preferences & windows)", () => {
     resetAppMocks({ api, backend, updater, listen });
   });
 
-  it("shows the title bar update pill without a full-width banner and opens a release-notes popover", async () => {
+  it("shows the title bar update pill without a full-width banner and opens an update popover", async () => {
     const user = userEvent.setup();
     const install = vi.fn().mockResolvedValue(undefined);
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue({
@@ -112,8 +112,14 @@ describe("App (simple mode, preferences & windows)", () => {
       within(popover).getByText("Helix v0.2.0 is available"),
     ).toBeInTheDocument();
     expect(
-      within(popover).getByTestId("titlebar-update-release-notes").textContent,
-    ).toBe("Faster sync\nFixed login bug");
+      within(popover).queryByText("Release notes"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("titlebar-update-release-notes"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByText("Faster sync"),
+    ).not.toBeInTheDocument();
 
     await user.click(
       within(popover).getByRole("button", { name: "Update & Restart" }),

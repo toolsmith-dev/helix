@@ -191,8 +191,6 @@
     "restarting": "正在重启…",
     "updatePopoverAria": "有可用更新",
     "updatePopoverTitle": "{{target}} v{{version}} 现已可用",
-    "releaseNotes": "更新说明",
-    "releaseNotesUnavailable": "此版本暂无更新说明。",
     "updateAndRestart": "更新并重启",
     "closeUpdatePopover": "关闭更新详情",
     "quitHelix": "退出 Helix",

@@ -191,8 +191,6 @@
     "restarting": "Restarting…",
     "updatePopoverAria": "Update available",
     "updatePopoverTitle": "{{target}} v{{version}} is available",
-    "releaseNotes": "Release notes",
-    "releaseNotesUnavailable": "Release notes aren't available for this version.",
     "updateAndRestart": "Update & Restart",
     "closeUpdatePopover": "Close update details",
     "quitHelix": "Quit Helix",

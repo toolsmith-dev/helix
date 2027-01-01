@@ -122,7 +122,7 @@ describe("TitleBar", () => {
     expect(maxBtn).not.toHaveClass("bg-accent");
   });
 
-  it("renders an update pill that opens a release-notes popover without starting the update", async () => {
+  it("renders an update pill that opens an update popover without starting the update", async () => {
     const user = userEvent.setup();
     const onInstallUpdate = vi.fn();
     const updateInfo = {
@@ -163,10 +163,15 @@ describe("TitleBar", () => {
     expect(
       within(popover).getByText("Helix v0.2.0 is available"),
     ).toBeInTheDocument();
-    expect(within(popover).getByText("Release notes")).toBeInTheDocument();
     expect(
-      within(popover).getByTestId("titlebar-update-release-notes").textContent,
-    ).toBe("Highlights:\n- Faster startup\n- Fixed sync bug");
+      within(popover).queryByText("Release notes"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("titlebar-update-release-notes"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByText(/Highlights:/),
+    ).not.toBeInTheDocument();
     expect(
       within(popover).getByRole("button", { name: "Update & Restart" }),
     ).toBeInTheDocument();
@@ -245,33 +250,6 @@ describe("TitleBar", () => {
       ).not.toBeInTheDocument();
     });
   });
-
-  it.each([null, "   \n  "])(
-    "renders a release-notes fallback when notes are missing or blank (%p)",
-    async (notes) => {
-      const user = userEvent.setup();
-      const updateInfo = {
-        version: "0.2.0",
-        currentVersion: "0.1.1",
-        notes,
-        install: vi.fn(),
-      };
-
-      render(
-        <TitleBar
-          availableUpdate={updateInfo}
-          onInstallUpdate={vi.fn()}
-        />,
-      );
-
-      await user.click(screen.getByTestId("titlebar-update-pill"));
-      expect(
-        screen.getByTestId("titlebar-update-release-notes"),
-      ).toHaveTextContent(
-        "Release notes aren't available for this version.",
-      );
-    },
-  );
 
   it("shows install progress, stage labels, and retry details on the pill and popover", async () => {
     const user = userEvent.setup();

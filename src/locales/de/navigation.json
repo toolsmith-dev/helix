@@ -191,8 +191,6 @@
     "restarting": "Wird neu gestartet…",
     "updatePopoverAria": "Update verfügbar",
     "updatePopoverTitle": "{{target}} v{{version}} ist verfügbar",
-    "releaseNotes": "Versionshinweise",
-    "releaseNotesUnavailable": "Für diese Version sind keine Versionshinweise verfügbar.",
     "updateAndRestart": "Aktualisieren & neu starten",
     "closeUpdatePopover": "Update-Details schließen",
     "quitHelix": "Helix beenden",

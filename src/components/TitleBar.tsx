@@ -307,7 +307,6 @@ export default function TitleBar({
 
   const updateTargetName =
     availableUpdate?.target === "server" ? "Helix Server" : "Helix";
-  const updateReleaseNotes = availableUpdate?.notes?.trim() ?? "";
   const updatePillTitle = availableUpdate
     ? isInstallingUpdate
       ? updateStage === "restarting"
@@ -792,34 +791,16 @@ export default function TitleBar({
                         <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
-                    <div className="px-3 py-2.5 min-h-0 flex-1 overflow-y-auto space-y-1.5">
-                      <div className="text-[11px] font-medium text-muted-foreground">
-                        {t("navigation:titleBar.releaseNotes")}
-                      </div>
-                      {updateReleaseNotes ? (
-                        <p
-                          data-testid="titlebar-update-release-notes"
-                          className="text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words"
-                        >
-                          {updateReleaseNotes}
-                        </p>
-                      ) : (
-                        <p
-                          data-testid="titlebar-update-release-notes"
-                          className="text-xs leading-relaxed text-muted-foreground"
-                        >
-                          {t("navigation:titleBar.releaseNotesUnavailable")}
-                        </p>
-                      )}
-                      {updateError && (
+                    {updateError && (
+                      <div className="px-3 py-2.5 min-h-0 flex-1 overflow-y-auto">
                         <p
                           role="alert"
                           className="text-xs text-destructive whitespace-pre-wrap break-words"
                         >
                           {updateError}
                         </p>
-                      )}
-                    </div>
+                      </div>
+                    )}
                     <div className="px-3 py-2 border-t border-border/70 flex items-center justify-end shrink-0">
                       <Button
                         type="button"
