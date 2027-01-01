@@ -263,6 +263,24 @@ describe("MissionControlKanbanBoard helpers", () => {
     ).toBe("in_progress");
     expect(
       classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "running",
+          isRunning: true,
+          dismissedAt: hoursAgo(1),
+        }),
+      ),
+    ).toBe("in_progress");
+    expect(
+      classifyWorkstreamColumn(
+        makeWorkstream({
+          state: "ready",
+          completionState: "running",
+          dismissedAt: hoursAgo(1),
+        }),
+      ),
+    ).toBe("in_progress");
+    expect(
+      classifyWorkstreamColumn(
         makeWorkstream({ state: "idle", teamworkRunStatus: "planning" }),
       ),
     ).toBe("in_progress");

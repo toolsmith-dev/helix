@@ -3055,6 +3055,7 @@ pub async fn mark_session_turn_started_at(
          SET completion_state = 'running',
              completion_error = NULL,
              failure_category = NULL,
+             workstream_dismissed_at = NULL,
              active_turn_started_at = ?,
              updated_at = ?
          WHERE id = ?",

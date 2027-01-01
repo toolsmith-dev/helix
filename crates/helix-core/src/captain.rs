@@ -2772,20 +2772,27 @@ impl CaptainManager {
                     return;
                 }
                 if meta.is_helper && event_kind == CaptainChildEventKind::TurnCompleted {
-                    let dismissed_now = Utc::now();
-                    if sqlx::query(
-                        "UPDATE sessions SET workstream_dismissed_at = COALESCE(workstream_dismissed_at, ?) WHERE id = ?",
-                    )
-                    .bind(dismissed_now)
-                    .bind(&meta.child_session_id)
-                    .execute(db)
-                    .await
-                    .is_ok()
-                    {
-                        if let Ok(updated) =
-                            crate::service::get_session(db, meta.child_session_id.clone()).await
+                    let helper_still_live = acp_manager.has_active_turn(&meta.child_session_id)
+                        || acp_manager
+                            .workstream_governor
+                            .in_flight_helper_session_ids()
+                            .contains(&meta.child_session_id);
+                    if !helper_still_live {
+                        let dismissed_now = Utc::now();
+                        if sqlx::query(
+                            "UPDATE sessions SET workstream_dismissed_at = COALESCE(workstream_dismissed_at, ?) WHERE id = ?",
+                        )
+                        .bind(dismissed_now)
+                        .bind(&meta.child_session_id)
+                        .execute(db)
+                        .await
+                        .is_ok()
                         {
-                            emit_workstream_session_updated(sink, &updated);
+                            if let Ok(updated) =
+                                crate::service::get_session(db, meta.child_session_id.clone()).await
+                            {
+                                emit_workstream_session_updated(sink, &updated);
+                            }
                         }
                     }
                 }
@@ -4469,6 +4476,11 @@ pub(crate) async fn derive_workstreams_for_sessions(
             })
             .unwrap_or_default();
     active_ids.extend(acp_manager.workstream_governor.in_flight_session_ids());
+    active_ids.extend(
+        acp_manager
+            .workstream_governor
+            .in_flight_helper_session_ids(),
+    );
 
     let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running')",
@@ -4888,7 +4900,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             workstream_status: child.workstream_status,
             completion_state: child.completion_state,
             auto_merge_suppressed: child.workstream_auto_merge_suppressed_at.is_some(),
-            dismissed_at: if has_active_wakeup {
+            dismissed_at: if has_active_wakeup || is_running || is_queued {
                 None
             } else {
                 child.workstream_dismissed_at.map(|dt| dt.to_rfc3339())

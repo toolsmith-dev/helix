@@ -375,6 +375,12 @@ export function hasActiveWakeup(ws: CaptainWorkstreamSummary): boolean {
   return typeof ws.activeWakeupCount === "number" && ws.activeWakeupCount > 0;
 }
 
+export function isLiveWorkstream(ws: CaptainWorkstreamSummary): boolean {
+  if (ws.isQueued || ws.isRunning) return true;
+  if (ws.completionState?.trim().toLowerCase() === "running") return true;
+  return resolveWorkstreamState(ws) === "running";
+}
+
 export function isWatchingWorkstream(ws: CaptainWorkstreamSummary): boolean {
   if ((ws.dismissedAt && !hasActiveWakeup(ws)) || ws.isQueued) return false;
   const state = resolveWorkstreamState(ws);
@@ -409,7 +415,13 @@ export function resolveWorkstreamFilterKey(
 export function isActiveNonMergedWorkstream(
   ws: CaptainWorkstreamSummary,
 ): boolean {
-  if (ws.dismissedAt && !hasActiveWakeup(ws)) return false;
+  if (
+    ws.dismissedAt &&
+    !hasActiveWakeup(ws) &&
+    !isLiveWorkstream(ws)
+  ) {
+    return false;
+  }
   return resolveWorkstreamFilterKey(ws) !== "merged";
 }
 
@@ -872,12 +884,20 @@ export default function CaptainWorkstreamsDrawer({
   }, [onClose, stopConfirmTarget, openMenu]);
 
   const activeWorkstreams = useMemo(
-    () => workstreams.filter((w) => !w.dismissedAt || hasActiveWakeup(w)),
+    () =>
+      workstreams.filter(
+        (w) => !w.dismissedAt || hasActiveWakeup(w) || isLiveWorkstream(w),
+      ),
     [workstreams],
   );
   const dismissedWorkstreams = useMemo(
     () =>
-      workstreams.filter((w) => Boolean(w.dismissedAt) && !hasActiveWakeup(w)),
+      workstreams.filter(
+        (w) =>
+          Boolean(w.dismissedAt) &&
+          !hasActiveWakeup(w) &&
+          !isLiveWorkstream(w),
+      ),
     [workstreams],
   );
 
@@ -890,13 +910,7 @@ export default function CaptainWorkstreamsDrawer({
   );
 
   const hasLiveActiveWorkstream = useMemo(
-    () =>
-      activeWorkstreams.some(
-        (ws) =>
-          Boolean(ws.isQueued) ||
-          resolveWorkstreamState(ws) === "running" ||
-          ws.isRunning,
-      ),
+    () => activeWorkstreams.some((ws) => isLiveWorkstream(ws)),
     [activeWorkstreams],
   );
 
@@ -915,10 +929,11 @@ export default function CaptainWorkstreamsDrawer({
     () =>
       workstreams.some(
         (ws) =>
-          (Boolean(ws.dismissedAt) && !hasActiveWakeup(ws)) ||
-          (!ws.isQueued &&
-            resolveWorkstreamState(ws) !== "running" &&
-            !ws.isRunning),
+          !isLiveWorkstream(ws) &&
+          ((Boolean(ws.dismissedAt) && !hasActiveWakeup(ws)) ||
+            (!ws.isQueued &&
+              resolveWorkstreamState(ws) !== "running" &&
+              !ws.isRunning)),
       ),
     [workstreams],
   );

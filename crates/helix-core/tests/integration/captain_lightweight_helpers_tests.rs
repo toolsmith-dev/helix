@@ -700,3 +700,107 @@ async fn lightweight_helper_with_pending_wakeup_skips_auto_archive_until_wakeup_
         "expected captain-child-event completion once helper finishes with 0 pending wakeups"
     );
 }
+
+#[tokio::test]
+async fn late_helper_completion_stop_does_not_archive_active_or_in_flight_helper() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    let active_helper = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "Active Turn Helper".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_HELPER.to_string()),
+        Some(captain.id.clone()),
+    )
+    .await
+    .expect("create active helper");
+    let in_flight_helper = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "In-Flight Helper".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_HELPER.to_string()),
+        Some(captain.id.clone()),
+    )
+    .await
+    .expect("create in-flight helper");
+
+    mark_session_active(&acp, &active_helper.id);
+    let in_flight_guard = acp
+        .workstream_governor
+        .track_helper_in_flight(in_flight_helper.id.clone());
+
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingEventSink::default());
+    for helper in [&active_helper, &in_flight_helper] {
+        acp.captain_manager
+            .handle_hub_event(
+                &db,
+                &acp,
+                Some(&sink),
+                "prompt-update",
+                &json!({
+                    "type": "stop",
+                    "session_id": helper.id,
+                    "stopReason": "end_turn"
+                }),
+            )
+            .await;
+
+        let updated = service::get_session(&db, helper.id.clone())
+            .await
+            .expect("fetch helper after late stop");
+        assert!(
+            updated.workstream_dismissed_at.is_none(),
+            "late stop event must not archive helper {} while it is live",
+            helper.title
+        );
+    }
+
+    acp.active_turns
+        .lock()
+        .unwrap()
+        .remove(&active_helper.id);
+    drop(in_flight_guard);
+
+    for helper in [&active_helper, &in_flight_helper] {
+        acp.captain_manager
+            .handle_hub_event(
+                &db,
+                &acp,
+                Some(&sink),
+                "prompt-update",
+                &json!({
+                    "type": "stop",
+                    "session_id": helper.id,
+                    "stopReason": "end_turn"
+                }),
+            )
+            .await;
+
+        let updated = service::get_session(&db, helper.id.clone())
+            .await
+            .expect("fetch helper after final stop");
+        assert!(
+            updated.workstream_dismissed_at.is_some(),
+            "helper {} should archive once it is no longer live",
+            helper.title
+        );
+    }
+}

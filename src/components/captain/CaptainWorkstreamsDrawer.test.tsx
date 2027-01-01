@@ -315,4 +315,79 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
       resolveWorkstreamFilterKey({ ...failedMerged, workstreamStatus: "failed" }),
     ).toBe("failed");
   });
+
+  it("keeps a running helper in Active with elapsed timing and stop action when dismissedAt is stale", () => {
+    const runningHelper = makeWorkstream({
+      sessionId: "ws-helper-running",
+      title: "Triage failing build",
+      state: "running",
+      workstreamStatus: null,
+      isRunning: true,
+      isHelper: true,
+      dismissedAt: new Date(baseNow.getTime() - 60_000).toISOString(),
+      startedAt: new Date(baseNow.getTime() - 134_000).toISOString(),
+      updatedAt: new Date(baseNow.getTime() - 180_000).toISOString(),
+      completedAt: new Date(baseNow.getTime() - 180_000).toISOString(),
+    });
+    const activeReady = makeWorkstream({
+      sessionId: "ws-ready-active",
+      title: "Review pull request",
+      state: "ready",
+      workstreamStatus: "ready",
+      dismissedAt: null,
+    });
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[runningHelper, activeReady]}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    const activeList = screen.getByTestId("captain-workstreams-active-list");
+    const card = within(activeList).getByTestId(
+      "captain-workstream-ws-helper-running",
+    );
+    expect(card.getAttribute("data-dismissed")).toBeNull();
+    expect(card.getAttribute("data-workstream-state")).toBe("running");
+    expect(card.getAttribute("data-helper")).toBe("true");
+    expect(
+      screen.getByTestId("captain-workstreams-active-count").textContent,
+    ).toBe("2");
+    expect(
+      screen.getByTestId("captain-workstreams-filter-running"),
+    ).toHaveTextContent("1 running");
+    expect(
+      screen.queryByTestId("captain-workstreams-completed-toggle"),
+    ).toBeNull();
+    expect(isActiveNonMergedWorkstream(runningHelper)).toBe(true);
+
+    const timing = screen.getByTestId(
+      "captain-workstream-timing-ws-helper-running",
+    );
+    expect(timing.textContent).toBe("2m 14s");
+    expect(timing.textContent).not.toContain("ago");
+
+    expect(
+      screen.getByTestId("captain-workstream-stop-ws-helper-running"),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-helper-running"),
+    );
+    const menu = screen.getByTestId(
+      "captain-workstream-menu-ws-helper-running",
+    );
+    expect(
+      within(menu).getByTestId(
+        "captain-workstream-menu-stop-ws-helper-running",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(menu).queryByTestId(
+        "captain-workstream-restore-ws-helper-running",
+      ),
+    ).toBeNull();
+  });
 });

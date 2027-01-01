@@ -1357,6 +1357,51 @@ describe("SessionView Captain Mode integration", () => {
     });
   });
 
+  it("includes a running helper with stale dismissedAt in active workstream counts", async () => {
+    const runningDismissedHelper = makeCaptainWorkstream(
+      "ws-dismissed-running-helper",
+      "Triage failing build",
+      {
+        state: "running",
+        workstreamStatus: null,
+        isRunning: true,
+        isHelper: true,
+        dismissedAt: "2026-12-25T00:14:00Z",
+      },
+    );
+    listCaptainWorkstreamsMock.mockResolvedValue([runningDismissedHelper]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-workstreams-toggle-count"),
+      ).toHaveTextContent("1");
+    });
+    expect(
+      screen.getByTestId("captain-workstreams-running-dot"),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-workstreams-active-count"),
+      ).toHaveTextContent("1");
+      expect(
+        screen.getByTestId("captain-workstream-ws-dismissed-running-helper"),
+      ).toBeTruthy();
+    });
+    expect(
+      screen.queryByTestId("captain-workstreams-completed-toggle"),
+    ).toBeNull();
+  });
+
   it("wires drawer Mark as done and Reopen to setCaptainWorkstreamStatus with optimistic updates", async () => {
     const initialWorkstreams: CaptainWorkstreamSummary[] = [
       {

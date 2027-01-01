@@ -28,7 +28,10 @@ import type {
 import { cn } from "../lib/utils";
 import { stripMarkdown } from "../utils/stripMarkdown";
 import { openExternalUrl } from "../utils/openExternalUrl";
-import { resolveWorkstreamState } from "./captain/CaptainWorkstreamsDrawer";
+import {
+  isLiveWorkstream,
+  resolveWorkstreamState,
+} from "./captain/CaptainWorkstreamsDrawer";
 import { formatRelativeTime } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 
@@ -76,10 +79,6 @@ export function isWorkstreamMergedPr(ws: CaptainWorkstreamSummary): boolean {
 export function classifyWorkstreamColumn(
   ws: CaptainWorkstreamSummary,
 ): KanbanColumnId {
-  if (ws.dismissedAt) {
-    return "landed";
-  }
-
   if (ws.prState?.trim().toLowerCase() === "merged") {
     return "landed";
   }
@@ -87,6 +86,12 @@ export function classifyWorkstreamColumn(
   const state = resolveWorkstreamState(ws);
   if (state === "merged") {
     return "landed";
+  }
+  if (ws.dismissedAt && !isLiveWorkstream(ws)) {
+    return "landed";
+  }
+  if (ws.dismissedAt && !ws.isQueued) {
+    return "in_progress";
   }
   if (state === "needs_you" || state === "ready" || state === "failed") {
     return "ready";

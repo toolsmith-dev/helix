@@ -337,6 +337,7 @@ import SessionWakeupBar from "./SessionWakeupBar";
 import CaptainWorkstreamsDrawer, {
   hasActiveWakeup,
   isActiveNonMergedWorkstream,
+  isLiveWorkstream,
   isWatchingWorkstream,
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
@@ -1689,7 +1690,9 @@ export default function SessionView({
   >([]);
   const activeCaptainWorkstreams = useMemo(
     () =>
-      captainWorkstreams.filter((w) => !w.dismissedAt || hasActiveWakeup(w)),
+      captainWorkstreams.filter(
+        (w) => !w.dismissedAt || hasActiveWakeup(w) || isLiveWorkstream(w),
+      ),
     [captainWorkstreams],
   );
   const activeWorkstreamCountByProjectId = useMemo(() => {

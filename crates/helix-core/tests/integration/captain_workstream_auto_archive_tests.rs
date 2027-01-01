@@ -721,3 +721,173 @@ async fn failed_and_project_captain_workstreams_stay_active() {
     );
     assert_not_archived(&fixture, project_captain_summary).await;
 }
+
+#[tokio::test]
+async fn helper_in_flight_in_governor_reports_running_and_is_not_auto_archived() {
+    let fixture = setup_fixture().await;
+    let helper = create_child(&fixture, "In-flight helper", Some(SESSION_KIND_HELPER)).await;
+    set_completion_state(&fixture.db, &helper.id, Some("completed")).await;
+
+    {
+        let _guard = fixture
+            .acp
+            .workstream_governor
+            .track_helper_in_flight(helper.id.clone());
+
+        let summaries = service::list_captain_workstreams(
+            &fixture.db,
+            &fixture.acp,
+            fixture.captain_id.clone(),
+        )
+        .await
+        .expect("list workstreams while helper in flight");
+        let summary = find_summary(&summaries, &helper.id);
+        assert!(summary.is_helper);
+        assert!(
+            summary.is_running,
+            "helper held in in_flight_helpers must report is_running"
+        );
+        assert_eq!(
+            summary.state,
+            helix_core::captain::CaptainWorkstreamState::Running
+        );
+        assert_not_archived(&fixture, summary).await;
+    }
+
+    let after = service::list_captain_workstreams(
+        &fixture.db,
+        &fixture.acp,
+        fixture.captain_id.clone(),
+    )
+    .await
+    .expect("list workstreams after helper completes");
+    let archived = find_summary(&after, &helper.id);
+    assert!(archived.is_helper);
+    assert!(!archived.is_running);
+    assert_archived(&fixture, archived).await;
+}
+
+#[tokio::test]
+async fn running_and_queued_workstreams_with_stale_dismissal_surface_as_active() {
+    let fixture = setup_fixture().await;
+
+    let running = create_child(&fixture, "Running with stale dismissal", None).await;
+    sqlx::query("UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ?")
+        .bind(Utc::now())
+        .bind(&running.id)
+        .execute(&fixture.db)
+        .await
+        .expect("set stale dismissal");
+    mark_active_turn(&fixture.acp, &running.id);
+
+    service::update_ui_settings(
+        &fixture.db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 0,
+            resource_guard_max_cpu_percent: 0,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("update ui settings");
+
+    let filler = create_child(&fixture, "Active filler workstream", None).await;
+    mark_active_turn(&fixture.acp, &filler.id);
+
+    let queued = create_child(&fixture, "Queued with stale dismissal", None).await;
+    sqlx::query("UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ?")
+        .bind(Utc::now())
+        .bind(&queued.id)
+        .execute(&fixture.db)
+        .await
+        .expect("set stale dismissal on queued workstream");
+    let outcome = fixture
+        .acp
+        .workstream_governor
+        .submit_or_enqueue(
+            None,
+            fixture.db.clone(),
+            Arc::clone(&fixture.acp),
+            WorkstreamLaunchRequest {
+                session_id: queued.id.clone(),
+                title: queued.title.clone(),
+                project_id: Some(fixture.project_id.clone()),
+                project_name: Some("Helix".to_string()),
+                parent_session_id: Some(fixture.captain_id.clone()),
+                is_remote: false,
+                worker_node_id: None,
+                calling_session_id: Some(fixture.captain_id.clone()),
+                payload: QueuedWorkstreamPayload::SessionPrompt {
+                    prompt: "queued work".to_string(),
+                },
+            },
+        )
+        .await
+        .expect("submit or enqueue");
+    assert!(
+        matches!(outcome, SubmitWorkstreamOutcome::Queued(_)),
+        "expected target workstream to be queued, got {:?}",
+        outcome
+    );
+
+    let summaries = service::list_captain_workstreams(
+        &fixture.db,
+        &fixture.acp,
+        fixture.captain_id.clone(),
+    )
+    .await
+    .expect("list workstreams");
+
+    let running_summary = find_summary(&summaries, &running.id);
+    assert!(running_summary.is_running);
+    assert_eq!(
+        running_summary.state,
+        helix_core::captain::CaptainWorkstreamState::Running
+    );
+    assert_eq!(
+        running_summary.dismissed_at, None,
+        "running workstream must not expose stale persisted dismissal"
+    );
+
+    let queued_summary = find_summary(&summaries, &queued.id);
+    assert!(queued_summary.is_queued);
+    assert_eq!(
+        queued_summary.dismissed_at, None,
+        "queued workstream must not expose stale persisted dismissal"
+    );
+}
+
+#[tokio::test]
+async fn turn_start_clears_stale_workstream_dismissal() {
+    let fixture = setup_fixture().await;
+    let child = create_child(&fixture, "Stale dismissed workstream", None).await;
+    sqlx::query("UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ?")
+        .bind(Utc::now())
+        .bind(&child.id)
+        .execute(&fixture.db)
+        .await
+        .expect("set stale dismissal");
+    let before = service::get_session(&fixture.db, child.id.clone())
+        .await
+        .expect("fetch before turn start");
+    assert!(before.workstream_dismissed_at.is_some());
+
+    service::mark_session_turn_started_at(
+        &fixture.acp,
+        &fixture.db,
+        &child.id,
+        Utc::now(),
+    )
+    .await;
+
+    let after = service::get_session(&fixture.db, child.id.clone())
+        .await
+        .expect("fetch after turn start");
+    assert!(
+        after.workstream_dismissed_at.is_none(),
+        "registering an active turn must clear stale workstream dismissal"
+    );
+    assert_eq!(after.completion_state.as_deref(), Some("running"));
+}

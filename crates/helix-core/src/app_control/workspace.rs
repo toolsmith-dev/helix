@@ -2388,27 +2388,6 @@ pub async fn handle_create_session(
         session.resolved_context_mode = resolved.context_mode;
     }
 
-    if let Some(ref parent_id) = session.parent_session_id {
-        if crate::captain::is_captain_session(ctx.db, parent_id).await {
-            crate::captain::emit_captain_child_event(
-                ctx.sink,
-                crate::captain::CaptainChildEventPayload {
-                    captain_session_id: parent_id.clone(),
-                    child_session_id: session.id.clone(),
-                    child_title: session.title.clone(),
-                    project_id: session.project_id.clone(),
-                    project_name: resolved_project.as_ref().map(|p| p.name.clone()),
-                    worktree_branch: session.worktree_branch.clone(),
-                    event_kind: "created".to_string(),
-                    summary: None,
-                    timestamp: Utc::now().to_rfc3339(),
-                },
-            );
-        }
-    }
-
-    emit_app_control_changed(ctx.sink, "sessions");
-
     let mut prompt_dispatched = false;
     let mut queued_summary: Option<crate::workstream_governor::QueuedWorkstreamSummary> = None;
     if let Some(prompt) = prompt_arg {
@@ -2449,16 +2428,16 @@ pub async fn handle_create_session(
                 let sink = ctx.sink.cloned();
                 let sid = session.id.clone();
                 let prompt_str = prompt.to_string();
+                let helper_guard = if lightweight {
+                    Some(acp.workstream_governor.track_helper_in_flight(sid.clone()))
+                } else {
+                    None
+                };
                 tokio::spawn(async move {
                     let flight_guard = if bypassed_governor {
                         None
                     } else {
                         Some(acp.workstream_governor.track_in_flight(sid.clone()))
-                    };
-                    let helper_guard = if lightweight {
-                        Some(acp.workstream_governor.track_helper_in_flight(sid.clone()))
-                    } else {
-                        None
                     };
                     let _ = service::send_prompt(sink.clone(), &db, &acp, sid, prompt_str, None).await;
                     drop(helper_guard);
@@ -2473,6 +2452,27 @@ pub async fn handle_create_session(
             }
         }
     }
+
+    if let Some(parent_id) = &session.parent_session_id {
+        if crate::captain::is_captain_session(ctx.db, parent_id).await {
+            crate::captain::emit_captain_child_event(
+                ctx.sink,
+                crate::captain::CaptainChildEventPayload {
+                    captain_session_id: parent_id.clone(),
+                    child_session_id: session.id.clone(),
+                    child_title: session.title.clone(),
+                    project_id: session.project_id.clone(),
+                    project_name: resolved_project.as_ref().map(|p| p.name.clone()),
+                    worktree_branch: session.worktree_branch.clone(),
+                    event_kind: "created".to_string(),
+                    summary: None,
+                    timestamp: Utc::now().to_rfc3339(),
+                },
+            );
+        }
+    }
+
+    emit_app_control_changed(ctx.sink, "sessions");
 
     let focused = if focus {
         best_effort_focus_session(ctx, &session.id).await
