@@ -52,6 +52,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
         "release-qa",
         "ux-world-class-iteration",
         "ui-screen-feedback-audit",
+        "ui-feedback-remediation",
         "feature-promo-video",
     ];
     for slug in expected_slugs {
@@ -1504,6 +1505,510 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some(&serde_json::json!("Chat, Settings, Mission Control"))
                 );
                 assert_eq!(resolved_list.get("themes"), Some(&serde_json::json!("both")));
+            }
+            "ui-feedback-remediation" => {
+                assert_eq!(def.category, "review");
+                assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
+                assert_eq!(
+                    def.mode,
+                    helix_core::workflows::WorkflowMode::Strict,
+                    "ui-feedback-remediation must run in strict mode"
+                );
+
+                let report_json_input = def
+                    .inputs
+                    .get("report_json")
+                    .expect("ui-feedback-remediation must declare a 'report_json' input");
+                assert_eq!(report_json_input.input_type, WorkflowInputType::String);
+                assert!(report_json_input.required);
+                assert!(report_json_input.primary);
+                assert!(
+                    report_json_input
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("screen-feedback.json"),
+                    "report_json description must reference screen-feedback.json"
+                );
+
+                let scope_input = def
+                    .inputs
+                    .get("scope")
+                    .expect("ui-feedback-remediation must declare a 'scope' input");
+                assert_eq!(scope_input.input_type, WorkflowInputType::Text);
+                assert!(scope_input.required);
+                assert!(!scope_input.primary);
+
+                let themes_input = def
+                    .inputs
+                    .get("themes")
+                    .expect("ui-feedback-remediation must declare a 'themes' input");
+                assert_eq!(themes_input.input_type, WorkflowInputType::Enum);
+                assert!(
+                    !themes_input.required,
+                    "themes input must be optional so it defaults to dark"
+                );
+                assert!(!themes_input.primary);
+                assert_eq!(
+                    themes_input.values,
+                    vec![
+                        "dark".to_string(),
+                        "light".to_string(),
+                        "both".to_string()
+                    ]
+                );
+                assert_eq!(themes_input.default, Some(serde_json::json!("dark")));
+                assert_eq!(def.inputs.len(), 3);
+
+                let team = def
+                    .team
+                    .as_ref()
+                    .expect("ui-feedback-remediation team defaults");
+                assert!(
+                    team.preset.is_none(),
+                    "repo workflows must not use local team.preset"
+                );
+                assert_eq!(team.max_parallel_workers, Some(1));
+                assert_eq!(team.max_retries, Some(3));
+                assert_eq!(team.auto_merge_worktrees, Some(true));
+                assert_eq!(team.auto_approve_workers, Some(true));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
+                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+
+                let engineer_role = def
+                    .roles
+                    .get("ui_engineer")
+                    .expect("ui-feedback-remediation must declare a 'ui_engineer' role");
+                assert_eq!(
+                    engineer_role.config_options.get("thinking").map(String::as_str),
+                    Some("auto")
+                );
+                assert!(engineer_role.agent_kind.is_none());
+                assert!(engineer_role.model.is_none());
+
+                let reviewer_role = def
+                    .roles
+                    .get("ui_reviewer")
+                    .expect("ui-feedback-remediation must declare a 'ui_reviewer' role");
+                assert_eq!(reviewer_role.agent_kind.as_deref(), Some("copilot"));
+                assert_eq!(
+                    reviewer_role.agent_name.as_deref(),
+                    Some("GitHub Copilot CLI")
+                );
+                assert_eq!(reviewer_role.model.as_deref(), Some("gemini-4-hydrogen"));
+
+                let reporter_role = def
+                    .roles
+                    .get("ui_reporter")
+                    .expect("ui-feedback-remediation must declare a 'ui_reporter' role");
+                assert_eq!(reporter_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(reporter_role.agent_name, None);
+                assert_eq!(reporter_role.model.as_deref(), Some("homelab/auto"));
+                assert_eq!(def.roles.len(), 3);
+
+                assert_eq!(
+                    def.stages.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                    vec!["build", "triage", "remediate_loop", "report"],
+                    "ui-feedback-remediation must run build -> triage -> remediate_loop -> report"
+                );
+
+                let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                assert_eq!(def.stages.len(), 4);
+                assert_eq!(all_steps.len(), 6);
+                assert_eq!(
+                    all_steps
+                        .iter()
+                        .filter(|s| s.kind == WorkflowStepKind::Check)
+                        .count(),
+                    3
+                );
+                assert_eq!(
+                    all_steps
+                        .iter()
+                        .filter(|s| s.kind == WorkflowStepKind::Agent)
+                        .count(),
+                    2
+                );
+                assert_eq!(
+                    all_steps
+                        .iter()
+                        .filter(|s| s.kind == WorkflowStepKind::Loop)
+                        .count(),
+                    1
+                );
+                let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
+                    all_steps
+                        .iter()
+                        .copied()
+                        .find(|s| s.id == id)
+                        .unwrap_or_else(|| panic!("missing step '{}'", id))
+                };
+                let stage_idx = |step_id: &str| {
+                    def.stages
+                        .iter()
+                        .position(|s| s.steps.iter().any(|st| st.id == step_id))
+                        .unwrap_or_else(|| panic!("step '{}' not found", step_id))
+                };
+
+                let repo_root_check = find_step("check_repo_root");
+                assert_eq!(repo_root_check.kind, WorkflowStepKind::Check);
+                assert_eq!(repo_root_check.title, "Verify Repository Checkout");
+                assert_eq!(
+                    repo_root_check.command.as_deref(),
+                    Some("git rev-parse --is-inside-work-tree")
+                );
+                assert_eq!(repo_root_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(repo_root_check.timeout_seconds, Some(60));
+                assert_eq!(
+                    repo_root_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail")
+                );
+                let build_stage = def
+                    .stages
+                    .iter()
+                    .find(|s| s.id == "build")
+                    .expect("ui-feedback-remediation must have a 'build' stage");
+                assert_eq!(
+                    build_stage.steps.first().map(|s| s.id.as_str()),
+                    Some("check_repo_root"),
+                    "check_repo_root must be the first build-stage step"
+                );
+
+                let node_deps = find_step("check_node_deps");
+                assert_eq!(node_deps.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    node_deps.command.as_deref(),
+                    Some("pnpm install --frozen-lockfile")
+                );
+                assert_eq!(node_deps.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(node_deps.timeout_seconds, Some(600));
+                assert_eq!(
+                    node_deps.depends_on,
+                    vec!["check_repo_root".to_string()],
+                    "check_node_deps must depend on check_repo_root"
+                );
+
+                let build_check = find_step("check_build");
+                assert_eq!(build_check.kind, WorkflowStepKind::Check);
+                assert_eq!(build_check.command.as_deref(), Some("pnpm run build"));
+                assert_eq!(build_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(build_check.timeout_seconds, Some(600));
+                assert_eq!(
+                    build_check.depends_on,
+                    vec!["check_node_deps".to_string()],
+                    "check_build must depend on check_node_deps"
+                );
+
+                let triage = find_step("triage_findings");
+                assert_eq!(triage.kind, WorkflowStepKind::Agent);
+                assert_eq!(triage.role.as_deref(), Some("ui_engineer"));
+                assert_eq!(triage.use_worktree, Some(false));
+                let triage_prompt = triage.prompt.as_deref().unwrap_or("");
+                assert!(
+                    triage_prompt.contains("${{ inputs.report_json }}"),
+                    "triage prompt must read inputs.report_json"
+                );
+                assert!(
+                    triage_prompt.contains("${{ inputs.scope }}"),
+                    "triage prompt must read inputs.scope"
+                );
+                assert!(
+                    triage_prompt.contains("${{ inputs.themes }}"),
+                    "triage prompt must reference the selected theme(s)"
+                );
+                assert!(
+                    triage_prompt.contains("ui-feedback-remediation-plan.md")
+                        && triage_prompt.contains("ui-feedback-remediation-plan.json"),
+                    "triage prompt must write the markdown and JSON plans"
+                );
+                assert!(
+                    triage_prompt.contains("acceptance criteria"),
+                    "triage plan must include per-issue acceptance criteria"
+                );
+                assert!(
+                    triage_prompt.contains("baseline"),
+                    "triage plan must record baseline screenshot paths"
+                );
+                assert!(
+                    triage_prompt.contains("QA-mock-only")
+                        && triage_prompt.contains("real app defect"),
+                    "triage prompt must distinguish real app defects from QA-mock-only artifacts"
+                );
+                let plan_path_out = triage
+                    .outputs
+                    .get("plan_path")
+                    .expect("triage step must emit plan_path");
+                assert_eq!(plan_path_out.output_type, WorkflowOutputType::FilePath);
+                assert!(plan_path_out.required);
+                let plan_json_out = triage
+                    .outputs
+                    .get("plan_json_path")
+                    .expect("triage step must emit plan_json_path");
+                assert_eq!(plan_json_out.output_type, WorkflowOutputType::FilePath);
+                assert!(plan_json_out.required);
+                let selected_issue_ids_out = triage
+                    .outputs
+                    .get("selected_issue_ids")
+                    .expect("triage step must emit selected_issue_ids");
+                assert_eq!(
+                    selected_issue_ids_out.output_type,
+                    WorkflowOutputType::StringArray
+                );
+                assert!(selected_issue_ids_out.required);
+                let selected_screens_out = triage
+                    .outputs
+                    .get("selected_screens")
+                    .expect("triage step must emit selected_screens");
+                assert_eq!(
+                    selected_screens_out.output_type,
+                    WorkflowOutputType::StringArray
+                );
+                assert!(selected_screens_out.required);
+                let triage_summary_out = triage
+                    .outputs
+                    .get("summary")
+                    .expect("triage step must emit summary");
+                assert_eq!(triage_summary_out.output_type, WorkflowOutputType::String);
+                assert!(!triage_summary_out.required);
+
+                let loop_step = find_step("remediate_feedback_loop");
+                assert_eq!(loop_step.kind, WorkflowStepKind::Loop);
+                assert_eq!(loop_step.max_iterations, Some(5));
+                assert_eq!(
+                    loop_step.on_exhausted,
+                    Some(LoopExhaustedPolicy::HumanGate)
+                );
+                assert_eq!(
+                    loop_step.pass_when.as_deref(),
+                    Some("${{ loop.lastEvaluatorOutputs.verdict == 'resolved' }}")
+                );
+
+                let evaluator = loop_step
+                    .evaluator
+                    .as_ref()
+                    .expect("remediation loop evaluator");
+                assert_eq!(evaluator.role.as_deref(), Some("ui_reviewer"));
+                assert_eq!(evaluator.use_worktree, Some(false));
+                let evaluator_prompt = evaluator.prompt.as_str();
+                assert!(
+                    evaluator_prompt.contains("steps.triage_findings.outputs.plan_path"),
+                    "evaluator prompt must read the remediation plan"
+                );
+                assert!(
+                    evaluator_prompt.contains("steps.triage_findings.outputs.plan_json_path"),
+                    "evaluator prompt must read the machine-readable plan"
+                );
+                assert!(
+                    evaluator_prompt.contains("baseline")
+                        && evaluator_prompt.contains("after-iteration-"),
+                    "evaluator prompt must use baseline screenshots on iteration 1 and newest after-iteration-* afterwards"
+                );
+                assert!(
+                    evaluator_prompt.contains("desktop")
+                        && evaluator_prompt.contains("mobile")
+                        && evaluator_prompt.contains("1440x900")
+                        && evaluator_prompt.contains("390x844"),
+                    "evaluator prompt must review desktop and mobile screenshots"
+                );
+                assert!(
+                    evaluator_prompt.contains("acceptance criteria")
+                        && evaluator_prompt.contains("HIGH")
+                        && evaluator_prompt.contains("MEDIUM")
+                        && evaluator_prompt.contains("regressions"),
+                    "evaluator prompt must check acceptance criteria and new HIGH/MEDIUM regressions"
+                );
+                assert!(
+                    evaluator_prompt.contains("${{ inputs.themes }}"),
+                    "evaluator prompt must reference the selected theme(s)"
+                );
+                assert!(
+                    evaluator_prompt.contains("visually inspect")
+                        && evaluator_prompt.contains("image-reading tool"),
+                    "evaluator prompt must visually inspect screenshots with an image-reading tool"
+                );
+                assert!(evaluator.outputs.contains_key("feedback"));
+                assert!(evaluator.outputs.contains_key("improvements"));
+                assert!(evaluator.outputs.contains_key("issue_status"));
+                let verdict = evaluator
+                    .outputs
+                    .get("verdict")
+                    .expect("evaluator verdict output");
+                assert_eq!(verdict.output_type, WorkflowOutputType::Enum);
+                assert_eq!(
+                    verdict.values,
+                    vec!["resolved".to_string(), "needs work".to_string()]
+                );
+                assert!(verdict.required);
+
+                let optimizer = loop_step
+                    .optimizer
+                    .as_ref()
+                    .expect("remediation loop optimizer");
+                assert_eq!(optimizer.role.as_deref(), Some("ui_engineer"));
+                assert_eq!(optimizer.use_worktree, Some(true));
+                let optimizer_prompt = optimizer.prompt.as_str();
+                assert!(
+                    optimizer_prompt.contains(
+                        "${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-${{ loop.iteration }}/<screen-slug>/<viewport>-dark.png"
+                    ),
+                    "optimizer prompt must recapture selected screens under after-iteration-N"
+                );
+                assert!(
+                    optimizer_prompt.contains("manifest.json")
+                        && optimizer_prompt.contains("descriptions"),
+                    "optimizer prompt must write manifest.json and live descriptions"
+                );
+                assert!(
+                    optimizer_prompt.contains("1440x900")
+                        && optimizer_prompt.contains("390x844"),
+                    "optimizer prompt must recapture desktop and mobile viewports"
+                );
+                assert!(
+                    optimizer_prompt.contains("qa-mock-server.mjs")
+                        && optimizer_prompt.contains("qa-screenshot.mjs")
+                        && optimizer_prompt.contains("Chrome DevTools Protocol"),
+                    "optimizer prompt must use the seeded QA server and CDP capture pattern"
+                );
+                assert!(
+                    optimizer_prompt.contains("vitest")
+                        && optimizer_prompt.contains("pnpm exec tsc --noEmit")
+                        && optimizer_prompt.contains("pnpm run build"),
+                    "optimizer prompt must run targeted vitest, tsc --noEmit, and build"
+                );
+                assert!(
+                    optimizer_prompt.contains("Do NOT open or re-read the captured PNGs")
+                        && optimizer_prompt
+                            .contains("the Gemini reviewer is the only visual consumer"),
+                    "optimizer prompt must forbid re-opening captured PNGs"
+                );
+                assert!(
+                    !optimizer_prompt.contains("image-reading tool")
+                        && !optimizer_prompt.to_lowercase().contains("visually inspect"),
+                    "optimizer prompt must not instruct visual inspection of screenshots"
+                );
+                assert!(
+                    optimizer_prompt.contains("Stop the server and browser")
+                        && optimizer_prompt.contains("remove temporary browser profiles"),
+                    "optimizer prompt must stop the server/browser and clean temp profiles"
+                );
+                assert!(
+                    optimizer_prompt.contains("Never commit screenshots or scratch scripts"),
+                    "optimizer prompt must forbid committing screenshots or scratch scripts"
+                );
+                assert!(optimizer.outputs.contains_key("summary"));
+                assert!(optimizer.outputs.contains_key("updated_files"));
+                assert!(optimizer.outputs.contains_key("screenshots"));
+
+                let post_fix = loop_step
+                    .post_fix_check
+                    .as_ref()
+                    .expect("remediation loop postFixCheck");
+                assert_eq!(post_fix.command, "pnpm run build");
+                assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(post_fix.timeout_seconds, Some(600));
+
+                let report = find_step("write_report");
+                assert_eq!(report.kind, WorkflowStepKind::Agent);
+                assert_eq!(report.role.as_deref(), Some("ui_reporter"));
+                assert_eq!(report.use_worktree, Some(false));
+                let report_prompt = report.prompt.as_deref().unwrap_or("");
+                assert!(
+                    report_prompt.contains("ui-feedback-remediation-report.md"),
+                    "report prompt must write ui-feedback-remediation-report.md"
+                );
+                assert!(
+                    report_prompt.contains("steps.remediate_feedback_loop.outputs.verdict")
+                        && report_prompt
+                            .contains("steps.remediate_feedback_loop.outputs.iterationsUsed"),
+                    "report prompt must include the loop verdict and iterations used"
+                );
+                assert!(
+                    report_prompt.contains("steps.triage_findings.outputs.plan_path")
+                        && report_prompt.contains("steps.triage_findings.outputs.plan_json_path"),
+                    "report prompt must read the remediation plan"
+                );
+                assert!(
+                    report_prompt.contains("QA-mock-only")
+                        && report_prompt.contains("Final screenshot paths")
+                        && report_prompt.contains("Tests and checks run")
+                        && report_prompt.contains("Files changed"),
+                    "report prompt must cover final status, screenshots, tests run, files changed, and mock-only items not changed"
+                );
+                assert!(
+                    report_prompt.contains("Do NOT edit tracked files"),
+                    "report prompt must forbid editing tracked files"
+                );
+                let report_out = report
+                    .outputs
+                    .get("report_path")
+                    .expect("report step must emit report_path");
+                assert_eq!(report_out.output_type, WorkflowOutputType::FilePath);
+                assert!(report_out.required);
+
+                assert!(stage_idx("check_build") < stage_idx("triage_findings"));
+                assert!(stage_idx("triage_findings") < stage_idx("remediate_feedback_loop"));
+                assert!(stage_idx("remediate_feedback_loop") < stage_idx("write_report"));
+
+                // Required inputs must be present; omitted themes defaults to dark.
+                let missing_required = validate_and_resolve_inputs(&def, &BTreeMap::new(), None);
+                assert!(
+                    missing_required.is_err(),
+                    "report_json and scope must be required inputs"
+                );
+                let mut inputs = BTreeMap::from([
+                    (
+                        "report_json".to_string(),
+                        serde_json::json!("/tmp/artifacts/screen-feedback.json"),
+                    ),
+                    ("scope".to_string(), serde_json::json!("all HIGH")),
+                ]);
+                let resolved_default = validate_and_resolve_inputs(&def, &inputs, None)
+                    .expect("themes should default when omitted");
+                assert_eq!(
+                    resolved_default.get("themes"),
+                    Some(&serde_json::json!("dark"))
+                );
+                assert_eq!(
+                    resolved_default.get("report_json"),
+                    Some(&serde_json::json!("/tmp/artifacts/screen-feedback.json"))
+                );
+                assert_eq!(
+                    resolved_default.get("scope"),
+                    Some(&serde_json::json!("all HIGH"))
+                );
+                for value in ["dark", "light", "both"] {
+                    inputs.insert("themes".to_string(), serde_json::json!(value));
+                    let resolved = validate_and_resolve_inputs(&def, &inputs, None)
+                        .unwrap_or_else(|e| panic!("themes='{}' should resolve: {}", value, e));
+                    assert_eq!(resolved.get("themes"), Some(&serde_json::json!(value)));
+                }
+
+                for step in &all_steps {
+                    assert!(step.agent_connection_id.is_none());
+                    assert!(step.target_node_id.is_none());
+                    for actor in [step.evaluator.as_ref(), step.optimizer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert!(actor.agent_connection_id.is_none());
+                        assert!(actor.target_node_id.is_none());
+                    }
+                }
+
+                let raw_remediation_workflow = fs::read_to_string(
+                    repo_root()
+                        .join(".helix")
+                        .join("workflows")
+                        .join("ui-feedback-remediation.yaml"),
+                )
+                .expect("read ui-feedback-remediation.yaml");
+                assert!(
+                    !raw_remediation_workflow.contains('\u{2014}'),
+                    "ui-feedback-remediation workflow YAML must not contain em-dash characters (U+2014)"
+                );
             }
             "feature-promo-video" => {
                 assert_eq!(def.category, "media");

@@ -1,0 +1,418 @@
+apiVersion: helix.workflow/v1
+id: ui-feedback-remediation
+name: UI Feedback Remediation
+description: Triage findings from a screen-feedback.json report -> select only in-scope findings for the selected theme(s) -> bounded remediation loop where a reviewer (GitHub Copilot CLI + gemini-4-hydrogen) verifies each selected issue against acceptance criteria and an engineer in a worktree fixes, tests, rebuilds, and recaptures only the selected screens -> write the remediation report.
+version: 1
+category: review
+mode: strict
+
+# -- Configure your agent/model here -------------------------------------------
+# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
+# triage, remediation, and reporter agents, and GitHub Copilot CLI +
+# gemini-4-hydrogen for the UI reviewer. To use another stack, change
+# team.defaultAgentKind / team.defaultModel
+# (and the ui_engineer `thinking` option), and point roles.ui_reviewer at the
+# agent/model you want. bindingPolicy: fallback skips layers that do not resolve
+# on the executing machine and lets session/project defaults apply instead. Do
+# not add team.preset or machine-local UUID pins to this shared repo workflow.
+bindingPolicy: fallback
+
+team:
+  maxParallelWorkers: 1
+  maxRetries: 3
+  autoMergeWorktrees: true
+  autoApproveWorkers: true
+  defaultAgentKind: omp
+  defaultModel: homelab/auto
+
+roles:
+  ui_engineer:
+    configOptions:
+      thinking: auto
+  ui_reviewer:
+    agentKind: copilot
+    agentName: GitHub Copilot CLI
+    model: gemini-4-hydrogen
+  ui_reporter:
+    agentKind: omp
+    model: homelab/auto
+
+inputs:
+  report_json:
+    type: string
+    label: Screen Feedback Report JSON
+    placeholder: "/path/to/screen-feedback.json"
+    description: "Path to the screen-feedback.json produced by the ui-screen-feedback-audit workflow. Required primary input."
+    required: true
+    primary: true
+  scope:
+    type: text
+    label: Remediation Scope
+    placeholder: "comma-separated screen slugs or issue IDs, or a priority/severity filter such as all HIGH, or a named batch"
+    description: "Which findings to fix: comma-separated screen slugs and/or issue IDs, a priority/severity filter such as 'all HIGH', or a named batch. Only findings in scope for the selected theme(s) are selected."
+    required: true
+  themes:
+    type: enum
+    label: Theme(s) to Capture and Review
+    placeholder: "dark (default) | light | both"
+    description: "Theme(s) to capture and review: dark (default) captures dark only, light captures light only, both captures dark and light."
+    default: dark
+    values: [dark, light, both]
+
+stages:
+  - id: build
+    name: Build Application
+    description: Install Node dependencies and build the frontend before triaging and fixing UI feedback.
+    steps:
+      - id: check_repo_root
+        kind: check
+        title: Verify Repository Checkout
+        command: git rev-parse --is-inside-work-tree
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
+      - id: check_node_deps
+        kind: check
+        title: Install Node Dependencies
+        dependsOn:
+          - check_repo_root
+        command: pnpm install --frozen-lockfile
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+      - id: check_build
+        kind: check
+        title: Frontend Production Build
+        dependsOn:
+          - check_node_deps
+        command: pnpm run build
+        expect: exit_0
+        timeoutSeconds: 600
+        onFail:
+          action: fail
+
+  - id: triage
+    name: Triage Findings from Screen Feedback Report
+    description: Reads the audit screen-feedback.json, selects only findings matching scope and the selected theme(s), separates real app defects from QA-mock-only artifacts, and writes the remediation plan.
+    steps:
+      - id: triage_findings
+        kind: agent
+        title: Select In-Scope Findings and Write Remediation Plan
+        role: ui_engineer
+        useWorktree: false
+        prompt: |
+          You are triaging UI feedback findings for the Helix app.
+          Audit report JSON: `${{ inputs.report_json }}`
+          Scope: ${{ inputs.scope }}
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+
+          Read the report JSON and select ONLY findings that match the requested scope for the selected theme(s).
+          Interpret `scope` flexibly: comma-separated screen slugs and/or issue IDs, a priority/severity filter such
+          as `all HIGH`, `all MEDIUM`, `all HIGH and MEDIUM`, or a named batch. Record how you interpreted the
+          scope in the plan and summary. If the report JSON contains issue IDs, use them; otherwise assign stable,
+          deterministic issue IDs per finding (for example `ISSUE-<screen-slug>-<viewport>-<NN>`) and keep the
+          mapping back to the report entry. If a scope token resolves to a named batch, apply your best judgment
+          against screen names, slugs, severity, area, viewport, and feedback text, and state exactly what was
+          included. If nothing matches scope, write a plan with empty `selected_issue_ids` and
+          `selected_screens` and explain why; never invent issues.
+
+          The report JSON is produced by `ui-screen-feedback-audit` and normally has a `screens` array where each
+          screen has `name`, `slug`, `description`, `desktop` and `mobile` objects with `screenshot_path`,
+          `strengths`, and `issues` (`severity`, `area`, `feedback`, `concrete_suggestion`), plus
+          `cross_viewport_notes`. Select findings for the selected theme(s) only; use the screenshot paths and any
+          theme metadata in the report to determine which findings apply. When an issue is theme-agnostic and
+          affects a selected theme, include it. Never select findings for unselected themes.
+
+          Classify each in-scope finding as a real app defect or a QA-mock-only artifact. QA-mock-only artifacts
+          come from the seeded QA mock server or its seeded data (for example missing mock API routes, mock-only
+          state, or mock data quirks) rather than tracked application code. Inspect the relevant source under
+          `src/`, `crates/`, and `src-tauri/` where practical to verify the classification. Only mark a finding
+          `qa_mock_only` when there is concrete evidence it is an artifact of the QA mock; otherwise treat it as a
+          real app defect and note any uncertainty. Call out QA-mock-only items explicitly in the plan and list
+          them in a dedicated `mock_only_items` section so they are NOT remediated.
+
+          Write the plan in Markdown to `${{ run.artifactsDir }}/ui-feedback-remediation-plan.md` and a
+          machine-readable JSON plan to `${{ run.artifactsDir }}/ui-feedback-remediation-plan.json`. The JSON plan
+          MUST use this structure:
+          {
+            "scope": "<the requested scope text>",
+            "scope_interpretation": "<how the scope was resolved to the selected findings>",
+            "themes": ["dark"],
+            "selected_issue_ids": ["<issue id>"],
+            "selected_screens": ["<screen-slug>"],
+            "issues": [
+              {
+                "id": "<issue id>",
+                "screen_slug": "<screen-slug>",
+                "screen_name": "<screen name>",
+                "viewport": "desktop | mobile | both",
+                "severity": "high | medium | low",
+                "area": "<area from the report>",
+                "feedback": "<feedback from the report>",
+                "concrete_suggestion": "<concrete_suggestion from the report>",
+                "acceptance_criteria": ["<verifiable criterion for this issue>"],
+                "classification": "real_app_defect | qa_mock_only",
+                "baseline_screenshots": {
+                  "desktop": ["<baseline desktop screenshot path from the report for each selected theme>"],
+                  "mobile": ["<baseline mobile screenshot path from the report for each selected theme>"]
+                }
+              }
+            ],
+            "mock_only_items": [
+              {
+                "id": "<issue id or generated id>",
+                "screen_slug": "<screen-slug>",
+                "viewport": "desktop | mobile | both",
+                "severity": "high | medium | low",
+                "feedback": "<feedback from the report>",
+                "reason": "<evidence why this is QA-mock-only and not changed>"
+              }
+            ]
+          }
+          `selected_issue_ids` and `selected_screens` MUST list only the real app defect issues selected for
+          remediation (unique screen slugs in `selected_screens`). `issues` includes the selected remediation
+          issues with per-issue acceptance criteria and baseline screenshot paths copied from the report JSON for
+          the selected theme(s); if the report has no path for a selected theme or viewport, record that
+          explicitly instead of inventing a path. The Markdown plan must mirror the JSON plan: scope
+          interpretation, selected themes, selected issues with issue IDs, screen slugs, viewports, severities,
+          acceptance criteria, and baseline screenshot paths, plus an explicit QA-mock-only section listing the
+          excluded items and why they will not be changed.
+
+          Do NOT edit tracked application files in this step. Do not commit anything.
+
+          Return:
+          - `plan_path`: `${{ run.artifactsDir }}/ui-feedback-remediation-plan.md`
+          - `plan_json_path`: `${{ run.artifactsDir }}/ui-feedback-remediation-plan.json`
+          - `selected_issue_ids`: array of selected real-app-defect issue IDs
+          - `selected_screens`: array of unique selected screen slugs
+          - `summary`: one-paragraph summary of the selection and mock-only exclusions
+        outputs:
+          plan_path:
+            type: file_path
+            required: true
+            description: Markdown remediation plan for the selected findings
+          plan_json_path:
+            type: file_path
+            required: true
+            description: Machine-readable remediation plan JSON
+          selected_issue_ids:
+            type: string_array
+            required: true
+            description: Issue IDs selected for remediation
+          selected_screens:
+            type: string_array
+            required: true
+            description: Unique screen slugs selected for remediation
+          summary:
+            type: string
+            required: false
+            description: One-paragraph summary of the triage selection and mock-only exclusions
+
+  - id: remediate_loop
+    name: UI Feedback Remediation Loop
+    description: Reviewer verifies each selected finding against acceptance criteria using baseline screenshots on iteration 1 and the newest recaptured screenshots afterwards; the engineer applies fixes in a worktree, adds targeted tests, builds, and recaptures only the selected screens until the reviewer verdict is resolved.
+    steps:
+      - id: remediate_feedback_loop
+        kind: loop
+        title: UI Feedback Remediation and Verification Loop
+        maxIterations: 5
+        passWhen: "${{ loop.lastEvaluatorOutputs.verdict == 'resolved' }}"
+        onExhausted: human_gate
+        evaluator:
+          kind: agent
+          title: Verify UI Feedback Remediation
+          role: ui_reviewer
+          useWorktree: false
+          prompt: |
+            You are the UI feedback remediation reviewer for the Helix app.
+            Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+            Remediation plan: `${{ steps.triage_findings.outputs.plan_path }}`
+            Machine-readable plan: `${{ steps.triage_findings.outputs.plan_json_path }}`
+            Selected issue IDs: ${{ steps.triage_findings.outputs.selected_issue_ids }}
+            Selected screens: ${{ steps.triage_findings.outputs.selected_screens }}
+            Original audit report JSON: `${{ inputs.report_json }}`
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Current screenshots for the selected screens at desktop 1440x900 and mobile 390x844:
+            - Iteration 1: use the baseline screenshot paths recorded in the plan JSON (copied from the report JSON).
+            - Later iterations: list `${{ run.artifactsDir }}/ui-remediation-screenshots/` and use the newest
+              `after-iteration-*` directory (normally `after-iteration-<previous iteration>`; it contains its own
+              `manifest.json` and descriptions). If the newest directory is missing, unreadable, or does not cover
+              the selected screens, set verdict `needs work` and explain what is missing.
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+            Last post-fix check stderr: ${{ loop.lastCheckStderr }}
+
+            This is a read-only review step: do NOT edit app code, workflow files, or any tracked files, and do not
+            commit anything. First read the remediation plan (Markdown and JSON) and the report JSON so you know the
+            selected issues, their acceptance criteria, viewports, severities, and baseline screenshot paths. Then
+            visually inspect the current screenshots for the selected screens at desktop and mobile for the selected
+            theme(s) only with your image-reading tool. Do not ask for or flag missing screenshots for screens,
+            viewports, or themes that were not selected.
+
+            For every selected issue, verify its acceptance criteria against the current desktop and mobile
+            screenshots and report its status (for example resolved, not resolved, or blocked, with concrete evidence
+            such as what is visible, clipped, overlapping, misaligned, unreadable, or inconsistent). Also check the
+            selected screens for any NEW HIGH or MEDIUM regressions introduced by the fixes, including layout,
+            responsiveness, contrast, truncation, overflow, overlap, missing states, and broken interactions visible
+            in the screenshots. If a selected issue was marked resolved in a previous iteration, confirm it is still
+            resolved.
+
+            Return:
+            - `feedback`: full verification feedback for the current iteration, including per-issue findings and any
+              new regressions
+            - `improvements`: concrete, actionable fixes needed for each unresolved issue or regression (layout,
+              spacing, hierarchy, typography, contrast, microcopy, states, responsiveness)
+            - `issue_status`: per-issue status against acceptance criteria (issue ID, status, and evidence)
+            - `verdict`: `resolved` ONLY when every selected issue in the plan is fixed and there are no new HIGH or
+              MEDIUM regressions on the selected screens; otherwise `needs work`. If the plan selected zero issues,
+              return verdict `resolved` with feedback stating that no in-scope findings were selected. If a required
+              screenshot is missing or unreadable, set verdict `needs work` and explain what could not be reviewed.
+          outputs:
+            feedback:
+              type: string
+              required: true
+              description: Full verification feedback for the current iteration, including per-issue findings and regressions
+            improvements:
+              type: string_array
+              required: true
+              description: Concrete, actionable fixes for unresolved issues and regressions
+            issue_status:
+              type: string
+              required: true
+              description: Per-issue status against acceptance criteria (issue ID, status, evidence)
+            verdict:
+              type: enum
+              values: [resolved, needs work]
+              required: true
+              description: resolved only when every selected issue is fixed and there are no new HIGH or MEDIUM regressions on the selected screens
+        optimizer:
+          kind: agent
+          title: Apply UI Feedback Fixes and Recapture Selected Screens
+          role: ui_engineer
+          useWorktree: true
+          prompt: |
+            You are implementing UI feedback fixes for the Helix app.
+            Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+            Remediation plan: `${{ steps.triage_findings.outputs.plan_path }}`
+            Machine-readable plan: `${{ steps.triage_findings.outputs.plan_json_path }}`
+            Selected issue IDs: ${{ steps.triage_findings.outputs.selected_issue_ids }}
+            Selected screens: ${{ steps.triage_findings.outputs.selected_screens }}
+
+            Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
+            Reviewer feedback:
+            ${{ loop.lastEvaluatorOutputs.feedback }}
+
+            Per-issue status:
+            ${{ loop.lastEvaluatorOutputs.issue_status }}
+
+            Improvements to apply:
+            ${{ loop.lastEvaluatorOutputs.improvements }}
+
+            Previous findings to keep resolved: ${{ loop.previousFindings }}
+
+            Apply every fix above in this worktree for the selected issues only, following AGENTS.md:
+            - Use semantic theme tokens/CSS variables only; no hardcoded colors, stock Tailwind palette utilities,
+              gradients, arbitrary radii/custom shadows, or dark:-only overrides.
+            - Use `SearchableConfigSelect` instead of native select elements.
+            - Keep all 5 locales (en, zh-CN, es, de, fr) synchronized for new or changed copy.
+            - Keep changes focused on the selected screens and issues in the plan; do not change QA-mock-only items
+              the plan excluded, and do not break other screens.
+
+            Then verify and recapture:
+            1. If `node_modules` is missing in this worktree, run `pnpm install --frozen-lockfile`.
+            2. Add or update targeted tests covering the fixes (Vitest for frontend behavior; Rust integration
+               tests under `tests/integration/` registered in `tests/integration/main.rs` if backend behavior
+               changed).
+            3. Run the targeted vitest files for the changed tests/components, then `pnpm exec tsc --noEmit`,
+               then `pnpm run build`, and fix any failures.
+            4. Run the seeded QA mock server (`node scripts/qa-mock-server.mjs --port 0`) and drive headless
+               Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs` shows the working
+               zero-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
+               --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load: `dark` or
+               `light`). Do not require Playwright. Recapture ONLY the selected screens and their states at desktop
+               1440x900 and mobile 390x844 into
+               `${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-${{ loop.iteration }}/<screen-slug>/<viewport>-dark.png`
+               (or `<viewport>-light.png` when light is selected; capture desktop and mobile for each selected
+               theme, and both themes when `themes` is `both`). Do not recapture unselected screens, viewports,
+               states, or unselected themes.
+            5. Write `${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-${{ loop.iteration }}/manifest.json`
+               recording the captured theme(s), selected screens, viewports, screenshot file paths, and state names,
+               plus factual descriptions derived from live DOM/API/layout data only.
+               Do NOT open or re-read the captured PNGs with any image-reading or vision tool; the Gemini reviewer is the only visual consumer.
+               Derive descriptions from the live UI and runtime: DOM and accessibility tree, visible text/labels/roles,
+               network/API responses and seeded QA data, and layout metrics at both viewports (bounding boxes,
+               overflow, truncation, hidden/collapsed controls). Write the descriptions to
+               `${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-${{ loop.iteration }}/descriptions.md`.
+            6. Stop the server and browser and remove temporary browser profiles when done.
+
+            Never commit screenshots or scratch scripts. Do not modify the remediation plan or the original audit
+            report. Return `summary`, `updated_files`, and `screenshots`.
+          outputs:
+            summary:
+              type: string
+              required: true
+              description: What was changed to address the review feedback
+            updated_files:
+              type: file_path_array
+              required: false
+              description: Source files changed
+            screenshots:
+              type: file_path_array
+              required: false
+              description: Screenshots recaptured for the selected screens after the fixes
+        postFixCheck:
+          kind: check
+          title: Build After Fix
+          command: pnpm run build
+          expect: exit_0
+          timeoutSeconds: 600
+
+  - id: report
+    name: Write UI Feedback Remediation Report
+    description: Writes the final remediation report covering selected issues and final status, iterations used, files changed, final screenshots, tests run, and QA-mock-only items left unchanged. Makes no code changes.
+    steps:
+      - id: write_report
+        kind: agent
+        title: Write Final UI Feedback Remediation Report
+        role: ui_reporter
+        useWorktree: false
+        prompt: |
+          The UI feedback remediation workflow finished.
+          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
+          Scope: ${{ inputs.scope }}
+          Original audit report JSON: `${{ inputs.report_json }}`
+          Plan: `${{ steps.triage_findings.outputs.plan_path }}`
+          Machine-readable plan: `${{ steps.triage_findings.outputs.plan_json_path }}`
+          Selected issue IDs: ${{ steps.triage_findings.outputs.selected_issue_ids }}
+          Selected screens: ${{ steps.triage_findings.outputs.selected_screens }}
+
+          Loop verdict: ${{ steps.remediate_feedback_loop.outputs.verdict }}
+          Iterations used: ${{ steps.remediate_feedback_loop.outputs.iterationsUsed }} of ${{ steps.remediate_feedback_loop.outputs.maxIterations }}
+          Final per-issue status: ${{ steps.remediate_feedback_loop.outputs.issue_status }}
+
+          Read the remediation plan (Markdown and JSON), the loop history if available, and the latest
+          `${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-*` directory (`manifest.json` and
+          `descriptions.md`), then write the final report to
+          `${{ run.artifactsDir }}/ui-feedback-remediation-report.md`. This is a report-only step. Do NOT edit tracked files or app code and do not commit anything.
+
+          The report MUST include:
+          - Selected issues with issue ID, screen slug, viewport, severity, acceptance criteria, and final status
+          - Iterations used, the final loop verdict, and the final reviewer feedback
+          - Files changed across the remediation iterations
+          - Final screenshot paths for the selected screens at desktop and mobile for the selected theme(s), plus
+            the latest manifest path
+          - Tests and checks run (targeted vitest files, `pnpm exec tsc --noEmit`, `pnpm run build`, and the
+            post-fix build check)
+          - Any QA-mock-only items from the plan that were intentionally NOT changed, with reasons
+          - Any remaining unresolved issues or regressions when the loop exhausted without a `resolved` verdict
+
+          Return the report path.
+        outputs:
+          report_path:
+            type: file_path
+            required: true
+            description: Path to the generated UI feedback remediation report

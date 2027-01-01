@@ -1,6 +1,6 @@
 # Quality Pipeline: Feature Development & Release QA Workflows
 
-This repo now has five git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
+This repo now has six git-tracked `helix.workflow/v1` pipelines under `.helix/workflows/`:
 
 | Workflow | File | Category | Purpose |
 | --- | --- | --- | --- |
@@ -8,9 +8,10 @@ This repo now has five git-tracked `helix.workflow/v1` pipelines under `.helix/w
 | `release-qa` | `.helix/workflows/release-qa.yaml` | `release` | Pre-release gate: git-clean preflight -> full deterministic gates -> independent QA/dogfood audit -> bounded QA-fix loop -> human release approval -> handoff. |
 | `ux-world-class-iteration` | `.helix/workflows/ux-world-class-iteration.yaml` | `review` | Iterative UX polish: build and run the app in QA mode -> exercise each requested view, capture screenshots of every state, and describe what each view does in one combined step -> review the UX -> apply improvements and recapture every state -> repeat until the UX is looking good. |
 | `ui-screen-feedback-audit` | `.helix/workflows/ui-screen-feedback-audit.yaml` | `review` | Report-only full-app UI feedback audit: build and run the app in QA mode -> capture and describe every reachable screen at desktop 1440x900 and mobile 390x844 for the selected theme(s) -> review every screenshot plus its description with GitHub Copilot CLI + `gemini-4-hydrogen` -> combine per-screen desktop and mobile feedback into one report. Makes no code changes. |
+| `ui-feedback-remediation` | `.helix/workflows/ui-feedback-remediation.yaml` | `review` | Remediation of audit findings: build -> triage `screen-feedback.json` by scope and theme into a plan that separates real app defects from QA-mock-only artifacts -> bounded remediation loop (reviewer with GitHub Copilot CLI + `gemini-4-hydrogen` verifies; engineer in a worktree fixes, runs targeted vitest + tsc + build, and recaptures only the selected screens at desktop 1440x900 and mobile 390x844) -> remediation report. |
 | `feature-promo-video` | `.helix/workflows/feature-promo-video.yaml` | `media` | Promo video generator: capture screenshots of the requested views/features -> review the images and write the transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase; optional Edge TTS voiceover narration with timeline fitting and music ducking) -> bounded review / fix loop until the video is looking good -> report. |
 
-All five workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
+All six workflows are declarative Stage-DAGs executed by the Helix workflow runtime. They are repo-scoped, portable, and contain no local UUID pins or `team.preset` entries.
 
 ## Root-Cause Analysis: Why Earlier QA Missed Issues
 
@@ -74,6 +75,17 @@ The `sections` input is primary and required. The `themes` input is an optional 
 
 Inputs: `screens` (primary, optional, default `all screens`; blank or `all screens` audits every reachable screen, or a comma-separated list narrows the audit) and `themes` (optional enum `dark` default | `light` | `both`; blank means dark only). Role/config defaults: `ui_engineer` and `ui_reporter` use OMP + `homelab/auto` (with `thinking: auto` on `ui_engineer`), and `ui_reviewer` uses GitHub Copilot CLI + `gemini-4-hydrogen`; `bindingPolicy: fallback` applies. Validation adds a test match arm ensuring the workflow has 4 stages and 6 steps (3 checks + 3 agents) with capture and describe combined into `capture_and_describe`, no separate `ui_describer` role or describe stage, no loop step, no optimizer, no human gate, and no `useWorktree: true` step, so it cannot write code.
 
+### `ui-feedback-remediation.yaml`
+
+`ui-feedback-remediation` acts on findings from `ui-screen-feedback-audit`: it triages `screen-feedback.json` for a requested scope and theme(s), fixes only the selected real app defects in a bounded loop verified by GitHub Copilot CLI + `gemini-4-hydrogen`, recaptures only the affected screens at desktop 1440x900 and mobile 390x844, and reports.
+
+1. **Build** - same preflight as `ui-screen-feedback-audit`: `check_repo_root` (`git rev-parse --is-inside-work-tree`, `exit_0`, fail closed), `check_node_deps` (`pnpm install --frozen-lockfile`), and `check_build` (`pnpm run build`), with the same timeouts.
+2. **Triage (`triage_findings`, role `ui_engineer` = OMP + `homelab/auto` + `thinking: auto`, no worktree)** - reads the `report_json` input (`screen-feedback.json`), selects only findings matching `scope` (comma-separated screen slugs or issue IDs, priority/severity filters such as `all HIGH`, or a named batch) for the selected `themes`, and writes `${{ run.artifactsDir }}/ui-feedback-remediation-plan.md` and `${{ run.artifactsDir }}/ui-feedback-remediation-plan.json` with issue IDs, screen slugs, viewport/severity, acceptance criteria per issue, and baseline screenshot paths from the report. It must distinguish real app defects from QA-mock-only artifacts and call out excluded mock-only items explicitly in both plans. Returns `plan_path`, `plan_json_path`, `selected_issue_ids`, `selected_screens`, and `summary`.
+3. **Remediation Loop (`remediate_loop`, step `remediate_feedback_loop`, `maxIterations: 5`, `onExhausted: human_gate`, `passWhen` on `${{ loop.lastEvaluatorOutputs.verdict == 'resolved' }}`)** - the evaluator (role `ui_reviewer` = GitHub Copilot CLI + `gemini-4-hydrogen`, no worktree) reads the plan and the current desktop and mobile screenshots for the selected screens (iteration 1 uses the baseline screenshot paths from the report JSON; later iterations use the newest `after-iteration-<N>` directory) and returns `feedback`, `improvements`, `issue_status`, and `verdict` (`resolved` | `needs work`). Verdict `resolved` requires every selected issue to be fixed with no new HIGH or MEDIUM regressions on those screens. The optimizer (role `ui_engineer`, worktree) applies the fixes, adds or updates targeted tests, runs targeted vitest + `pnpm exec tsc --noEmit` + `pnpm run build`, then runs the seeded QA mock server and headless Chrome/Edge over CDP to recapture only the selected screens at desktop 1440x900 and mobile 390x844 into `${{ run.artifactsDir }}/ui-remediation-screenshots/after-iteration-<N>/<screen-slug>/<viewport>-<theme>.png` with `manifest.json` and live DOM/API/layout descriptions; it must not open or re-read captured PNGs (the Gemini reviewer is the only visual consumer) and must stop the server/browser and clean temp profiles. `postFixCheck` runs `pnpm run build` (`exit_0`, timeout 600s).
+4. **Report (`write_report`, role `ui_reporter` = OMP + `homelab/auto`, no worktree)** - writes `${{ run.artifactsDir }}/ui-feedback-remediation-report.md` with the selected issues and final status, iterations used, files changed, final screenshots, tests run, and any QA-mock-only items left unchanged. Makes no tracked code changes.
+
+Inputs: `report_json` (primary, required - path to the `screen-feedback.json` from `ui-screen-feedback-audit`), `scope` (required - comma-separated screen slugs or issue IDs, a priority/severity filter such as `all HIGH`, or a named batch), and optional `themes` (enum `dark` default | `light` | `both`). Role/config defaults: `ui_engineer` and `ui_reporter` use OMP + `homelab/auto` (with `thinking: auto` on `ui_engineer`), and `ui_reviewer` uses GitHub Copilot CLI + `gemini-4-hydrogen`; `bindingPolicy: fallback` applies.
+
 ### `feature-promo-video.yaml`
 
 **No em-dash rule:** promo video content must never contain em-dash characters (U+2014); rewrite with commas, colons, periods, or plain hyphens. The `write_storyboard`, optimizer, and `promo_report` prompts state this hard rule, and the report prompt applies it to `promo-report.md`. After `write_storyboard` (before `render_promo_video`) the deterministic `check_storyboard_text` check step runs `node scripts/promo-video/check-storyboard-text.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}"`, exits non-zero with the list of offending JSON fields when any U+2014 remains (fail closed), and `render_promo_video` depends on it. As a second line of defense, `scripts/promo-video/promo-text.mjs` is the shared sanitizer used by both the renderer and the narration generator: titles, closing text, scene views, captions, and narration are normalized (U+2014 becomes a spaced plain hyphen, U+2013 becomes a plain hyphen) before TTS synthesis, rendering, or review metadata so a stray em-dash cannot reach audio or pixels.
@@ -97,7 +109,7 @@ Repo-scoped workflows (`repo:<slug>` from `<project>/.helix/workflows/`) require
 
 ## Configuring Your Agent and Model
 
-All five YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
+All six YAML files start with a clearly marked `Configure your agent/model here` block. Repo defaults target this workstation's stack:
 
 - `bindingPolicy: fallback`
 - `team.defaultAgentKind: omp` (Oh My Pi)
@@ -122,6 +134,7 @@ Do not add `team.preset` or UUID `agentConnectionId`/`targetNodeId` values to th
   - `release-qa`: `release_version` (primary), optional `release_notes`.
   - `ux-world-class-iteration`: `sections` (primary), optional `themes` (`dark` default | `light` | `both`); leave blank for dark only.
   - `ui-screen-feedback-audit`: `screens` (primary, optional, default `all screens`; blank or `all screens` audits every reachable screen, or a comma-separated list narrows the audit), optional `themes` (`dark` default | `light` | `both`); leave blank for dark only.
+  - `ui-feedback-remediation`: `report_json` (primary, required; path to `screen-feedback.json` from `ui-screen-feedback-audit`), `scope` (required; comma-separated screen slugs or issue IDs, a severity filter such as `all HIGH`, or a named batch), optional `themes` (`dark` default | `light` | `both`).
   - `feature-promo-video`: `views` (primary), `title`, optional `closing_phrase` (default `Come try the workflows now`), `duration_seconds` (default `24`), `theme` (`dark` default | `light`), `music` (`auto` default | `none` | local track path), `voiceover` (`none` default | `edge`), `narration_voice` (default `en-US-AndrewNeural`).
 
 ### Run the tests
