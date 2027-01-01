@@ -331,6 +331,7 @@ fn pending_queue_json_uses_camel_case_matching_frontend_types() {
         quoted_snippets: vec!["snippet".to_string()],
         browser_comments: vec![json!({ "id": "bc-1", "comment": "check button" })],
         diff_comments: vec![json!({ "id": "dc-1", "filePath": "src/a.ts" })],
+        internal: false,
     };
 
     let store = helix_core::pending_messages::PendingMessageStore::new();

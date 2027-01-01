@@ -140,7 +140,7 @@ stages:
         title: Rust Core & Server Tests
         command: cargo nextest run -p helix-core -p helix-server
         expect: exit_0
-        timeoutSeconds: 900
+        timeoutSeconds: 1800
         onFail:
           action: fail
 

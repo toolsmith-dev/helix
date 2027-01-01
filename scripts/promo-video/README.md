@@ -119,6 +119,7 @@ Rules enforced by the renderer:
 - `zoom.from` / `zoom.to` are clamped to 0.9-1.3; `originX` / `originY` to 0-1.
 - snake_case aliases (`closing_phrase`, `duration_seconds`, `screenshot_path`, `label`, `image`, ...) are accepted.
 - `narration` (aliases `narrationText`, `narration_text`) is optional on `intro`, each scene, and `outro`; it is required for every timed segment when `--voiceover edge`. Planner guidance for narrated runs: scenes 4-20 seconds, intro/outro 3-15 seconds, total rendered duration within 15% of the requested `duration_seconds` (150-180s for a 165s run), independent caption ≤95 chars, and spoken-friendly wording without ambiguous initialisms.
+- Em-dashes (U+2014) are forbidden in storyboard text, narration, captions, titles, closing text, and reports. `scripts/promo-video/promo-text.mjs` sanitizes any stray U+2014 (and U+2013) before rendering or TTS synthesis, and the workflow runs `scripts/promo-video/check-storyboard-text.mjs --storyboard <storyboard.json>` after `write_storyboard` to fail fast listing offending fields.
 
 ## Output
 
@@ -149,7 +150,7 @@ With `voiceover none` the output lines and metadata are identical to the legacy 
 ## Tests
 
 ```powershell
-pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs
+pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs
 ```
 
 Rendered MP4s, WAVs, and review artifacts are outputs; do not commit them.

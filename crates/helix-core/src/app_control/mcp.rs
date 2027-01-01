@@ -2024,7 +2024,59 @@ async fn handle_jsonrpc(
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match call_tool(db, manager, acp_manager, sink, session_id, name, &args).await {
+            let is_captain = match session_id.as_deref() {
+                Some(sid) => crate::captain::is_captain_session(db, sid).await,
+                None => false,
+            };
+            let call_result = call_tool(
+                db,
+                manager,
+                acp_manager,
+                sink,
+                session_id.clone(),
+                is_captain,
+                name,
+                &args,
+            )
+            .await;
+            let mut guardrail_note: Option<String> = None;
+            let mut hard_interrupt_tool_calls: Option<usize> = None;
+            let acp_upgraded = acp_manager.upgrade();
+            if is_captain {
+                if let (Some(sid), Some(acp)) = (session_id.as_deref(), acp_upgraded.as_ref()) {
+                    let succeeded_reset = call_result.is_ok()
+                        && crate::captain::is_captain_thin_router_reset_tool(name);
+                    if succeeded_reset {
+                        acp.captain_manager.reset_captain_thin_router_after_tool(sid);
+                    } else {
+                        let tick = acp.captain_manager.note_captain_tool_call(sid);
+                        if tick.hard_interrupt {
+                            hard_interrupt_tool_calls = Some(tick.tool_calls);
+                        }
+                    }
+                    if let Some(count) =
+                        acp.captain_manager.take_captain_thin_router_soft_nudge(sid)
+                    {
+                        guardrail_note =
+                            Some(crate::captain::build_captain_thin_router_soft_nudge(count));
+                    }
+                }
+                if let (Some(tool_calls), Some(sid), Some(acp)) = (
+                    hard_interrupt_tool_calls,
+                    session_id.clone(),
+                    acp_upgraded,
+                ) {
+                    crate::service::trigger_captain_thin_router_interrupt(
+                        sink.cloned(),
+                        db,
+                        &acp,
+                        &sid,
+                        tool_calls,
+                    )
+                    .await;
+                }
+            }
+            match call_result {
                 Ok(data) => {
                     let payload = json!({ "ok": true, "data": data });
                     let text =
@@ -2033,7 +2085,7 @@ async fn handle_jsonrpc(
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
-                            "content": [{ "type": "text", "text": text }]
+                            "content": mcp_tool_content_blocks(text, guardrail_note.as_deref())
                         }
                     })
                     .to_string()
@@ -2047,7 +2099,7 @@ async fn handle_jsonrpc(
                         "id": id,
                         "result": {
                             "isError": true,
-                            "content": [{ "type": "text", "text": text }]
+                            "content": mcp_tool_content_blocks(text, guardrail_note.as_deref())
                         }
                     })
                     .to_string()
@@ -2116,14 +2168,11 @@ async fn call_tool(
     acp_manager: &Weak<AcpSessionManager>,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: Option<String>,
+    is_captain: bool,
     name: &str,
     args: &Value,
 ) -> Result<Value, AppControlError> {
     let cfg = load_app_control_config(db).await;
-    let is_captain = match session_id.as_deref() {
-        Some(sid) => crate::captain::is_captain_session(db, sid).await,
-        None => false,
-    };
     let is_planning = match session_id.as_deref() {
         Some(sid) => crate::captain::is_planning_session(db, sid).await,
         None => false,
@@ -2249,6 +2298,14 @@ async fn call_tool(
     }
 
     Ok(data)
+}
+
+fn mcp_tool_content_blocks(text: String, guardrail_note: Option<&str>) -> Value {
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    if let Some(note) = guardrail_note {
+        content.push(json!({ "type": "text", "text": note }));
+    }
+    Value::Array(content)
 }
 
 fn as_object(args: &Value) -> Result<&Map<String, Value>, AppControlError> {

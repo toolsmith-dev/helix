@@ -157,7 +157,9 @@ export function extractTaskFiles(
 ): string[] {
   const sources = [
     task.result_summary ?? "",
-    ...taskNotes.filter((n) => n.task_id === task.id).map((n) => n.content),
+    ...taskNotes
+      .filter((n) => n.run_id === task.run_id && n.task_id === task.id)
+      .map((n) => n.content),
   ].join("\n");
 
   const files: string[] = [];
@@ -203,7 +205,7 @@ type TaskModalTab = "details" | "check" | "loop" | "outputs";
 export default function TeamworkTaskModal({
   task,
   allTasks,
-  notes,
+  notes: rawNotes,
   taskStats,
   runConfigJson,
   agents = [],
@@ -225,6 +227,11 @@ export default function TeamworkTaskModal({
     mergeErrorsByTaskId,
   });
   const nodeKind = useMemo(() => getTaskNodeKind(task), [task]);
+  // Only ever render notes that belong to this task's run.
+  const notes = useMemo(
+    () => rawNotes.filter((n) => n.run_id === task.run_id),
+    [rawNotes, task.run_id],
+  );
   const shellCheck = useMemo(
     () => parseShellCheckSummary(task, notes),
     [task, notes],
@@ -427,9 +434,12 @@ export default function TeamworkTaskModal({
   const reworkHistory = useMemo(
     () =>
       notes.filter(
-        (n) => n.task_id === task.id && n.kind === "rework_request",
+        (n) =>
+          n.run_id === task.run_id &&
+          n.task_id === task.id &&
+          n.kind === "rework_request",
       ),
-    [notes, task.id],
+    [notes, task.id, task.run_id],
   );
 
   const displayTitle = resolveTaskTitle(task);

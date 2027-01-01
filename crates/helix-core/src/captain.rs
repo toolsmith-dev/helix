@@ -51,6 +51,86 @@ pub fn is_captain_tool(name: &str) -> bool {
     CAPTAIN_TOOL_NAMES.contains(&name)
 }
 
+/// Default number of Captain tool calls since the last user update or delegation
+/// before the helix-app MCP server appends a soft thin-router reminder.
+pub const DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT: usize = 6;
+pub const MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT: usize = 1;
+pub const MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT: usize = 100;
+/// Default number of Captain tool calls since the last reset before the thin-router
+/// hard guard interrupts the turn (at most once per user turn).
+pub const DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT: usize = 20;
+pub const MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT: usize = 1;
+pub const MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT: usize = 200;
+/// Stable prefix for every Captain thin-router guardrail nudge and interrupt prompt.
+pub const CAPTAIN_THIN_ROUTER_GUARDRAIL_PREFIX: &str = "[Captain thin-router guardrail]";
+
+/// Successful calls to these tools mean the user was reached or work was delegated,
+/// so the Captain thin-router tool-call counter resets to zero.
+pub const CAPTAIN_THIN_ROUTER_RESET_TOOL_NAMES: &[&str] = &[
+    "captain_post_message",
+    "captain_ask_user",
+    "captain_delegate_to_project",
+    "app_create_session",
+    "app_send_prompt",
+    "app_answer_question",
+    "app_start_teamwork",
+    "app_start_workflow",
+];
+
+pub fn is_captain_thin_router_reset_tool(name: &str) -> bool {
+    CAPTAIN_THIN_ROUTER_RESET_TOOL_NAMES.contains(&name)
+}
+
+pub fn build_captain_thin_router_soft_nudge(tool_calls: usize) -> String {
+    format!(
+        "{} You have made {} tool calls this turn without messaging the user or delegating. The thin-router budget is 1-2 fast tool rounds. Stop inline investigation: spawn a lightweight: true helper via app_create_session with your findings so far, post a one-line captain_post_message update, and end your turn.",
+        CAPTAIN_THIN_ROUTER_GUARDRAIL_PREFIX, tool_calls
+    )
+}
+
+pub fn build_captain_thin_router_hard_interrupt_prompt(tool_calls: usize) -> String {
+    format!(
+        "{} Your turn was interrupted by the thin-router guard after {} tool calls without a user update. You must now post a one-line captain_post_message update, spawn a lightweight: true helper via app_create_session with what you already found, and end your turn.",
+        CAPTAIN_THIN_ROUTER_GUARDRAIL_PREFIX, tool_calls
+    )
+}
+
+/// Returns `true` when the ACP tool name/title identifies a `helix-app` MCP tool
+/// call. Those calls are counted at the MCP server boundary so an agent that also
+/// emits an ACP `tool_call` notification for the same MCP invocation is counted once.
+pub fn is_helix_app_mcp_tool_call(tool_name: Option<&str>, title: &str) -> bool {
+    fn matches(raw: &str) -> bool {
+        let low = raw.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            return false;
+        }
+        if low.contains("helix_app")
+            || low.contains("helix-app")
+            || low.contains("helix_mcp")
+            || low.contains("helix-mcp")
+        {
+            return true;
+        }
+        let core = low.strip_prefix("mcp__").unwrap_or(low.as_str());
+        for sep in ["__", "/", ":", "."] {
+            if let Some((server, _)) = core.rsplit_once(sep) {
+                if is_helix_app_mcp_server_name(server) {
+                    return true;
+                }
+            }
+        }
+        let base = extract_mcp_tool_base(&low);
+        base.starts_with("captain_") || base.starts_with("app_")
+    }
+    tool_name.map(matches).unwrap_or(false) || matches(title)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThinRouterToolCallTick {
+    pub tool_calls: usize,
+    pub hard_interrupt: bool,
+}
+
 /// MCP tool name exposed to planning sessions for structured questions.
 /// Distinct from `captain_ask_user` so the Captain tool gate stays intact.
 pub const ASK_USER_TOOL_NAME: &str = "ask_user";
@@ -779,6 +859,8 @@ pub struct CaptainWorkstreamSummary {
     pub has_pending_question: bool,
     pub state: CaptainWorkstreamState,
     pub workstream_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_state: Option<String>,
     #[serde(default)]
     pub auto_merge_suppressed: bool,
     pub dismissed_at: Option<String>,
@@ -862,6 +944,11 @@ struct CaptainSessionRuntime {
     active_child_count: usize,
     consecutive_autonomous_wakeups: usize,
     loop_guard_paused: bool,
+    thin_router_tool_calls: usize,
+    thin_router_last_soft_nudge_at: usize,
+    thin_router_soft_nudge_pending: bool,
+    thin_router_resolved_in_turn: bool,
+    thin_router_hard_interrupt_fired: bool,
     recent_traces: VecDeque<CaptainInternalTraceEvent>,
     updated_at: String,
 }
@@ -878,6 +965,11 @@ impl Default for CaptainSessionRuntime {
             active_child_count: 0,
             consecutive_autonomous_wakeups: 0,
             loop_guard_paused: false,
+            thin_router_tool_calls: 0,
+            thin_router_last_soft_nudge_at: 0,
+            thin_router_soft_nudge_pending: false,
+            thin_router_resolved_in_turn: false,
+            thin_router_hard_interrupt_fired: false,
             recent_traces: VecDeque::new(),
             updated_at: Utc::now().to_rfc3339(),
         }
@@ -1396,6 +1488,11 @@ pub struct CaptainManager {
     waiting_user_turns: StdMutex<HashMap<String, usize>>,
     max_consecutive_autonomous_wakeups: StdMutex<usize>,
     wakeup_debounce_ms: StdMutex<u64>,
+    thin_router_guardrail_enabled: StdMutex<bool>,
+    thin_router_soft_tool_limit: StdMutex<usize>,
+    thin_router_hard_tool_limit: StdMutex<usize>,
+    thin_router_delegation_reminder_only: StdMutex<bool>,
+    thin_router_hard_interrupt_enabled: StdMutex<bool>,
     watcher_handle: TokioMutex<Option<JoinHandle<()>>>,
 }
 
@@ -1409,6 +1506,11 @@ impl Default for CaptainManager {
                 DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
             ),
             wakeup_debounce_ms: StdMutex::new(DEFAULT_WAKEUP_DEBOUNCE_MS),
+            thin_router_guardrail_enabled: StdMutex::new(true),
+            thin_router_soft_tool_limit: StdMutex::new(DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT),
+            thin_router_hard_tool_limit: StdMutex::new(DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT),
+            thin_router_delegation_reminder_only: StdMutex::new(false),
+            thin_router_hard_interrupt_enabled: StdMutex::new(true),
             watcher_handle: TokioMutex::new(None),
         }
     }
@@ -1444,6 +1546,157 @@ impl CaptainManager {
         }
     }
 
+    pub fn thin_router_guardrail_enabled(&self) -> bool {
+        self.thin_router_guardrail_enabled
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(true)
+    }
+
+    pub fn set_thin_router_guardrail_enabled(&self, enabled: bool) {
+        if let Ok(mut g) = self.thin_router_guardrail_enabled.lock() {
+            *g = enabled;
+        }
+    }
+
+    pub fn thin_router_delegation_reminder_only(&self) -> bool {
+        self.thin_router_delegation_reminder_only
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(false)
+    }
+
+    pub fn set_thin_router_delegation_reminder_only(&self, reminder_only: bool) {
+        if let Ok(mut g) = self.thin_router_delegation_reminder_only.lock() {
+            *g = reminder_only;
+        }
+    }
+
+    pub fn thin_router_soft_tool_limit(&self) -> usize {
+        self.thin_router_soft_tool_limit
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT)
+    }
+
+    pub fn set_thin_router_soft_tool_limit(&self, limit: usize) {
+        if let Ok(mut g) = self.thin_router_soft_tool_limit.lock() {
+            *g = limit.clamp(
+                MIN_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+                MAX_CAPTAIN_THIN_ROUTER_SOFT_TOOL_LIMIT,
+            );
+        }
+    }
+
+    pub fn thin_router_hard_tool_limit(&self) -> usize {
+        self.thin_router_hard_tool_limit
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(DEFAULT_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT)
+    }
+
+    pub fn set_thin_router_hard_tool_limit(&self, limit: usize) {
+        if let Ok(mut g) = self.thin_router_hard_tool_limit.lock() {
+            *g = limit.clamp(
+                MIN_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+                MAX_CAPTAIN_THIN_ROUTER_HARD_TOOL_LIMIT,
+            );
+        }
+    }
+
+    pub fn thin_router_hard_interrupt_enabled(&self) -> bool {
+        self.thin_router_hard_interrupt_enabled
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(true)
+    }
+
+    pub fn set_thin_router_hard_interrupt_enabled(&self, enabled: bool) {
+        if let Ok(mut g) = self.thin_router_hard_interrupt_enabled.lock() {
+            *g = enabled;
+        }
+    }
+
+    /// Counts one Captain tool call since the last reset, arming the pending soft
+    /// nudge at every soft-limit multiple and reporting when the hard threshold is
+    /// reached (at most once per turn episode, never after the user was reached or
+    /// work was delegated in the same turn).
+    pub fn note_captain_tool_call(&self, session_id: &str) -> ThinRouterToolCallTick {
+        let guardrail_enabled = self.thin_router_guardrail_enabled();
+        let reminder_only = self.thin_router_delegation_reminder_only();
+        let soft_limit = self.thin_router_soft_tool_limit();
+        let hard_limit = self.thin_router_hard_tool_limit();
+        let hard_enabled = self.thin_router_hard_interrupt_enabled();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.thin_router_tool_calls = rt.thin_router_tool_calls.saturating_add(1);
+        let tool_calls = rt.thin_router_tool_calls;
+        if guardrail_enabled
+            && soft_limit > 0
+            && tool_calls >= soft_limit
+            && tool_calls % soft_limit == 0
+            && tool_calls != rt.thin_router_last_soft_nudge_at
+        {
+            rt.thin_router_last_soft_nudge_at = tool_calls;
+            rt.thin_router_soft_nudge_pending = true;
+        }
+        let hard_interrupt = guardrail_enabled
+            && !reminder_only
+            && hard_enabled
+            && hard_limit > 0
+            && tool_calls >= hard_limit
+            && !rt.thin_router_hard_interrupt_fired
+            && !rt.thin_router_resolved_in_turn;
+        if hard_interrupt {
+            rt.thin_router_hard_interrupt_fired = true;
+            rt.thin_router_soft_nudge_pending = false;
+        }
+        ThinRouterToolCallTick {
+            tool_calls,
+            hard_interrupt,
+        }
+    }
+
+    /// Takes the pending soft thin-router reminder for the next helix-app MCP tool
+    /// result, returning the current tool-call count when one was armed.
+    pub fn take_captain_thin_router_soft_nudge(&self, session_id: &str) -> Option<usize> {
+        if !self.thin_router_guardrail_enabled() {
+            return None;
+        }
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.get_mut(session_id)?;
+        if !rt.thin_router_soft_nudge_pending {
+            return None;
+        }
+        rt.thin_router_soft_nudge_pending = false;
+        Some(rt.thin_router_tool_calls.max(1))
+    }
+
+    /// Resets the thin-router counter after a successful user-facing or delegation
+    /// tool call (`captain_post_message`, `app_create_session`, etc.).
+    pub fn reset_captain_thin_router_after_tool(&self, session_id: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.thin_router_tool_calls = 0;
+        rt.thin_router_last_soft_nudge_at = 0;
+        rt.thin_router_soft_nudge_pending = false;
+        rt.thin_router_resolved_in_turn = true;
+    }
+
+    pub fn captain_thin_router_tool_call_count(&self, session_id: &str) -> usize {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.thin_router_tool_calls)
+            .unwrap_or(0)
+    }
+
+    pub fn captain_thin_router_hard_interrupt_fired(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.thin_router_hard_interrupt_fired)
+            .unwrap_or(false)
+    }
+
     pub fn begin_turn(
         &self,
         session_id: &str,
@@ -1459,6 +1712,15 @@ impl CaptainManager {
         rt.comms_tool_called = false;
         rt.rollup_emitted_in_turn = false;
         rt.active_child_count = active_child_count;
+        rt.thin_router_tool_calls = 0;
+        rt.thin_router_last_soft_nudge_at = 0;
+        rt.thin_router_soft_nudge_pending = false;
+        rt.thin_router_resolved_in_turn = false;
+        // A guardrail reminder turn (dispatched as AutoNudge) is a continuation of
+        // the interrupted user turn, so it must not re-arm the hard interrupt.
+        if turn_kind != CaptainTurnKind::AutoNudge {
+            rt.thin_router_hard_interrupt_fired = false;
+        }
         if turn_kind == CaptainTurnKind::UserInitiated {
             rt.consecutive_autonomous_wakeups = 0;
             rt.loop_guard_paused = false;
@@ -3377,6 +3639,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - You are an **orchestrator**, not a direct coder. Do NOT edit project source files, run long builds/tests, or do heavy implementation directly in this Captain session.\n\
 - **Keep Captain turns fast (seconds, not minutes)** so the main Captain chat never blocks the user:\n\
   - **Thin-router budget (1–2 fast tool rounds max)**: Batch independent read/control tool calls in parallel rather than serializing them one by one. If a request requires multi-step investigation, reading multiple files/PRs/logs, or bulk session inspection/restarts, immediately delegate it to a child helper session (`app_create_session` with `lightweight: true`), post a brief acknowledgment via `captain_post_message`, and end your turn right away.\n\
+  - **STOP CHECK (before your 3rd tool call in any turn)**: Ask whether the user has heard from you this turn; if not, post a one-line update via `captain_post_message`, delegate the work to a lightweight helper (`app_create_session` with `lightweight: true`), and end your turn.\n\
   - **Lightweight async helpers (`lightweight: true`)**: Pass `lightweight: true` to `app_create_session` for quick research, triage, log/PR analysis, or multi-step orchestration checks. Lightweight helpers skip git worktrees (`useWorktree: false`), do NOT consume a local coding workstream slot (so you can still spin one up even when all coding workstreams are busy), wake you normally when done, and auto-archive out of Active Workstreams once finished.\n\
   - **Non-Blocking Research & Context Hygiene**: **NEVER read repository source files or perform multi-file codebase/bug investigations directly in the Captain thread** — doing so blocks Captain responsiveness and burns Captain's long-lived context window.\n\
     - Whenever the user asks to investigate a bug, trace an architecture/behavior question, audit code, or inspect git/GitHub state: immediately spawn a read-only helper via `app_create_session` with `lightweight: true`, post a brief non-blocking `update` via `captain_post_message` so the user knows the investigation is underway, and end your turn to wait for the helper's exact file/line findings and options.\n\
@@ -4623,6 +4886,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             has_pending_question,
             state,
             workstream_status: child.workstream_status,
+            completion_state: child.completion_state,
             auto_merge_suppressed: child.workstream_auto_merge_suppressed_at.is_some(),
             dismissed_at: if has_active_wakeup {
                 None
@@ -5154,6 +5418,74 @@ pub async fn reconcile_merged_workstream_prs(
 ) -> Vec<String> {
     let lookup = SourceControlWorkstreamPrLookup { db, acp_manager };
     reconcile_merged_workstream_prs_with_lookup(db, acp_manager, summaries, &lookup).await
+}
+
+fn should_auto_archive_workstream(summary: &CaptainWorkstreamSummary) -> bool {
+    if summary.dismissed_at.is_some()
+        || summary.is_running
+        || summary.is_queued
+        || summary.has_pending_permission
+        || summary.has_pending_question
+        || summary.active_wakeup_count.unwrap_or(0) > 0
+        || summary.is_project_captain
+    {
+        return false;
+    }
+    if matches!(
+        summary.state,
+        CaptainWorkstreamState::NeedsYou
+            | CaptainWorkstreamState::Running
+            | CaptainWorkstreamState::Failed
+    ) {
+        return false;
+    }
+    if summary.state == CaptainWorkstreamState::Merged || summary.is_helper {
+        return true;
+    }
+    summary.state == CaptainWorkstreamState::Idle
+        && summary
+            .completion_state
+            .as_deref()
+            .is_some_and(|state| state.trim().eq_ignore_ascii_case("completed"))
+}
+
+/// Persist list-time auto-archiving for completed workstreams and mirror the
+/// dismissal onto the supplied summaries so the current response already
+/// classifies them as completed. Worktree cleanup is intentionally not
+/// performed here. Returns the newly archived session IDs.
+pub async fn auto_archive_completed_workstreams(
+    db: &Db,
+    summaries: &mut [CaptainWorkstreamSummary],
+) -> Vec<String> {
+    let now = Utc::now();
+    let now_rfc3339 = now.to_rfc3339();
+    let mut archived_ids = Vec::new();
+
+    for summary in summaries.iter_mut() {
+        if !should_auto_archive_workstream(summary) {
+            continue;
+        }
+        let Ok(res) = sqlx::query(
+            "UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ? AND workstream_dismissed_at IS NULL",
+        )
+        .bind(now)
+        .bind(&summary.session_id)
+        .execute(db)
+        .await
+        else {
+            continue;
+        };
+        if res.rows_affected() == 0 {
+            continue;
+        }
+        summary.dismissed_at = Some(now_rfc3339.clone());
+        if summary.completed_at.is_none() {
+            summary.completed_at = Some(summary.updated_at.clone());
+        }
+        archived_ids.push(summary.session_id.clone());
+    }
+
+    archived_ids
 }
 
 fn emit_workstream_session_updated(sink: Option<&Arc<dyn EventSink>>, session: &Session) {

@@ -95,7 +95,7 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
       screen.getByTestId("captain-workstreams-filter-watching"),
     ).toHaveTextContent("1 watching");
 
-    // Neither running nor watching-merged is clearable by "Clear completed"
+    // Neither running nor watching-merged is clearable by "Archive completed"
     expect(
       screen.queryByTestId("captain-workstreams-clear-completed"),
     ).toBeNull();
@@ -156,7 +156,7 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
     ).toHaveTextContent("Watching · Checking…");
   });
 
-  it("keeps watching workstreams out of Completed even if dismissedAt is present, and excludes them from Clear completed", () => {
+  it("keeps watching workstreams out of Completed even if dismissedAt is present, and excludes them from Archive completed", () => {
     const watchingWs = makeWorkstream({
       sessionId: "ws-watch-only",
       title: "Watch release workflow",

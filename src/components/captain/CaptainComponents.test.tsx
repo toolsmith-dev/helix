@@ -978,7 +978,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     rectsSpy.mockRestore();
   });
 
-  it("renders all 6 state badges, active header state counts, and Clear completed button when ready/merged exist", () => {
+  it("renders all 6 state badges, active header state counts, and Archive completed button when ready/merged exist", () => {
     const onClearCompleted = vi.fn();
     const onDismissWorkstream = vi.fn();
     const allStateWorkstreams: CaptainWorkstreamSummary[] = [
@@ -1098,9 +1098,9 @@ describe("CaptainWorkstreamsDrawer", () => {
     fireEvent.click(readyDismiss);
     expect(onDismissWorkstream).toHaveBeenCalledWith("ws-ready");
 
-    // Clear completed button triggers callback
+    // Archive completed button triggers callback
     const clearBtn = screen.getByTestId("captain-workstreams-clear-completed");
-    expect(clearBtn.textContent).toBe("Clear completed");
+    expect(clearBtn.textContent).toBe("Archive completed");
     fireEvent.click(clearBtn);
     expect(onClearCompleted).toHaveBeenCalledTimes(1);
   });
@@ -1272,7 +1272,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.queryByTestId("captain-workstream-menu-reopen-ws-merged")).toBeNull();
   });
 
-  it("hides Clear completed when no active Ready/Merged workstreams exist and collapses/expands Completed (N) with Restore and Open", () => {
+  it("hides Archive completed when no active Ready/Merged workstreams exist and collapses/expands Completed (N) with Restore and Open", () => {
     const onOpenSession = vi.fn();
     const onRestoreWorkstream = vi.fn();
     const mixedWorkstreams: CaptainWorkstreamSummary[] = [
@@ -1316,7 +1316,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     // Only 1 active running workstream -> header stays crisp without redundant "1 running" pill
     expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("1");
     expect(screen.queryByTestId("captain-workstreams-header-counts")).toBeNull();
-    // No active ready/merged -> Clear completed hidden
+    // No active ready/merged -> Archive completed hidden
     expect(screen.queryByTestId("captain-workstreams-clear-completed")).toBeNull();
 
     // Completed (2) section starts collapsed

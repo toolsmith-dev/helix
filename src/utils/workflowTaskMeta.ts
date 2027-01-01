@@ -676,6 +676,7 @@ export function parseShellCheckSummary(
       .reverse()
       .find(
         (n) =>
+          n.run_id === task.run_id &&
           n.task_id === task.id &&
           (n.author_role === "check" || n.author_label.includes("Shell Check")),
       );
@@ -977,6 +978,7 @@ export function parseLoopExecutionSummary(
     const noteFindings = notes
       .filter(
         (n) =>
+          n.run_id === task.run_id &&
           n.task_id === task.id &&
           (n.kind === "finding" || n.kind === "rework_request"),
       )

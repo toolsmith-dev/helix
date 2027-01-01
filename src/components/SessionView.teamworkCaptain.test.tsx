@@ -5,7 +5,14 @@ import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
-import type { Message, Session } from "../types";
+import type {
+  Message,
+  Session,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
+} from "../types";
 import {
   baseSession,
   resetSessionViewMocks,
@@ -3106,5 +3113,348 @@ describe("SessionView (teamwork & captain)", () => {
       position: 1,
     });
     expect(await screen.findByText("Active run updated task")).toBeInTheDocument();
+  });
+
+  it("isolates concurrent runs across sessions so foreign task, note, stats, and run events never leak into the active DAG, badge, or mission card", async () => {
+    const listeners = new Map<
+      string,
+      Array<(event: { payload: unknown }) => void>
+    >();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const list = listeners.get(eventName) ?? [];
+      list.push(cb as (event: { payload: unknown }) => void);
+      listeners.set(eventName, list);
+      return () => {};
+    });
+
+    const runA: TeamworkRun = {
+      id: "tw-run-ux",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "UX Review Iteration",
+      status: "running",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+    };
+    const runB: TeamworkRun = {
+      id: "tw-run-promo",
+      session_id: "s2",
+      preset_id: null,
+      goal_prompt: "Promo Video",
+      status: "running",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+    };
+    const makeTask = (
+      id: string,
+      runId: string,
+      taskKey: string,
+      title: string,
+      status: string,
+      position = 0,
+    ): TeamworkTask => ({
+      id,
+      run_id: runId,
+      task_key: taskKey,
+      title,
+      description: "",
+      acceptance_criteria: "",
+      assigned_role: "implementer",
+      agent_connection_id: null,
+      depends_on_json: "[]",
+      status,
+      use_worktree: false,
+      worker_session_id: null,
+      worktree_branch: null,
+      worktree_merged: false,
+      retry_count: 0,
+      max_retries: 0,
+      result_summary: null,
+      rework_feedback: null,
+      position,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+    });
+    const taskA = makeTask(
+      "task-ux",
+      runA.id,
+      "extract_components",
+      "UX audit components",
+      "completed",
+    );
+    const taskB = makeTask(
+      "task-promo",
+      runB.id,
+      "render_promo",
+      "Promo render step",
+      "in_progress",
+    );
+    const noteA: TeamworkNote = {
+      id: "note-ux",
+      run_id: runA.id,
+      task_id: taskA.id,
+      author_role: "implementer",
+      author_label: "Implementer",
+      kind: "handoff",
+      content: "Active UX handoff note",
+      created_at: "2026-12-31T00:01:00Z",
+    };
+    const foreignNote: TeamworkNote = {
+      id: "note-promo-foreign",
+      run_id: runB.id,
+      // Deliberately reuse the active run's task id to prove run scoping.
+      task_id: taskA.id,
+      author_role: "implementer",
+      author_label: "Promo Implementer",
+      kind: "handoff",
+      content: "Foreign promo note must not leak",
+      created_at: "2026-12-31T00:02:00Z",
+    };
+    const statsA: TeamworkRunStats = {
+      runId: runA.id,
+      totalTurns: 1,
+      totalSteps: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedReadTokens: 0,
+      totalTokens: 150,
+      totalLlmMs: 500,
+      totalToolMs: 0,
+      plannerTokens: 150,
+      byTask: {},
+    };
+    const statsB: TeamworkRunStats = {
+      runId: runB.id,
+      totalTurns: 4,
+      totalSteps: 8,
+      inputTokens: 600000,
+      outputTokens: 399000,
+      cachedReadTokens: 0,
+      totalTokens: 999000,
+      totalLlmMs: 5000,
+      totalToolMs: 0,
+      plannerTokens: 999000,
+      byTask: {},
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") return [runA];
+      if (sid === "s2") return [runB];
+      return [];
+    });
+    vi.mocked(api.getTeamworkRunSnapshot).mockImplementation(async (runId) => {
+      if (runId === runA.id) {
+        return {
+          run: runA,
+          tasks: [taskA],
+          notes: [noteA],
+          stats: statsA,
+          artifacts: [],
+        };
+      }
+      if (runId === runB.id) {
+        return {
+          run: runB,
+          tasks: [taskB],
+          notes: [],
+          stats: statsB,
+          artifacts: [],
+        };
+      }
+      return { run: runA, tasks: [], notes: [] };
+    });
+
+    const sessionB: Session = {
+      ...baseSession,
+      id: "s2",
+      title: "Promo Video Session",
+    };
+
+    const viewA = render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    const viewB = render(<SessionView session={sessionB} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.getTeamworkRunSnapshot).toHaveBeenCalledWith(runA.id);
+      expect(api.getTeamworkRunSnapshot).toHaveBeenCalledWith(runB.id);
+    });
+    await waitFor(() => {
+      expect(within(viewA.container).getByText("1/1 tasks")).toBeInTheDocument();
+      expect(within(viewB.container).getByText("0/1 tasks")).toBeInTheDocument();
+    });
+    expect(within(viewA.container).getByText("150 tok")).toBeInTheDocument();
+    expect(within(viewB.container).getByText("999K tok")).toBeInTheDocument();
+
+    const emit = async (eventName: string, payload: unknown) => {
+      await act(async () => {
+        for (const cb of listeners.get(eventName) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    // Session A board feed: shows only its own snapshot note.
+    fireEvent.click(
+      within(viewA.container).getByRole("button", { name: "Team Board" }),
+    );
+    const drawerA = await within(viewA.container).findByRole("complementary", {
+      name: "Teamwork drawer",
+    });
+    fireEvent.click(within(drawerA).getByRole("tab", { name: /feed \(1\)/i }));
+    expect(
+      within(drawerA).getByText("Active UX handoff note"),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(drawerA).getByRole("button", { name: "Close teamwork drawer" }),
+    );
+
+    // Switch both sessions to Execution Graph.
+    const dagTabA = await within(viewA.container).findByRole("tab", {
+      name: /execution graph/i,
+    });
+    fireEvent.click(dagTabA);
+    const dagTabB = await within(viewB.container).findByRole("tab", {
+      name: /execution graph/i,
+    });
+    fireEvent.click(dagTabB);
+
+    expect(
+      await within(viewA.container).findByText("UX audit components"),
+    ).toBeInTheDocument();
+    expect(within(viewA.container).getByText(/1 stage · 1 task/)).toBeInTheDocument();
+    expect(within(viewA.container).getByText("150 tok")).toBeInTheDocument();
+    expect(
+      within(viewA.container).queryByText("Promo render step"),
+    ).not.toBeInTheDocument();
+    expect(within(viewA.container).queryByText(/999K tok/)).not.toBeInTheDocument();
+    expect(within(dagTabA).getByText("1")).toBeInTheDocument();
+    expect(within(viewB.container).getByText("Promo render step")).toBeInTheDocument();
+    expect(within(dagTabB).getByText("1")).toBeInTheDocument();
+
+    // 1. Foreign task event (session B) arrives while viewing session A.
+    await emit("teamwork:task_updated", {
+      ...taskB,
+      id: "task-promo-2",
+      task_key: "compose_audio",
+      title: "Promo foreign overlay step",
+      position: 1,
+      depends_on_json: JSON.stringify(["render_promo"]),
+    });
+    // Session B owns the task; session A must never render or count it.
+    expect(
+      await within(viewB.container).findByText("Promo foreign overlay step"),
+    ).toBeInTheDocument();
+    expect(within(viewB.container).getByText(/2 stages · 2 tasks/)).toBeInTheDocument();
+    expect(within(dagTabB).getByText("2")).toBeInTheDocument();
+    expect(
+      within(viewA.container).queryByText("Promo foreign overlay step"),
+    ).not.toBeInTheDocument();
+    expect(within(viewA.container).getByText(/1 stage · 1 task/)).toBeInTheDocument();
+    expect(within(dagTabA).getByText("1")).toBeInTheDocument();
+
+    // 2. Active run task still updates live while foreign events interleave.
+    await emit("teamwork:task_updated", {
+      ...taskA,
+      title: "UX audit components updated",
+    });
+    expect(
+      await within(viewA.container).findByText("UX audit components updated"),
+    ).toBeInTheDocument();
+    expect(
+      within(viewB.container).queryByText("UX audit components updated"),
+    ).not.toBeInTheDocument();
+
+    // 3. Foreign note must not enter session A's feed; active notes still do.
+    await emit("teamwork:note_added", foreignNote);
+    fireEvent.click(
+      within(viewA.container).getByRole("button", { name: "Team Board" }),
+    );
+    const drawerAfterForeign = await within(viewA.container).findByRole(
+      "complementary",
+      { name: "Teamwork drawer" },
+    );
+    fireEvent.click(
+      within(drawerAfterForeign).getByRole("tab", { name: /feed \(1\)/i }),
+    );
+    expect(
+      within(drawerAfterForeign).queryByText("Foreign promo note must not leak"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(drawerAfterForeign).getByRole("button", {
+        name: "Close teamwork drawer",
+      }),
+    );
+
+    await emit("teamwork:note_added", {
+      ...noteA,
+      id: "note-ux-live",
+      content: "Live UX handoff note",
+      created_at: "2026-12-31T00:03:00Z",
+    });
+    fireEvent.click(
+      within(viewA.container).getByRole("button", { name: "Team Board" }),
+    );
+    const drawerAfterActive = await within(viewA.container).findByRole(
+      "complementary",
+      { name: "Teamwork drawer" },
+    );
+    fireEvent.click(
+      within(drawerAfterActive).getByRole("tab", { name: /feed \(2\)/i }),
+    );
+    expect(
+      within(drawerAfterActive).getByText("Live UX handoff note"),
+    ).toBeInTheDocument();
+    expect(
+      within(drawerAfterActive).queryByText("Foreign promo note must not leak"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(drawerAfterActive).getByRole("button", {
+        name: "Close teamwork drawer",
+      }),
+    );
+
+    // 4. Foreign stats must not change session A's token readout.
+    await emit("teamwork:stats_updated", {
+      ...statsB,
+      totalTokens: 888000,
+      runId: runB.id,
+    });
+    expect(within(viewA.container).getByText("150 tok")).toBeInTheDocument();
+    expect(within(viewA.container).queryByText(/888K tok/)).not.toBeInTheDocument();
+    expect(within(viewB.container).getByText("888K tok")).toBeInTheDocument();
+
+    // Active stats still update session A without touching session B.
+    await emit("teamwork:stats_updated", { ...statsA, totalTokens: 250 });
+    expect(await within(viewA.container).findByText("250 tok")).toBeInTheDocument();
+    expect(within(viewA.container).queryByText(/150 tok/)).not.toBeInTheDocument();
+    expect(within(viewB.container).getByText("888K tok")).toBeInTheDocument();
+
+    // 5. Foreign run_updated from the other session must not switch/end session A's run.
+    await emit("teamwork:run_updated", {
+      ...runB,
+      status: "completed",
+      completed_at: "2026-12-31T00:05:00Z",
+    });
+    expect(
+      within(viewA.container).getByText("UX audit components updated"),
+    ).toBeInTheDocument();
+    expect(within(viewA.container).getByText(/1 stage · 1 task/)).toBeInTheDocument();
+    expect(within(viewA.container).queryByText("Promo Video")).not.toBeInTheDocument();
+    expect(within(dagTabA).getByText("1")).toBeInTheDocument();
+
+    // 6. Mission card stays scoped to the active run when returning to Chat.
+    fireEvent.click(within(viewA.container).getByRole("tab", { name: /^chat$/i }));
+    const cardA = await within(viewA.container).findByLabelText(
+      "Agent teamwork mission",
+    );
+    expect(within(cardA).getByText("1/1 tasks")).toBeInTheDocument();
+    expect(within(cardA).getByText("250 tok")).toBeInTheDocument();
+    expect(within(cardA).getByText("running")).toBeInTheDocument();
+    expect(within(cardA).queryByText(/1\/2 tasks/)).not.toBeInTheDocument();
+    expect(within(cardA).queryByText(/888K tok/)).not.toBeInTheDocument();
+    expect(within(cardA).queryByText("Promo Video")).not.toBeInTheDocument();
   });
 });

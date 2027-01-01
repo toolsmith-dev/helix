@@ -243,7 +243,7 @@ stages:
           - cap the slug to 60 characters (if longer, trim at the last `-` boundary within 60 chars)
           - append `.mp4`; no path separators (`/` or `\`) or directory components
           - if the slug is empty, fall back to `helix-promo-video.mp4`
-          Example: title "Helix Workflows — Visual DAGs, Portable YAML, Bounded Loops" ->
+          Example: title "Helix Workflows: Visual DAGs, Portable YAML, Bounded Loops" ->
           `helix-workflows-visual-dags-portable-yaml-bounded-loops.mp4`.
 
           Screenshot directory: `${{ steps.capture_screenshots.outputs.screenshot_dir }}`
@@ -296,6 +296,8 @@ stages:
           }
 
           Storyboard rules:
+          - Hard rule: Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens.
+          - When an input title or closing phrase contains an em-dash, replace it with a plain hyphen in `title` / `closingPhrase` so the storyboard contains none.
           - Use only screenshot paths that exist in the manifest (absolute paths).
           - Voiceover `none` (default): 1-12 scenes; each scene 3-10 seconds; intro 3-4 seconds; outro
             3-4 seconds; total duration (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}`
@@ -315,10 +317,10 @@ stages:
             by both captions and (when voiceover is `edge`) narration; if a view has multiple strong states,
             use separate scenes for them. Order scenes so the storyline flows logically and ends on the
             strongest feature.
-          - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no quotation
-            marks around the caption.
+          - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no em-dashes,
+            no quotation marks around the caption.
           - `zoom` is optional (defaults: from 1.0, to 1.05, origin center); keep from/to between 0.9 and 1.3.
-          - Use the exact title, closing phrase, and theme inputs.
+          - Use the exact title, closing phrase, and theme inputs, except replace any em-dash (U+2014) with a plain hyphen in the storyboard text.
           - The renderer assembles the video as: Intro (centered Helix logo + title) -> Demo scenes (screenshots
             + captions + subtle zoom) -> Outro (centered Helix logo + closing phrase). Music defaults to the
             built-in synthesized tech-forward promo soundtrack (`scripts/promo-video/generate-promo-music.mjs`):
@@ -353,6 +355,17 @@ stages:
             required: false
             description: One-paragraph summary of the video plan
 
+      - id: check_storyboard_text
+        kind: check
+        title: Verify Storyboard Has No Em-Dashes
+        dependsOn:
+          - write_storyboard
+        command: node scripts/promo-video/check-storyboard-text.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}"
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
   - id: render
     name: Render Promo Video
     description: Deterministically render the storyboard to MP4 with headless Chrome/Edge (CDP) + ffmpeg and produce review artifacts (metadata, frames, contact sheet).
@@ -362,9 +375,10 @@ stages:
         title: Render Promo Video (Chrome CDP + ffmpeg)
         dependsOn:
           - write_storyboard
+          - check_storyboard_text
         command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
         expect: exit_0
-        timeoutSeconds: 1200
+        timeoutSeconds: 3600
         onFail:
           action: fail
 
@@ -430,6 +444,8 @@ stages:
               uncropped, undistorted, and large enough to read.
             - Captions are legible (contrast, size, not clipped/overflowing), accurately match the screenshot,
               and the sequence tells the planned storyline without awkward gaps or rushed timing.
+            - Every on-screen title, caption, closing phrase, and narration line is free of em-dashes
+              (U+2014); any em-dash in the storyboard, script, or rendered text is a defect.
             - Intro/outro typography is centered, balanced, and readable; logo and text are not overlapping.
             - Timing is close to the target duration; pacing feels deliberate; no black/blank/broken frames,
               no flash frames, no cut-off fade.
@@ -492,14 +508,16 @@ stages:
 
             Apply every improvement above. You may:
             - Edit the storyboard at `${{ steps.write_storyboard.outputs.storyboard_path }}` (scene order, scene
-              durations, captions, zoom/focus, music direction metadata, and — when voiceover is `edge` —
+              durations, captions, zoom/focus, music direction metadata, and, when voiceover is `edge`,
               narration text). Keep `title` = `${{ inputs.title }}`,
-              `closingPhrase` = `${{ inputs.closing_phrase }}`, `theme` = `${{ inputs.theme }}`, and keep only
+              `closingPhrase` = `${{ inputs.closing_phrase }}`, `theme` = `${{ inputs.theme }}`, except replace
+              any em-dash (U+2014) with a plain hyphen, and keep only
               screenshots captured in the manifest. When voiceover is `edge`, keep a spoken-friendly
               `narration` on `intro`, every scene, and `outro` (avoid ambiguous initialisms like "DAG" or
               "OMP"); you may rewrite narration lines and captions to fix coverage, wording, or timing. If you
               need a screenshot that was not captured, do not fabricate one; note it in your summary so the
               reviewer knows.
+            - Hard rule: Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens.
             - If the issue is in the renderer's visual layout, typography, logo/title/closing-pose, transitions,
               or audio behavior (including narration timing/ducking/loudness), edit
               `scripts/promo-video/render-promo-video.mjs` and/or `scripts/promo-video/render-client.js` in
@@ -509,7 +527,7 @@ stages:
               captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
 
             Re-render the canonical video and review artifacts in a single invocation (keep the canonical output
-            filename `${{ steps.write_storyboard.outputs.video_filename }}` — do not rename or hard-code another):
+            filename `${{ steps.write_storyboard.outputs.video_filename }}`; do not rename or hard-code another):
             1. Run
                `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"`
                and fix any render error until it exits 0 and prints `PROMO_VIDEO_RENDERED`.
@@ -539,7 +557,7 @@ stages:
           title: Re-render Video After Fix
           command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
           expect: exit_0
-          timeoutSeconds: 1200
+          timeoutSeconds: 3600
 
   - id: report
     name: Promo Video Report
@@ -597,6 +615,8 @@ stages:
             narration cache, and review frames
           - Any remaining polish ideas that did not block the `looking good` verdict or anything that could
             not be captured/verified
+
+          Hard rule: Never use em-dashes (U+2014) in the report; rewrite with commas, colons, periods, or plain hyphens. Replace any em-dash copied from the storyboard, script, metadata, or review history before including it in promo-report.md.
 
           Do NOT edit tracked application files in this step. Return the report path.
         outputs:

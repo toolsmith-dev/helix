@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildFfmpegArgs,
   buildMusicMetadata,
+  buildRenderHtml,
   buildTimeline,
   buildVoiceoverMetadata,
   computeNarratedTimeline,
@@ -298,6 +299,36 @@ describe("normalizeStoryboard", () => {
     ).toThrow(/narration must be a string/);
   });
 
+  it("sanitizes em-dashes and en-dashes in title, closing phrase, views, captions, and narration", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "a.png");
+    const storyboard = normalizeStoryboard(
+      {
+        title: "Helix Workflows \u2014 Visual DAGs",
+        closingPhrase: "Try Helix \u2013 today",
+        intro: { durationSeconds: 4, narration: "Meet Helix \u2014 workflows." },
+        scenes: [
+          {
+            view: "Workflow \u2014 Library",
+            caption: "Launch \u2014 monitor \u2013 ship",
+            narration: "Open the library\u2014fast.",
+            screenshot: shot,
+            durationSeconds: 5,
+          },
+        ],
+        outro: { durationSeconds: 4, narration: "Try it \u2014 today." },
+      },
+      path.join(dir, "storyboard.json"),
+    );
+    expect(storyboard.title).toBe("Helix Workflows - Visual DAGs");
+    expect(storyboard.closingPhrase).toBe("Try Helix - today");
+    expect(storyboard.intro.narration).toBe("Meet Helix - workflows.");
+    expect(storyboard.scenes[0].view).toBe("Workflow - Library");
+    expect(storyboard.scenes[0].caption).toBe("Launch - monitor - ship");
+    expect(storyboard.scenes[0].narration).toBe("Open the library - fast.");
+    expect(storyboard.outro.narration).toBe("Try it - today.");
+  });
+
   it("rejects missing title/closing, missing screenshots, bad durations, and non-image files", () => {
     const dir = makeTempDir();
     const shot = writeFakeScreenshot(dir, "a.png");
@@ -342,6 +373,49 @@ describe("normalizeStoryboard", () => {
         storyPath,
       ),
     ).toThrow(/PNG, JPEG, or WebP/);
+  });
+});
+
+describe("buildRenderHtml text sanitization", () => {
+  it("sanitizes em-dashes and en-dashes in title, closing phrase, view, and caption", () => {
+    const html = buildRenderHtml({
+      storyboard: {
+        title: "Helix \u2014 Visual Workflows",
+        closingPhrase: "Try Helix \u2013 today",
+        scenes: [
+          {
+            view: "Workflow \u2014 Library",
+            caption: "Launch \u2014 monitor \u2013 ship",
+            durationSeconds: 4,
+            zoom: { from: 1, to: 1.05, originX: 0.5, originY: 0.5 },
+          },
+        ],
+      },
+      timeline: {
+        totalDurationSeconds: 7,
+        segments: [
+          { kind: "intro", id: "intro", startSeconds: 0, endSeconds: 1.5, durationSeconds: 1.5 },
+          {
+            kind: "scene",
+            id: "workflow-library",
+            startSeconds: 1.5,
+            endSeconds: 5.5,
+            durationSeconds: 4,
+          },
+          { kind: "outro", id: "outro", startSeconds: 5.5, endSeconds: 7, durationSeconds: 1.5 },
+        ],
+      },
+      logoDataUri: "data:image/svg+xml;base64,AA==",
+      screenshotDataUris: ["data:image/png;base64,AA=="],
+      palette: {},
+      clientScript: "",
+    });
+    expect(html).not.toContain("\u2014");
+    expect(html).not.toContain("\u2013");
+    expect(html).toContain("Helix - Visual Workflows");
+    expect(html).toContain("Try Helix - today");
+    expect(html).toContain("Workflow - Library");
+    expect(html).toContain("Launch - monitor - ship");
   });
 });
 
@@ -638,10 +712,12 @@ describe("buildFfmpegArgs", () => {
     const filterIdx = args.indexOf("-filter_complex");
     expect(filterIdx).toBeGreaterThan(-1);
     const filter = args[filterIdx + 1];
-    expect(filter).toContain("[1:a]aresample=48000,volume=0.45[music]");
+    expect(filter).toContain("[1:a]aresample=48000,volume=0.035[music]");
     expect(filter).toContain("[2:a]aresample=48000,asplit=2[voice][sidechain]");
     expect(filter).toContain("sidechaincompress=");
-    expect(filter).toContain("release=300");
+    expect(filter).toContain(
+      "[music][sidechain]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[ducked]",
+    );
     expect(filter).toContain("amix=inputs=2");
     expect(filter).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
     expect(args).toEqual(
@@ -683,7 +759,7 @@ describe("buildFfmpegArgs", () => {
       narrationWavPath: "narration.wav",
     });
     const filter = args[args.indexOf("-filter_complex") + 1];
-    expect(filter).toContain("afade=t=in:st=0:d=0.8,afade=t=out:st=18.40:d=1.5,volume=0.45[music]");
+    expect(filter).toContain("afade=t=in:st=0:d=0.8,afade=t=out:st=18.40:d=1.5,volume=0.035[music]");
     expect(args).toEqual(expect.arrayContaining(["-stream_loop", "-1", "-i", "track.mp3"]));
     expect(() =>
       buildFfmpegArgs({

@@ -47,7 +47,7 @@
     "title": "Active Workstreams",
     "refresh": "Refresh workstreams",
     "close": "Close workstreams drawer",
-    "clearCompleted": "Clear completed",
+    "clearCompleted": "Archive completed",
     "completed": "Completed ({{count}})",
     "showMore": "Show more ({{remaining}} remaining)",
     "groups": {
@@ -309,9 +309,21 @@
     "everyInterval": "Every {{interval}}",
     "firedCount": "{{count}} fired",
     "preCheck": "Pre-check {{progress}}",
-    "wakeOn": "Wake on {{label}}",
+    "wakeOnLabel": "Wake on",
+    "lastExitLabel": "Last exit",
     "heartbeat": "Child liveness",
-    "cancelling": "Cancelling…"
+    "cancelling": "Cancelling…",
+    "cancelAria": "Cancel wakeup: {{title}}",
+    "cancelFailed": "Could not cancel wakeup. Try again.",
+    "expandAria": "Show details for {{title}}",
+    "collapseAria": "Hide details for {{title}}",
+    "copyCommandAria": "Copy check command",
+    "nextUp": "Next up",
+    "checkCommandLabel": "Check command",
+    "fireAtLabel": "Fires at",
+    "dedupeLabel": "Dedupe key",
+    "intervalLabel": "Schedule",
+    "errorOutput": "Error output"
   },
   "contextHealth": {
     "close": "Close context health details",

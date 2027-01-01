@@ -2049,6 +2049,82 @@ describe("SettingsModal", () => {
     expect(screen.getByText("Unlimited")).toBeInTheDocument();
   });
 
+  it("renders Captain thin-router guardrail controls and clamps thresholds", () => {
+    const onUpdateSettings = vi.fn();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const enabledToggle = screen.getByRole("switch", {
+      name: "Thin-router guardrail",
+    });
+    expect(enabledToggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(enabledToggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterGuardrailEnabled: false,
+    });
+    onUpdateSettings.mockClear();
+
+    const softInput = screen.getByLabelText(
+      "Soft nudge threshold",
+    ) as HTMLInputElement;
+    expect(softInput.value).toBe("6");
+    fireEvent.change(softInput, { target: { value: "12" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterSoftToolLimit: 12,
+    });
+    onUpdateSettings.mockClear();
+    fireEvent.change(softInput, { target: { value: "999" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterSoftToolLimit: 100,
+    });
+    onUpdateSettings.mockClear();
+    fireEvent.change(softInput, { target: { value: "0" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterSoftToolLimit: 1,
+    });
+    onUpdateSettings.mockClear();
+
+    const hardInput = screen.getByLabelText(
+      "Hard interrupt threshold",
+    ) as HTMLInputElement;
+    expect(hardInput.value).toBe("20");
+    fireEvent.change(hardInput, { target: { value: "35" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterHardToolLimit: 35,
+    });
+    onUpdateSettings.mockClear();
+    fireEvent.change(hardInput, { target: { value: "999" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterHardToolLimit: 200,
+    });
+    onUpdateSettings.mockClear();
+    fireEvent.change(hardInput, { target: { value: "-5" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterHardToolLimit: 1,
+    });
+    onUpdateSettings.mockClear();
+
+    const reminderOnlyToggle = screen.getByRole("switch", {
+      name: "Delegation reminders only",
+    });
+    expect(reminderOnlyToggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(reminderOnlyToggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainThinRouterDelegationReminderOnly: true,
+    });
+  });
+
   it("renders child liveness heartbeat interval in the Captain tab and clamps values", () => {
     const onUpdateSettings = vi.fn();
     render(
