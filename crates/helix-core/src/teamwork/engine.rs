@@ -1075,7 +1075,35 @@ Instructions:
     )
 }
 
-async fn apply_role_agent_and_config(
+/// Ensure `session_id` uses `agent_id`, skipping the session reset when the
+/// session already has that agent (trimmed, non-empty comparison).
+pub async fn ensure_session_agent(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    agent_id: &str,
+) {
+    let agent_id = agent_id.trim();
+    if agent_id.is_empty() {
+        return;
+    }
+    let current_agent_id = service::get_session(db, session_id.to_string())
+        .await
+        .ok()
+        .and_then(|session| session.agent_connection_id);
+    if current_agent_id.as_deref().map(str::trim) == Some(agent_id) {
+        return;
+    }
+    let _ = service::update_session_agent(
+        db,
+        acp_manager,
+        session_id.to_string(),
+        Some(agent_id.to_string()),
+    )
+    .await;
+}
+
+pub async fn apply_role_agent_and_config(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -1085,16 +1113,8 @@ async fn apply_role_agent_and_config(
     let Some(cfg) = role_cfg else {
         return;
     };
-    if let Some(ref agent_id) = cfg.agent_connection_id {
-        if !agent_id.trim().is_empty() {
-            let _ = service::update_session_agent(
-                db,
-                acp_manager,
-                session_id.to_string(),
-                Some(agent_id.clone()),
-            )
-            .await;
-        }
+    if let Some(agent_id) = cfg.agent_connection_id.as_deref() {
+        ensure_session_agent(db, acp_manager, session_id, agent_id).await;
     }
     if !cfg.config_options.is_empty() {
         if service::connect_acp_session(sink.cloned(), db, acp_manager, session_id.to_string())
