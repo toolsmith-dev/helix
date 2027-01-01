@@ -515,8 +515,6 @@
       "modeGenerate": "Nuevo borrador",
       "modeRefine": "Refinando actual",
       "agentLabel": "Agente",
-      "agentAria": "Seleccionar agente de IA para generar el flujo",
-      "agentOptionName": "Agente IA",
       "agentDefault": "Agente predeterminado",
       "promptAria": "Describe el flujo que deseas crear o refinar",
       "placeholderGenerate": "Describe el flujo que quieres (p. ej., ejecutar pruebas, pausar para aprobación, implementar en paralelo, abrir PR)…",

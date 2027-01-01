@@ -1116,4 +1116,28 @@ describe("WorkflowAiBuilderPanel", () => {
       ],
     });
   });
+
+  it("shows an oversized-file notice while keeping valid attachments", async () => {
+    renderPanel();
+    const oversized = new File(["x"], "huge.bin", {
+      type: "application/octet-stream",
+    });
+    Object.defineProperty(oversized, "size", {
+      value: 20 * 1024 * 1024 + 1,
+    });
+    const small = new File(["details"], "small.txt", { type: "text/plain" });
+
+    fireEvent.change(screen.getByTestId("workflow-ai-file-input"), {
+      target: { files: [oversized, small] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("small.txt")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("workflow-ai-attachment-error")).toHaveTextContent(
+      "Some files are too large to attach: huge.bin",
+    );
+    expect(screen.queryByText("huge.bin")).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-submit-btn")).not.toBeDisabled();
+  });
 });

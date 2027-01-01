@@ -71,7 +71,6 @@ export interface WorkflowAgentModelFieldsProps {
   onMakePortableAgent?: () => void;
   diagnostics?: ActorFieldDiagnostics;
   isReadOnly?: boolean;
-  compact?: boolean;
   stacked?: boolean;
 }
 

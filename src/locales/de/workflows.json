@@ -515,8 +515,6 @@
       "modeGenerate": "Neuer Entwurf",
       "modeRefine": "Aktuellen verfeinern",
       "agentLabel": "Agent",
-      "agentAria": "KI-Agent für die Workflow-Generierung auswählen",
-      "agentOptionName": "KI-Agent",
       "agentDefault": "Standard-Agent",
       "promptAria": "Beschreibe den zu erstellenden oder zu verfeinernden Workflow",
       "placeholderGenerate": "Beschreibe den gewünschten Workflow (z. B. Repo-Tests ausführen, Freigabe pausieren, parallel umsetzen, PR öffnen)…",

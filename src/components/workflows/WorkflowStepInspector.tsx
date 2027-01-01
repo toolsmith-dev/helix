@@ -575,6 +575,13 @@ export function WorkflowStepInspector({
     }
   };
 
+  const handleLoopParentConfigOptionChange = (
+    configId: string,
+    value: string,
+  ) => {
+    commit((prev) => withConfigOptionValue(prev, configId, value));
+  };
+
   const workerResolved = resolveWorkerLabel(
     activeTargetRef || null,
     workerNodes,
@@ -1080,10 +1087,9 @@ export function WorkflowStepInspector({
                     ),
                   )
                 }
-                onChangeConfigOption={handleConfigOptionChange}
+                onChangeConfigOption={handleLoopParentConfigOptionChange}
                 diagnostics={loopParentDiagnostics}
                 isReadOnly={isReadOnly}
-                compact
                 stacked
               />
                 </>

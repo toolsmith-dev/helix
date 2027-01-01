@@ -653,6 +653,161 @@ async fn workspace_captain_composite_repo_workflow_launch_resolves_owning_projec
 }
 
 #[tokio::test]
+async fn composite_repo_workflow_with_mismatched_project_and_worktree_session_is_rejected() {
+    // Project A owns repo:deploy in dir_a. Project B has no repo workflow in dir_b,
+    // but the project B session is attached to a git worktree that holds its own
+    // file-keyed repo workflow. A composite repo:<A>:deploy launch scoped to project B
+    // must be rejected, not resolved through project A's directory via the worktree
+    // fallback.
+    let dir_a = TempDir::new("helix-composite-mismatch-a");
+    let workflows_dir = dir_a.path.join(".helix").join("workflows");
+    fs::create_dir_all(&workflows_dir).expect("create workflows dir");
+    fs::write(
+        workflows_dir.join("deploy.yaml"),
+        composite_deploy_yaml("deploy_a_check", "A_OK"),
+    )
+    .expect("write deploy workflow");
+    let dir_b = TempDir::new("helix-composite-mismatch-b");
+    let wt_dir = init_temp_git_repo(&composite_deploy_yaml("deploy_b_check", "B_OK"));
+
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let project_a = service::create_project(
+        &db,
+        "Mismatch A".to_string(),
+        String::new(),
+        String::new(),
+        dir_a.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project A");
+    let project_b = service::create_project(
+        &db,
+        "Mismatch B".to_string(),
+        String::new(),
+        String::new(),
+        dir_b.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project B");
+    let session = service::create_session(
+        &db,
+        Some(project_b.id.clone()),
+        "Mismatch Project B Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create project B session");
+    query("UPDATE sessions SET worktree_path = ? WHERE id = ?")
+        .bind(wt_dir.to_string_lossy().to_string())
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .expect("attach git worktree path");
+
+    let composite_a = format!("repo:{}:deploy", project_a.id);
+    let input = StartWorkflowRunInput {
+        session_id: session.id.clone(),
+        workflow_id: composite_a,
+        inputs: BTreeMap::new(),
+        project_id: Some(project_b.id.clone()),
+        preset_id: None,
+        worker_node_id: None,
+        goal_override: None,
+        agent_connection_id: None,
+        config_options: None,
+        binding_policy_override: None,
+        working_dir: None,
+    };
+
+    let preview = preview_workflow_run(&db, &input).await;
+    assert!(
+        preview.errors.iter().any(|e| {
+            e.code == "WORKFLOW_NOT_FOUND"
+                && e.message.contains("belongs to project")
+                && e.message.contains(&project_a.id)
+                && e.message.contains(&project_b.id)
+        }),
+        "preview errors: {:?}",
+        preview.errors
+    );
+
+    let compile_err = compile_and_persist_workflow_run_detailed(None, &db, &input)
+        .await
+        .expect_err("mismatched composite repo id must not compile");
+    assert_eq!(compile_err.code, "WORKFLOW_NOT_FOUND");
+    assert!(
+        compile_err.message.contains("belongs to project"),
+        "message={}",
+        compile_err.message
+    );
+    let launch_err = start_workflow_run_detailed(None, db.clone(), Arc::clone(&acp), input.clone())
+        .await
+        .expect_err("mismatched composite repo id must not launch");
+    assert_eq!(launch_err.code, "WORKFLOW_NOT_FOUND");
+    let run_count: i64 = query_scalar("SELECT COUNT(*) FROM teamwork_runs WHERE session_id = ?")
+        .bind(&session.id)
+        .fetch_one(&db)
+        .await
+        .expect("count runs");
+    assert_eq!(run_count, 0, "rejected launch must not create a run");
+
+    // The same composite id scoped to its owning project still resolves via project A.
+    let mut owning = input.clone();
+    owning.project_id = Some(project_a.id.clone());
+    let owning_preview = preview_workflow_run(&db, &owning).await;
+    assert!(
+        owning_preview
+            .errors
+            .iter()
+            .all(|e| e.code != "WORKFLOW_NOT_FOUND" && e.code != "REPO_WORKFLOW_UNBOUND"),
+        "owning preview errors: {:?}",
+        owning_preview.errors
+    );
+    let (_owning_run, owning_tasks, owning_plan) =
+        compile_and_persist_workflow_run_detailed(None, &db, &owning)
+            .await
+            .expect("owning project composite id compiles");
+    assert!(owning_tasks.iter().any(|t| t.task_key == "deploy_a_check"));
+    assert!(!owning_tasks.iter().any(|t| t.task_key == "deploy_b_check"));
+    assert_eq!(
+        owning_plan.run_config.project_id.as_deref(),
+        Some(project_a.id.as_str())
+    );
+
+    // Legacy repo:<key> scoped to project B still resolves through the session worktree
+    // fallback and keeps project B attribution.
+    let mut legacy = input.clone();
+    legacy.workflow_id = "repo:guard-smoke".to_string();
+    legacy.project_id = Some(project_b.id.clone());
+    let legacy_preview = preview_workflow_run(&db, &legacy).await;
+    assert!(
+        legacy_preview
+            .errors
+            .iter()
+            .all(|e| e.code != "WORKFLOW_NOT_FOUND" && e.code != "REPO_WORKFLOW_UNBOUND"),
+        "legacy preview errors: {:?}",
+        legacy_preview.errors
+    );
+    let (_legacy_run, legacy_tasks, legacy_plan) =
+        compile_and_persist_workflow_run_detailed(None, &db, &legacy)
+            .await
+            .expect("legacy repo id resolves from the session worktree");
+    assert!(legacy_tasks.iter().any(|t| t.task_key == "deploy_b_check"));
+    assert!(!legacy_tasks.iter().any(|t| t.task_key == "deploy_a_check"));
+    assert_eq!(
+        legacy_plan.run_config.project_id.as_deref(),
+        Some(project_b.id.as_str())
+    );
+}
+
+#[tokio::test]
 async fn workspace_scoped_workflow_outside_git_is_unaffected_by_repo_guard() {
     let db = init_memory_db().await.expect("init memory db");
     let acp = new_test_acp_manager();

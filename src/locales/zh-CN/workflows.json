@@ -515,8 +515,6 @@
       "modeGenerate": "新建草稿",
       "modeRefine": "优化当前草稿",
       "agentLabel": "智能体",
-      "agentAria": "选择用于生成工作流的 AI 智能体",
-      "agentOptionName": "AI 智能体",
       "agentDefault": "默认智能体",
       "promptAria": "描述要构建或优化的工作流",
       "placeholderGenerate": "描述你想要的工作流（例如：运行仓库测试、暂停等待人工审批、并行实现并创建 PR）…",
