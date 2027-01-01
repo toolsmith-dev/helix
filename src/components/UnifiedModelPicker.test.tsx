@@ -542,6 +542,45 @@ describe("UnifiedModelPicker", () => {
     }
   });
 
+  it("renders provider icons for agent rows and the active agent footer in the modal", () => {
+    render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="ag-1"
+        configOptions={configOptions}
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onChangeConfigOption={vi.fn()}
+        onManageAgents={vi.fn()}
+        portalPopover
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Agent and model selector",
+    });
+    const antigravityIcon = dialog.querySelector(
+      'button[aria-label="Agent Antigravity"] img[data-agent-brand]',
+    );
+    expect(antigravityIcon).toBeInTheDocument();
+    expect(antigravityIcon).toHaveAttribute("data-agent-brand", "antigravity");
+    expect(antigravityIcon?.getAttribute("src")).toMatch(/antigravity/i);
+    expect(antigravityIcon).toHaveAttribute("aria-hidden", "true");
+
+    const claudeIcon = dialog.querySelector(
+      'button[aria-label="Agent Claude Code"] img[data-agent-brand]',
+    );
+    expect(claudeIcon).toBeInTheDocument();
+    expect(claudeIcon).toHaveAttribute("data-agent-brand", "claude-code");
+    expect(claudeIcon?.getAttribute("src")).toMatch(/claude/i);
+
+    // Active agent footer line also carries the provider icon.
+    expect(
+      dialog.querySelectorAll('img[data-agent-brand="antigravity"]'),
+    ).toHaveLength(2);
+  });
+
   it("clamps the desktop popover horizontally within the viewport when anchored near the right or left edge and on resize", () => {
     const originalMatchMedia = window.matchMedia;
     const originalInnerWidth = window.innerWidth;

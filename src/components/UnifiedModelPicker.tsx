@@ -855,12 +855,20 @@ export default function UnifiedModelPicker({
             <span className="font-medium uppercase tracking-wider">
               Session Options
             </span>
-            <span className="truncate opacity-80">
-              {isRemoteWorkerMode
-                ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
-                : activeAgent
-                  ? `${activeAgent.name} (${activeAgent.transport})`
-                  : emptyAgentFallbackLabel}
+            <span className="inline-flex min-w-0 items-center gap-1 opacity-80">
+              {activeAgent && (
+                <AgentIcon
+                  agent={activeAgent}
+                  className="h-3 w-3 md:h-3.5 md:w-3.5"
+                />
+              )}
+              <span className="truncate">
+                {isRemoteWorkerMode
+                  ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
+                  : activeAgent
+                    ? `${activeAgent.name} (${activeAgent.transport})`
+                    : emptyAgentFallbackLabel}
+              </span>
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2.5 gap-y-2">
@@ -943,12 +951,20 @@ export default function UnifiedModelPicker({
               : "pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5",
           )}
         >
-          <span className="text-muted-foreground truncate">
-            {isRemoteWorkerMode
-              ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
-              : activeAgent
-                ? `${activeAgent.name} (${activeAgent.transport})`
-                : emptyAgentFallbackLabel}
+          <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+            {activeAgent && (
+              <AgentIcon
+                agent={activeAgent}
+                className="h-3 w-3 md:h-3.5 md:w-3.5"
+              />
+            )}
+            <span className="truncate">
+              {isRemoteWorkerMode
+                ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
+                : activeAgent
+                  ? `${activeAgent.name} (${activeAgent.transport})`
+                  : emptyAgentFallbackLabel}
+            </span>
           </span>
           {otherOpts.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 max-w-full">

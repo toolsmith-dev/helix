@@ -29,6 +29,9 @@ export default defineConfig(() => ({
   plugins: [react()],
 
   build: {
+    // The single acyclic app chunk is ~3.4 MB minified; warn well above it
+    // instead of reintroducing unsafe cyclic chunk splitting.
+    chunkSizeWarningLimit: 4000,
     rolldownOptions: {
       // Tailwind's content globs are narrowed in tailwind.config.js; the
       // generic plugin-timing summary is not actionable in normal builds.
@@ -94,15 +97,14 @@ export default defineConfig(() => ({
               test: /[\\/]src[\\/]locales[\\/]fr[\\/]/,
               priority: 30,
             },
-            // Static app modules are partitioned into bounded chunks. They
-            // stay static imports, so first-paint behavior is unchanged.
-            // maxSize is measured before minification; 750 kB partitions into
-            // chunks well under Vite's 500 kB minified warning limit.
+            // Keep static app modules in one acyclic chunk. Splitting them
+            // with maxSize produces cyclic app-* chunks whose cross-chunk
+            // top-level imports can evaluate before initialization (SVG asset
+            // URLs became undefined, so agent icons rendered without src).
             {
               name: "app",
               test: /[\\/]src[\\/]/,
               tags: [INITIAL_TAG],
-              maxSize: 750_000,
             },
           ],
         },
