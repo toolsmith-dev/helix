@@ -1,5 +1,7 @@
+use std::collections::HashSet;
+use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -9,11 +11,17 @@ use helix_core::db::init_db_at;
 use helix_core::provider_quota::{ProviderQuotaKind, ProviderQuotaReport, ProviderQuotaService};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, resolve_agent_by_id_or_name, run_headless_acp_prompt};
+use helix_core::workflows::store::{validate_workflow, validate_workflow_with_context};
+use helix_core::workflows::{
+    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowValidationDiagnostic,
+    WorkflowValidationResult,
+};
 use serde_json::{json, Value};
 
 use crate::schema::{extract_json_value, validate_against_schema};
 use crate::{
-    AgentsOptions, CliCommand, CliError, OutputFormat, QuotaOptions, RunOptions, EXIT_OK,
+    AgentsOptions, CliCommand, CliError, OutputFormat, QuotaOptions, RunOptions,
+    WorkflowValidateOptions, EXIT_OK, EXIT_SCHEMA_VALIDATION_FAILED,
 };
 
 pub fn compose_prompt(
@@ -141,8 +149,256 @@ pub async fn execute_command<W: Write + Send + 'static>(
         }
         CliCommand::Agents(opts) => execute_agents(opts, out).await,
         CliCommand::Quota(opts) => execute_quota(opts, out).await,
+        CliCommand::WorkflowValidate(opts) => execute_workflow_validate(opts, out).await,
         CliCommand::Run(opts) => execute_run(opts, stdin_text, out).await,
     }
+}
+
+fn workflow_format_for_path(path: &Path) -> Option<WorkflowFormat> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    if ext.eq_ignore_ascii_case("md") {
+        Some(WorkflowFormat::Markdown)
+    } else if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        Some(WorkflowFormat::Yaml)
+    } else {
+        None
+    }
+}
+
+fn collect_dir_workflow_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), CliError> {
+    let entries = fs::read_dir(dir).map_err(|e| {
+        CliError::runtime(format!(
+            "Failed to read directory '{}': {e}",
+            dir.display()
+        ))
+    })?;
+    let mut entries: Vec<fs::DirEntry> = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CliError::runtime(format!("Failed to read directory '{}': {e}", dir.display())))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| {
+            CliError::runtime(format!("Failed to inspect '{}': {e}", path.display()))
+        })?;
+        if file_type.is_dir() {
+            collect_dir_workflow_files(&path, out)?;
+        } else if file_type.is_file() && workflow_format_for_path(&path).is_some() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn collect_workflow_paths(
+    inputs: &[PathBuf],
+) -> Result<Vec<(PathBuf, WorkflowFormat)>, CliError> {
+    let mut collected: Vec<(PathBuf, WorkflowFormat)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for input in inputs {
+        let metadata = fs::metadata(input).map_err(|e| {
+            CliError::runtime(format!("Failed to access '{}': {e}", input.display()))
+        })?;
+        if metadata.is_dir() {
+            let mut dir_files = Vec::new();
+            collect_dir_workflow_files(input, &mut dir_files)?;
+            dir_files.sort();
+            for path in dir_files {
+                if seen.insert(path.clone()) {
+                    let Some(format) = workflow_format_for_path(&path) else {
+                        continue;
+                    };
+                    collected.push((path, format));
+                }
+            }
+        } else if metadata.is_file() {
+            let Some(format) = workflow_format_for_path(input) else {
+                return Err(CliError::usage(format!(
+                    "Unsupported workflow file extension for '{}'. Expected .yaml, .yml, or .md",
+                    input.display()
+                )));
+            };
+            if seen.insert(input.clone()) {
+                collected.push((input.clone(), format));
+            }
+        } else {
+            return Err(CliError::runtime(format!(
+                "Path '{}' is not a regular file or directory",
+                input.display()
+            )));
+        }
+    }
+    Ok(collected)
+}
+
+fn workflow_validation_effective_valid(result: &WorkflowValidationResult, strict: bool) -> bool {
+    if !result.valid {
+        return false;
+    }
+    if strict {
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == WorkflowDiagnosticSeverity::Warning)
+    } else {
+        true
+    }
+}
+
+fn workflow_diagnostic_severity_str(severity: WorkflowDiagnosticSeverity) -> &'static str {
+    match severity {
+        WorkflowDiagnosticSeverity::Error => "error",
+        WorkflowDiagnosticSeverity::Warning => "warning",
+    }
+}
+
+fn format_workflow_diagnostic_text(diag: &WorkflowValidationDiagnostic) -> String {
+    let severity = workflow_diagnostic_severity_str(diag.severity);
+    let line = diag.line.map(|l| format!(" line {l}")).unwrap_or_default();
+    let path = if diag.path.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", diag.path)
+    };
+    format!("  {severity} [{}]{line}{path}: {}", diag.code, diag.message)
+}
+
+fn serialize_workflow_diagnostic(diag: &WorkflowValidationDiagnostic) -> Value {
+    serde_json::to_value(diag).unwrap_or_else(|_| {
+        json!({
+            "path": diag.path,
+            "line": diag.line,
+            "severity": workflow_diagnostic_severity_str(diag.severity),
+            "code": diag.code,
+            "message": diag.message,
+        })
+    })
+}
+
+async fn execute_workflow_validate<W: Write + Send + 'static>(
+    opts: WorkflowValidateOptions,
+    out: Arc<StdMutex<W>>,
+) -> Result<i32, CliError> {
+    let db = match opts.db_path.as_ref() {
+        Some(db_path) => {
+            if !db_path.is_file() {
+                return Err(CliError::runtime(format!(
+                    "Helix database not found: {}",
+                    db_path.display()
+                )));
+            }
+            Some(init_db_at(db_path).await.map_err(|e| {
+                CliError::runtime(format!(
+                    "Failed to open Helix database '{}': {e}",
+                    db_path.display()
+                ))
+            })?)
+        }
+        None => None,
+    };
+
+    let files = collect_workflow_paths(&opts.paths)?;
+    let mut results: Vec<(PathBuf, WorkflowFormat, WorkflowValidationResult, bool)> =
+        Vec::with_capacity(files.len());
+    for (path, format) in files {
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            CliError::runtime(format!("Failed to read '{}': {e}", path.display()))
+        })?;
+        let validation = match db.as_ref() {
+            Some(db) => {
+                validate_workflow_with_context(db, &raw, Some(format), opts.project_id.as_deref())
+                    .await
+            }
+            None => validate_workflow(&raw, Some(format)),
+        };
+        let valid = workflow_validation_effective_valid(&validation, opts.strict);
+        results.push((path, format, validation, valid));
+    }
+
+    let all_valid = results.iter().all(|(_, _, _, valid)| *valid);
+    let include_warnings_as_invalid = opts.strict;
+
+    match opts.format {
+        OutputFormat::Json | OutputFormat::Ndjson => {
+            let files_json: Vec<Value> = results
+                .iter()
+                .map(|(path, format, validation, valid)| {
+                    json!({
+                        "file": path.to_string_lossy(),
+                        "format": format.as_str(),
+                        "valid": valid,
+                        "diagnostics": validation.diagnostics.iter().map(serialize_workflow_diagnostic).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let flattened_json: Vec<Value> = results
+                .iter()
+                .flat_map(|(path, _, validation, _)| {
+                    let file = path.to_string_lossy().to_string();
+                    validation.diagnostics.iter().map(move |diag| {
+                        let mut obj = serialize_workflow_diagnostic(diag);
+                        if let Some(map) = obj.as_object_mut() {
+                            map.insert("file".to_string(), json!(file));
+                        }
+                        obj
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "valid": all_valid,
+                "strict": include_warnings_as_invalid,
+                "files": files_json,
+                "diagnostics": flattened_json,
+            });
+            write_line(
+                &out,
+                &serde_json::to_string_pretty(&payload)
+                    .unwrap_or_else(|_| "{\"valid\":false}".to_string()),
+            );
+        }
+        OutputFormat::Text => {
+            for (path, format, validation, valid) in &results {
+                let strict_warning_failure = *valid == false
+                    && validation.valid
+                    && opts.strict
+                    && validation
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.severity == WorkflowDiagnosticSeverity::Warning);
+                let status = if *valid {
+                    "OK".to_string()
+                } else if strict_warning_failure {
+                    "INVALID (strict: warnings treated as errors)".to_string()
+                } else {
+                    "INVALID".to_string()
+                };
+                write_line(
+                    &out,
+                    &format!("{}: {status} ({})", path.display(), format.as_str()),
+                );
+                for diag in &validation.diagnostics {
+                    write_line(&out, &format_workflow_diagnostic_text(diag));
+                }
+            }
+            let valid_count = results.iter().filter(|(_, _, _, valid)| *valid).count();
+            let invalid_count = results.len() - valid_count;
+            write_line(
+                &out,
+                &format!(
+                    "Summary: {} files, {} valid, {} invalid",
+                    results.len(),
+                    valid_count,
+                    invalid_count
+                ),
+            );
+        }
+    }
+
+    Ok(if all_valid {
+        EXIT_OK
+    } else {
+        EXIT_SCHEMA_VALIDATION_FAILED
+    })
 }
 
 async fn execute_agents<W: Write + Send + 'static>(

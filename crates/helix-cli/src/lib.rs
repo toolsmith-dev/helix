@@ -87,12 +87,22 @@ pub struct QuotaOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowValidateOptions {
+    pub paths: Vec<PathBuf>,
+    pub format: OutputFormat,
+    pub strict: bool,
+    pub db_path: Option<PathBuf>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
     Help,
     Version,
     Run(RunOptions),
     Agents(AgentsOptions),
     Quota(QuotaOptions),
+    WorkflowValidate(WorkflowValidateOptions),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,7 +162,8 @@ pub fn help_text() -> String {
            helix-cli [OPTIONS] -p <PROMPT>\n  \
            git diff | helix-cli -a codex -p \"Review this diff\"\n  \
            helix-cli agents [--db <PATH> | --server <URL>] [--format text|json]\n  \
-           helix-cli quota [--provider <NAME>] [--refresh] [--format text|json]\n\n\
+           helix-cli quota [--provider <NAME>] [--refresh] [--format text|json]\n  \
+           helix-cli workflow validate <PATH>... [--format text|json] [--strict] [--db <PATH>] [--project <ID>]\n\n\
          Options:\n  \
            -p, --prompt <TEXT>            Prompt to send to the agent (combines with piped stdin)\n  \
            -a, --agent <ID_OR_NAME>       Configured agent ID or name (env: HELIX_AGENT)\n  \
@@ -166,13 +177,15 @@ pub fn help_text() -> String {
                --permission-policy <POL>  allow-all | read-only | deny-all | allow:tool1,tool2 (default: deny-all)\n  \
                --config <KEY=VALUE>       Set ACP config option (repeatable, e.g. --config model=...)\n  \
                --timeout <SECONDS>        Prompt timeout in seconds (default: 300)\n  \
+               --strict                   Treat workflow validation warnings as failures (workflow validate)\n  \
+               --project <ID>             Project ID context for workflow validate --db\n  \
            -V, --version                  Print version\n  \
            -h, --help                     Print help\n\n\
          Exit Codes:\n  \
            0  Success\n  \
            1  Runtime / agent / network error\n  \
            2  Invalid CLI usage or missing prompt\n  \
-           3  --output-schema validation failed\n  \
+           3  Validation failed (--output-schema or workflow validate)\n  \
            4  Prompt timed out\n  \
            5  Requested agent not found",
         env!("CARGO_PKG_VERSION")
@@ -189,6 +202,7 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, CliError> {
         "-V" | "--version" => return Ok(CliCommand::Version),
         "agents" => return parse_agents_args(&args[1..]),
         "quota" => return parse_quota_args(&args[1..]),
+        "workflow" => return parse_workflow_args(&args[1..]),
         "run" => return parse_run_args(&args[1..]),
         _ => {}
     }
@@ -253,6 +267,70 @@ fn parse_quota_args(args: &[String]) -> Result<CliCommand, CliError> {
         i += 1;
     }
     Ok(CliCommand::Quota(opts))
+}
+
+fn parse_workflow_args(args: &[String]) -> Result<CliCommand, CliError> {
+    let Some(subcommand) = args.first() else {
+        return Err(CliError::usage(
+            "Missing subcommand for 'workflow'. Expected 'validate'.",
+        ));
+    };
+    match subcommand.as_str() {
+        "-h" | "--help" | "help" => Ok(CliCommand::Help),
+        "validate" => parse_workflow_validate_args(&args[1..]),
+        other => Err(CliError::usage(format!(
+            "Unknown subcommand for 'workflow': {other}"
+        ))),
+    }
+}
+
+fn parse_workflow_validate_args(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut opts = WorkflowValidateOptions {
+        paths: Vec::new(),
+        format: OutputFormat::Text,
+        strict: false,
+        db_path: None,
+        project_id: None,
+    };
+    let mut positional_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only {
+            opts.paths.push(PathBuf::from(arg));
+            i += 1;
+            continue;
+        }
+        match arg {
+            "-h" | "--help" => return Ok(CliCommand::Help),
+            "--strict" => opts.strict = true,
+            "--db" => opts.db_path = Some(PathBuf::from(next_value(args, &mut i, "--db")?)),
+            "--project" => opts.project_id = Some(next_value(args, &mut i, "--project")?),
+            "-f" | "--format" => {
+                let raw = next_value(args, &mut i, "--format")?;
+                opts.format = OutputFormat::parse(&raw).map_err(CliError::usage)?;
+            }
+            "--" => positional_only = true,
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::usage(format!(
+                    "Unknown option for 'workflow validate': {other}"
+                )));
+            }
+            other => opts.paths.push(PathBuf::from(other)),
+        }
+        i += 1;
+    }
+
+    if opts.paths.is_empty() {
+        return Err(CliError::usage(
+            "Missing path. Usage: helix-cli workflow validate <PATH>... [--format text|json] [--strict] [--db <PATH>] [--project <ID>]",
+        ));
+    }
+    if opts.project_id.is_some() && opts.db_path.is_none() {
+        return Err(CliError::usage("--project requires --db"));
+    }
+
+    Ok(CliCommand::WorkflowValidate(opts))
 }
 
 fn parse_run_args(args: &[String]) -> Result<CliCommand, CliError> {

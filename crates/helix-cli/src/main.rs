@@ -19,6 +19,7 @@ async fn main() {
         CliCommand::Run(o) => o.format,
         CliCommand::Agents(o) => o.format,
         CliCommand::Quota(o) => o.format,
+        CliCommand::WorkflowValidate(o) => o.format,
         _ => OutputFormat::Text,
     };
 

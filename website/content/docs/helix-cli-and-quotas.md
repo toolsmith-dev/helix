@@ -15,6 +15,7 @@ Helix ships with **`helix-cli`**, a headless command-line runner for executing y
 | `helix-cli [run] [OPTIONS] -p <PROMPT>` | Run a non-interactive prompt against a configured ACP agent (also accepts a positional prompt or piped `stdin`). |
 | `helix-cli agents [--db <PATH> \| --server <URL>] [--format text\|json]` | List configured ACP agents from a local database or remote `helix-server`. |
 | `helix-cli quota [--provider <NAME>] [--refresh] [--server <URL>] [--token <TOKEN>] [--format text\|json]` | Query rate-limit and quota status for supported model providers. |
+| `helix-cli workflow validate <PATH>... [--format text\|json] [--strict] [--db <PATH>] [--project <ID>]` | Validate workflow files (`.yaml`, `.yml`, `.md`) statically or with catalog-aware database checks. |
 
 ### Flags & Environment Variables
 
@@ -32,6 +33,8 @@ Helix ships with **`helix-cli`**, a headless command-line runner for executing y
 | `--permission-policy <POLICY>` | - | `deny-all` | Tool permission policy: `allow-all`, `read-only`, `deny-all`, or `allow:tool1,tool2` |
 | `-c`, `--config <KEY=VALUE>` | - | - | Set an ACP `configOption` (repeatable, e.g. `-c model=...`) |
 | `--timeout <SECONDS>` | - | `300` | Maximum execution time before timing out |
+| `--strict` | - | `false` | Treat workflow validation warnings as failures (`workflow validate`) |
+| `--project <ID>` | - | - | Project ID context for `workflow validate --db` (requires `--db`) |
 | `-V`, `--version` | - | - | Print `helix-cli` version |
 | `-h`, `--help` | - | - | Print CLI usage help |
 
@@ -62,6 +65,22 @@ helix-cli -a "Claude Code" \
 
 Pass `--ndjson` (or `--format ndjson`) when you want line-delimited JSON events streamed to stdout as the agent works.
 
+#### Validate Workflows (`workflow validate`)
+
+Validate one or more workflow files or directories recursively. Directories collect `.yaml`, `.yml`, and `.md` files in deterministic sorted order and ignore other extensions:
+
+```bash
+# Static validation of every workflow in a directory
+helix-cli workflow validate .helix/workflows
+
+# Machine-readable validation for CI
+helix-cli workflow validate .helix/workflows/feature-development.yaml --format json
+```
+
+Text output prints per-file status plus each diagnostic (severity, code, line number when present, field path, and message) and a final valid/invalid summary. JSON output prints one object with top-level `valid`, `strict`, `files`, and flattened `diagnostics` (each including `file`).
+
+Pass `--db <PATH>` to run catalog-aware checks for agent references, model availability, and target nodes. `--project <ID>` supplies project context and requires `--db`. Pass `--strict` to treat warnings as failures. Invalid workflows exit with code `3` while still writing JSON to stdout.
+
 #### Run Against a Remote `helix-server`
 
 Point `helix-cli` at an always-on [headless `helix-server`](remote-headless-pwa) using `--server` and `--token` (or `HELIX_SERVER_URL` and `HELIX_SERVER_TOKEN`):
@@ -83,7 +102,7 @@ helix-cli -a "Codex" --cwd /srv/my-repo -p "Run cargo test and report any failur
 | `0` | Success |
 | `1` | Runtime, agent, or network error |
 | `2` | Invalid CLI usage or missing prompt |
-| `3` | `--output-schema` validation failed |
+| `3` | Workflow or schema validation failed (`--output-schema` or `workflow validate`) |
 | `4` | Execution timed out (`--timeout` exceeded) |
 | `5` | Specified agent not found |
 
