@@ -1077,7 +1077,7 @@ Instructions:
 
 /// Ensure `session_id` uses `agent_id`, skipping the session reset when the
 /// session already has that agent (trimmed, non-empty comparison).
-pub async fn ensure_session_agent(
+async fn ensure_session_agent(
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: &str,
