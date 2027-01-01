@@ -3135,6 +3135,7 @@ stages:
     let child = service::get_session(&fx.db, child_id.clone())
         .await
         .expect("created child session");
+    assert_eq!(result["title"], json!("Workflow Child Session"));
     assert_eq!(child.title, "Workflow Child Session");
     assert_eq!(child.project_id.as_deref(), Some(fx.project.id.as_str()));
     assert_eq!(

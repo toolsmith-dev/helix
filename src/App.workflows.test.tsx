@@ -461,7 +461,7 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
       project_id: "p2",
       parent_session_id: "cap-app-ws",
       session_kind: "standard",
-      title: "Workflow: Skyward Release",
+      title: "Skyward Release: Ship skyward",
     };
     vi.mocked(api.createSession).mockResolvedValue(childSession);
     vi.mocked(api.startWorkflowRun).mockResolvedValue({
@@ -530,7 +530,7 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     });
     expect(api.createSession).toHaveBeenCalledWith(
       "p2",
-      "Workflow: Skyward Release",
+      "Skyward Release: Ship skyward",
       undefined,
       undefined,
       undefined,

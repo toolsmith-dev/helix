@@ -605,6 +605,14 @@ async fn app_start_workflow_mcp_auto_creates_linked_session_and_runs_end_to_end(
     let auto_sess = service::get_session(&db, auto_session_id.clone())
         .await
         .expect("auto-created session exists");
+    assert_eq!(
+        auto_sess.title,
+        "Deterministic Runtime Check Flow: mcp-e2e"
+    );
+    assert_eq!(
+        data["title"],
+        json!("Deterministic Runtime Check Flow: mcp-e2e")
+    );
     assert_eq!(auto_sess.project_id.as_deref(), Some(project.id.as_str()));
     assert_eq!(
         auto_sess.parent_session_id.as_deref(),

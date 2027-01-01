@@ -3,6 +3,7 @@ import type { Project, WorkflowSummary } from "../types";
 import {
   buildInitialWorkflowInputs,
   collectWorkflowLaunchInputs,
+  deriveWorkflowRunTitle,
   filterWorkflowsForPicker,
   findPrimaryWorkflowInput,
   formatWorkflowPipelineSummary,
@@ -11,6 +12,7 @@ import {
   resolveWorkflowLaunchProject,
   resolveWorkflowProjectName,
   validateWorkflowInputs,
+  WORKFLOW_RUN_TITLE_MAX_CHARS,
 } from "./workflowComposer";
 
 function makeWorkflow(overrides: Partial<WorkflowSummary> = {}): WorkflowSummary {
@@ -530,6 +532,206 @@ describe("workflowComposer", () => {
       expect(
         filterWorkflowsForPicker(workflows, "deploy", projects).map((w) => w.slug),
       ).toEqual(["deploy", "cloud-deploy"]);
+    });
+  });
+
+  describe("deriveWorkflowRunTitle", () => {
+    it("prefers the primary input fragment over required secondary inputs", () => {
+      const wf = makeWorkflow();
+      expect(
+        deriveWorkflowRunTitle(wf, {
+          issue: "#370",
+          goal: "Ship the workflow in a child workstream",
+        }),
+      ).toBe("Feature Ship Pipeline: Ship the workflow in a child workstr…");
+      expect(
+        deriveWorkflowRunTitle(wf, { issue: "#370", goal: "Build title helper" }),
+      ).toBe("Feature Ship Pipeline: Build title helper");
+    });
+
+    it("uses goalOverride ahead of primary input and required inputs", () => {
+      const wf = makeWorkflow();
+      expect(
+        deriveWorkflowRunTitle(
+          wf,
+          { issue: "#370", goal: "Primary goal" },
+          { goalOverride: "  Override   goal. " },
+        ),
+      ).toBe("Feature Ship Pipeline: Override goal");
+      expect(
+        deriveWorkflowRunTitle(
+          wf,
+          { issue: "#370", goal: "Primary goal" },
+          { goalOverride: "   " },
+        ),
+      ).toBe("Feature Ship Pipeline: Primary goal");
+    });
+
+    it("falls back to the first required string or text input and ignores booleans and numbers", () => {
+      const wf = makeWorkflow({
+        name: "Runtime Check Flow",
+        inputs: {
+          a_flag: { type: "boolean", required: true },
+          b_count: { type: "number", required: true },
+          c_tag: { type: "string", label: "Build Tag", required: true },
+          d_notes: { type: "text", required: true },
+        },
+      });
+      expect(
+        deriveWorkflowRunTitle(wf, {
+          a_flag: true,
+          b_count: 3,
+          c_tag: "mcp-e2e",
+          d_notes: "Later",
+        }),
+      ).toBe("Runtime Check Flow: mcp-e2e");
+    });
+
+    it("returns the generic Workflow fallback when no inputs or values exist", () => {
+      expect(deriveWorkflowRunTitle(makeWorkflow({ inputs: {} }), {})).toBe(
+        "Workflow: Feature Ship Pipeline",
+      );
+      expect(deriveWorkflowRunTitle(null, null)).toBe("Workflow: Workflow");
+      const emptyValues = makeWorkflow({
+        name: "Empty Flow",
+        inputs: {
+          flag: { type: "boolean", required: true },
+          count: { type: "number", required: true },
+          note: { type: "string", required: true },
+        },
+      });
+      expect(
+        deriveWorkflowRunTitle(emptyValues, {
+          flag: true,
+          count: 4,
+          note: "   ",
+        }),
+      ).toBe("Workflow: Empty Flow");
+    });
+
+    it("normalizes whitespace, quotes, and trailing punctuation in the fragment", () => {
+      const wf = makeWorkflow({
+        inputs: { goal: { type: "text", primary: true } },
+      });
+      expect(
+        deriveWorkflowRunTitle(wf, {
+          goal: '  "Ship\n  the\tworkflow."  ',
+        }),
+      ).toBe("Feature Ship Pipeline: Ship the workflow");
+      expect(
+        deriveWorkflowRunTitle(wf, { goal: "`  Fix   the   loop  `" }),
+      ).toBe("Feature Ship Pipeline: Fix the loop");
+      expect(
+        deriveWorkflowRunTitle(wf, { goal: "'Tag release.,:;'" }),
+      ).toBe("Feature Ship Pipeline: Tag release");
+    });
+
+    it("uses primary or required defaults when supplied values are absent", () => {
+      const primaryDefault = makeWorkflow({
+        inputs: {
+          goal: {
+            type: "text",
+            primary: true,
+            default: "Default primary goal",
+          },
+        },
+      });
+      expect(deriveWorkflowRunTitle(primaryDefault, {})).toBe(
+        "Feature Ship Pipeline: Default primary goal",
+      );
+      expect(deriveWorkflowRunTitle(primaryDefault, { goal: "   " })).toBe(
+        "Feature Ship Pipeline: Default primary goal",
+      );
+
+      const requiredDefault = makeWorkflow({
+        name: "Deploy Flow",
+        inputs: {
+          version: { type: "string", required: true, default: "v0.4.0" },
+        },
+      });
+      expect(deriveWorkflowRunTitle(requiredDefault, {})).toBe(
+        "Deploy Flow: v0.4.0",
+      );
+    });
+
+    it("skips bracketed and internal fragment values", () => {
+      const wf = makeWorkflow({
+        name: "Internal Guard",
+        inputs: {
+          goal: { type: "text", primary: true },
+          note: { type: "string", required: true },
+        },
+      });
+      expect(
+        deriveWorkflowRunTitle(wf, {
+          goal: "[Host Environment]",
+          note: "Helix 0-Token Wakeups",
+        }),
+      ).toBe("Workflow: Internal Guard");
+    });
+
+    it("truncates to 60 code points with the ellipsis inside the budget", () => {
+      expect(
+        "Feature Ship Pipeline: Ship the workflow in a child workstr…".length,
+      ).toBe(60);
+      const wf = makeWorkflow({
+        inputs: { goal: { type: "text", primary: true } },
+      });
+      const emojiGoal = "🚀".repeat(80);
+      const title = deriveWorkflowRunTitle(wf, { goal: emojiGoal });
+      expect([...title].length).toBe(WORKFLOW_RUN_TITLE_MAX_CHARS);
+      expect(title.endsWith("…")).toBe(true);
+      expect([...title][WORKFLOW_RUN_TITLE_MAX_CHARS - 2]).toBe("🚀");
+      const ascii = deriveWorkflowRunTitle(wf, { goal: "a".repeat(120) });
+      expect([...ascii].length).toBe(60);
+      expect(ascii.endsWith("…")).toBe(true);
+      expect(
+        deriveWorkflowRunTitle(
+          makeWorkflow({
+            name: "N".repeat(50),
+            inputs: { goal: { type: "text", primary: true } },
+          }),
+          { goal: "Ship it" },
+        ),
+      ).toBe(`${"N".repeat(50)}: Ship it`);
+    });
+
+    it("falls back to Workflow: {name} truncated when the name leaves too little fragment budget", () => {
+      const longName = "Q".repeat(70);
+      const wf = makeWorkflow({
+        name: longName,
+        inputs: { goal: { type: "text", primary: true } },
+      });
+      const title = deriveWorkflowRunTitle(wf, { goal: "Ship it" });
+      expect(title).toBe(`Workflow: ${"Q".repeat(49)}…`);
+      expect([...title].length).toBe(WORKFLOW_RUN_TITLE_MAX_CHARS);
+      expect(title).not.toContain("Ship it");
+
+      const overBudget = "N".repeat(51);
+      expect(
+        deriveWorkflowRunTitle(
+          makeWorkflow({
+            name: overBudget,
+            inputs: { goal: { type: "text", primary: true } },
+          }),
+          { goal: "Ship it" },
+        ),
+      ).toBe(`Workflow: ${"N".repeat(49)}…`);
+    });
+
+    it("falls back to the workflowId tail when the workflow name is blank or missing", () => {
+      expect(
+        deriveWorkflowRunTitle(
+          { name: "  ", inputs: {} },
+          {},
+          { workflowId: "repo:p2:release-cut" },
+        ),
+      ).toBe("Workflow: release-cut");
+      expect(
+        deriveWorkflowRunTitle(null, null, {
+          workflowId: "repo:p2:skyward-release",
+        }),
+      ).toBe("Workflow: skyward-release");
     });
   });
 });

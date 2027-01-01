@@ -19,11 +19,142 @@ export interface WorkflowInputValidationResult {
   missingPrimary: boolean;
 }
 
+/** Maximum number of Unicode code points kept in a workflow run session title. */
+export const WORKFLOW_RUN_TITLE_MAX_CHARS = 60;
+const WORKFLOW_TITLE_FRAGMENT_MIN_BUDGET = 8;
+
+function collapseWorkflowTitleWhitespace(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ");
+}
+
+function stripSurroundingWorkflowTitleQuotes(raw: string): string {
+  let current = raw;
+  while (current.length >= 2) {
+    const first = current[0];
+    const last = current[current.length - 1];
+    if (first === last && (first === '"' || first === "'" || first === "`")) {
+      current = current.slice(1, -1).trim();
+    } else {
+      break;
+    }
+  }
+  return current;
+}
+
+function isInternalOrBracketedWorkflowTitle(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) return true;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("[helix ")) return true;
+  const markers = [
+    "0-token wakeups",
+    "0-token wakeup",
+    "helix wakeups",
+    "helix-wakeups",
+    "helix-native wakeup",
+    "helix agent teamwork",
+  ];
+  return markers.some((marker) => lower.includes(marker));
+}
+
+function normalizeWorkflowTitleFragment(raw: string): string | null {
+  const collapsed = collapseWorkflowTitleWhitespace(raw);
+  if (!collapsed) return null;
+  const unquoted = stripSurroundingWorkflowTitleQuotes(collapsed);
+  const trimmed = unquoted.replace(/[.,:;]+$/u, "").trimEnd();
+  if (!trimmed || isInternalOrBracketedWorkflowTitle(trimmed)) return null;
+  return trimmed;
+}
+
+function valueAsWorkflowTitleFragment(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return normalizeWorkflowTitleFragment(value);
+}
+
+function workflowTitleFragment(
+  inputs: Record<string, WorkflowInputSpec> | null | undefined,
+  values: Record<string, unknown> | null | undefined,
+  goalOverride?: string | null,
+): string | null {
+  const valueMap = values ?? {};
+  if (typeof goalOverride === "string") {
+    const goalFragment = normalizeWorkflowTitleFragment(goalOverride);
+    if (goalFragment) return goalFragment;
+  }
+
+  const primary = findPrimaryWorkflowInput({
+    inputs: inputs ?? undefined,
+  });
+  if (primary) {
+    const primaryValue = valueAsWorkflowTitleFragment(valueMap[primary.key]);
+    if (primaryValue) return primaryValue;
+    const primaryDefault = valueAsWorkflowTitleFragment(primary.spec.default);
+    if (primaryDefault) return primaryDefault;
+  }
+
+  for (const [key, spec] of Object.entries(inputs ?? {})) {
+    if (!spec.required) continue;
+    if (spec.type !== "string" && spec.type !== "text") continue;
+    const supplied = valueAsWorkflowTitleFragment(valueMap[key]);
+    if (supplied) return supplied;
+    const fallback = valueAsWorkflowTitleFragment(spec.default);
+    if (fallback) return fallback;
+  }
+  return null;
+}
+
+function normalizeWorkflowTitleName(
+  workflowName: string | null | undefined,
+  workflowId?: string | null,
+): string {
+  const collapsed = collapseWorkflowTitleWhitespace(workflowName ?? "");
+  if (collapsed) return collapsed;
+  const idTail = (workflowId ?? "").split(":").pop() ?? "";
+  const tail = collapseWorkflowTitleWhitespace(idTail);
+  if (tail) return tail;
+  return "Workflow";
+}
+
+function truncateWorkflowTitle(raw: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  const chars = [...raw];
+  if (chars.length <= maxChars) return raw;
+  return `${chars.slice(0, maxChars - 1).join("")}…`;
+}
+
+/**
+ * Deterministically derive an auto-created workflow run session title from the
+ * workflow name and its primary input / goal override. Mirrors the Rust helper
+ * `derive_workflow_run_title` in `crates/helix-core/src/workflows/title.rs`.
+ */
+export function deriveWorkflowRunTitle(
+  workflow: Pick<WorkflowSummary, "name" | "inputs"> | null | undefined,
+  inputs: Record<string, unknown> | null | undefined,
+  options?: { workflowId?: string | null; goalOverride?: string | null },
+): string {
+  const name = normalizeWorkflowTitleName(workflow?.name, options?.workflowId);
+  const fragment = workflowTitleFragment(
+    workflow?.inputs,
+    inputs,
+    options?.goalOverride,
+  );
+  const nameChars = [...name].length;
+  const fragmentBudget = Math.max(
+    0,
+    WORKFLOW_RUN_TITLE_MAX_CHARS - (nameChars + 2),
+  );
+  const useFragment =
+    fragment !== null && fragmentBudget >= WORKFLOW_TITLE_FRAGMENT_MIN_BUDGET;
+  const base = useFragment ? `${name}: ${fragment}` : `Workflow: ${name}`;
+  return truncateWorkflowTitle(base, WORKFLOW_RUN_TITLE_MAX_CHARS);
+}
+
 /**
  * Find the workflow's primary text/string input bound directly to the main composer textarea.
  */
 export function findPrimaryWorkflowInput(
-  workflow: WorkflowSummary | null | undefined,
+  workflow: Pick<WorkflowSummary, "inputs"> | null | undefined,
 ): PrimaryWorkflowInput | null {
   if (!workflow?.inputs) return null;
   for (const [key, spec] of Object.entries(workflow.inputs)) {

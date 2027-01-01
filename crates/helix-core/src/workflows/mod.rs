@@ -10,6 +10,7 @@ pub mod schema;
 pub mod schema_contract;
 pub mod store;
 pub mod template;
+pub mod title;
 pub mod validator;
 pub mod webhooks;
 
@@ -104,6 +105,12 @@ pub use template::{
     parse_output_schema_json, populate_resolved_task_fields, resolve_task_prompt_fields,
     task_has_template_placeholders, validate_and_resolve_inputs, validate_step_outputs,
     TemplateContext, TemplateLoopContext, TemplateRunContext,
+};
+pub use title::{
+    build_workflow_run_title_prompt, derive_workflow_run_title,
+    derive_workflow_run_title_detailed, should_refine_workflow_run_title,
+    workflow_title_fragment, WorkflowRunTitle, WORKFLOW_RUN_TITLE_MAX_CHARS,
+    WORKFLOW_TITLE_PROMPT_VALUE_MAX_CHARS,
 };
 pub use validator::{
     validate_definition, validate_definition_with_db, validate_definition_with_db_scoped,

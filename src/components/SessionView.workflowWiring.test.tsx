@@ -802,7 +802,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       project_id: "proj-helix",
       parent_session_id: captainSession.id,
       session_kind: "standard",
-      title: "Workflow: Feature Ship Pipeline",
+      title: "Feature Ship Pipeline: Ship the workflow in a child workstr…",
     };
     const onOpenSession = vi.fn();
     vi.mocked(api.createSession).mockResolvedValue(childSession);
@@ -847,7 +847,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     ).not.toBeInTheDocument();
     expect(api.createSession).toHaveBeenCalledWith(
       "proj-helix",
-      "Workflow: Feature Ship Pipeline",
+      "Feature Ship Pipeline: Ship the workflow in a child workstr…",
       undefined,
       undefined,
       undefined,
@@ -868,6 +868,70 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
           issue: "#370",
           goal: "Ship the workflow in a child workstream",
         }),
+      }),
+    );
+  });
+
+  it("falls back to the generic Workflow title when a captain launches a workflow with no primary or inputs", async () => {
+    const captainSession: Session = {
+      ...projectSession,
+      id: "sess-cap-wf-empty",
+      session_kind: "captain",
+    };
+    const emptyWorkflow: WorkflowSummary = {
+      ...featureShipWorkflow,
+      workflowId: "repo:empty-flow",
+      slug: "empty-flow",
+      name: "Empty Flow",
+      inputs: {},
+    };
+    vi.mocked(api.listWorkflows).mockResolvedValue([emptyWorkflow]);
+    const childSession: Session = {
+      ...projectSession,
+      id: "child-wf-empty",
+      project_id: "proj-helix",
+      parent_session_id: captainSession.id,
+      session_kind: "standard",
+      title: "Workflow: Empty Flow",
+    };
+    const onOpenSession = vi.fn();
+    vi.mocked(api.createSession).mockResolvedValue(childSession);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-empty-flow"));
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+      expect(onOpenSession).toHaveBeenCalledWith("child-wf-empty");
+    });
+    expect(api.createSession).toHaveBeenCalledWith(
+      "proj-helix",
+      "Workflow: Empty Flow",
+      undefined,
+      undefined,
+      undefined,
+      "sess-cap-wf-empty",
+    );
+    expect(api.startWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "child-wf-empty",
+        workflowId: "repo:empty-flow",
+        projectId: "proj-helix",
+        goalOverride: null,
+        inputs: {},
       }),
     );
   });

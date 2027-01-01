@@ -176,6 +176,7 @@ import WorkflowLaunchBar, {
 import {
   buildInitialWorkflowInputs,
   collectWorkflowLaunchInputs,
+  deriveWorkflowRunTitle,
   findPrimaryWorkflowInput,
   formatWorkflowInputLabel,
   formatWorkflowPipelineSummary,
@@ -7942,11 +7943,14 @@ export default function SessionView({
           selectedWorkflow?.projectId ??
           session.project_id ??
           null;
-        const workflowName =
-          selectedWorkflow?.name?.trim() ||
-          launchPayload.workflowId.split(":").pop()?.trim() ||
-          launchPayload.workflowId;
-        const childTitle = `Workflow: ${workflowName}`.slice(0, 60);
+        const childTitle = selectedWorkflow
+          ? deriveWorkflowRunTitle(selectedWorkflow, launchPayload.inputs, {
+              workflowId: launchPayload.workflowId,
+              goalOverride: launchPayload.goalOverride,
+            })
+          : deriveWorkflowRunTitle(null, null, {
+              workflowId: launchPayload.workflowId,
+            });
         const workerNodeId = launchPayload.workerNodeId;
         const workerOptions =
           workerNodeId && workerNodeId.toLowerCase() !== "local"

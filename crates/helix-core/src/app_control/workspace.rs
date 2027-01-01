@@ -7564,6 +7564,20 @@ async fn rollback_created_workflow_session(
     }
 }
 
+/// Deferred AI refinement for an auto-created workflow session whose
+/// deterministic title fell back to `Workflow: {name}`.
+struct PendingWorkflowTitleRefinement {
+    session_id: String,
+    fallback_title: String,
+    workflow_name: String,
+    workflow_description: Option<String>,
+    project_name: Option<String>,
+    inputs: BTreeMap<String, crate::workflows::WorkflowInputSpec>,
+    values: BTreeMap<String, Value>,
+    agent_connection_id: Option<String>,
+    working_dir: Option<String>,
+}
+
 pub async fn handle_start_workflow(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7663,6 +7677,7 @@ pub async fn handle_start_workflow(
     };
 
     let mut created_session_id: Option<String> = None;
+    let mut pending_title_refinement: Option<PendingWorkflowTitleRefinement> = None;
     let mut pending_captain_child_announcement: Option<(String, Option<String>)> = None;
     let (
         session,
@@ -7885,14 +7900,17 @@ pub async fn handle_start_workflow(
                 }
             };
 
+            let title_result = crate::workflows::derive_workflow_run_title_detailed(
+                &workflow_record.summary.name,
+                Some(workflow_record.summary.workflow_id.as_str()),
+                &workflow_record.summary.inputs,
+                &inputs,
+                goal_override.as_deref(),
+            );
+            let derived_title = title_result.title.clone();
             let title = title_arg
                 .map(str::to_string)
-                .unwrap_or_else(|| {
-                    format!(
-                        "Workflow: {}",
-                        truncate_chars(&workflow_record.summary.name, 60)
-                    )
-                });
+                .unwrap_or_else(|| derived_title.clone());
 
             let mut created = service::create_session_with_worker(
                 ctx.db,
@@ -7904,6 +7922,38 @@ pub async fn handle_start_workflow(
             .await
             .map_err(AppControlError::action_failed)?;
             created_session_id = Some(created.id.clone());
+
+            let refinement_agent_id = created
+                .agent_connection_id
+                .clone()
+                .or_else(|| resolved_spawn.agent_id.clone());
+            if crate::workflows::should_refine_workflow_run_title(
+                title_arg.is_some(),
+                title_result.has_fragment,
+                is_remote_session,
+                refinement_agent_id.is_some(),
+            ) {
+                let working_dir = resolved_project
+                    .as_ref()
+                    .map(|p| p.working_dir.trim().to_string())
+                    .filter(|d| !d.is_empty());
+                let project_name = resolved_project
+                    .as_ref()
+                    .map(|p| p.name.trim().to_string())
+                    .filter(|n| !n.is_empty());
+                pending_title_refinement = Some(PendingWorkflowTitleRefinement {
+                    session_id: created.id.clone(),
+                    fallback_title: derived_title.clone(),
+                    workflow_name: workflow_record.summary.name.clone(),
+                    workflow_description: Some(workflow_record.summary.description.clone())
+                        .filter(|d| !d.trim().is_empty()),
+                    project_name,
+                    inputs: workflow_record.summary.inputs.clone(),
+                    values: inputs.clone(),
+                    agent_connection_id: refinement_agent_id,
+                    working_dir,
+                });
+            }
 
             if !resolved_spawn.config_overrides.is_empty() {
                 service::merge_session_config_overrides(
@@ -8009,6 +8059,44 @@ pub async fn handle_start_workflow(
             return Err(workflow_launch_error_to_app_control(err));
         }
     };
+    if let Some(refinement) = pending_title_refinement.take() {
+        let db_bg = ctx.db.clone();
+        let sink_bg = ctx.sink.cloned();
+        let secret_store_bg = Arc::clone(&ctx.acp_manager.secret_store);
+        tokio::spawn(async move {
+            let prompt = crate::workflows::build_workflow_run_title_prompt(
+                &refinement.workflow_name,
+                refinement.workflow_description.as_deref(),
+                refinement.project_name.as_deref(),
+                &refinement.inputs,
+                &refinement.values,
+            );
+            let Ok((raw, _)) = service::run_ephemeral_acp_prompt(
+                &db_bg,
+                secret_store_bg.as_ref(),
+                refinement.agent_connection_id,
+                refinement.working_dir,
+                prompt,
+                std::time::Duration::from_secs(20),
+            )
+            .await
+            else {
+                return;
+            };
+            let generated = service::sanitize_generated_title(&raw);
+            if generated.is_empty() || service::is_default_session_title(&generated) {
+                return;
+            }
+            let _ = service::apply_auto_generated_session_title(
+                &db_bg,
+                sink_bg.as_ref(),
+                &refinement.session_id,
+                &generated,
+                Some(&refinement.fallback_title),
+            )
+            .await;
+        });
+    }
     // Defer the Captain child `created` announcement and session-list refresh
     // until the launch has succeeded, so a failed launch never tells Captain or
     // the UI that a child workstream was spawned.
