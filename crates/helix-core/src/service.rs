@@ -17809,6 +17809,23 @@ pub async fn send_local_prompt(
     outcome.map(|_| ())
 }
 
+struct TerminalPromptUpdateObserver {
+    inner: Arc<dyn EventSink>,
+    terminal_seen: Arc<AtomicBool>,
+}
+
+impl EventSink for TerminalPromptUpdateObserver {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == "prompt-update" {
+            let update_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+            if update_type == "error" || update_type == "stop" {
+                self.terminal_seen.store(true, Ordering::Release);
+            }
+        }
+        self.inner.emit(event, payload);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_prompt_inner(
     sink: Option<Arc<dyn EventSink>>,
@@ -17823,11 +17840,18 @@ async fn send_prompt_inner(
     hooks: PromptTurnHooks,
 ) -> Result<TurnCompletion, String> {
     let mut reporter = TurnStartReporter::new(hooks);
+    let terminal_prompt_update_seen = Arc::new(AtomicBool::new(false));
+    let observed_sink = sink.clone().map(|inner| {
+        Arc::new(TerminalPromptUpdateObserver {
+            inner,
+            terminal_seen: Arc::clone(&terminal_prompt_update_seen),
+        }) as Arc<dyn EventSink>
+    });
     let result = Box::pin(send_prompt_inner_impl(
-        sink,
+        observed_sink,
         db,
         acp_manager,
-        session_id,
+        session_id.clone(),
         content,
         attachments,
         allow_remote_routing,
@@ -17843,6 +17867,18 @@ async fn send_prompt_inner(
                 Ok(_) => Ok(()),
             };
             let _ = tx.send(signal);
+        }
+    }
+    if let Err(err) = &result {
+        if !terminal_prompt_update_seen.load(Ordering::Acquire) {
+            crate::captain::notify_captain_child_session_error(
+                db,
+                acp_manager,
+                sink.as_ref(),
+                &session_id,
+                err,
+            )
+            .await;
         }
     }
     result

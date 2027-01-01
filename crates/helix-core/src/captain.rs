@@ -3756,6 +3756,97 @@ async fn resolve_captain_child_target(db: &Db, child_session_id: &str) -> Option
     })
 }
 
+/// Maximum character length of a child pre-turn failure Captain summary.
+pub const CAPTAIN_CHILD_FAILURE_SUMMARY_MAX_CHARS: usize = 600;
+
+fn normalize_child_error_summary_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Notify a parent Captain session (if any) when a child session fails without
+/// emitting a terminal `prompt-update` event (for example ACP spawn/init failure,
+/// remote worker resolution failure, or initial dispatch failure).
+pub async fn notify_captain_child_session_error(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    child_session_id: &str,
+    error_text: &str,
+) {
+    let Some(CaptainChildTarget {
+        child,
+        parent_id,
+        project_name,
+    }) = resolve_captain_child_target(db, child_session_id).await
+    else {
+        return;
+    };
+    if child
+        .session_kind
+        .eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
+    {
+        return;
+    }
+
+    let category = child
+        .failure_category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let prefix = match category {
+        Some(cat) => format!("Child session failed (category: {})", cat),
+        None => "Child session failed".to_string(),
+    };
+    let detail_budget = CAPTAIN_CHILD_FAILURE_SUMMARY_MAX_CHARS
+        .saturating_sub(prefix.chars().count() + 2);
+    let detail = truncate_preview(
+        &normalize_child_error_summary_text(error_text),
+        detail_budget,
+    );
+    let text = if detail.is_empty() {
+        prefix
+    } else {
+        format!("{}: {}", prefix, detail)
+    };
+
+    let now = Utc::now().to_rfc3339();
+    emit_captain_child_event(
+        sink,
+        CaptainChildEventPayload {
+            captain_session_id: parent_id.clone(),
+            child_session_id: child.id.clone(),
+            child_title: child.title.clone(),
+            project_id: child.project_id.clone(),
+            project_name: project_name.clone(),
+            worktree_branch: child.worktree_branch.clone(),
+            event_kind: CaptainChildEventKind::Error.ui_event_kind().to_string(),
+            summary: Some(text.clone()),
+            timestamp: now.clone(),
+        },
+    );
+
+    acp_manager
+        .captain_manager
+        .enqueue_child_event_durable(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+            CaptainPendingChildEvent {
+                captain_session_id: parent_id,
+                child_session_id: child.id.clone(),
+                child_title: child.title.clone(),
+                project_id: child.project_id.clone(),
+                project_name,
+                worktree_branch: child.worktree_branch.clone(),
+                event_kind: CaptainChildEventKind::Error,
+                summary: Some(text),
+                timestamp: now,
+                requeue_on_loop_guard: false,
+            },
+        )
+        .await;
+}
+
 /// Notify a parent Captain session (if any) when a child Teamwork run reaches a
 /// terminal state (`completed` / `failed`), enqueueing a debounced Captain wakeup.
 pub async fn notify_captain_teamwork_run_event(
