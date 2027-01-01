@@ -152,7 +152,7 @@ fn unsupported_client_method_error(id: Value) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-mod win_job {
+pub(crate) mod win_job {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::os::windows::io::RawHandle;

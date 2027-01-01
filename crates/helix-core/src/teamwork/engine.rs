@@ -3623,6 +3623,8 @@ fn terminate_shell_check_process_tree(_pid: u32) {}
 /// `retry_teamwork_task`) before the child exits cleanly.
 struct ShellCheckProcessGuard {
     pid: Option<u32>,
+    #[cfg(target_os = "windows")]
+    job: Option<crate::acp::transports::win_job::WindowsJobObject>,
     stdout_abort: Option<tokio::task::AbortHandle>,
     stderr_abort: Option<tokio::task::AbortHandle>,
 }
@@ -3631,9 +3633,16 @@ impl ShellCheckProcessGuard {
     fn new(pid: Option<u32>) -> Self {
         Self {
             pid,
+            #[cfg(target_os = "windows")]
+            job: None,
             stdout_abort: None,
             stderr_abort: None,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn attach_job(&mut self, job: Option<crate::acp::transports::win_job::WindowsJobObject>) {
+        self.job = job;
     }
 
     fn attach_stream_aborts(
@@ -3645,8 +3654,31 @@ impl ShellCheckProcessGuard {
         self.stderr_abort = Some(stderr_abort);
     }
 
+    /// Terminates the shell process and every descendant it spawned.
+    fn terminate_tree(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(job) = self.job.take() {
+                // `TerminateJobObject` kills every process assigned to the job, including
+                // grandchildren created around the same instant, and dropping the handle
+                // also triggers `KILL_ON_JOB_CLOSE` as a backstop. The snapshot-based
+                // `taskkill /T` fallback can miss a child spawned between snapshot and kill.
+                job.terminate();
+                drop(job);
+                self.pid = None;
+                return;
+            }
+        }
+        if let Some(pid) = self.pid.take() {
+            terminate_shell_check_process_tree(pid);
+        }
+    }
+
+    /// Clean-exit path: the direct shell process already exited, so kill any lingering
+    /// background descendants (Windows job close / Unix process-group kill) to prevent
+    /// orphan leaks and pipe handles held open past the check.
     fn disarm(&mut self) {
-        self.pid = None;
+        self.terminate_tree();
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
@@ -3654,9 +3686,7 @@ impl ShellCheckProcessGuard {
 
 impl Drop for ShellCheckProcessGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            terminate_shell_check_process_tree(pid);
-        }
+        self.terminate_tree();
         if let Some(handle) = self.stdout_abort.take() {
             handle.abort();
         }
@@ -3668,8 +3698,8 @@ impl Drop for ShellCheckProcessGuard {
 
 /// Executes a Deterministic Shell Check command natively via the platform shell
 /// (`powershell.exe -NoProfile -NonInteractive -Command` with `CREATE_NO_WINDOW` on Windows,
-/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout/abort, and
-/// bounded stdout/stderr capture.
+/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout, abort, or
+/// exit, and bounded stdout/stderr capture.
 pub async fn run_shell_check_command(
     command: &str,
     cwd: Option<&str>,
@@ -3725,9 +3755,15 @@ pub async fn run_shell_check_command(
     };
 
     // IMPORTANT: `proc_guard` MUST be declared after `child` so Rust drops `proc_guard` BEFORE
-    // `child` on future cancellation/abort — terminating grandchildren via `taskkill /T` (or
-    // Unix `-pgid`) while the parent shell PID is still alive.
+    // `child` on future cancellation/abort, terminating descendant processes (Windows Job
+    // Object, or Unix `-pgid` / `taskkill /T` fallback) while the parent shell PID is alive.
     let mut proc_guard = ShellCheckProcessGuard::new(child.id());
+    // Attach the shell process to a Job Object immediately after spawn so the whole
+    // descendant tree can be terminated atomically (children inherit job membership).
+    #[cfg(target_os = "windows")]
+    proc_guard.attach_job(child.raw_handle().and_then(|handle| {
+        crate::acp::transports::win_job::WindowsJobObject::attach_to_process(handle)
+    }));
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -3766,11 +3802,7 @@ pub async fn run_shell_check_command(
             }
         }
         Ok(Err(err)) => {
-            if let Some(pid) = proc_guard.pid {
-                let _ =
-                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
-                        .await;
-            }
+            proc_guard.terminate_tree();
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
@@ -3789,11 +3821,7 @@ pub async fn run_shell_check_command(
             }
         }
         Err(_) => {
-            if let Some(pid) = proc_guard.pid {
-                let _ =
-                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
-                        .await;
-            }
+            proc_guard.terminate_tree();
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;

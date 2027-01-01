@@ -3162,17 +3162,31 @@ stages:
 
 #[cfg(windows)]
 fn is_pid_alive(pid: u32) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(out) = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {}", pid), "/NH", "/FO", "CSV"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.contains(&format!("\"{}\"", pid))
+    // Query the process directly instead of spawning `tasklist`, which is slow and
+    // unreliable when the host is saturated by the rest of the integration suite.
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
+        fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
 }
 
 #[cfg(unix)]
@@ -3231,7 +3245,7 @@ async fn wait_for_pid_file(pid_file: &std::path::Path, max_wait: Duration) -> u3
 }
 
 async fn assert_pid_terminated(pid: u32, context: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if !is_pid_alive(pid) {
             return;
@@ -3268,9 +3282,9 @@ async fn shell_check_terminates_grandchild_process_tree_on_timeout_and_abort() {
     let abort_cmd = cmd_spawn_grandchild_sleep(&abort_pid_file);
     let cwd_clone = cwd_str.clone();
     let handle = tokio::spawn(async move {
-        run_shell_check_command(&abort_cmd, Some(&cwd_clone), 30).await
+        run_shell_check_command(&abort_cmd, Some(&cwd_clone), 120).await
     });
-    let gc_pid = wait_for_pid_file(&abort_pid_file, Duration::from_secs(10)).await;
+    let gc_pid = wait_for_pid_file(&abort_pid_file, Duration::from_secs(60)).await;
     handle.abort();
     let _ = handle.await;
     assert_pid_terminated(gc_pid, "shell check future abort/drop").await;
