@@ -3733,16 +3733,37 @@ async fn dispatch_initial_remote_bound_turn(
                                     {
                                         remote_working_dir_out = Some(rwd.to_string());
                                     }
+                                    let resolved_agent_id = payload
+                                        .get("agentConnectionId")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty());
                                     let early_now = Utc::now();
-                                    let _ = query(
-                                        "UPDATE sessions SET remote_session_id = ?, remote_working_dir = COALESCE(?, remote_working_dir), updated_at = ? WHERE id = ?",
+                                    if let Ok(updated) = query(
+                                        "UPDATE sessions SET remote_session_id = ?, remote_working_dir = COALESCE(?, remote_working_dir), remote_agent_connection_id = COALESCE(remote_agent_connection_id, ?), updated_at = ? WHERE id = ?",
                                     )
                                     .bind(rsid)
                                     .bind(&remote_working_dir_out)
+                                    .bind(resolved_agent_id)
                                     .bind(&early_now)
                                     .bind(&session.id)
                                     .execute(db)
-                                    .await;
+                                    .await
+                                    {
+                                        if updated.rows_affected() > 0 {
+                                            if let Ok(refreshed) =
+                                                service::get_session(db, session.id.clone()).await
+                                            {
+                                                if let Some(s) = &sink {
+                                                    if let Ok(val) =
+                                                        serde_json::to_value(&refreshed)
+                                                    {
+                                                        s.emit("session-updated", val);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             "worker:acp_log" => {

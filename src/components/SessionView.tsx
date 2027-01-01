@@ -4006,9 +4006,18 @@ export default function SessionView({
   const [selectedRemoteAgentId, setSelectedRemoteAgentId] = useState<string>(
     () => session.remote_agent_connection_id ?? "",
   );
+  const [hasExplicitRemoteAgentChoice, setHasExplicitRemoteAgentChoice] =
+    useState<boolean>(() => Boolean(session.remote_agent_connection_id));
+  const [remoteWorkerAgentsNodeId, setRemoteWorkerAgentsNodeId] = useState<
+    string | null
+  >(null);
   const [remoteConfigOptions, setRemoteConfigOptions] = useState<
     SessionConfigOption[]
   >([]);
+  const [remoteConfigProbeError, setRemoteConfigProbeError] = useState<
+    string | null
+  >(null);
+  const [remoteConfigProbeTrigger, setRemoteConfigProbeTrigger] = useState(0);
   const [isLoadingRemoteConfigOptions, setIsLoadingRemoteConfigOptions] =
     useState(false);
   const [workerReachability, setWorkerReachability] =
@@ -4039,6 +4048,33 @@ export default function SessionView({
         : null,
     [workerNodes, effectiveWorkerNodeId],
   );
+  const activeProjectNodeMapping = useMemo(
+    () =>
+      effectiveWorkerNodeId
+        ? projectNodeMappings.find(
+            (m) =>
+              m.projectId === session.project_id &&
+              m.nodeId === effectiveWorkerNodeId,
+          ) ?? null
+        : null,
+    [projectNodeMappings, session.project_id, effectiveWorkerNodeId],
+  );
+  const effectiveRemoteWorkingDir = useMemo(() => {
+    const candidates = [
+      pendingRemoteWorkingDir,
+      session.remote_working_dir,
+      activeProjectNodeMapping?.remoteWorkingDir,
+    ];
+    for (const candidate of candidates) {
+      const trimmed = candidate?.trim();
+      if (trimmed) return trimmed;
+    }
+    return null;
+  }, [
+    pendingRemoteWorkingDir,
+    session.remote_working_dir,
+    activeProjectNodeMapping,
+  ]);
   const isProjectScopedCaptain = Boolean(isCaptainSession && session.project_id);
   const isWorkspaceCaptain = Boolean(isCaptainSession && !session.project_id);
   const targetedProject = useMemo(
@@ -7288,9 +7324,6 @@ export default function SessionView({
       (session.remote_sync_mode as import("../types").RemoteSyncMode | null) ??
         null,
     );
-    setSelectedRemoteAgentId(session.remote_agent_connection_id ?? "");
-    setRemoteWorkerAgents([]);
-    setRemoteConfigOptions([]);
     setPendingCancelError(null);
     if (sendNowWatchdogRef.current) {
       clearTimeout(sendNowWatchdogRef.current);
@@ -7301,8 +7334,14 @@ export default function SessionView({
     session.worker_node_id,
     session.remote_working_dir,
     session.remote_sync_mode,
-    session.remote_agent_connection_id,
   ]);
+
+  useEffect(() => {
+    setSelectedRemoteAgentId(session.remote_agent_connection_id ?? "");
+    setHasExplicitRemoteAgentChoice(Boolean(session.remote_agent_connection_id));
+    setRemoteConfigOptions([]);
+    setRemoteConfigProbeError(null);
+  }, [session.id, session.worker_node_id, session.remote_agent_connection_id]);
 
   useEffect(() => {
     return () => {
@@ -7316,12 +7355,16 @@ export default function SessionView({
   useEffect(() => {
     if (!effectiveWorkerNodeId) {
       setRemoteWorkerAgents([]);
+      setRemoteWorkerAgentsNodeId(null);
       setRemoteConfigOptions([]);
+      setRemoteConfigProbeError(null);
       setIsLoadingRemoteAgents(false);
       setWorkerReachability("checking");
       return;
     }
     let cancelled = false;
+    setRemoteWorkerAgents([]);
+    setRemoteWorkerAgentsNodeId(effectiveWorkerNodeId);
     setIsLoadingRemoteAgents(true);
     setWorkerReachability("checking");
     Promise.resolve(probeWorkerNode?.(effectiveWorkerNodeId))
@@ -7343,6 +7386,44 @@ export default function SessionView({
       cancelled = true;
     };
   }, [effectiveWorkerNodeId, workerProbeTrigger]);
+
+  useEffect(() => {
+    if (
+      !effectiveWorkerNodeId ||
+      hasExplicitRemoteAgentChoice ||
+      remoteWorkerAgentsNodeId !== effectiveWorkerNodeId ||
+      remoteWorkerAgents.length === 0
+    ) {
+      return;
+    }
+    const nodeDefaultId =
+      activeWorkerNode?.defaultAgentConnectionId?.trim() ?? "";
+    const nodeDefaultAgentId =
+      nodeDefaultId &&
+      remoteWorkerAgents.some((agent) => agent.id === nodeDefaultId)
+        ? nodeDefaultId
+        : "";
+    const preferredAgentId =
+      nodeDefaultAgentId ||
+      remoteWorkerAgents.find((agent) => agent.isDefault)?.id ||
+      (remoteWorkerAgents.length === 1 ? remoteWorkerAgents[0].id : "");
+    if (!preferredAgentId) return;
+    if (selectedRemoteAgentId !== preferredAgentId) {
+      setSelectedRemoteAgentId(preferredAgentId);
+    }
+  }, [
+    effectiveWorkerNodeId,
+    activeWorkerNode?.defaultAgentConnectionId,
+    remoteWorkerAgentsNodeId,
+    remoteWorkerAgents,
+    hasExplicitRemoteAgentChoice,
+    selectedRemoteAgentId,
+  ]);
+
+  useEffect(() => {
+    if (!effectiveWorkerNodeId || openMenu !== "model-picker") return;
+    setRemoteConfigProbeTrigger((value) => value + 1);
+  }, [openMenu, effectiveWorkerNodeId]);
 
   useEffect(() => {
     if (!showSidePanel || sidePanelTab !== "changes") {
@@ -7404,27 +7485,35 @@ export default function SessionView({
   }, [selectedWorkerNodeId, session.project_id]);
 
   useEffect(() => {
-    if (!selectedWorkerNodeId || !selectedRemoteAgentId) {
+    if (!effectiveWorkerNodeId || !selectedRemoteAgentId) {
       setRemoteConfigOptions([]);
+      setRemoteConfigProbeError(null);
       setIsLoadingRemoteConfigOptions(false);
       return;
     }
     let cancelled = false;
     setIsLoadingRemoteConfigOptions(true);
+    setRemoteConfigProbeError(null);
     Promise.resolve(
       probeWorkerAgentConfigOptions?.(
-        selectedWorkerNodeId,
+        effectiveWorkerNodeId,
         selectedRemoteAgentId,
-        pendingRemoteWorkingDir,
+        effectiveRemoteWorkingDir,
       ),
     )
       .then((opts) => {
         if (!cancelled) {
           setRemoteConfigOptions(Array.isArray(opts) ? opts : []);
+          setRemoteConfigProbeError(null);
         }
       })
-      .catch(() => {
-        if (!cancelled) setRemoteConfigOptions([]);
+      .catch((err) => {
+        if (!cancelled) {
+          setRemoteConfigOptions([]);
+          setRemoteConfigProbeError(
+            err instanceof Error ? err.message : String(err || "probe failed"),
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoadingRemoteConfigOptions(false);
@@ -7432,7 +7521,14 @@ export default function SessionView({
     return () => {
       cancelled = true;
     };
-  }, [selectedWorkerNodeId, selectedRemoteAgentId, pendingRemoteWorkingDir]);
+  }, [
+    effectiveWorkerNodeId,
+    selectedRemoteAgentId,
+    effectiveRemoteWorkingDir,
+    workerProbeTrigger,
+    remoteConfigProbeTrigger,
+    session.remote_agent_connection_id,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -10662,17 +10758,43 @@ export default function SessionView({
     shortcuts: activeSettings.workspaceShortcuts,
   });
 
+  const applyRemoteConfigOption = async (configId: string, value: string) => {
+    setError(null);
+    const previous = remoteConfigOptions;
+    setRemoteConfigOptions((prev) =>
+      prev.map((opt) =>
+        opt.id === configId ? { ...opt, currentValue: value } : opt,
+      ),
+    );
+    const boundRemoteAgentId =
+      session.remote_agent_connection_id?.trim() ||
+      activeWorkerNode?.defaultAgentConnectionId?.trim() ||
+      "";
+    if (
+      !session.worker_node_id ||
+      !boundRemoteAgentId ||
+      selectedRemoteAgentId !== boundRemoteAgentId
+    ) {
+      return;
+    }
+    try {
+      const updated = await setSessionConfigOption(session.id, configId, value);
+      if (Array.isArray(updated)) {
+        setRemoteConfigOptions(updated);
+      }
+    } catch (e) {
+      setRemoteConfigOptions(previous);
+      setError(String(e));
+    }
+  };
+
   const applySessionConfigChoice = (
     opt: SessionConfigOption,
     nextChoice: { value: string; name: string },
     noticeMessage: string,
   ) => {
     if (activeWorkerNode) {
-      setRemoteConfigOptions((prev) =>
-        prev.map((item) =>
-          item.id === opt.id ? { ...item, currentValue: nextChoice.value } : item,
-        ),
-      );
+      void applyRemoteConfigOption(opt.id, nextChoice.value);
     } else {
       void changeConfigOption(opt.id, nextChoice.value);
     }
@@ -13405,6 +13527,11 @@ export default function SessionView({
                 setSelectedRemoteAgentId(
                   updated.remote_agent_connection_id ?? "",
                 );
+                setHasExplicitRemoteAgentChoice(
+                  Boolean(updated.remote_agent_connection_id),
+                );
+                setRemoteConfigOptions([]);
+                setRemoteConfigProbeError(null);
                 await loadMessages();
                 void refreshSessionGitBranch(updated.id);
               }}
@@ -17721,6 +17848,17 @@ export default function SessionView({
             isLoadingRemoteAgents: activeWorkerNode
               ? isLoadingRemoteAgents
               : false,
+            remoteProbeError:
+              activeWorkerNode && selectedRemoteAgentId && remoteConfigProbeError
+                ? t("remoteWorker.modelsLoadFailed", {
+                    worker: activeWorkerNode.name || "Remote worker",
+                  })
+                : null,
+            remoteProbeRetryLabel: t("remoteWorker.retry"),
+            onRetryRemoteProbe: () => {
+              setRemoteConfigProbeError(null);
+              setRemoteConfigProbeTrigger((value) => value + 1);
+            },
             disabled: isLoading || isSwitchingContext,
             dimmed: !isCaptainSession && teamworkEnabled,
             roleBadge:
@@ -17756,7 +17894,13 @@ export default function SessionView({
             })(),
             onSelectAgent: (id) => {
               if (activeWorkerNode) {
+                setHasExplicitRemoteAgentChoice(true);
                 setSelectedRemoteAgentId(id);
+                setRemoteConfigProbeError(null);
+                setRemoteConfigProbeTrigger((value) => value + 1);
+                if (!id) {
+                  setRemoteConfigOptions([]);
+                }
               } else {
                 void pickAgent(id);
               }
@@ -17777,13 +17921,7 @@ export default function SessionView({
                 setFallbackToast(null);
               }
               if (activeWorkerNode) {
-                setRemoteConfigOptions((prev) =>
-                  prev.map((opt) =>
-                    opt.id === configId
-                      ? { ...opt, currentValue: value }
-                      : opt,
-                  ),
-                );
+                void applyRemoteConfigOption(configId, value);
               } else {
                 void changeConfigOption(configId, value);
               }
@@ -17947,7 +18085,9 @@ export default function SessionView({
                       setPendingRemoteWorkingDir(null);
                       setPendingRemoteSyncMode(null);
                       setSelectedRemoteAgentId("");
+                      setHasExplicitRemoteAgentChoice(false);
                       setRemoteConfigOptions([]);
+                      setRemoteConfigProbeError(null);
                     }}
                     workerLocked={messages.length > 0}
                     projectNodeMappings={projectNodeMappings}

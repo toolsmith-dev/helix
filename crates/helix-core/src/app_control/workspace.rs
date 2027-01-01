@@ -1825,17 +1825,23 @@ async fn resolve_child_spawn_agent_and_config(
     // Remote worker sessions must NOT silently inject a local-only captainDefaultChildAgentId
     // or fail create-time validation against a local catalog.
     if let Some(node_id) = resolved_worker_node_id {
-        let resolved_agent_id = if let Some(aid) = agent_id_arg {
+        // A coordinator-local agent reference is not a valid worker-side agent ID.
+        // Drop it so the worker resolves its own default instead of failing probe/lookup
+        // with "Agent connection not found"; keep worker-side pins opaque.
+        let explicit_remote_agent_id = if let Some(aid) = agent_id_arg {
             match resolve_agent_connection(ctx.db, aid).await {
-                Ok(agent) => Some(agent.id),
+                Ok(_local_agent) => None,
                 Err(_) => Some(aid.to_string()),
             }
         } else if let Some(aname) = agent_name_arg {
             match resolve_agent_connection(ctx.db, aname).await {
-                Ok(agent) => Some(agent.id),
+                Ok(_local_agent) => None,
                 Err(_) => Some(aname.to_string()),
             }
-        } else if let Some(proj) = resolved_project {
+        } else {
+            None
+        };
+        let mapped_remote_agent_id = if let Some(proj) = resolved_project {
             crate::worker_nodes::list_project_node_mappings(ctx.db, Some(&proj.id), Some(node_id))
                 .await
                 .ok()
@@ -1846,6 +1852,7 @@ async fn resolve_child_spawn_agent_and_config(
         } else {
             None
         };
+        let resolved_agent_id = explicit_remote_agent_id.or(mapped_remote_agent_id);
 
         let mut override_map: BTreeMap<String, String> = BTreeMap::new();
         for (k, v) in extra_config_options {

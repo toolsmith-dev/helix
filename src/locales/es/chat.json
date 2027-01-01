@@ -11,6 +11,10 @@
     "title": "Tabla",
     "scrollRegionAria": "Tabla desplazable"
   },
+  "remoteWorker": {
+    "modelsLoadFailed": "No se pudieron cargar los modelos de {{worker}}. Inténtalo de nuevo",
+    "retry": "Reintentar"
+  },
   "composer": {
     "placeholder": "Escribe un mensaje...",
     "placeholderWorking": "Trabajando…",

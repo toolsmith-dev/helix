@@ -612,6 +612,27 @@ async fn remote_worker_does_not_inject_local_captain_default_and_prefers_mapping
         "must not inject local captainDefaultChildConfigOptions onto remote worker"
     );
 
+    // 1b. An explicit coordinator-local agent id must not be forwarded to the remote target.
+    let res_local_pin = call_workspace_tool(
+        &ctx,
+        "app_create_session",
+        json!({
+            "title": "Remote Local Agent Pin",
+            "workerNodeId": worker.id,
+            "agentId": local_agent.id.clone()
+        })
+        .as_object()
+        .unwrap(),
+    )
+    .await
+    .expect("remote create with coordinator-local agentId should succeed");
+    let sid_local_pin = res_local_pin["session"]["id"].as_str().unwrap().to_string();
+    let s_local_pin = service::get_session(&db, sid_local_pin.clone()).await.unwrap();
+    assert_eq!(
+        s_local_pin.remote_agent_connection_id, None,
+        "must not forward coordinator-local agent UUID as remote_agent_connection_id"
+    );
+
     // 2. With project_node_mappings.remote_agent_connection_id: prefer mapped remote agent.
     upsert_project_node_mapping(
         &db,

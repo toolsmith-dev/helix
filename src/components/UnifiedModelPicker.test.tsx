@@ -403,6 +403,47 @@ describe("UnifiedModelPicker", () => {
     expect(onSelectAgent).toHaveBeenCalledWith("");
   });
 
+  it("shows a remote worker probe error with retry and re-select affordance", () => {
+    const onSelectAgent = vi.fn();
+    const onRetryRemoteProbe = vi.fn();
+    const remoteAgents = [
+      {
+        id: "rem-claude",
+        name: "Remote Claude",
+        transport: "stdio",
+        isDefault: true,
+      },
+    ];
+
+    render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="rem-claude"
+        configOptions={[]}
+        workerNodeName="Build Linux"
+        remoteAgents={remoteAgents}
+        remoteProbeError="Couldn't load models from Build Linux. Try again"
+        remoteProbeRetryLabel="Retry"
+        onRetryRemoteProbe={onRetryRemoteProbe}
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onChangeConfigOption={vi.fn()}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    const error = screen.getByTestId("remote-model-probe-error");
+    expect(error).toHaveTextContent(
+      "Couldn't load models from Build Linux. Try again",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryRemoteProbe).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Agent Remote Claude" }));
+    expect(onSelectAgent).toHaveBeenCalledWith("rem-claude");
+  });
+
   it("renders embedded mode with non-collapsing mobile layout and horizontally scrollable agent strip", () => {
     const onOpenChange = vi.fn();
     const onChangeConfigOption = vi.fn();

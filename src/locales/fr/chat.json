@@ -11,6 +11,10 @@
     "title": "Tableau",
     "scrollRegionAria": "Tableau défilable"
   },
+  "remoteWorker": {
+    "modelsLoadFailed": "Impossible de charger les modèles depuis {{worker}}. Réessayer",
+    "retry": "Réessayer"
+  },
   "composer": {
     "placeholder": "Écrivez un message...",
     "placeholderWorking": "En cours…",

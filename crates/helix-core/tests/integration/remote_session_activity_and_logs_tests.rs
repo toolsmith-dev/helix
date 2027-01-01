@@ -166,6 +166,7 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
                                 "remoteTaskId": remote_task_id,
                                 "remoteSessionId": remote_sid,
                                 "remoteWorkingDir": "/remote/repo",
+                                "agentConnectionId": "remote-agent-resolved",
                             }),
                         );
                         emit(
@@ -673,6 +674,27 @@ async fn remote_bound_session_forwards_all_live_activity_and_logs_on_initial_and
     .unwrap();
 
     let ev1 = sink1.snapshot();
+    let session_updated = ev1
+        .iter()
+        .find(|(e, p)| e == "session-updated" && p["id"] == session.id)
+        .map(|(_, p)| p.clone())
+        .expect("expected session-updated after worker:session_created");
+    assert_eq!(session_updated["remote_session_id"], "remote-sid-49");
+    assert_eq!(session_updated["remote_working_dir"], "/remote/repo");
+    assert_eq!(
+        session_updated["remote_agent_connection_id"],
+        "remote-agent-resolved"
+    );
+    let persisted_after_create =
+        service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        persisted_after_create.remote_session_id.as_deref(),
+        Some("remote-sid-49")
+    );
+    assert_eq!(
+        persisted_after_create.remote_agent_connection_id.as_deref(),
+        Some("remote-agent-resolved")
+    );
     // Verify ACP log & console streamed live with rewritten local session ID
     assert!(
         ev1.iter().any(|(e, p)| {

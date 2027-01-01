@@ -12,7 +12,7 @@ import {
   clearPendingMessages,
   enqueuePendingMessage,
 } from "../utils/pendingMessages";
-import type { Session, WorkerNode } from "../types";
+import type { Session, SessionConfigOption, WorkerNode } from "../types";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -230,6 +230,17 @@ const remoteBoundSession: Session = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
+const remoteModelOptions: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "claude-sonnet-4",
+    options: [{ value: "claude-sonnet-4", name: "Claude Sonnet 4" }],
+  },
+];
+
 describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Stop/Send-now fixes", () => {
   let eventHandlers: Record<string, Array<(event: { payload: unknown }) => void>>;
 
@@ -250,6 +261,10 @@ describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Sto
         );
       };
     });
+    vi.mocked(api.probeWorkerAgentConfigOptions)
+      .mockReset()
+      .mockResolvedValue([]);
+    vi.mocked(api.setSessionConfigOption).mockReset();
     vi.mocked(api.listWorkerNodes).mockResolvedValue([linuxWorkerNode]);
     vi.mocked(api.probeWorkerNode).mockResolvedValue({
       node: linuxWorkerNode,
@@ -655,6 +670,139 @@ describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Sto
     expect(screen.getAllByText("Explain the Linux build failure")).toHaveLength(
       1,
     );
+  });
+
+  it("auto-selects the remote worker default agent and displays its models for a session without remote_agent_connection_id", async () => {
+    const user = userEvent.setup();
+    const session: Session = {
+      ...remoteBoundSession,
+      id: "sess-remote-default-agent",
+      remote_agent_connection_id: null,
+    };
+    vi.mocked(api.probeWorkerAgentConfigOptions).mockResolvedValue(
+      remoteModelOptions,
+    );
+
+    render(<SessionView session={session} settings={DEFAULT_SETTINGS} />);
+
+    await screen.findByTestId("session-worker-pill");
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledWith(
+        "wn-linux-1",
+        "remote-agent-1",
+        "/home/dev/helix-acp",
+      );
+    });
+
+    const trigger = await screen.findByTestId("unified-model-picker-trigger");
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Claude Sonnet 4");
+    });
+
+    await user.click(trigger);
+    expect(
+      await screen.findByRole("button", { name: "Claude Sonnet 4" }),
+    ).toBeInTheDocument();
+  });
+
+  it("preserves an explicit Worker default choice across capability refreshes", async () => {
+    const user = userEvent.setup();
+    const session: Session = {
+      ...remoteBoundSession,
+      id: "sess-remote-worker-default",
+      remote_agent_connection_id: null,
+    };
+    vi.mocked(api.probeWorkerAgentConfigOptions).mockResolvedValue(
+      remoteModelOptions,
+    );
+
+    render(<SessionView session={session} settings={DEFAULT_SETTINGS} />);
+
+    const trigger = await screen.findByTestId("unified-model-picker-trigger");
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Claude Sonnet 4");
+    });
+
+    await user.click(trigger);
+    await user.click(
+      await screen.findByRole("button", { name: "Worker default" }),
+    );
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Worker default");
+    });
+    await user.keyboard("{Escape}");
+
+    const probeCallsAfterDefault =
+      vi.mocked(api.probeWorkerAgentConfigOptions).mock.calls.length;
+
+    await user.click(await screen.findByTestId("session-worker-pill"));
+    await user.click(
+      await screen.findByRole("button", { name: "Refresh worker status" }),
+    );
+    await waitFor(() => {
+      expect(api.probeWorkerNode).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Worker default");
+    });
+    expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(
+      probeCallsAfterDefault,
+    );
+  });
+
+  it("shows a localized probe error and recovers models on same-agent reselect and Retry", async () => {
+    const user = userEvent.setup();
+    const session: Session = {
+      ...remoteBoundSession,
+      id: "sess-remote-probe-failure",
+    };
+    vi.mocked(api.probeWorkerAgentConfigOptions)
+      .mockRejectedValueOnce(new Error("probe failed"))
+      .mockRejectedValueOnce(new Error("probe failed"))
+      .mockRejectedValueOnce(new Error("probe failed"))
+      .mockResolvedValueOnce(remoteModelOptions);
+
+    render(<SessionView session={session} settings={DEFAULT_SETTINGS} />);
+
+    const trigger = await screen.findByTestId("unified-model-picker-trigger");
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(trigger);
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(2);
+    });
+
+    const error = await screen.findByTestId("remote-model-probe-error");
+    expect(error).toHaveTextContent(
+      "Couldn't load models from Linux Dev Box. Try again",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Agent Claude Code (Linux)" }),
+    );
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(3);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("remote-model-probe-error")).toHaveTextContent(
+        "Couldn't load models from Linux Dev Box. Try again",
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(4);
+    });
+    expect(
+      await screen.findByRole("button", { name: "Claude Sonnet 4" }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("remote-model-probe-error"),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("renders live tool calls, thoughts, plan, fileChanges, ACP logs, and ACP console on remote worker sessions (#49)", async () => {

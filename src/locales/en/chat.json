@@ -11,6 +11,10 @@
     "title": "Table",
     "scrollRegionAria": "Scrollable table"
   },
+  "remoteWorker": {
+    "modelsLoadFailed": "Couldn't load models from {{worker}}. Try again",
+    "retry": "Retry"
+  },
   "composer": {
     "placeholder": "Type a message...",
     "placeholderWorking": "Working…",

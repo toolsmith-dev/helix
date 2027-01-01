@@ -1241,6 +1241,7 @@ async fn run_remote_task(
                 "remoteTaskId": remote_task_id,
                 "remoteSessionId": session.id,
                 "remoteWorkingDir": effective_working_dir_out,
+                "agentConnectionId": resolved_binding.agent.id,
             }),
         );
 

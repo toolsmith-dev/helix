@@ -111,6 +111,12 @@ export interface UnifiedModelPickerProps {
   workerNodeName?: string | null;
   remoteAgents?: RemoteAgentSummary[];
   isLoadingRemoteAgents?: boolean;
+  /** Localized error shown when the remote worker model probe fails. */
+  remoteProbeError?: string | null;
+  /** Localized label for the remote model probe retry action. */
+  remoteProbeRetryLabel?: string;
+  /** Re-run the remote worker model probe. */
+  onRetryRemoteProbe?: () => void;
   /** Optional collapsed telemetry summary appended to the trigger hover tooltip (Simple Mode). */
   telemetryTooltip?: string | null;
   /** True when the picker is rendered for a Captain Mode session. */
@@ -152,6 +158,9 @@ export default function UnifiedModelPicker({
   workerNodeName = null,
   remoteAgents,
   isLoadingRemoteAgents = false,
+  remoteProbeError = null,
+  remoteProbeRetryLabel = "Retry",
+  onRetryRemoteProbe,
   telemetryTooltip = null,
   isCaptainSession = false,
   shortcutHint = null,
@@ -656,6 +665,27 @@ export default function UnifiedModelPicker({
               <div className="flex items-center gap-2 px-2.5 py-4 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>Loading models for {activeAgent?.name ?? "agent"}…</span>
+              </div>
+            ) : remoteProbeError ? (
+              <div
+                role="alert"
+                data-testid="remote-model-probe-error"
+                className="px-2.5 py-3 text-xs text-danger flex flex-col items-start gap-2"
+              >
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>{remoteProbeError}</span>
+                </div>
+                {onRetryRemoteProbe && (
+                  <button
+                    type="button"
+                    data-testid="remote-model-probe-retry"
+                    onClick={onRetryRemoteProbe}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {remoteProbeRetryLabel}
+                  </button>
+                )}
               </div>
             ) : modelOpt && modelOpt.options.length > 0 ? (
               <>

@@ -11,6 +11,10 @@
     "title": "表格",
     "scrollRegionAria": "可滚动表格"
   },
+  "remoteWorker": {
+    "modelsLoadFailed": "无法从 {{worker}} 加载模型。请重试",
+    "retry": "重试"
+  },
   "composer": {
     "placeholder": "输入消息...",
     "placeholderWorking": "处理中…",
