@@ -1039,14 +1039,6 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some("auto")
                 );
 
-                let describer_role = def
-                    .roles
-                    .get("ui_describer")
-                    .expect("ui-screen-feedback-audit must declare a 'ui_describer' role");
-                assert_eq!(describer_role.agent_kind.as_deref(), Some("omp"));
-                assert_eq!(describer_role.agent_name, None);
-                assert_eq!(describer_role.model.as_deref(), Some("homelab/auto"));
-
                 let reviewer_role = def
                     .roles
                     .get("ui_reviewer")
@@ -1065,14 +1057,35 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(reporter_role.agent_kind.as_deref(), Some("omp"));
                 assert_eq!(reporter_role.agent_name, None);
                 assert_eq!(reporter_role.model.as_deref(), Some("homelab/auto"));
+                assert_eq!(def.roles.len(), 3);
+                assert!(
+                    !def.roles.contains_key("ui_describer"),
+                    "ui-screen-feedback-audit must not declare a separate ui_describer role"
+                );
 
                 assert_eq!(
                     def.stages.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-                    vec!["build", "capture", "describe", "review", "report"],
-                    "ui-screen-feedback-audit must run build -> capture -> describe -> review -> report"
+                    vec!["build", "capture", "review", "report"],
+                    "ui-screen-feedback-audit must run build -> capture -> review -> report"
                 );
 
                 let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
+                assert_eq!(def.stages.len(), 4);
+                assert_eq!(all_steps.len(), 6);
+                assert_eq!(
+                    all_steps
+                        .iter()
+                        .filter(|s| s.kind == WorkflowStepKind::Check)
+                        .count(),
+                    3
+                );
+                assert_eq!(
+                    all_steps
+                        .iter()
+                        .filter(|s| s.kind == WorkflowStepKind::Agent)
+                        .count(),
+                    3
+                );
                 let find_step = |id: &str| -> &helix_core::workflows::WorkflowStep {
                     all_steps
                         .iter()
@@ -1139,7 +1152,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_build must depend on check_node_deps"
                 );
 
-                let capture = find_step("capture_screens");
+                let capture = find_step("capture_and_describe");
                 assert_eq!(capture.kind, WorkflowStepKind::Agent);
                 assert_eq!(capture.role.as_deref(), Some("ui_engineer"));
                 assert_eq!(capture.use_worktree, Some(false));
@@ -1157,6 +1170,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must write a screen manifest"
                 );
                 assert!(
+                    capture_prompt.contains("screen-descriptions.md"),
+                    "capture prompt must write accumulated screen descriptions"
+                );
+                assert!(
                     capture_prompt.contains("1440x900"),
                     "capture prompt must capture desktop at 1440x900"
                 );
@@ -1166,7 +1183,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 );
                 assert!(
                     capture_prompt.contains("desktop") && capture_prompt.contains("mobile"),
-                    "capture prompt must capture both desktop and mobile"
+                    "capture prompt must capture and describe both desktop and mobile"
                 );
                 assert!(
                     capture_prompt.contains("qa-mock-server.mjs")
@@ -1194,32 +1211,18 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     WorkflowOutputType::FilePathArray
                 );
                 assert!(!screenshot_files_out.required);
-
-                let describe = find_step("describe_screens");
-                assert_eq!(describe.kind, WorkflowStepKind::Agent);
-                assert_eq!(describe.role.as_deref(), Some("ui_describer"));
-                assert_eq!(describe.use_worktree, Some(false));
-                let describe_prompt = describe.prompt.as_deref().unwrap_or("");
-                assert!(
-                    describe_prompt.contains("steps.capture_screens.outputs.manifest_path"),
-                    "describe prompt must read the capture manifest"
-                );
-                assert!(
-                    describe_prompt.contains("desktop") && describe_prompt.contains("mobile"),
-                    "describe prompt must inspect desktop and mobile screenshots"
-                );
-                let descriptions_out = describe
+                let descriptions_out = capture
                     .outputs
                     .get("descriptions_path")
-                    .expect("describe step must emit descriptions_path");
+                    .expect("capture step must emit descriptions_path");
                 assert_eq!(descriptions_out.output_type, WorkflowOutputType::FilePath);
                 assert!(descriptions_out.required);
-                let describe_summary = describe
+                let capture_summary = capture
                     .outputs
                     .get("summary")
-                    .expect("describe step must emit summary");
-                assert_eq!(describe_summary.output_type, WorkflowOutputType::String);
-                assert!(!describe_summary.required);
+                    .expect("capture step must emit summary");
+                assert_eq!(capture_summary.output_type, WorkflowOutputType::String);
+                assert!(!capture_summary.required);
 
                 let review = find_step("review_screens");
                 assert_eq!(review.kind, WorkflowStepKind::Agent);
@@ -1227,11 +1230,15 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(review.use_worktree, Some(false));
                 let review_prompt = review.prompt.as_deref().unwrap_or("");
                 assert!(
-                    review_prompt.contains("steps.describe_screens.outputs.descriptions_path"),
-                    "review prompt must read the screen descriptions"
+                    review_prompt.contains("steps.capture_and_describe.outputs.descriptions_path"),
+                    "review prompt must read the screen descriptions from the capture step"
                 );
                 assert!(
-                    review_prompt.contains("steps.capture_screens.outputs.manifest_path"),
+                    review_prompt.contains("steps.capture_and_describe.outputs.screenshot_dir"),
+                    "review prompt must read the screenshot directory from the capture step"
+                );
+                assert!(
+                    review_prompt.contains("steps.capture_and_describe.outputs.manifest_path"),
                     "review prompt must read the capture manifest"
                 );
                 assert!(
@@ -1279,8 +1286,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "report prompt must write screen-feedback-report.md"
                 );
                 assert!(
-                    report_prompt.contains("steps.describe_screens.outputs.descriptions_path"),
-                    "report prompt must read the screen descriptions"
+                    report_prompt.contains("steps.capture_and_describe.outputs.screenshot_dir"),
+                    "report prompt must read the screenshot directory from the capture step"
+                );
+                assert!(
+                    report_prompt.contains("steps.capture_and_describe.outputs.manifest_path"),
+                    "report prompt must read the manifest from the capture step"
+                );
+                assert!(
+                    report_prompt.contains("steps.capture_and_describe.outputs.descriptions_path"),
+                    "report prompt must read the screen descriptions from the capture step"
                 );
                 assert!(
                     report_prompt.contains("desktop") && report_prompt.contains("mobile"),
@@ -1293,9 +1308,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(report_out.output_type, WorkflowOutputType::FilePath);
                 assert!(report_out.required);
 
-                assert!(stage_idx("check_build") < stage_idx("capture_screens"));
-                assert!(stage_idx("capture_screens") < stage_idx("describe_screens"));
-                assert!(stage_idx("describe_screens") < stage_idx("review_screens"));
+                assert!(stage_idx("check_build") < stage_idx("capture_and_describe"));
+                assert!(stage_idx("capture_and_describe") < stage_idx("review_screens"));
                 assert!(stage_idx("review_screens") < stage_idx("write_report"));
 
                 // Report-only guarantee: no loop, optimizer, human gate, or worktree code-writing step.

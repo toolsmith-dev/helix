@@ -1,18 +1,18 @@
 apiVersion: helix.workflow/v1
 id: ui-screen-feedback-audit
 name: Full App UI Feedback Audit
-description: Build and run the app -> capture desktop (1440x900) and mobile (390x844) screenshots of every reachable screen for the selected theme(s) -> describe each screen -> review every screenshot with GitHub Copilot CLI + gemini-4-hydrogen -> write a report-only feedback report. Makes no code changes.
+description: Build and run the app -> capture and describe every reachable screen at desktop (1440x900) and mobile (390x844) for the selected theme(s) -> review every screen with GitHub Copilot CLI + gemini-4-hydrogen -> write a report-only feedback report. Makes no code changes.
 version: 1
 category: review
 mode: strict
 
 # -- Configure your agent/model here -------------------------------------------
 # Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
-# capture, screen describer, and reporter agents, and GitHub Copilot CLI +
-# gemini-4-hydrogen for the UI reviewer. To use another stack, change
+# capture and reporter agents, and GitHub Copilot CLI + gemini-4-hydrogen for
+# the UI reviewer. To use another stack, change
 # team.defaultAgentKind / team.defaultModel
-# (and the ui_engineer `thinking` option), and point roles.ui_describer and
-# roles.ui_reviewer at the agents/models you want. bindingPolicy: fallback skips
+# (and the ui_engineer `thinking` option), and point roles.ui_reviewer at the
+# agent/model you want. bindingPolicy: fallback skips
 # layers that do not resolve on the executing machine and lets session/project
 # defaults apply instead. Do not add team.preset or machine-local UUID pins to
 # this shared repo workflow.
@@ -30,9 +30,6 @@ roles:
   ui_engineer:
     configOptions:
       thinking: auto
-  ui_describer:
-    agentKind: omp
-    model: homelab/auto
   ui_reviewer:
     agentKind: copilot
     agentName: GitHub Copilot CLI
@@ -94,16 +91,16 @@ stages:
           action: fail
 
   - id: capture
-    name: Capture Every Screen at Desktop and Mobile
-    description: Runs the built app in QA mode, walks every reachable screen for the selected theme(s) at desktop 1440x900 and mobile 390x844, saves screenshots, and writes a manifest. No code changes.
+    name: Capture and Describe Every Screen at Desktop and Mobile
+    description: Runs the built app in QA mode, walks every reachable screen for the selected theme(s) at desktop 1440x900 and mobile 390x844, saves screenshots, describes each screen, and writes the manifest plus screen descriptions. No code changes.
     steps:
-      - id: capture_screens
+      - id: capture_and_describe
         kind: agent
-        title: Capture Every Screen at Desktop and Mobile
+        title: Capture and Describe Every Screen at Desktop and Mobile
         role: ui_engineer
         useWorktree: false
         prompt: |
-          Capture a full read-only visual inventory of the Helix app for these screens:
+          Capture and describe a full read-only visual inventory of the Helix app for these screens:
           ${{ inputs.screens }}
 
           Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
@@ -148,16 +145,27 @@ stages:
              (an optional `<NN>` prefix such as `01-desktop-dark.png` is allowed). Capture one theme pair
              per selected theme: only `dark` or `light` when one theme is selected, both when `themes` is
              `both`. Wait ~500ms for animations/layout to settle before each capture.
-          5. Write `${{ run.artifactsDir }}/ui-screen-screenshots/manifest.json` recording:
+          5. Immediately after capturing a screen's desktop and mobile screenshots for the selected theme(s),
+             open and visually inspect that screen's screenshots with your image-reading tool and write its
+             factual description BEFORE moving on to the next screen. Do not expect screenshots for unselected
+             themes. Each description must cover:
+             - purpose and main job of the screen
+             - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
+             - data shown and where it comes from (seeded QA data)
+             - desktop vs mobile differences (layout, navigation, wrapping, truncation, hidden or collapsed controls)
+             - anything broken, clipped, overlapping, illegible, or confusing
+             Accumulate all descriptions into `${{ run.artifactsDir }}/screen-descriptions.md`, organized by
+             screen and covering both desktop and mobile for the selected theme(s).
+          6. Write `${{ run.artifactsDir }}/ui-screen-screenshots/manifest.json` recording:
              - `themes`: the theme(s) captured, in order (one of `["dark"]`, `["light"]`, `["dark", "light"]`)
-             - `screens`: for each screen its `name`, `slug`, `description`, `route` or navigation path,
-               `state` (what seeded state was shown), and for each captured theme both the `desktop` and
-               `mobile` screenshot paths
+             - `screens`: for each screen its `name`, `slug`, a short `description`, `route` or navigation
+               path, `state` (what seeded state was shown), and for each captured theme both the `desktop`
+               and `mobile` screenshot paths
              - `missing`: any screens that could not be captured, with the reason
-          6. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
+          7. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
              and never commit screenshots or scratch scripts.
-          7. Return `screenshot_dir` (the screenshots directory), `manifest_path`, and `screenshot_files`
-             (every PNG captured for the selected theme(s)).
+          8. Return `screenshot_dir` (the screenshots directory), `manifest_path`, `screenshot_files`
+             (every PNG captured for the selected theme(s)), `descriptions_path`, and `summary`.
         outputs:
           screenshot_dir:
             type: file_path
@@ -171,40 +179,6 @@ stages:
             type: file_path_array
             required: false
             description: Every PNG screenshot captured
-
-  - id: describe
-    name: Describe Screens
-    description: Inspects every desktop and mobile screenshot and writes a factual description of each screen.
-    steps:
-      - id: describe_screens
-        kind: agent
-        title: Describe Every Screen
-        role: ui_describer
-        useWorktree: false
-        prompt: |
-          You are describing every screen of the Helix app, using the captured desktop and mobile screenshots
-          for these screens:
-          ${{ inputs.screens }}
-
-          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
-
-          Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
-          Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
-
-          Read the manifest, then open and visually inspect EVERY desktop and mobile screenshot for the
-          selected theme(s) (`${{ inputs.themes }}`) with your image-reading tool. Do not expect screenshots
-          for unselected themes. This is a read-only audit: do not edit tracked files.
-
-          For each screen, write a clear, factual description covering:
-          - purpose and main job of the screen
-          - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
-          - data shown and where it comes from (seeded QA data)
-          - desktop vs mobile differences (layout, navigation, wrapping, truncation, hidden or collapsed controls)
-          - anything broken, clipped, overlapping, illegible, or confusing
-
-          Write the full descriptions to `${{ run.artifactsDir }}/screen-descriptions.md` (organized by
-          screen, covering both desktop and mobile) and return `descriptions_path` and `summary`.
-        outputs:
           descriptions_path:
             type: file_path
             required: true
@@ -212,7 +186,7 @@ stages:
           summary:
             type: string
             required: false
-            description: One-paragraph summary of the screens described
+            description: One-paragraph summary of the screens captured and described
 
   - id: review
     name: Review Screens with Gemini Hydrogen
@@ -228,11 +202,11 @@ stages:
           ${{ inputs.screens }}
           Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
-          Screen descriptions written by the describer:
-          `${{ steps.describe_screens.outputs.descriptions_path }}`
+          Screen descriptions written by the capture agent:
+          `${{ steps.capture_and_describe.outputs.descriptions_path }}`
 
-          Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
-          Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
+          Screenshot directory: `${{ steps.capture_and_describe.outputs.screenshot_dir }}`
+          Manifest: `${{ steps.capture_and_describe.outputs.manifest_path }}`
 
           Read the manifest and the screen descriptions first so you understand what each screen does, then
           visually inspect EVERY desktop and mobile screenshot one screen at a time with your image-reading
@@ -334,9 +308,9 @@ stages:
           Theme(s) reviewed: `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light)
 
           Artifacts:
-          - Screenshot directory: `${{ steps.capture_screens.outputs.screenshot_dir }}`
-          - Manifest: `${{ steps.capture_screens.outputs.manifest_path }}`
-          - Screen descriptions: `${{ steps.describe_screens.outputs.descriptions_path }}`
+          - Screenshot directory: `${{ steps.capture_and_describe.outputs.screenshot_dir }}`
+          - Manifest: `${{ steps.capture_and_describe.outputs.manifest_path }}`
+          - Screen descriptions: `${{ steps.capture_and_describe.outputs.descriptions_path }}`
           - Gemini feedback JSON: `${{ steps.review_screens.outputs.feedback_path }}`
           - Screens reviewed: ${{ steps.review_screens.outputs.reviewed_count }}
           - Screens missing or unreadable: ${{ steps.review_screens.outputs.missing_count }}
