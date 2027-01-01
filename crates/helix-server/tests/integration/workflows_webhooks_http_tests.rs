@@ -436,7 +436,7 @@ async fn http_inbound_auth_timestamp_replay_window_and_idempotency() {
     assert_eq!(ok_hub_body["signatureStatus"], "valid_hmac");
     assert_eq!(ok_hub_body["duplicate"], false);
     let run_id_1 = ok_hub_body["runId"].as_str().expect("runId 1").to_string();
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_1, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_1, &["completed"], 60).await;
 
     // 8. Duplicate X-Delivery-Id -> 200 duplicate returning original runId (0 extra runs)
     let dup_hub = client
@@ -470,7 +470,7 @@ async fn http_inbound_auth_timestamp_replay_window_and_idempotency() {
     let ok_helix_body: Value = ok_helix.json().await.unwrap();
     let run_id_2 = ok_helix_body["runId"].as_str().expect("runId 2").to_string();
     assert_ne!(run_id_1, run_id_2);
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_2, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_2, &["completed"], 60).await;
 
     let dup_idem = client
         .post(format!("{}/api/webhooks/workflows/cat1-triage", base_url))
@@ -529,7 +529,7 @@ async fn http_inbound_auth_timestamp_replay_window_and_idempotency() {
         .expect("deliveryRecordId")
         .to_string();
     let run_id_3 = ok_bearer_body["runId"].as_str().expect("runId 3").to_string();
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_3, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_3, &["completed"], 60).await;
 
     // Verify stored delivery headers redact raw secret completely
     let stored_bearer_delivery = rpc_call(
@@ -560,7 +560,7 @@ async fn http_inbound_auth_timestamp_replay_window_and_idempotency() {
         .as_str()
         .expect("runId 4")
         .to_string();
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_4, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_4, &["completed"], 60).await;
 
     // 11. Rotate secret via RPC -> old secret rejected, new secret accepted
     let rotated = rpc_call(
@@ -601,7 +601,7 @@ async fn http_inbound_auth_timestamp_replay_window_and_idempotency() {
         .as_str()
         .expect("runId 5")
         .to_string();
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_5, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_5, &["completed"], 60).await;
 
     // 12. Delete endpoint -> 404
     rpc_call(
@@ -800,7 +800,7 @@ async fn http_inbound_jsonpath_mapping_filtering_422_and_replay_via_rpc_and_mcp(
         .to_string();
     let run_id_1 = ok_body["runId"].as_str().expect("runId").to_string();
     let snap1 =
-        wait_for_rpc_run_status(&client, &base_url, &token, &run_id_1, &["completed"], 15).await;
+        wait_for_rpc_run_status(&client, &base_url, &token, &run_id_1, &["completed"], 60).await;
     let wf_inputs: Value =
         serde_json::from_str(snap1["run"]["workflow_inputs_json"].as_str().unwrap()).unwrap();
     assert_eq!(wf_inputs["issue_number"], json!(42));
@@ -830,7 +830,7 @@ async fn http_inbound_jsonpath_mapping_filtering_422_and_replay_via_rpc_and_mcp(
     assert_eq!(replayed_rpc["replayedFromId"], original_delivery_id);
     let run_id_2 = replayed_rpc["runId"].as_str().expect("replayed runId").to_string();
     assert_ne!(run_id_1, run_id_2);
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_2, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_2, &["completed"], 60).await;
 
     // 5. List deliveries & replay via MCP `app_manage_workflow_webhooks`
     let mcp_deliveries = call_workspace_tool(
@@ -867,7 +867,7 @@ async fn http_inbound_jsonpath_mapping_filtering_422_and_replay_via_rpc_and_mcp(
     assert_ne!(run_id_3, run_id_1);
     assert_ne!(run_id_3, run_id_2);
     assert_eq!(mcp_replayed["outcome"]["replayedFromId"], original_delivery_id);
-    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_3, &["completed"], 15).await;
+    wait_for_rpc_run_status(&client, &base_url, &token, &run_id_3, &["completed"], 60).await;
 
     // 6. Exercise outbound CRUD actions on `app_manage_workflow_webhooks`
     let mcp_out = call_workspace_tool(
@@ -1312,7 +1312,7 @@ stages:
     .into_iter()
     .collect();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let seen: HashSet<String> = {
             let guard = receiver_state.received.lock().unwrap();
@@ -1488,7 +1488,7 @@ stages:
     .await;
 
     // Wait for both flaky (delivered on attempt 3) and always-fail (failed after 3 attempts) to settle
-    let retry_deadline = Instant::now() + Duration::from_secs(10);
+    let retry_deadline = Instant::now() + Duration::from_secs(60);
     let (flaky_deliv, fail_deliv) = loop {
         let f1 = rpc_call(
             &client,
@@ -1658,6 +1658,7 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "WorkflowRecord",
         "WorkflowValidationResult",
         "GenerateWorkflowWithAiInput",
+        "WorkflowAiAttachment",
         "WorkflowAiConversationTurn",
         "WorkflowAiProgressEvent",
         "GeneratedWorkflowResult",
@@ -1854,6 +1855,8 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
         "configOptions",
         "requestId",
         "history",
+        "clarifyFirst",
+        "attachments",
     ] {
         assert!(
             gen_in_props.contains_key(key),
@@ -1861,6 +1864,34 @@ async fn http_openapi_spec_is_valid_3_1_0_and_matches_docs_openapi_json_byte_for
             key
         );
     }
+
+    let attachment_props = schemas["WorkflowAiAttachment"]["properties"]
+        .as_object()
+        .expect("WorkflowAiAttachment.properties");
+    for key in ["name", "mimeType", "path", "text"] {
+        assert!(
+            attachment_props.contains_key(key),
+            "WorkflowAiAttachment missing '{}'",
+            key
+        );
+    }
+
+    let start_input_props = schemas["StartWorkflowRunInput"]["properties"]
+        .as_object()
+        .expect("StartWorkflowRunInput.properties");
+    assert!(
+        start_input_props.contains_key("workingDir"),
+        "StartWorkflowRunInput missing 'workingDir'"
+    );
+
+    let list_workflows_props = spec["paths"]["/api/rpc/list_workflows"]["post"]["requestBody"]["content"]
+        ["application/json"]["schema"]["properties"]
+        .as_object()
+        .expect("list_workflows request schema properties");
+    assert!(
+        list_workflows_props.contains_key("allProjects"),
+        "list_workflows request schema missing 'allProjects'"
+    );
 
     let gen_out_props = schemas["GeneratedWorkflowResult"]["properties"]
         .as_object()

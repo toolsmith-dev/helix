@@ -335,6 +335,23 @@ fn inspect_raw_yaml_schema(
                 });
             }
         }
+        if let Some(v) = yaml_get(team_val, "defaultConfigOptions") {
+            let valid_mapping = v.as_mapping().is_some_and(|map| {
+                map.iter().all(|(ck, cv)| ck.as_str().is_some() && cv.is_string())
+            });
+            if !valid_mapping {
+                diags.push(WorkflowValidationDiagnostic {
+                    path: "team.defaultConfigOptions".to_string(),
+                    line: line_map
+                        .get("team.defaultConfigOptions")
+                        .or_else(|| line_map.get("team"))
+                        .copied(),
+                    severity: WorkflowDiagnosticSeverity::Error,
+                    code: "INVALID_CONFIG_OPTIONS".to_string(),
+                    message: "team.defaultConfigOptions must be a mapping of option ids to string values".to_string(),
+                });
+            }
+        }
     }
 
     if let Some(roles_val) = yaml_get(root, "roles") {

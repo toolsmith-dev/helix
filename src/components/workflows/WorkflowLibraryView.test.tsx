@@ -906,7 +906,7 @@ describe("WorkflowLibraryView", () => {
       expect(mockApi.forkWorkflow).toHaveBeenCalledWith({
         sourceWorkflowId: "builtin:design-mockup-build",
         targetScope: "workspace",
-        projectId: null,
+        projectId: "proj-1",
       });
     });
   });
@@ -1043,6 +1043,148 @@ describe("WorkflowLibraryView", () => {
     expect(container.querySelectorAll("select")).toHaveLength(0);
     const selectTrigger = screen.getByTestId("workflow-library-project-select");
     expect(selectTrigger).toBeInTheDocument();
+  });
+
+  it("loads All scope with allProjects and renders repo project attribution badges", async () => {
+    const cloudWorkflow: WorkflowSummary = {
+      ...sampleWorkflows[0],
+      workflowId: "repo:proj-2:cloud-deploy",
+      slug: "cloud-deploy",
+      name: "Cloud Deploy Pipeline",
+      projectId: "proj-2",
+      relativePath: ".helix/workflows/cloud-deploy.yaml",
+    };
+    mockApi.listWorkflows.mockResolvedValue([
+      ...sampleWorkflows,
+      cloudWorkflow,
+    ]);
+    const onSelectProject = vi.fn();
+
+    render(
+      <WorkflowLibraryView
+        projectId={null}
+        projects={sampleProjects}
+        onSelectProject={onSelectProject}
+        hasGitProject={false}
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockApi.listWorkflows).toHaveBeenCalledWith(null, {
+        allProjects: true,
+      });
+    });
+    expect(
+      await screen.findByTestId("workflow-card-project-feature-ship"),
+    ).toHaveTextContent("helix-acp");
+    expect(
+      screen.getByTestId("workflow-card-project-feature-ship"),
+    ).toHaveAttribute("data-project-id", "proj-1");
+    expect(
+      screen.getByTestId("workflow-card-project-cloud-deploy"),
+    ).toHaveTextContent("helix-docs");
+    expect(
+      screen.getByTestId("workflow-card-project-cloud-deploy"),
+    ).toHaveAttribute("data-project-id", "proj-2");
+    // Workspace and builtin cards never show a project attribution badge.
+    expect(
+      screen.queryByTestId("workflow-card-project-ci-auto-healer"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-card-project-design-mockup-build"),
+    ).not.toBeInTheDocument();
+    // All scope title has no project suffix.
+    expect(
+      screen.getByRole("heading", { name: "Workflow Library" }),
+    ).toBeInTheDocument();
+  });
+
+  it("always includes an All choice in the library project selector and selects projects or All", () => {
+    const onSelectProject = vi.fn();
+    renderControlled({ projects: sampleProjects, onSelectProject });
+
+    fireEvent.click(screen.getByTestId("workflow-library-project-select"));
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement | null;
+    expect(listbox).not.toBeNull();
+    fireEvent.click(within(listbox!).getByText("All projects"));
+    expect(onSelectProject).toHaveBeenCalledWith(null);
+
+    fireEvent.click(screen.getByTestId("workflow-library-project-select"));
+    const listbox2 = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement | null;
+    fireEvent.click(within(listbox2!).getByText("helix-docs"));
+    expect(onSelectProject).toHaveBeenCalledWith("proj-2");
+  });
+
+  it("uses each card's own project for copy, fork, and delete in All scope", async () => {
+    const cloudWorkflow: WorkflowSummary = {
+      ...sampleWorkflows[0],
+      workflowId: "repo:proj-2:cloud-deploy",
+      slug: "cloud-deploy",
+      name: "Cloud Deploy Pipeline",
+      projectId: "proj-2",
+      relativePath: ".helix/workflows/cloud-deploy.yaml",
+    };
+    mockApi.getWorkflow.mockResolvedValue({
+      summary: cloudWorkflow,
+      rawContent: "apiVersion: helix.workflow/v1\nid: cloud-deploy\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+    mockApi.forkWorkflow.mockResolvedValue({
+      summary: cloudWorkflow,
+      rawContent: "apiVersion: helix.workflow/v1\nid: cloud-deploy\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+    mockApi.deleteWorkflow.mockResolvedValue(undefined);
+
+    renderControlled({
+      projectId: null,
+      projectName: null,
+      projects: sampleProjects,
+      workflows: [...sampleWorkflows, cloudWorkflow],
+      hasGitProject: true,
+    });
+
+    openCardMenu("cloud-deploy");
+    fireEvent.click(screen.getByTestId("workflow-copy-btn-cloud-deploy"));
+    await waitFor(() => {
+      expect(mockApi.getWorkflow).toHaveBeenCalledWith(
+        "repo:proj-2:cloud-deploy",
+        "proj-2",
+      );
+    });
+
+    openCardMenu("cloud-deploy");
+    fireEvent.click(
+      screen.getByTestId("workflow-fork-primary-btn-cloud-deploy"),
+    );
+    await waitFor(() => {
+      expect(mockApi.forkWorkflow).toHaveBeenCalledWith({
+        sourceWorkflowId: "repo:proj-2:cloud-deploy",
+        targetScope: "workspace",
+        projectId: "proj-2",
+      });
+    });
+    expect(screen.getByTestId("workflow-card-project-cloud-deploy")).toHaveTextContent(
+      "helix-docs",
+    );
+
+    openCardMenu("cloud-deploy");
+    fireEvent.click(screen.getByTestId("workflow-delete-btn-cloud-deploy"));
+    fireEvent.click(screen.getByTestId("workflow-delete-confirm-btn-cloud-deploy"));
+    await waitFor(() => {
+      expect(mockApi.deleteWorkflow).toHaveBeenCalledWith(
+        "repo:proj-2:cloud-deploy",
+        "proj-2",
+      );
+    });
   });
 
   it("shows Fork to Workspace + Duplicate in Repo on Repo cards and preserves projectId when forking Repo -> Workspace", async () => {

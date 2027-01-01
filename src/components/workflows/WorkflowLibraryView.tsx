@@ -54,6 +54,7 @@ import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
+import { resolveWorkflowProjectName } from "../../utils/workflowComposer";
 import { WorkflowMiniPipelineStrip } from "./WorkflowMiniPipelineStrip";
 import { isNonPortableDiagnostic } from "./workflowAgentBinding";
 
@@ -409,6 +410,7 @@ export function WorkflowLibraryView({
   );
 
   const isControlled = controlledWorkflows !== undefined;
+  const normalizedProjectId = projectId?.trim() || null;
   const [internalWorkflows, setInternalWorkflows] = useState<WorkflowSummary[]>(
     [],
   );
@@ -468,7 +470,9 @@ export function WorkflowLibraryView({
     setInternalLoading(true);
     setInternalError(null);
     try {
-      const items = await listWorkflows(projectId);
+      const items = await listWorkflows(normalizedProjectId, {
+        allProjects: normalizedProjectId == null,
+      });
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setInternalWorkflows(Array.isArray(items) ? items : []);
     } catch (err) {
@@ -479,7 +483,7 @@ export function WorkflowLibraryView({
         setInternalLoading(false);
       }
     }
-  }, [isControlled, projectId]);
+  }, [isControlled, normalizedProjectId]);
 
   useEffect(() => {
     setPendingDeleteId(null);
@@ -561,34 +565,38 @@ export function WorkflowLibraryView({
     effectiveLoading && effectiveWorkflows.length === 0;
 
   const activeProject = useMemo(() => {
-    if (!projectId || !projects?.length) return null;
-    return projects.find((p) => p.id === projectId) ?? null;
-  }, [projectId, projects]);
+    if (!normalizedProjectId || !projects?.length) return null;
+    return projects.find((p) => p.id === normalizedProjectId) ?? null;
+  }, [normalizedProjectId, projects]);
 
-  const resolvedProjectName = projectName ?? activeProject?.name ?? null;
+  const resolvedProjectName = normalizedProjectId
+    ? (projectName ?? activeProject?.name ?? null)
+    : null;
   const canWriteRepo =
     hasGitProject !== undefined
       ? hasGitProject
-      : Boolean(projectId && (activeProject ? activeProject.working_dir : true));
+      : Boolean(
+          normalizedProjectId &&
+            (activeProject ? activeProject.working_dir : true),
+        );
 
   const projectChoices = useMemo<SelectChoice[]>(() => {
     if (!projects || projects.length === 0) return [];
-    const mapped: SelectChoice[] = projects.map((proj) => ({
-      value: proj.id,
-      name: proj.name,
-      description: proj.working_dir || undefined,
-    }));
-    if (!projectId) {
-      return [
-        {
-          value: "",
-          name: tWf("library.tabs.all"),
-        },
-        ...mapped,
-      ];
-    }
-    return mapped;
-  }, [projects, projectId, tWf]);
+    const mapped: SelectChoice[] = projects
+      .filter((proj) => proj.lifecycle_status !== "archived")
+      .map((proj) => ({
+        value: proj.id,
+        name: proj.name,
+        description: proj.working_dir || undefined,
+      }));
+    return [
+      {
+        value: "",
+        name: tWf("library.projectFilter.all"),
+      },
+      ...mapped,
+    ];
+  }, [projects, tWf]);
 
   const sourceCounts = useMemo(() => {
     let repo = 0;
@@ -747,7 +755,10 @@ export function WorkflowLibraryView({
       setCopyingWorkflowId(workflow.workflowId);
       setFeedback(null);
       try {
-        const record = await getWorkflow(workflow.workflowId, projectId);
+        const record = await getWorkflow(
+          workflow.workflowId,
+          workflow.projectId ?? projectId,
+        );
         const content = record?.rawContent ?? "";
         if (!content) {
           throw new Error("Empty workflow YAML");
@@ -786,10 +797,7 @@ export function WorkflowLibraryView({
       setForkingKey(key);
       setFeedback(null);
       try {
-        const effectiveProjectId =
-          targetScope === "repo" || workflow.sourceKind === "repo"
-            ? (workflow.projectId ?? projectId ?? null)
-            : null;
+        const effectiveProjectId = workflow.projectId ?? projectId ?? null;
         const record = await forkWorkflow({
           sourceWorkflowId: workflow.workflowId,
           targetScope,
@@ -839,7 +847,10 @@ export function WorkflowLibraryView({
       setDeletingWorkflowId(workflow.workflowId);
       setFeedback(null);
       try {
-        await deleteWorkflow(workflow.workflowId, projectId);
+        await deleteWorkflow(
+          workflow.workflowId,
+          workflow.projectId ?? projectId,
+        );
         setPendingDeleteId(null);
         onWorkflowDeleted?.(workflow);
         if (!isControlled) {
@@ -965,7 +976,7 @@ export function WorkflowLibraryView({
                   : tWf("library.title")}
               </h1>
               {resolvedProjectName &&
-                !(projects && projects.length > 1 && onSelectProject) && (
+                !(projects && projects.length > 0 && onSelectProject) && (
                 <span
                   data-testid="workflow-library-project-badge"
                   className="inline-flex items-center gap-1 h-5 px-2 rounded-full border border-success/35 bg-success/10 text-success text-[10.5px] font-medium max-w-full truncate"
@@ -974,14 +985,14 @@ export function WorkflowLibraryView({
                   <span className="truncate">{resolvedProjectName}</span>
                 </span>
               )}
-              {projects && projects.length > 1 && onSelectProject && (
+              {projects && projects.length > 0 && onSelectProject && (
                 <div className="w-40 max-w-full">
                   <SearchableConfigSelect
                     dataTestId="workflow-library-project-select"
                     ariaLabel={tWf("library.title")}
                     optionName={tWf("library.title")}
                     choices={projectChoices}
-                    value={projectId ?? ""}
+                    value={normalizedProjectId ?? ""}
                     onChange={(nextId) => onSelectProject(nextId || null)}
                     variant="compact"
                   />
@@ -1324,6 +1335,10 @@ export function WorkflowLibraryView({
                 cardDisplayNames.get(workflow.workflowId) ?? workflow.name;
               const isMenuOpen = cardMenu?.workflowId === workflow.workflowId;
               const pathText = formatProvenancePath(workflow, tWf);
+              const cardProjectName =
+                normalizedProjectId == null
+                  ? resolveWorkflowProjectName(workflow, projects)
+                  : null;
 
               const sourceBadgeClass =
                 workflow.sourceKind === "repo"
@@ -1444,6 +1459,19 @@ export function WorkflowLibraryView({
                     </div>
 
                     <div className="flex items-center flex-wrap gap-1.5 min-w-0 sm:justify-end sm:shrink-0">
+                      {cardProjectName && workflow.projectId && (
+                        <span
+                          data-testid={`workflow-card-project-${workflow.slug}`}
+                          data-project-id={workflow.projectId}
+                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-full border border-success/35 bg-success/10 text-success text-[10.5px] font-semibold whitespace-nowrap"
+                        >
+                          <FolderGit2
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{cardProjectName}</span>
+                        </span>
+                      )}
                       <span
                         data-testid={`workflow-source-badge-${workflow.slug}`}
                         className={cn(

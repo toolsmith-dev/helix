@@ -67,10 +67,13 @@ async fn resolve_launch_workflow_record(
         Some(pid) => match get_workflow(db, workflow_id, Some(pid)).await {
             Ok(record) => Ok(record),
             Err(project_err) => match wt {
+                // Keep the project scope on the worktree fallback so a composite
+                // repo:<other-project>:<slug> id is rejected instead of resolving
+                // through the embedded project.
                 Some(wt) => get_workflow_with_dirs(
                     db,
                     workflow_id,
-                    None,
+                    Some(pid),
                     Some(std::path::Path::new(wt)),
                     None,
                 )
@@ -95,6 +98,7 @@ async fn validate_repo_workflow_launch(
     db: &Db,
     session: &crate::models::Session,
     effective_project_id: Option<&str>,
+    working_dir_hint: Option<&str>,
     workflow_label: &str,
 ) -> Result<(), String> {
     let project_dir = match effective_project_id {
@@ -105,6 +109,14 @@ async fn validate_repo_workflow_launch(
             .filter(|s| !s.is_empty()),
         None => None,
     };
+    // The DB project working dir stays authoritative; the launch hint only fills the gap
+    // when project lookup yields no directory (for example a standalone launch payload).
+    let project_dir = project_dir.or_else(|| {
+        working_dir_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
     let has_project_binding = project_dir.is_some();
     let resolved_dir = match (session_worktree_dir(session), project_dir) {
         (Some(wt), _) => wt.to_string(),
@@ -1933,6 +1945,7 @@ async fn compile_with_definition(
         binding_report: binding_report.clone(),
         binding_warnings: binding_warnings.clone(),
         project_id: effective_project_id.clone(),
+        working_dir: clean_opt_str(input.working_dir.as_deref()),
     };
     let run_config_json = serde_json::to_string(&run_config).map_err(|e| {
         WorkflowLaunchError::new(
@@ -2282,9 +2295,15 @@ pub async fn compile_and_persist_workflow_run_detailed(
 
     if crate::teamwork::engine::is_repo_scoped_workflow_id(&input.workflow_id) {
         let label = crate::teamwork::engine::repo_workflow_label(&input.workflow_id, None);
-        validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
-            .await
-            .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
+        validate_repo_workflow_launch(
+            db,
+            &session,
+            effective_project_id.as_deref(),
+            input.working_dir.as_deref(),
+            &label,
+        )
+        .await
+        .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
     }
 
     let record = resolve_launch_workflow_record(
@@ -2302,9 +2321,15 @@ pub async fn compile_and_persist_workflow_run_detailed(
             &record.summary.workflow_id,
             Some(&record.summary.slug),
         );
-        validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
-            .await
-            .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
+        validate_repo_workflow_launch(
+            db,
+            &session,
+            effective_project_id.as_deref(),
+            input.working_dir.as_deref(),
+            &label,
+        )
+        .await
+        .map_err(|e| WorkflowLaunchError::new(CODE_REPO_WORKFLOW_UNBOUND, e))?;
     }
     let def = extract_validated_definition_detailed(&record)?;
     let resolved_inputs =
@@ -2502,9 +2527,14 @@ pub async fn preview_workflow_run(
         .or_else(|| clean_opt_str(session.project_id.as_deref()));
     if crate::teamwork::engine::is_repo_scoped_workflow_id(&input.workflow_id) {
         let label = crate::teamwork::engine::repo_workflow_label(&input.workflow_id, None);
-        if let Err(err) =
-            validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
-                .await
+        if let Err(err) = validate_repo_workflow_launch(
+            db,
+            &session,
+            effective_project_id.as_deref(),
+            input.working_dir.as_deref(),
+            &label,
+        )
+        .await
         {
             preview.errors.push(WorkflowLaunchErrorDetail::new(
                 CODE_REPO_WORKFLOW_UNBOUND,
@@ -2536,9 +2566,14 @@ pub async fn preview_workflow_run(
             &record.summary.workflow_id,
             Some(&record.summary.slug),
         );
-        if let Err(err) =
-            validate_repo_workflow_launch(db, &session, effective_project_id.as_deref(), &label)
-                .await
+        if let Err(err) = validate_repo_workflow_launch(
+            db,
+            &session,
+            effective_project_id.as_deref(),
+            input.working_dir.as_deref(),
+            &label,
+        )
+        .await
         {
             preview.errors.push(WorkflowLaunchErrorDetail::new(
                 CODE_REPO_WORKFLOW_UNBOUND,

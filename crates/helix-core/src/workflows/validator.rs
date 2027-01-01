@@ -2296,7 +2296,8 @@ pub async fn validate_definition_with_db_scoped(
             let declares = clean_opt_str(team.default_agent_connection_id.as_deref()).is_some()
                 || clean_opt_str(team.default_agent_kind.as_deref()).is_some()
                 || clean_opt_str(team.default_agent_name.as_deref()).is_some()
-                || clean_opt_str(team.default_model.as_deref()).is_some();
+                || clean_opt_str(team.default_model.as_deref()).is_some()
+                || !team.default_config_options.is_empty();
             if declares {
                 let req = ActorBindingInput {
                     actor: "team.defaults (role: team)".to_string(),

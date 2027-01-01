@@ -731,6 +731,52 @@ let seededWorkflows = [
     updatedAt: nowIso,
   },
   {
+    workflowId: "repo:proj-2:cloud-deploy",
+    slug: "cloud-deploy",
+    name: "Cloud Deploy Pipeline",
+    description:
+      "Build the worker image, run remote smoke checks, and request release approval.",
+    category: "release",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-2",
+    filePath: "C:\\dev\\cloud-workers\\.helix\\workflows\\cloud-deploy.yaml",
+    relativePath: ".helix/workflows/cloud-deploy.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 3,
+    stepCount: 3,
+    agentCount: 2,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 0,
+    valid: true,
+    diagnostics: [],
+    team: {
+      maxParallelWorkers: 2,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      goal: {
+        type: "text",
+        label: "Deploy Goal",
+        placeholder: "Describe what to deploy...",
+        required: true,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "build_image", name: "Build Image", stepCount: 1, stepKinds: ["agent"] },
+      { id: "remote_smoke", name: "Smoke Check", stepCount: 1, stepKinds: ["check"] },
+      { id: "release_gate", name: "Release Gate", stepCount: 1, stepKinds: ["human_gate"] },
+    ],
+    updatedAt: nowIso,
+  },
+  {
     workflowId: "builtin:design-mockup-build",
     slug: "design-mockup-build",
     name: "Design Mockup → Approval → Build",
@@ -3966,6 +4012,18 @@ function handleRpc(cmd, args) {
             { value: "gpt-5-codex", name: "GPT-5 Codex" },
           ],
         },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: "medium",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
       ];
     case "list_sessions_for_project":
       return sessions.filter((s) => s.project_id === args?.projectId);
@@ -5336,20 +5394,61 @@ function handleRpc(cmd, args) {
     }
     case "list_workflows": {
       const projectId = args?.projectId ?? null;
-      return seededWorkflows.filter(
-        (wf) =>
-          !projectId ||
-          wf.sourceKind !== "repo" ||
-          !wf.projectId ||
-          wf.projectId === projectId,
-      );
+      const allProjects = args?.allProjects === true;
+      if (allProjects && !projectId) {
+        return seededWorkflows;
+      }
+      if (!projectId) {
+        // Legacy global scope: workspace + home + builtins only (no repo rows).
+        return seededWorkflows.filter(
+          (wf) =>
+            wf.sourceKind === "builtin" ||
+            (wf.sourceKind === "workspace" && !wf.projectId),
+        );
+      }
+      return seededWorkflows.filter((wf) => {
+        if (wf.sourceKind === "repo") return wf.projectId === projectId;
+        if (wf.sourceKind === "workspace") {
+          return !wf.projectId || wf.projectId === projectId;
+        }
+        return true;
+      });
     }
     case "get_workflow": {
       const targetId = args?.workflowId;
-      const summary =
-        seededWorkflows.find(
-          (wf) => wf.workflowId === targetId || wf.slug === targetId,
-        ) ?? seededWorkflows[0];
+      const projectIdArg = args?.projectId ?? null;
+      const findSummary = () => {
+        if (typeof targetId !== "string" || !targetId) return null;
+        const exact = seededWorkflows.find((wf) => wf.workflowId === targetId);
+        if (exact) return exact;
+        if (targetId.startsWith("repo:")) {
+          const rest = targetId.slice("repo:".length);
+          const parts = rest.split(":");
+          if (parts.length >= 2) {
+            const projectId = parts[0];
+            const slug = parts.slice(1).join(":");
+            const composite = seededWorkflows.find(
+              (wf) =>
+                wf.sourceKind === "repo" &&
+                wf.projectId === projectId &&
+                (wf.slug === slug ||
+                  wf.relativePath === `.helix/workflows/${slug}`),
+            );
+            if (composite) return composite;
+            const legacy = seededWorkflows.find(
+              (wf) =>
+                wf.sourceKind === "repo" &&
+                (wf.slug === rest || wf.slug === slug) &&
+                (!projectIdArg || wf.projectId === projectIdArg),
+            );
+            if (legacy) return legacy;
+          }
+        }
+        return (
+          seededWorkflows.find((wf) => wf.slug === targetId) ?? null
+        );
+      };
+      const summary = findSummary() ?? seededWorkflows[0];
       if (!summary) return null;
       const cached = seededWorkflowContentById.get(summary.workflowId);
       const definition = cached?.definition ?? buildDefaultDefinitionForSummary(summary);

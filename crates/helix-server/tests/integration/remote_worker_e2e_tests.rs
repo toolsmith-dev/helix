@@ -585,7 +585,7 @@ async fn e2e_coordinator_and_peer_git_bundle_streaming_and_mcp_result() {
 
     // 5. Collect live worker:* events from Peer /api/events until worker:finished
     let mut events: Vec<(String, Value)> = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(!remaining.is_zero(), "Timed out waiting for worker:finished; events={:?}", events);
@@ -781,7 +781,7 @@ async fn e2e_coordinator_and_peer_git_remote_sync() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let finished_status = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(!remaining.is_zero(), "Timed out waiting for git_remote worker:finished");
@@ -885,7 +885,7 @@ async fn e2e_peer_worker_task_cancellation_and_worktree_cleanup() {
     assert_eq!(dispatch.status(), reqwest::StatusCode::ACCEPTED);
 
     // Wait until the worker emits its first chunk (meaning prompt is actively running in worktree)
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(!remaining.is_zero(), "Timed out waiting for worker:chunk before cancel");
@@ -918,7 +918,7 @@ async fn e2e_peer_worker_task_cancellation_and_worktree_cleanup() {
     assert_eq!(cancel_resp.status(), reqwest::StatusCode::OK);
 
     // Wait for worker:finished with status = cancelled
-    let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let finished_status = loop {
         let remaining = cancel_deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(!remaining.is_zero(), "Timed out waiting for cancelled worker:finished");

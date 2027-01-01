@@ -15,7 +15,10 @@ export default defineConfig({
     pool: "vmThreads",
     maxWorkers,
     css: false,
-    testTimeout: 10_000,
+    // Heavy App/SessionView/SettingsModal tests run near 10s under parallel
+    // worker load; keep enough margin so slow CI hosts do not flake.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     setupFiles: "./src/test/setup.ts",
     include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.mjs"],
   },

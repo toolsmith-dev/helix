@@ -345,6 +345,16 @@
               "null"
             ]
           },
+          "attachments": {
+            "description": "Optional files attached in the AI Builder composer. Text-like files carry decoded text (32 KiB per file, 96 KiB total); binary and image files are referenced by name only.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowAiAttachment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "clarifyFirst": {
             "default": false,
             "description": "When true, the model may ask one round of clarifying questions before drafting. Follow-up requests after answers must set this to false to force a draft.",
@@ -912,6 +922,12 @@
           },
           "workflowId": {
             "type": "string"
+          },
+          "workingDir": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1288,6 +1304,35 @@
         "required": [
           "path",
           "operator"
+        ],
+        "type": "object"
+      },
+      "WorkflowAiAttachment": {
+        "properties": {
+          "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -3483,13 +3528,20 @@
     },
     "/api/rpc/list_workflows": {
       "post": {
-        "description": "Lists declarative workflows across Repo, Workspace, and Built-in Blueprint scopes.",
+        "description": "Lists declarative workflows across Repo, Workspace, and Built-in Blueprint scopes. Set allProjects to true for All-projects scope: repo workflows from every non-archived project with a working directory (with project-qualified workflow ids) plus workspace and built-in workflows. allProjects cannot be combined with projectId.",
         "operationId": "listWorkflows",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "properties": {
+                  "allProjects": {
+                    "default": false,
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "projectId": {
                     "type": [
                       "string",

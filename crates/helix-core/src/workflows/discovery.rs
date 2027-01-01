@@ -39,6 +39,36 @@ pub fn make_repo_workflow_id(slug: &str) -> String {
     format!("repo:{}", slug)
 }
 
+/// Project-qualified repo workflow id used by all-projects listings so two projects can
+/// expose the same file stem without colliding.
+pub fn make_scoped_repo_workflow_id(project_id: &str, slug: &str) -> String {
+    format!("repo:{}:{}", project_id, slug)
+}
+
+/// Parses a repo workflow id into `(project_id, key)`:
+/// - `repo:<slug>` -> `(None, "<slug>")`
+/// - `repo:<project_id>:<slug>` -> `(Some("<project_id>"), "<slug>")`
+///
+/// `key` may carry `.yaml`/`.yml`/`.md` for duplicate-extension ids.
+pub fn parse_repo_workflow_id(workflow_id: &str) -> Option<(Option<&str>, &str)> {
+    let rest = workflow_id.trim().strip_prefix("repo:")?;
+    if rest.is_empty() {
+        return None;
+    }
+    match rest.split_once(':') {
+        Some((project_id, slug)) => {
+            let project_id = project_id.trim();
+            let slug = slug.trim();
+            if project_id.is_empty() || slug.is_empty() {
+                None
+            } else {
+                Some((Some(project_id), slug))
+            }
+        }
+        None => Some((None, rest)),
+    }
+}
+
 pub fn make_workspace_db_workflow_id(db_id: &str) -> String {
     format!("workspace:{}", db_id)
 }
@@ -368,6 +398,252 @@ fn file_updated_at(path: &Path) -> Option<DateTime<Utc>> {
         .map(DateTime::<Utc>::from)
 }
 
+fn discover_repo_records(
+    working_dir: &Path,
+    project_id: Option<&str>,
+    scoped_id_project_id: Option<&str>,
+) -> Vec<WorkflowRecord> {
+    let Some(repo_dir) = resolve_safe_workflows_dir(working_dir) else {
+        return Vec::new();
+    };
+    let files = scan_workflow_dir(&repo_dir);
+    let dirty_paths = if files.is_empty() {
+        HashSet::new()
+    } else {
+        detect_dirty_repo_workflow_paths(working_dir)
+    };
+    let make_id = |stem: &str| match scoped_id_project_id {
+        Some(scoped) => make_scoped_repo_workflow_id(scoped, stem),
+        None => make_repo_workflow_id(stem),
+    };
+    let mut records: Vec<WorkflowRecord> = Vec::new();
+    let mut seen_slugs: HashMap<String, String> = HashMap::new();
+    let mut seen_repo_ids: HashSet<String> = HashSet::new();
+
+    for (stem, ext, path, byte_len) in files {
+        let format = detect_workflow_format("", Some(&path));
+        let rel_path = format!(".helix/workflows/{}.{}", stem, ext);
+        let is_dirty = dirty_paths.contains(&rel_path);
+        let file_path_str = path.to_string_lossy().to_string();
+        let updated_at = file_updated_at(&path);
+
+        let base_id = make_id(&stem);
+        let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
+            base_id
+        } else {
+            format!("{}.{}", base_id, ext)
+        };
+
+        if byte_len > MAX_WORKFLOW_FILE_BYTES {
+            let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
+                Some(winner.clone())
+            } else {
+                seen_slugs.insert(stem.clone(), workflow_id.clone());
+                None
+            };
+            records.push(oversized_file_record(
+                workflow_id,
+                stem,
+                format,
+                WorkflowSourceKind::Repo,
+                project_id.map(str::to_string),
+                file_path_str,
+                Some(rel_path),
+                is_dirty,
+                shadowed_by,
+            ));
+            continue;
+        }
+
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+
+        let mut rec = build_record_from_raw(
+            workflow_id.clone(),
+            stem,
+            raw,
+            format,
+            WorkflowSourceKind::Repo,
+            false,
+            project_id.map(str::to_string),
+            Some(file_path_str),
+            Some(rel_path),
+            is_dirty,
+            updated_at,
+            None,
+        );
+        let effective_slug = rec.summary.slug.clone();
+        if let Some(winner) = seen_slugs.get(&effective_slug) {
+            rec.summary.shadowed_by = Some(winner.clone());
+        } else {
+            seen_slugs.insert(effective_slug, workflow_id);
+        }
+        records.push(rec);
+    }
+
+    records
+}
+
+fn register_repo_slug_winners(
+    repo_records: &[WorkflowRecord],
+    seen_slugs: &mut HashMap<String, String>,
+) {
+    for rec in repo_records {
+        if rec.summary.shadowed_by.is_none() {
+            seen_slugs
+                .entry(rec.summary.slug.clone())
+                .or_insert_with(|| rec.summary.workflow_id.clone());
+        }
+    }
+}
+
+fn build_workspace_record_from_row(
+    row: WorkflowDbRow,
+    shadowed_by: Option<String>,
+) -> WorkflowRecord {
+    let workflow_id = make_workspace_db_workflow_id(&row.id);
+    let format = detect_workflow_format(&row.definition_yaml, None);
+    let mut rec = build_record_from_raw(
+        workflow_id,
+        row.slug.clone(),
+        row.definition_yaml,
+        format,
+        WorkflowSourceKind::Workspace,
+        false,
+        row.project_id,
+        None,
+        None,
+        false,
+        Some(row.updated_at),
+        shadowed_by,
+    );
+    // Preserve stored metadata fallbacks if definition failed to parse
+    if rec.definition.is_none() {
+        rec.summary.name = row.name;
+        rec.summary.description = row.description;
+        rec.summary.category = row.category;
+        rec.summary.version = row.version;
+        rec.summary.mode = if row.mode == "guided" {
+            WorkflowMode::Guided
+        } else {
+            WorkflowMode::Strict
+        };
+    }
+    rec
+}
+
+fn discover_home_records(
+    home_dir: Option<&Path>,
+    seen_slugs: &mut HashMap<String, String>,
+) -> Vec<WorkflowRecord> {
+    let mut records: Vec<WorkflowRecord> = Vec::new();
+    let mut seen_home_ids: HashSet<String> = HashSet::new();
+    let resolved_home = home_dir.map(PathBuf::from).or_else(resolve_home_dir);
+    let Some(home) = resolved_home else {
+        return records;
+    };
+    let Some(home_wf_dir) = resolve_safe_workflows_dir(&home) else {
+        return records;
+    };
+    for (stem, ext, path, byte_len) in scan_workflow_dir(&home_wf_dir) {
+        let format = detect_workflow_format("", Some(&path));
+        let file_path_str = path.to_string_lossy().to_string();
+        let rel_path = format!("~/.helix/workflows/{}.{}", stem, ext);
+        let updated_at = file_updated_at(&path);
+
+        if byte_len > MAX_WORKFLOW_FILE_BYTES {
+            let base_id = make_workspace_file_workflow_id(&stem);
+            let workflow_id = if seen_home_ids.insert(base_id.clone()) {
+                base_id
+            } else {
+                format!("workspace-file:{}.{}", stem, ext)
+            };
+            let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
+                Some(winner.clone())
+            } else {
+                seen_slugs.insert(stem.clone(), workflow_id.clone());
+                None
+            };
+            records.push(oversized_file_record(
+                workflow_id,
+                stem,
+                format,
+                WorkflowSourceKind::Workspace,
+                None,
+                file_path_str,
+                Some(rel_path),
+                false,
+                shadowed_by,
+            ));
+            continue;
+        }
+
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+
+        let base_id = make_workspace_file_workflow_id(&stem);
+        let workflow_id = if seen_home_ids.insert(base_id.clone()) {
+            base_id
+        } else {
+            format!("workspace-file:{}.{}", stem, ext)
+        };
+
+        let mut rec = build_record_from_raw(
+            workflow_id.clone(),
+            stem,
+            raw,
+            format,
+            WorkflowSourceKind::Workspace,
+            false,
+            None,
+            Some(file_path_str),
+            Some(rel_path),
+            false,
+            updated_at,
+            None,
+        );
+        let effective_slug = rec.summary.slug.clone();
+        if let Some(winner) = seen_slugs.get(&effective_slug) {
+            rec.summary.shadowed_by = Some(winner.clone());
+        } else {
+            seen_slugs.insert(effective_slug, workflow_id);
+        }
+        records.push(rec);
+    }
+    records
+}
+
+fn discover_builtin_records(seen_slugs: &mut HashMap<String, String>) -> Vec<WorkflowRecord> {
+    let mut records = Vec::with_capacity(BUILTIN_BLUEPRINTS.len());
+    for bp in BUILTIN_BLUEPRINTS {
+        let workflow_id = make_builtin_workflow_id(bp.slug);
+        let shadowed_by = if let Some(winner) = seen_slugs.get(bp.slug) {
+            Some(winner.clone())
+        } else {
+            seen_slugs.insert(bp.slug.to_string(), workflow_id.clone());
+            None
+        };
+
+        records.push(build_record_from_raw(
+            workflow_id,
+            bp.slug.to_string(),
+            bp.raw_yaml.to_string(),
+            WorkflowFormat::Yaml,
+            WorkflowSourceKind::Builtin,
+            true,
+            None,
+            None,
+            None,
+            false,
+            None,
+            shadowed_by,
+        ));
+    }
+    records
+}
+
 /// Discovers all workflows in strict precedence order:
 /// 1. Repo: `<working_dir>/.helix/workflows/*.{yaml,yml,md}`
 /// 2. Workspace SQLite (project-scoped -> global)
@@ -384,87 +660,12 @@ pub async fn discover_workflows(
 ) -> Result<Vec<WorkflowRecord>, String> {
     let mut records: Vec<WorkflowRecord> = Vec::new();
     let mut seen_slugs: HashMap<String, String> = HashMap::new();
-    let mut seen_repo_ids: HashSet<String> = HashSet::new();
-    let mut seen_home_ids: HashSet<String> = HashSet::new();
 
     // 1. Repo workflows: <working_dir>/.helix/workflows/*.{yaml,yml,md}
     if let Some(wd) = working_dir {
-        if let Some(repo_dir) = resolve_safe_workflows_dir(wd) {
-            let files = scan_workflow_dir(&repo_dir);
-            let dirty_paths = if files.is_empty() {
-                HashSet::new()
-            } else {
-                detect_dirty_repo_workflow_paths(wd)
-            };
-
-            for (stem, ext, path, byte_len) in files {
-                let format = detect_workflow_format("", Some(&path));
-                let rel_path = format!(".helix/workflows/{}.{}", stem, ext);
-                let is_dirty = dirty_paths.contains(&rel_path);
-                let file_path_str = path.to_string_lossy().to_string();
-                let updated_at = file_updated_at(&path);
-
-                if byte_len > MAX_WORKFLOW_FILE_BYTES {
-                    let base_id = make_repo_workflow_id(&stem);
-                    let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
-                        base_id
-                    } else {
-                        format!("repo:{}.{}", stem, ext)
-                    };
-                    let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
-                        Some(winner.clone())
-                    } else {
-                        seen_slugs.insert(stem.clone(), workflow_id.clone());
-                        None
-                    };
-                    records.push(oversized_file_record(
-                        workflow_id,
-                        stem,
-                        format,
-                        WorkflowSourceKind::Repo,
-                        project_id.map(str::to_string),
-                        file_path_str,
-                        Some(rel_path),
-                        is_dirty,
-                        shadowed_by,
-                    ));
-                    continue;
-                }
-
-                let Ok(raw) = fs::read_to_string(&path) else {
-                    continue;
-                };
-
-                let base_id = make_repo_workflow_id(&stem);
-                let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
-                    base_id
-                } else {
-                    format!("repo:{}.{}", stem, ext)
-                };
-
-                let mut rec = build_record_from_raw(
-                    workflow_id.clone(),
-                    stem,
-                    raw,
-                    format,
-                    WorkflowSourceKind::Repo,
-                    false,
-                    project_id.map(str::to_string),
-                    Some(file_path_str),
-                    Some(rel_path),
-                    is_dirty,
-                    updated_at,
-                    None,
-                );
-                let effective_slug = rec.summary.slug.clone();
-                if let Some(winner) = seen_slugs.get(&effective_slug) {
-                    rec.summary.shadowed_by = Some(winner.clone());
-                } else {
-                    seen_slugs.insert(effective_slug, workflow_id);
-                }
-                records.push(rec);
-            }
-        }
+        let repo_records = discover_repo_records(wd, project_id, None);
+        register_repo_slug_winners(&repo_records, &mut seen_slugs);
+        records.extend(repo_records);
     }
 
     // 2. Workspace SQLite workflows: project-scoped first, then global
@@ -492,141 +693,96 @@ pub async fn discover_workflows(
 
     for row in db_rows {
         let workflow_id = make_workspace_db_workflow_id(&row.id);
-        let format = detect_workflow_format(&row.definition_yaml, None);
         let shadowed_by = if let Some(winner) = seen_slugs.get(&row.slug) {
             Some(winner.clone())
         } else {
-            seen_slugs.insert(row.slug.clone(), workflow_id.clone());
+            seen_slugs.insert(row.slug.clone(), workflow_id);
             None
         };
-
-        let mut rec = build_record_from_raw(
-            workflow_id,
-            row.slug.clone(),
-            row.definition_yaml,
-            format,
-            WorkflowSourceKind::Workspace,
-            false,
-            row.project_id,
-            None,
-            None,
-            false,
-            Some(row.updated_at),
-            shadowed_by,
-        );
-        // Preserve stored metadata fallbacks if definition failed to parse
-        if rec.definition.is_none() {
-            rec.summary.name = row.name;
-            rec.summary.description = row.description;
-            rec.summary.category = row.category;
-            rec.summary.version = row.version;
-            rec.summary.mode = if row.mode == "guided" {
-                WorkflowMode::Guided
-            } else {
-                WorkflowMode::Strict
-            };
-        }
-        records.push(rec);
+        records.push(build_workspace_record_from_row(row, shadowed_by));
     }
 
     // 3. Optional user-home workflows: ~/.helix/workflows/*.{yaml,yml,md}
-    let resolved_home = home_dir.map(PathBuf::from).or_else(resolve_home_dir);
-    if let Some(home) = resolved_home {
-        if let Some(home_wf_dir) = resolve_safe_workflows_dir(&home) {
-            for (stem, ext, path, byte_len) in scan_workflow_dir(&home_wf_dir) {
-                let format = detect_workflow_format("", Some(&path));
-                let file_path_str = path.to_string_lossy().to_string();
-                let rel_path = format!("~/.helix/workflows/{}.{}", stem, ext);
-                let updated_at = file_updated_at(&path);
-
-                if byte_len > MAX_WORKFLOW_FILE_BYTES {
-                    let base_id = make_workspace_file_workflow_id(&stem);
-                    let workflow_id = if seen_home_ids.insert(base_id.clone()) {
-                        base_id
-                    } else {
-                        format!("workspace-file:{}.{}", stem, ext)
-                    };
-                    let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
-                        Some(winner.clone())
-                    } else {
-                        seen_slugs.insert(stem.clone(), workflow_id.clone());
-                        None
-                    };
-                    records.push(oversized_file_record(
-                        workflow_id,
-                        stem,
-                        format,
-                        WorkflowSourceKind::Workspace,
-                        None,
-                        file_path_str,
-                        Some(rel_path),
-                        false,
-                        shadowed_by,
-                    ));
-                    continue;
-                }
-
-                let Ok(raw) = fs::read_to_string(&path) else {
-                    continue;
-                };
-
-                let base_id = make_workspace_file_workflow_id(&stem);
-                let workflow_id = if seen_home_ids.insert(base_id.clone()) {
-                    base_id
-                } else {
-                    format!("workspace-file:{}.{}", stem, ext)
-                };
-
-                let mut rec = build_record_from_raw(
-                    workflow_id.clone(),
-                    stem,
-                    raw,
-                    format,
-                    WorkflowSourceKind::Workspace,
-                    false,
-                    None,
-                    Some(file_path_str),
-                    Some(rel_path),
-                    false,
-                    updated_at,
-                    None,
-                );
-                let effective_slug = rec.summary.slug.clone();
-                if let Some(winner) = seen_slugs.get(&effective_slug) {
-                    rec.summary.shadowed_by = Some(winner.clone());
-                } else {
-                    seen_slugs.insert(effective_slug, workflow_id);
-                }
-                records.push(rec);
-            }
-        }
-    }
+    records.extend(discover_home_records(home_dir, &mut seen_slugs));
 
     // 4. Built-in Blueprints (lowest precedence, read-only)
-    for bp in BUILTIN_BLUEPRINTS {
-        let workflow_id = make_builtin_workflow_id(bp.slug);
-        let shadowed_by = if let Some(winner) = seen_slugs.get(bp.slug) {
+    records.extend(discover_builtin_records(&mut seen_slugs));
+
+    Ok(records)
+}
+
+/// All-projects discovery for the library "All" scope:
+/// 1. Repo workflows from every non-archived project with a non-empty `working_dir`, using
+///    project-qualified ids (`repo:<project_id>:<slug>`). Shadowing is computed within each
+///    project only, so different projects never shadow each other.
+/// 2. Workspace SQLite workflows: global rows plus rows of eligible non-archived projects
+///    (non-empty `working_dir`), once each.
+/// 3. Home file workflows once.
+/// 4. Built-in blueprints once.
+///
+/// Cross-layer shadowing still applies (workspace/home/builtin records whose slug matches a
+/// repo workflow point at the deterministic first repo card), while repo cards themselves
+/// stay distinct across projects.
+pub async fn discover_all_workflows(
+    db: &Db,
+    home_dir: Option<&Path>,
+) -> Result<Vec<WorkflowRecord>, String> {
+    let mut records: Vec<WorkflowRecord> = Vec::new();
+    let mut seen_slugs: HashMap<String, String> = HashMap::new();
+
+    let projects: Vec<(String, String)> = query_as(
+        "SELECT id, working_dir FROM projects
+         WHERE lifecycle_status != 'archived' AND TRIM(working_dir) != ''
+         ORDER BY id ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for (project_id, working_dir) in projects {
+        let wd = working_dir.trim();
+        if wd.is_empty() {
+            continue;
+        }
+        let repo_records =
+            discover_repo_records(Path::new(wd), Some(project_id.as_str()), Some(project_id.as_str()));
+        register_repo_slug_winners(&repo_records, &mut seen_slugs);
+        records.extend(repo_records);
+    }
+
+    let db_rows: Vec<WorkflowDbRow> = query_as(
+        "SELECT * FROM workflows
+         WHERE project_id IS NULL
+            OR project_id IN (
+                SELECT id FROM projects
+                WHERE lifecycle_status != 'archived' AND TRIM(working_dir) != ''
+            )
+         ORDER BY slug ASC,
+                  CASE WHEN project_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                  updated_at DESC,
+                  id ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut seen_row_ids: HashSet<String> = HashSet::new();
+    for row in db_rows {
+        if !seen_row_ids.insert(row.id.clone()) {
+            continue;
+        }
+        let workflow_id = make_workspace_db_workflow_id(&row.id);
+        let shadowed_by = if let Some(winner) = seen_slugs.get(&row.slug) {
             Some(winner.clone())
         } else {
-            seen_slugs.insert(bp.slug.to_string(), workflow_id.clone());
+            seen_slugs.insert(row.slug.clone(), workflow_id);
             None
         };
-
-        records.push(build_record_from_raw(
-            workflow_id,
-            bp.slug.to_string(),
-            bp.raw_yaml.to_string(),
-            WorkflowFormat::Yaml,
-            WorkflowSourceKind::Builtin,
-            true,
-            None,
-            None,
-            None,
-            false,
-            None,
-            shadowed_by,
-        ));
+        records.push(build_workspace_record_from_row(row, shadowed_by));
     }
+
+    records.extend(discover_home_records(home_dir, &mut seen_slugs));
+    records.extend(discover_builtin_records(&mut seen_slugs));
 
     Ok(records)
 }

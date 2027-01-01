@@ -55,6 +55,7 @@ import {
   resolveLoopParentEffectiveBinding,
   resolveStepEffectiveBinding,
   withAgentBindingPatch,
+  withConfigOptionValue,
   withModelAssignment,
   workerAgentToConnection,
   type AgentBindingPatch,
@@ -555,6 +556,32 @@ export function WorkflowStepInspector({
     }
   };
 
+  const handleConfigOptionChange = (configId: string, value: string) => {
+    if (step.kind === "loop") {
+      commit((prev) => {
+        const key = loopAgentTab;
+        const target = prev[key] ?? {
+          kind: "agent",
+          role: key === "evaluator" ? "reviewer" : "implementer",
+          prompt: "",
+        };
+        return {
+          ...prev,
+          [key]: withConfigOptionValue(target, configId, value),
+        };
+      });
+    } else {
+      commit((prev) => withConfigOptionValue(prev, configId, value));
+    }
+  };
+
+  const handleLoopParentConfigOptionChange = (
+    configId: string,
+    value: string,
+  ) => {
+    commit((prev) => withConfigOptionValue(prev, configId, value));
+  };
+
   const workerResolved = resolveWorkerLabel(
     activeTargetRef || null,
     workerNodes,
@@ -1023,6 +1050,7 @@ export function WorkflowStepInspector({
                 explicitAgentName={step.agentName ?? null}
                 bindingScope={bindingScope}
                 explicitModel={loopParentExplicitModel}
+                explicitConfigOptions={step.configOptions ?? null}
                 targetNodeId={step.targetNodeId ?? null}
                 targetNodeName={step.targetNodeName ?? null}
                 workerAgents={loopParentWorkerAgents}
@@ -1059,9 +1087,9 @@ export function WorkflowStepInspector({
                     ),
                   )
                 }
+                onChangeConfigOption={handleLoopParentConfigOptionChange}
                 diagnostics={loopParentDiagnostics}
                 isReadOnly={isReadOnly}
-                compact
                 stacked
               />
                 </>
@@ -1221,6 +1249,11 @@ export function WorkflowStepInspector({
               explicitAgentName={explicitAgentName}
               bindingScope={bindingScope}
               explicitModel={explicitModel}
+              explicitConfigOptions={
+                (step.kind === "loop"
+                  ? step[loopAgentTab]?.configOptions
+                  : step.configOptions) ?? null
+              }
               targetNodeId={activeTargetNodeId}
               targetNodeName={activeTargetNodeName}
               workerAgents={activeWorkerAgents}
@@ -1249,6 +1282,7 @@ export function WorkflowStepInspector({
               onChangeModel={(value) =>
                 handleModelChange(value, activeModelOption?.id)
               }
+              onChangeConfigOption={handleConfigOptionChange}
               diagnostics={fieldDiagnostics}
               isReadOnly={isReadOnly}
             />

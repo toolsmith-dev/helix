@@ -3560,8 +3560,14 @@ pub async fn delete_team_preset(db: State<'_, Db>, id: String) -> Result<(), Str
 pub async fn list_workflows(
     db: State<'_, Db>,
     project_id: Option<String>,
+    all_projects: Option<bool>,
 ) -> Result<Vec<helix_core::workflows::WorkflowSummary>, String> {
-    helix_core::workflows::list_workflows(&db, project_id.as_deref()).await
+    helix_core::workflows::list_workflows_with_scope(
+        &db,
+        project_id.as_deref(),
+        all_projects.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

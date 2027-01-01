@@ -896,6 +896,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
         binding_report: Vec::new(),
         binding_warnings: Vec::new(),
         project_id: None,
+        working_dir: None,
     })
 }
 
@@ -3622,7 +3623,7 @@ fn terminate_shell_check_process_tree(_pid: u32) {}
 /// `retry_teamwork_task`) before the child exits cleanly.
 struct ShellCheckProcessGuard {
     pid: Option<u32>,
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     job: Option<crate::acp::transports::win_job::WindowsJobObject>,
     stdout_abort: Option<tokio::task::AbortHandle>,
     stderr_abort: Option<tokio::task::AbortHandle>,
@@ -3632,29 +3633,16 @@ impl ShellCheckProcessGuard {
     fn new(pid: Option<u32>) -> Self {
         Self {
             pid,
-            #[cfg(windows)]
+            #[cfg(target_os = "windows")]
             job: None,
             stdout_abort: None,
             stderr_abort: None,
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     fn attach_job(&mut self, job: Option<crate::acp::transports::win_job::WindowsJobObject>) {
         self.job = job;
-    }
-
-    /// Terminates the child and all descendants via an attached Windows Job Object.
-    /// Returns true when the job object handled termination.
-    fn terminate_job(&mut self) -> bool {
-        #[cfg(windows)]
-        {
-            if let Some(job) = self.job.take() {
-                job.terminate();
-                return true;
-            }
-        }
-        false
     }
 
     fn attach_stream_aborts(
@@ -3666,12 +3654,31 @@ impl ShellCheckProcessGuard {
         self.stderr_abort = Some(stderr_abort);
     }
 
-    fn disarm(&mut self) {
-        self.pid = None;
-        #[cfg(windows)]
-        if let Some(job) = self.job.take() {
-            job.clear_kill_on_close();
+    /// Terminates the shell process and every descendant it spawned.
+    fn terminate_tree(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(job) = self.job.take() {
+                // `TerminateJobObject` kills every process assigned to the job, including
+                // grandchildren created around the same instant, and dropping the handle
+                // also triggers `KILL_ON_JOB_CLOSE` as a backstop. The snapshot-based
+                // `taskkill /T` fallback can miss a child spawned between snapshot and kill.
+                job.terminate();
+                drop(job);
+                self.pid = None;
+                return;
+            }
         }
+        if let Some(pid) = self.pid.take() {
+            terminate_shell_check_process_tree(pid);
+        }
+    }
+
+    /// Clean-exit path: the direct shell process already exited, so kill any lingering
+    /// background descendants (Windows job close / Unix process-group kill) to prevent
+    /// orphan leaks and pipe handles held open past the check.
+    fn disarm(&mut self) {
+        self.terminate_tree();
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
@@ -3679,11 +3686,7 @@ impl ShellCheckProcessGuard {
 
 impl Drop for ShellCheckProcessGuard {
     fn drop(&mut self) {
-        if !self.terminate_job() {
-            if let Some(pid) = self.pid.take() {
-                terminate_shell_check_process_tree(pid);
-            }
-        }
+        self.terminate_tree();
         if let Some(handle) = self.stdout_abort.take() {
             handle.abort();
         }
@@ -3693,19 +3696,10 @@ impl Drop for ShellCheckProcessGuard {
     }
 }
 
-async fn terminate_shell_check_process_tree_async(proc_guard: &mut ShellCheckProcessGuard) {
-    if proc_guard.terminate_job() {
-        return;
-    }
-    if let Some(pid) = proc_guard.pid.take() {
-        let _ = tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid)).await;
-    }
-}
-
 /// Executes a Deterministic Shell Check command natively via the platform shell
 /// (`powershell.exe -NoProfile -NonInteractive -Command` with `CREATE_NO_WINDOW` on Windows,
-/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout/abort, and
-/// bounded stdout/stderr capture.
+/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout, abort, or
+/// exit, and bounded stdout/stderr capture.
 pub async fn run_shell_check_command(
     command: &str,
     cwd: Option<&str>,
@@ -3761,15 +3755,15 @@ pub async fn run_shell_check_command(
     };
 
     // IMPORTANT: `proc_guard` MUST be declared after `child` so Rust drops `proc_guard` BEFORE
-    // `child` on future cancellation/abort - terminating the job object (or `taskkill /T` /
-    // Unix `-pgid`) while the parent shell PID is still alive.
+    // `child` on future cancellation/abort, terminating descendant processes (Windows Job
+    // Object, or Unix `-pgid` / `taskkill /T` fallback) while the parent shell PID is alive.
     let mut proc_guard = ShellCheckProcessGuard::new(child.id());
-    #[cfg(windows)]
-    proc_guard.attach_job(
-        child
-            .raw_handle()
-            .and_then(crate::acp::transports::win_job::WindowsJobObject::attach_to_process),
-    );
+    // Attach the shell process to a Job Object immediately after spawn so the whole
+    // descendant tree can be terminated atomically (children inherit job membership).
+    #[cfg(target_os = "windows")]
+    proc_guard.attach_job(child.raw_handle().and_then(|handle| {
+        crate::acp::transports::win_job::WindowsJobObject::attach_to_process(handle)
+    }));
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -3808,7 +3802,7 @@ pub async fn run_shell_check_command(
             }
         }
         Ok(Err(err)) => {
-            terminate_shell_check_process_tree_async(&mut proc_guard).await;
+            proc_guard.terminate_tree();
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
@@ -3827,7 +3821,7 @@ pub async fn run_shell_check_command(
             }
         }
         Err(_) => {
-            terminate_shell_check_process_tree_async(&mut proc_guard).await;
+            proc_guard.terminate_tree();
             proc_guard.disarm();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
@@ -11843,10 +11837,13 @@ pub fn repo_workflow_label(workflow_id: &str, slug: Option<&str>) -> String {
         return slug.to_string();
     }
     let trimmed = workflow_id.trim();
-    trimmed
-        .strip_prefix("repo:")
-        .unwrap_or(trimmed)
-        .to_string()
+    match crate::workflows::parse_repo_workflow_id(trimmed) {
+        Some((_, key)) => key.to_string(),
+        None => trimmed
+            .strip_prefix("repo:")
+            .unwrap_or(trimmed)
+            .to_string(),
+    }
 }
 
 pub fn current_dir_display() -> String {
@@ -11900,11 +11897,12 @@ pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<Strin
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let run_config = serde_json::from_str::<TeamworkRunConfig>(&run.config_json).ok();
     let effective_project_id = match parent_project_id {
         Some(pid) => Some(pid.to_string()),
-        None => serde_json::from_str::<TeamworkRunConfig>(&run.config_json)
-            .ok()
-            .and_then(|cfg| clean_opt_owned(cfg.project_id)),
+        None => run_config
+            .as_ref()
+            .and_then(|cfg| clean_opt_owned(cfg.project_id.clone())),
     };
     let project_dir = match effective_project_id.as_deref() {
         Some(pid) => service::get_project(db, pid.to_string())
@@ -11915,6 +11913,12 @@ pub async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<Strin
         None => None,
     };
     if let Some(dir) = project_dir {
+        return Ok(dir);
+    }
+    if let Some(dir) = run_config
+        .as_ref()
+        .and_then(|cfg| clean_opt_owned(cfg.working_dir.clone()))
+    {
         return Ok(dir);
     }
     if run

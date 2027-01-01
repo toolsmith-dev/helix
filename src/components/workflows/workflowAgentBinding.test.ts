@@ -33,6 +33,7 @@ import {
   sanitizeRoleBinding,
   stripModelConfigOptions,
   withAgentBindingPatch,
+  withConfigOptionValue,
   withModelAssignment,
 } from "./workflowAgentBinding";
 
@@ -726,6 +727,45 @@ describe("workflowAgentBinding precedence", () => {
     expect(
       explicitModelFromBinding({ configOptions: { model: "legacy" } }),
     ).toBe("legacy");
+  });
+
+  it("sets, preserves, and clears config option values without dropping other keys", () => {
+    const base = {
+      model: "m",
+      configOptions: { effort: "low", thinking: "medium" },
+    };
+    const updated = withConfigOptionValue(base, "thinking", "high");
+    expect(updated).toEqual({
+      model: "m",
+      configOptions: { effort: "low", thinking: "high" },
+    });
+    expect(base.configOptions).toEqual({ effort: "low", thinking: "medium" });
+
+    const cleared = withConfigOptionValue(
+      { configOptions: { thinking: "high" } },
+      "thinking",
+      "",
+    );
+    expect(cleared).toEqual({});
+    expect("configOptions" in cleared).toBe(false);
+  });
+
+  it("includes team defaultConfigOptions in effective binding config option display", () => {
+    const step = makeAgentStep({ role: "reviewer" });
+    const def = makeDefinition({
+      team: {
+        defaultAgentConnectionId: "agent-claude",
+        defaultConfigOptions: { thinking: "high" },
+      },
+      stages: [{ id: "main", name: "Main", steps: [step] }],
+    });
+    const resolved = resolveTeamDefaultsEffectiveBinding({
+      definition: def,
+      agentConnections: [claudeAgent],
+      defaultAgentConnectionId: "agent-claude",
+    });
+    expect(resolved.configOptions?.thinking).toBe("high");
+    expect(resolved.configOptions?.effort).toBe("high");
   });
 });
 

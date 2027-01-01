@@ -67,6 +67,8 @@ export interface SessionComposerProps {
   fileInputRef?: RefObject<HTMLInputElement | null>;
   /** Optional id for the textarea element. */
   textareaId?: string;
+  /** Optional accessible name for the textarea element. */
+  textareaAriaLabel?: string;
   /** Optional data-testid for the textarea element. */
   textareaTestId?: string;
   /** Optional data-testid for the form element. */
@@ -160,16 +162,16 @@ export interface SessionComposerProps {
   onSelectMentionFile?: (filePath: string) => void;
   onHoverMentionIndex?: (idx: number) => void;
 
-  /** Voice input */
+  /** Voice input (all voice props are optional when voiceSupported is false) */
   voiceSupported?: boolean;
-  voiceSessionId: string;
+  voiceSessionId?: string;
   voiceLiveStreaming?: boolean;
-  voiceInputRef: RefObject<VoiceInputHandle | null>;
-  voiceState: VoiceInputState;
+  voiceInputRef?: RefObject<VoiceInputHandle | null>;
+  voiceState?: VoiceInputState;
   showLiveTranscriptPreview?: boolean;
-  onVoiceTranscript: (transcript: string) => void;
-  onVoiceNotice: (notice: { kind: "info" | "error"; text: string }) => void;
-  onVoiceStateChange: (state: VoiceInputState) => void;
+  onVoiceTranscript?: (transcript: string) => void;
+  onVoiceNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
+  onVoiceStateChange?: (state: VoiceInputState) => void;
 
   /** Unified ACP Agent / Model / Thinking-Effort picker */
   modelPickerProps: UnifiedModelPickerProps;
@@ -188,11 +190,14 @@ export interface SessionComposerProps {
   submitSlot?: ReactNode;
 }
 
+function noopVoiceTranscript(_transcript: string): void {}
+
 export default function SessionComposer({
   composerMenuRef,
   textareaRef,
   fileInputRef: externalFileInputRef,
   textareaId,
+  textareaAriaLabel,
   textareaTestId,
   formTestId,
   fileInputTestId,
@@ -596,7 +601,7 @@ export default function SessionComposer({
           )}
           onSubmit={handleFormSubmit}
         >
-          {showLiveTranscriptPreview && (
+          {showLiveTranscriptPreview && voiceState && (
             <LiveTranscriptPreview
               committed={voiceState.committedText}
               tentative={voiceState.tentativeText}
@@ -607,7 +612,7 @@ export default function SessionComposer({
                   ? "transcribing"
                   : "recording"
               }
-              onCancel={() => voiceInputRef.current?.discard()}
+              onCancel={() => voiceInputRef?.current?.discard()}
             />
           )}
 
@@ -803,6 +808,7 @@ export default function SessionComposer({
               ref={textareaRef}
               id={textareaId}
               data-testid={textareaTestId}
+              aria-label={textareaAriaLabel}
               rows={1}
               spellCheck={true}
               data-allow-native-context-menu="true"
@@ -904,14 +910,14 @@ export default function SessionComposer({
                 </div>
 
                 <div className="inline-flex items-center gap-1 sm:gap-1.5 shrink-0">
-                  {voiceSupported && (
+                  {voiceSupported && voiceInputRef && voiceState && (
                     <VoiceInputButton
                       ref={voiceInputRef}
                       sessionId={voiceSessionId}
                       disabled={disabled || isSubmitting}
                       liveStreaming={voiceLiveStreaming}
                       compact
-                      onTranscript={onVoiceTranscript}
+                      onTranscript={onVoiceTranscript ?? noopVoiceTranscript}
                       onNotice={onVoiceNotice}
                       onVoiceStateChange={onVoiceStateChange}
                     />

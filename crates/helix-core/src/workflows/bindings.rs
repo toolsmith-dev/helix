@@ -1062,6 +1062,7 @@ impl AgentBindingLayer {
                 team.default_agent_name.as_deref(),
             );
             layer.model = clean_opt(team.default_model.as_deref()).map(str::to_string);
+            layer.config_options = Self::normalized_options(&team.default_config_options);
         }
         layer
     }

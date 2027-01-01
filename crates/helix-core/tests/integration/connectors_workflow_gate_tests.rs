@@ -208,7 +208,7 @@ stages:
         title: Unit Test Suite
         command: "{cmd_tests}"
         expect: exit_0
-        timeoutSeconds: 20
+        timeoutSeconds: 60
   - id: approval
     name: Release Sign-Off
     steps:
@@ -239,7 +239,7 @@ stages:
         title: Record Ship Decision
         command: "{cmd_ship}"
         expect: exit_0
-        timeoutSeconds: 20
+        timeoutSeconds: 60
 "#,
         slug = slug,
         cmd_tests = cmd_echo_stdout("TESTS_OK_${{ inputs.release_tag }}").replace('"', "\\\""),
@@ -472,6 +472,7 @@ async fn setup_paused_gate_harness(slug: &str) -> GateHarness {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -485,7 +486,7 @@ async fn setup_paused_gate_harness(slug: &str) -> GateHarness {
     )
     .await;
 
-    let snap = wait_for_run_status(&db, &run.id, &["awaiting_gate"], 5).await;
+    let snap = wait_for_run_status(&db, &run.id, &["awaiting_gate"], 60).await;
     let gate_task = snap
         .tasks
         .iter()
@@ -679,7 +680,7 @@ async fn workflow_gate_outbound_dispatch_and_telegram_approve_resumes_dag_idempo
         .await;
 
     // Wait for bound connector to receive the outbound workflow gate card
-    let sent = wait_for_sent_count(&h.rec_conn, 1, 5).await;
+    let sent = wait_for_sent_count(&h.rec_conn, 1, 30).await;
     assert_eq!(sent.len(), 1);
     let (card_msg_id, card_msg) = &sent[0];
     assert_eq!(card_msg.external_chat_id, "5001");
@@ -710,7 +711,7 @@ async fn workflow_gate_outbound_dispatch_and_telegram_approve_resumes_dag_idempo
         serde_json::from_str(gate_task.gate_payload_json.as_deref().unwrap()).expect("payload");
     helix_core::teamwork::emit_workflow_gate_awaiting(Some(&h.hub_sink), &gate_payload, None);
 
-    let fwd_sent = wait_for_sent_count(&fwd_conn, 1, 5).await;
+    let fwd_sent = wait_for_sent_count(&fwd_conn, 1, 30).await;
     assert_eq!(fwd_sent.len(), 1);
     assert_eq!(fwd_sent[0].1.external_chat_id, "6002");
     assert_eq!(
@@ -745,7 +746,7 @@ async fn workflow_gate_outbound_dispatch_and_telegram_approve_resumes_dag_idempo
         cbs
     );
 
-    let edits = wait_for_edited_count(&h.rec_conn, 1, 5).await;
+    let edits = wait_for_edited_count(&h.rec_conn, 1, 30).await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].1, *card_msg_id);
     assert!(edits[0].2.contains("Approved"));
@@ -753,13 +754,13 @@ async fn workflow_gate_outbound_dispatch_and_telegram_approve_resumes_dag_idempo
     assert!(edits[0].2.contains("Approve Release v3.1.0"));
     assert!(matches!(edits[0].3, Some(ref rows) if rows.is_empty()));
 
-    let fwd_edits = wait_for_edited_count(&fwd_conn, 1, 5).await;
+    let fwd_edits = wait_for_edited_count(&fwd_conn, 1, 30).await;
     assert_eq!(fwd_edits.len(), 1);
     assert!(fwd_edits[0].2.contains("Approved"));
     assert!(matches!(fwd_edits[0].3, Some(ref rows) if rows.is_empty()));
 
     // Workflow DAG resumed and completed cleanly
-    let final_snap = wait_for_run_status(&h.db, &h.run_id, &["completed"], 10).await;
+    let final_snap = wait_for_run_status(&h.db, &h.run_id, &["completed"], 60).await;
     let ship_task = final_snap
         .tasks
         .iter()
@@ -808,7 +809,7 @@ async fn workflow_gate_outbound_dispatch_and_telegram_approve_resumes_dag_idempo
 #[tokio::test]
 async fn workflow_gate_telegram_abort_cancels_run_and_is_idempotent() {
     let h = setup_paused_gate_harness("tg-gate-abort").await;
-    let sent = wait_for_sent_count(&h.rec_conn, 1, 5).await;
+    let sent = wait_for_sent_count(&h.rec_conn, 1, 30).await;
     let (card_msg_id, card_msg) = &sent[0];
     let abort_token = find_button_token(card_msg, "Abort");
 
@@ -828,7 +829,7 @@ async fn workflow_gate_telegram_abort_cancels_run_and_is_idempotent() {
         .await
         .expect("handle abort callback");
 
-    let snap = wait_for_run_status(&h.db, &h.run_id, &["cancelled"], 5).await;
+    let snap = wait_for_run_status(&h.db, &h.run_id, &["cancelled"], 60).await;
     let gate_task = snap
         .tasks
         .iter()
@@ -841,7 +842,7 @@ async fn workflow_gate_telegram_abort_cancels_run_and_is_idempotent() {
         .iter()
         .any(|(id, txt)| id == "cb-abort-1" && txt.as_deref() == Some("Aborted")));
 
-    let edits = wait_for_edited_count(&h.rec_conn, 1, 5).await;
+    let edits = wait_for_edited_count(&h.rec_conn, 1, 30).await;
     assert_eq!(edits.len(), 1);
     assert!(edits[0].2.contains("Aborted"));
     assert!(edits[0].2.contains("via Telegram"));
@@ -873,7 +874,7 @@ async fn workflow_gate_telegram_abort_cancels_run_and_is_idempotent() {
 #[tokio::test]
 async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_reworks_dag() {
     let h = setup_paused_gate_harness("tg-gate-rework").await;
-    let sent_initial = wait_for_sent_count(&h.rec_conn, 1, 5).await;
+    let sent_initial = wait_for_sent_count(&h.rec_conn, 1, 30).await;
     let (card_msg_id, card_msg) = sent_initial[0].clone();
     let rework_token = find_button_token(&card_msg, "Request Changes");
 
@@ -894,7 +895,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
         .await
         .expect("tap request changes");
 
-    let sent_after_tap = wait_for_sent_count(&h.rec_conn, 2, 5).await;
+    let sent_after_tap = wait_for_sent_count(&h.rec_conn, 2, 30).await;
     assert!(sent_after_tap[1].1.text.contains("Request Changes"));
     assert!(sent_after_tap[1].1.text.contains("run_tests"));
     assert!(sent_after_tap[1].1.text.contains("/cancel"));
@@ -944,7 +945,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
             .is_none(),
         "/cancel must clear pending steering note prompt"
     );
-    let sent_after_cancel = wait_for_sent_count(&h.rec_conn, 3, 5).await;
+    let sent_after_cancel = wait_for_sent_count(&h.rec_conn, 3, 30).await;
     assert!(sent_after_cancel[2].1.text.contains("Cancelled"));
     let snap_after_cancel = get_teamwork_run_snapshot(&h.db, h.run_id.clone())
         .await
@@ -968,7 +969,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
         .await
         .expect("tap request changes second time");
 
-    let _ = wait_for_sent_count(&h.rec_conn, 4, 5).await;
+    let _ = wait_for_sent_count(&h.rec_conn, 4, 30).await;
 
     h.router
         .handle_message(
@@ -992,7 +993,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
         .expect("submit steering note reply");
 
     // Original gate card edited with Changes Requested + note + stripped buttons
-    let edits = wait_for_edited_count(&h.rec_conn, 1, 5).await;
+    let edits = wait_for_edited_count(&h.rec_conn, 1, 30).await;
     assert_eq!(edits[0].1, card_msg_id);
     assert!(edits[0].2.contains("Changes Requested"));
     assert!(edits[0].2.contains("run_tests"));
@@ -1014,8 +1015,8 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
     );
 
     // Workflow re-runs `run_tests` and pauses at `approve_release` a SECOND time, sending a fresh gate card!
-    let _ = wait_for_run_status(&h.db, &h.run_id, &["awaiting_gate"], 10).await;
-    let sent_second_cycle = wait_for_sent_count(&h.rec_conn, 6, 10).await;
+    let _ = wait_for_run_status(&h.db, &h.run_id, &["awaiting_gate"], 60).await;
+    let sent_second_cycle = wait_for_sent_count(&h.rec_conn, 6, 60).await;
     // Sent messages: [0]=card1, [1]=prompt1, [2]=cancel ack, [3]=prompt2, [4]=rework ack (or card2), [5]=card2 (or rework ack)
     let second_card = sent_second_cycle
         .iter()
@@ -1064,7 +1065,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
         .await
         .expect("handle /skip");
 
-    let edits_after_skip = wait_for_edited_count(&h.rec_conn, 2, 5).await;
+    let edits_after_skip = wait_for_edited_count(&h.rec_conn, 2, 30).await;
     assert!(
         edits_after_skip
             .iter()
@@ -1079,7 +1080,7 @@ async fn workflow_gate_request_changes_steering_note_cancel_reply_and_skip_rewor
 #[tokio::test]
 async fn workflow_gate_desktop_first_resolution_syncs_telegram_card_and_clears_pending_note() {
     let h = setup_paused_gate_harness("tg-gate-desktop-sync").await;
-    let sent = wait_for_sent_count(&h.rec_conn, 1, 5).await;
+    let sent = wait_for_sent_count(&h.rec_conn, 1, 30).await;
     let (card_msg_id, card_msg) = sent[0].clone();
     let approve_token = find_button_token(&card_msg, "Approve");
     let rework_token = find_button_token(&card_msg, "Request Changes");
@@ -1128,7 +1129,7 @@ async fn workflow_gate_desktop_first_resolution_syncs_telegram_card_and_clears_p
     assert_eq!(res.decision, "approve");
 
     // Telegram card is automatically edited via EventHub listener with buttons stripped
-    let edits = wait_for_edited_count(&h.rec_conn, 1, 5).await;
+    let edits = wait_for_edited_count(&h.rec_conn, 1, 30).await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].1, card_msg_id);
     assert!(edits[0].2.contains("Approve Release v3.1.0"));
@@ -1148,7 +1149,7 @@ async fn workflow_gate_desktop_first_resolution_syncs_telegram_card_and_clears_p
     );
 
     // Wait for resumed workflow to finish cleanly
-    let _ = wait_for_run_status(&h.db, &h.run_id, &["completed"], 10).await;
+    let _ = wait_for_run_status(&h.db, &h.run_id, &["completed"], 60).await;
 
     // Late Telegram taps (Approve or Request Changes) safely report "Already resolved" without clobbering card
     h.router

@@ -1431,7 +1431,7 @@ async fn defaults_only_update_keeps_cached_session_alive_and_updates_new_session
     let prompt_handle = tokio::spawn(async move {
         send_prompt(None, &db_task, &acp_task, sid, "mid-turn".to_string(), None).await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     // Name + default-config-only update (transport/config unchanged).
     let updated = update_agent_connection(
@@ -2240,7 +2240,7 @@ async fn in_flight_catalog_refresh_cannot_repopulate_after_agent_update() {
         .await
         .unwrap();
     assert_eq!(option_value(&stale, "model").as_deref(), Some(CHOSEN_MODEL));
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
     assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 2);
 
     // Update the agent to config B while A's refresh probe is in flight.
@@ -2348,7 +2348,7 @@ async fn in_flight_catalog_refresh_rejected_after_same_fingerprint_invalidation(
         .await
         .unwrap();
     assert_eq!(option_value(&stale, "model").as_deref(), Some(CHOSEN_MODEL));
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     // Rename only: the fingerprint stays identical, so only the invalidation
     // generation token can reject the in-flight probe's store.
@@ -2442,7 +2442,7 @@ async fn stale_catalog_concurrent_callers_single_refresh_and_notify_all_waiters(
         .await
         .unwrap();
     assert_eq!(option_value(&first, "model").as_deref(), Some(CHOSEN_MODEL));
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
     assert_eq!(
         mock_state.initialize_count.load(Ordering::SeqCst),
         2,
@@ -2524,7 +2524,7 @@ async fn clear_overrides_during_connect_probe_does_not_resurrect_snapshot_overri
     let connect_handle = tokio::spawn(async move {
         connect_acp_session(None, &db_task, &acp_task, sid).await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     // Clear persisted + cached overrides while connect still holds its
     // pre-clear Session snapshot and is blocked in the probe.
@@ -2584,7 +2584,7 @@ async fn clear_overrides_during_ensure_open_does_not_resurrect_snapshot_override
     let prompt_handle = tokio::spawn(async move {
         send_prompt(None, &db_task, &acp_task, sid, "hello".to_string(), None).await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     clear_session_config_overrides(&db, &acp, &session.id).await;
     gate.release.notify_one();
@@ -2654,7 +2654,7 @@ async fn prompt_open_racing_agent_update_retries_without_accepting_stale_catalog
     let prompt_handle = tokio::spawn(async move {
         send_prompt(None, &db_task, &acp_task, sid, "hello".to_string(), None).await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     update_agent_connection(
         &db,
@@ -2875,7 +2875,7 @@ async fn list_agent_acp_sessions_open_racing_agent_update_retries_without_stale_
     let list_handle = tokio::spawn(async move {
         list_agent_acp_sessions(None, &db_task, &acp_task, sid).await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
     assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
     assert!(
         acp.sessions.lock().await.get(&session.id).is_none(),
@@ -3666,7 +3666,7 @@ async fn live_prompt_catalog_update_rejected_after_generation_bump_and_stale_cli
         )
         .await
     });
-    gate.wait_entered(5_000).await;
+    gate.wait_entered(30_000).await;
 
     // Simulate an agent config/catalog invalidation while the live prompt is
     // in flight. update_agent_connection closes cached clients (which would

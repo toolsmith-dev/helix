@@ -144,6 +144,9 @@
   "library": {
     "title": "Workflow Library",
     "titleWithProject": "Workflow Library · {{project}}",
+    "projectFilter": {
+      "all": "All projects"
+    },
     "subtitle": "Versioned team pipelines discovered from .helix/workflows/, personal workspace, and built-in blueprints.",
     "actions": {
       "generateWithAi": "Generate with AI",
@@ -255,6 +258,13 @@
     }
   },
   "editor": {
+    "project": {
+      "label": "Project",
+      "selectPlaceholder": "Select a project",
+      "selectRequiredHint": "Select a project to save into its repository, or switch the destination to Workspace.",
+      "workspaceOnly": "Workspace only",
+      "blueprint": "Blueprint"
+    },
     "titleNew": "New Workflow",
     "titleEdit": "Edit Workflow",
     "subtitleRepo": "Saved in .helix/workflows/ and tracked with Git.",
@@ -419,6 +429,7 @@
       "moveStageLeft": "Move Stage Earlier",
       "moveStageRight": "Move Stage Later",
       "noneOption": "None",
+      "actorBinding": "Agent & model",
       "agentConnection": "Agent Connection",
       "agentKindUnknown": "Unknown kind",
       "agentPinLabel": "Pin to this machine",
@@ -503,9 +514,6 @@
       "subtitle": "Describe stages, checks, approval gates, or edits — review before saving.",
       "modeGenerate": "New Draft",
       "modeRefine": "Refining Current",
-      "agentLabel": "Agent",
-      "agentAria": "Select AI agent for workflow generation",
-      "agentOptionName": "AI Agent",
       "agentDefault": "Default Agent",
       "promptAria": "Describe the workflow to build or refine",
       "placeholderGenerate": "Describe the workflow you want (e.g., run repo tests, pause for approval, implement in parallel, open PR)…",
@@ -578,6 +586,9 @@
       "assistantMessageAria": "Assistant response",
       "followUpPlaceholder": "Ask for a refinement, or describe another workflow…",
       "composerHint": "Ctrl/Cmd + Enter to send · Esc to close",
+      "attachmentsHint": "Text files are sent up to 32 KiB each (96 KiB total). Images and binaries are sent by name only.",
+      "attachmentsTooLarge": "Some files are too large to attach: {{names}}",
+      "attachmentsReadFailed": "Could not read files: {{names}}",
       "projectChip": "Project: {{name}}",
       "projectChipTitle": "Using project context from {{name}}",
       "clarifyLabel": "Ask me first",

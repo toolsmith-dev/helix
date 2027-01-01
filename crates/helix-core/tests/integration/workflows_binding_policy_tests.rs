@@ -252,6 +252,7 @@ async fn compile_yaml(
         agent_connection_id: args.agent_connection_id.map(str::to_string),
         config_options: args.config_options,
         binding_policy_override: args.binding_policy_override,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None)
         .map_err(|e| format!("input resolve: {}", e))?;
@@ -278,6 +279,7 @@ async fn compile_yaml_detailed(
         agent_connection_id: args.agent_connection_id.map(str::to_string),
         config_options: args.config_options,
         binding_policy_override: args.binding_policy_override,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&def, &input.inputs, None).expect("resolve inputs");
     compile_workflow_plan_detailed(db, &rec, &input, &resolved).await
@@ -1634,6 +1636,7 @@ async fn repo_scope_non_portable_warnings_db_aware_listing_and_backcompat() {
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let saved_resolved = validate_and_resolve_inputs(&saved_def, &saved_input.inputs, None)
         .expect("resolve saved inputs");
@@ -1680,6 +1683,7 @@ async fn repo_scope_non_portable_warnings_db_aware_listing_and_backcompat() {
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let resolved = validate_and_resolve_inputs(&fb_def, &input.inputs, None).expect("inputs");
     let plan = compile_workflow_plan(&fx.db, &fb_record, &input, &resolved)
@@ -1918,6 +1922,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2063,6 +2068,7 @@ stages:
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2134,6 +2140,7 @@ async fn preview_workflow_run_strict_then_fallback_confirmation() {
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: override_policy,
+        working_dir: None,
     };
 
     // Strict workflow: strict fails on UNKNOWN_AGENT_KIND, fallback resolves -> confirmation.
@@ -2232,6 +2239,7 @@ async fn preview_workflow_run_strict_then_fallback_confirmation() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await;
@@ -2699,6 +2707,7 @@ async fn fallback_unknown_model_diagnostic_is_bounded_across_validation_preview_
         agent_connection_id: None,
         config_options: None,
         binding_policy_override,
+        working_dir: None,
     };
     let preview = preview_workflow_run(&fx.db, &start_input(None)).await;
     assert_eq!(preview.policy, WorkflowBindingPolicy::Fallback);

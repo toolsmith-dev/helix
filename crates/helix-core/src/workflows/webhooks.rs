@@ -2946,6 +2946,7 @@ async fn launch_workflow_for_delivery(
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
 
     match start_workflow_run_detailed(sink, db.clone(), Arc::clone(&acp_manager), launch_input).await {

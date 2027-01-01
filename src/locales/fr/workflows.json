@@ -144,6 +144,9 @@
   "library": {
     "title": "Bibliothèque de workflows",
     "titleWithProject": "Bibliothèque de workflows · {{project}}",
+    "projectFilter": {
+      "all": "Tous les projets"
+    },
     "subtitle": "Pipelines d'équipe versionnés découverts depuis .helix/workflows/, l'espace personnel et les modèles intégrés.",
     "actions": {
       "generateWithAi": "Générer avec l'IA",
@@ -255,6 +258,13 @@
     }
   },
   "editor": {
+    "project": {
+      "label": "Projet",
+      "selectPlaceholder": "Sélectionner un projet",
+      "selectRequiredHint": "Sélectionnez un projet pour l'enregistrer dans son dépôt, ou changez la destination vers Espace de travail.",
+      "workspaceOnly": "Espace de travail uniquement",
+      "blueprint": "Modèle"
+    },
     "titleNew": "Nouveau workflow",
     "titleEdit": "Modifier le workflow",
     "subtitleRepo": "Enregistré dans .helix/workflows/ et suivi dans Git.",
@@ -419,6 +429,7 @@
       "moveStageLeft": "Avancer la phase",
       "moveStageRight": "Reculer la phase",
       "noneOption": "Aucun",
+      "actorBinding": "Agent et modèle",
       "agentConnection": "Connexion d'agent",
       "agentKindUnknown": "Type inconnu",
       "agentPinLabel": "Épingler à cette machine",
@@ -503,9 +514,6 @@
       "subtitle": "Décrivez les étapes, contrôles, validations humaines ou modifications — vérifiez avant d'enregistrer.",
       "modeGenerate": "Nouveau brouillon",
       "modeRefine": "Affinage en cours",
-      "agentLabel": "Agent",
-      "agentAria": "Sélectionner l'agent IA pour la génération de workflow",
-      "agentOptionName": "Agent IA",
       "agentDefault": "Agent par défaut",
       "promptAria": "Décrivez le workflow à créer ou affiner",
       "placeholderGenerate": "Décrivez le workflow souhaité (ex. : exécuter les tests, pause de validation, implémentation parallèle, ouvrir une PR)…",
@@ -578,6 +586,9 @@
       "assistantMessageAria": "Réponse de l'assistant",
       "followUpPlaceholder": "Demandez un affinage ou décrivez un autre workflow…",
       "composerHint": "Ctrl/Cmd + Entrée pour envoyer · Échap pour fermer",
+      "attachmentsHint": "Les fichiers texte sont envoyés jusqu'à 32 Kio chacun (96 Kio au total). Les images et les fichiers binaires sont envoyés uniquement par nom.",
+      "attachmentsTooLarge": "Certains fichiers sont trop volumineux pour être joints : {{names}}",
+      "attachmentsReadFailed": "Impossible de lire les fichiers : {{names}}",
       "projectChip": "Projet : {{name}}",
       "projectChipTitle": "Utiliser le contexte du projet {{name}}",
       "clarifyLabel": "Demandez-moi d'abord",

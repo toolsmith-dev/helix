@@ -1299,12 +1299,13 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_list_workflows",
-            "description": "List available Helix Workflows with precedence (Repo > Workspace > Built-in Blueprints) and optional project, sourceKind, category, or search query filtering.",
+            "description": "List available Helix Workflows with precedence (Repo > Workspace > Built-in Blueprints) and optional project, sourceKind, category, or search query filtering. Set allProjects to true to list repo workflows from every non-archived project with a working directory plus workspace and built-in workflows; allProjects cannot be combined with projectId or projectName.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "projectName": { "type": "string" },
+                    "allProjects": { "type": "boolean", "description": "List repo workflows from all non-archived projects with a working directory plus workspace and built-in workflows. Cannot be combined with projectId or projectName." },
                     "sourceKind": { "type": "string", "enum": ["repo", "workspace", "builtin"] },
                     "category": { "type": "string" },
                     "query": { "type": "string" },
@@ -3852,6 +3853,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 &[
                     "projectId",
                     "projectName",
+                    "allProjects",
                     "sourceKind",
                     "category",
                     "query",
@@ -3860,6 +3862,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             )?;
             let _ = opt_non_empty_str(obj, "projectId")?;
             let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_bool(obj, "allProjects")?;
             if let Some(sk) = opt_non_empty_str(obj, "sourceKind")? {
                 validate_enum(&sk, "sourceKind", &["repo", "workspace", "builtin"])?;
             }

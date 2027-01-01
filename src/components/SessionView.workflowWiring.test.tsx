@@ -124,6 +124,7 @@ const featureShipWorkflow: WorkflowSummary = {
   slug: "feature-ship",
   name: "Feature Ship Pipeline",
   description: "Spec -> Gate -> Parallel Impl -> Check -> Loop -> PR",
+  projectId: "proj-helix",
   category: "shipping",
   version: 1,
   mode: "strict",
@@ -193,6 +194,7 @@ const prReviewWorkflow: WorkflowSummary = {
   slug: "pr-review-fix",
   name: "PR Review & Fix Loop",
   description: "Diff -> Parallel Review -> Fix Loop -> Push",
+  projectId: "proj-helix",
   category: "review",
   version: 1,
   mode: "strict",
@@ -483,6 +485,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         sessionId: "sess-wf-1",
         workflowId: "repo:pr-review-fix",
         projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         goalOverride: null,
         inputs: {
           pr_number: "#412",
@@ -556,6 +559,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       sessionId: "sess-wf-1",
       workflowId: "repo:feature-ship",
       projectId: "proj-helix",
+      workingDir: "C:/dev/helix-acp",
       presetId: "preset-full-review",
       workerNodeId: "worker-linux",
       goalOverride: null,
@@ -615,6 +619,8 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(api.startWorkflowRun).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: "workspace:release-cut",
+        projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         goalOverride: null,
         inputs: { version: "v0.4.0" },
       }),
@@ -634,13 +640,15 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(api.startWorkflowRun).toHaveBeenLastCalledWith(
       expect.objectContaining({
         workflowId: "workspace:release-cut",
+        projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         goalOverride: "Skip macOS notarization for smoke test",
         inputs: { version: "v0.4.0" },
       }),
     );
   });
 
-  it("forwards Captain Dispatch Target overrides (projectId, local destination, agentId, configOptions) to startWorkflowRun and reloads workflows on project change", async () => {
+  it("forwards Captain Dispatch Target overrides to startWorkflowRun in Workspace Captain and does not reload workflows on project change", async () => {
     const secondAgent: AgentConnection = {
       id: "agent-codex",
       name: "Codex CLI",
@@ -685,9 +693,14 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         ],
       },
     ]);
-    vi.mocked(api.listWorkflows).mockImplementation(async (projId) =>
-      projId === "proj-helix" ? [featureShipWorkflow] : [releaseCutWorkflow],
-    );
+    vi.mocked(api.listWorkflows).mockImplementation(async (projId, options) => {
+      if (options?.allProjects) {
+        return [featureShipWorkflow, releaseCutWorkflow];
+      }
+      return projId === "proj-helix"
+        ? [featureShipWorkflow]
+        : [releaseCutWorkflow];
+    });
 
     render(
       <SessionView
@@ -700,7 +713,9 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
 
     const textarea = await screen.findByRole("textbox");
     await waitFor(() => {
-      expect(api.listWorkflows).toHaveBeenCalledWith(null);
+      expect(api.listWorkflows).toHaveBeenCalledWith(null, {
+        allProjects: true,
+      });
     });
 
     // Configure Captain Dispatch Target: select project "Helix", Local destination (clearing worker-linux),
@@ -732,12 +747,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     );
     fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
 
-    // Changing project in Dispatch Target reloads repo workflows for proj-helix
-    await waitFor(() => {
-      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
-    });
+    // Changing the Dispatch Target project does not reload or narrow the workflow list.
+    expect(api.listWorkflows).toHaveBeenCalledTimes(1);
+    expect(api.listWorkflows).not.toHaveBeenCalledWith("proj-helix");
 
-    // Pick Feature Ship Pipeline (now loaded for proj-helix) and launch
+    // Pick Feature Ship Pipeline from the all-projects list and launch
     fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
     fireEvent.click(
       await screen.findByTestId("workflow-option-feature-ship"),
@@ -754,6 +768,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       sessionId: "sess-cap-override",
       workflowId: "repo:feature-ship",
       projectId: "proj-helix",
+      workingDir: "C:/dev/helix-acp",
       // `team.preset` from the YAML is resolved via workflowPresetOverrideId
       // only; explicit dispatch selections form RunDefaults.
       presetId: null,
@@ -843,6 +858,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         sessionId: "child-wf-1",
         workflowId: "repo:feature-ship",
         projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         presetId: null,
         workerNodeId: null,
         goalOverride: null,
@@ -954,6 +970,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         sessionId: "sess-std-wf-1",
         workflowId: "repo:feature-ship",
         projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         presetId: null,
         agentConnectionId: null,
         configOptions: null,
@@ -1324,7 +1341,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     });
   });
 
-  it("reloads project-scoped .helix/workflows via listWorkflows(effectiveProjectId) after /p selection so /p <repo> -> /wf <workflow> works seamlessly", async () => {
+  it("Workspace Captain loads all-project workflows once and /wf rows keep launch attribution after /p dispatch selection", async () => {
     const workspaceCaptainSession: Session = {
       ...projectSession,
       id: "cap-ws-wf-chain",
@@ -1350,10 +1367,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     ];
     const skywardRepoWorkflow: WorkflowSummary = {
       ...featureShipWorkflow,
-      workflowId: "repo:skyward-release",
+      workflowId: "repo:proj-skyward:skyward-release",
       slug: "skyward-release",
       name: "Skyward Release Pipeline",
       sourceKind: "repo",
+      projectId: "proj-skyward",
       inputs: {
         goal: {
           type: "text",
@@ -1365,12 +1383,20 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       },
     };
 
-    vi.mocked(api.listWorkflows).mockImplementation(async (projectId) => {
-      if (projectId === "proj-skyward") {
-        return [skywardRepoWorkflow];
-      }
-      return [releaseCutWorkflow];
-    });
+    vi.mocked(api.listWorkflows).mockImplementation(
+      async (projectId, options) => {
+        if (options?.allProjects) {
+          return [featureShipWorkflow, releaseCutWorkflow, skywardRepoWorkflow];
+        }
+        if (projectId === "proj-skyward") {
+          return [skywardRepoWorkflow];
+        }
+        if (projectId === "proj-helix") {
+          return [featureShipWorkflow];
+        }
+        return [releaseCutWorkflow];
+      },
+    );
 
     render(
       <SessionView
@@ -1383,8 +1409,11 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
 
     const textarea = await screen.findByRole("textbox");
     await waitFor(() => {
-      expect(api.listWorkflows).toHaveBeenCalledWith(null);
+      expect(api.listWorkflows).toHaveBeenCalledWith(null, {
+        allProjects: true,
+      });
     });
+    expect(api.listWorkflows).toHaveBeenCalledTimes(1);
 
     // Step 1: Type /p sky and select Skyward Salvage
     fireEvent.change(textarea, { target: { value: "/p sky" } });
@@ -1396,16 +1425,23 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
       "Skyward Salvage · Next only",
     );
-    // Project-scoped workflows immediately reload with effectiveProjectId = "proj-skyward"
-    await waitFor(() => {
-      expect(api.listWorkflows).toHaveBeenCalledWith("proj-skyward");
-    });
+    // Dispatch target selection does not reload or narrow the all-project list.
+    expect(api.listWorkflows).toHaveBeenCalledTimes(1);
+    expect(api.listWorkflows).not.toHaveBeenCalledWith("proj-skyward");
 
-    // Step 2: Type /wf sky and pick the newly loaded repo workflow
+    // Step 2: Type /wf sky and pick the all-projects repo workflow row
     fireEvent.change(textarea, { target: { value: "/wf sky" } });
     const wfOption = await screen.findByTestId(
       "slash-workflow-option-skyward-release",
     );
+    expect(wfOption).toHaveAttribute(
+      "data-workflow-id",
+      "repo:proj-skyward:skyward-release",
+    );
+    expect(wfOption).toHaveAttribute("data-project-id", "proj-skyward");
+    expect(
+      within(wfOption).getByTestId("slash-workflow-project-badge"),
+    ).toHaveTextContent("Skyward Salvage");
     fireEvent.click(wfOption);
 
     // Both chips coexist cleanly in activeModifiersSlot
@@ -1417,7 +1453,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       within(strip).getByTestId("composer-workflow-active-chip"),
     ).toHaveTextContent("Skyward Release Pipeline");
 
-    // Step 3: Launch workflow -> deterministically passes projectId: "proj-skyward"
+    // Step 3: Launch workflow -> resolves the workflow's own project and working dir.
     fireEvent.change(textarea, { target: { value: "Cut v1.4 build" } });
     fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
 
@@ -1425,12 +1461,299 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
       expect(api.startWorkflowRun).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionId: "cap-ws-wf-chain",
-          workflowId: "repo:skyward-release",
+          workflowId: "repo:proj-skyward:skyward-release",
           projectId: "proj-skyward",
+          workingDir: "C:/dev/skyward-salvage",
           inputs: { goal: "Cut v1.4 build" },
         }),
       );
     });
+  });
+
+  it("Workspace Captain picker shows project attribution badges and cross-project selection beats the dispatch target", async () => {
+    const workspaceCaptainSession: Session = {
+      ...projectSession,
+      id: "cap-ws-picker",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+    };
+    const multiProjects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "proj-skyward",
+        name: "Skyward Salvage",
+        description: "",
+        instructions: "",
+        working_dir: "C:/dev/skyward-salvage",
+        default_agent_connection_id: "agent-claude",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const skywardRepoWorkflow: WorkflowSummary = {
+      ...featureShipWorkflow,
+      workflowId: "repo:proj-skyward:skyward-release",
+      slug: "skyward-release",
+      name: "Skyward Release Pipeline",
+      projectId: "proj-skyward",
+      inputs: {},
+    };
+    const builtinBlueprint: WorkflowSummary = {
+      ...releaseCutWorkflow,
+      workflowId: "builtin:bug-repro",
+      slug: "bug-repro",
+      name: "Bug Repro Blueprint",
+      sourceKind: "builtin",
+      isReadOnly: true,
+      projectId: null,
+      inputs: {},
+    };
+    vi.mocked(api.listWorkflows).mockImplementation(
+      async (_projectId, options) => {
+        if (options?.allProjects) {
+          return [
+            featureShipWorkflow,
+            skywardRepoWorkflow,
+            releaseCutWorkflow,
+            builtinBlueprint,
+          ];
+        }
+        return [];
+      },
+    );
+
+    render(
+      <SessionView
+        session={workspaceCaptainSession}
+        projects={multiProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith(null, {
+        allProjects: true,
+      });
+    });
+
+    // Set the dispatch target to Helix through /p; cross-project selection must still win.
+    fireEvent.change(textarea, { target: { value: "/p helix" } });
+    fireEvent.click(await screen.findByTestId("slash-project-option-proj-helix"));
+    expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
+      "Helix",
+    );
+    expect(api.listWorkflows).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    const helixCard = screen.getByTestId("workflow-option-feature-ship");
+    expect(
+      within(helixCard).getByTestId("workflow-project-badge"),
+    ).toHaveTextContent("Helix");
+    const skywardCard = screen.getByTestId(
+      "workflow-option-skyward-release",
+    );
+    expect(
+      within(skywardCard).getByTestId("workflow-project-badge"),
+    ).toHaveTextContent("Skyward Salvage");
+    expect(skywardCard).toHaveAttribute("data-project-id", "proj-skyward");
+    const workspaceCard = screen.getByTestId("workflow-option-release-cut");
+    expect(
+      within(workspaceCard).getByTestId("workflow-source-badge-workspace"),
+    ).toHaveTextContent("Workspace");
+    expect(
+      within(workspaceCard).queryByTestId("workflow-project-badge"),
+    ).not.toBeInTheDocument();
+    const builtinCard = screen.getByTestId("workflow-option-bug-repro");
+    expect(
+      within(builtinCard).getByTestId("workflow-source-badge-builtin"),
+    ).toHaveTextContent("Blueprint");
+    expect(
+      within(builtinCard).queryByTestId("workflow-project-badge"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(skywardCard);
+    fireEvent.change(textarea, { target: { value: "Ship skyward release" } });
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(api.startWorkflowRun).mock.calls[0][0];
+    expect(payload).toMatchObject({
+      sessionId: "cap-ws-picker",
+      workflowId: "repo:proj-skyward:skyward-release",
+      projectId: "proj-skyward",
+      workingDir: "C:/dev/skyward-salvage",
+    });
+    expect(payload.projectId).not.toBe("proj-helix");
+  });
+
+  it("keeps project Captain workflows project-scoped with repo badges and launches workspace/builtin with the session project working dir", async () => {
+    const builtinBlueprint: WorkflowSummary = {
+      ...releaseCutWorkflow,
+      workflowId: "builtin:bug-repro",
+      slug: "bug-repro",
+      name: "Bug Repro Blueprint",
+      sourceKind: "builtin",
+      isReadOnly: true,
+      projectId: null,
+      inputs: {},
+    };
+    vi.mocked(api.listWorkflows).mockResolvedValue([
+      featureShipWorkflow,
+      releaseCutWorkflow,
+      builtinBlueprint,
+    ]);
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+    expect(api.listWorkflows).not.toHaveBeenCalledWith(
+      "proj-helix",
+      expect.anything(),
+    );
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    const repoCard = screen.getByTestId("workflow-option-feature-ship");
+    expect(
+      within(repoCard).getByTestId("workflow-project-badge"),
+    ).toHaveTextContent("Helix");
+    const workspaceCard = screen.getByTestId("workflow-option-release-cut");
+    expect(
+      within(workspaceCard).queryByTestId("workflow-project-badge"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(workspaceCard);
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-wf-1",
+          workflowId: "workspace:release-cut",
+          projectId: "proj-helix",
+          workingDir: "C:/dev/helix-acp",
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    expect(
+      screen.queryByTestId("composer-workflow-active-chip"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("workflow-option-bug-repro"));
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: "sess-wf-1",
+          workflowId: "builtin:bug-repro",
+          projectId: "proj-helix",
+          workingDir: "C:/dev/helix-acp",
+        }),
+      );
+    });
+  });
+
+  it("keeps regular non-Captain sessions on the legacy single-argument workflow load", async () => {
+    const nullProjectSession: Session = {
+      ...projectSession,
+      id: "sess-null-proj",
+      project_id: null,
+      title: "Regular Null Project Session",
+      session_kind: "standard",
+    };
+    const builtinBlueprint: WorkflowSummary = {
+      ...releaseCutWorkflow,
+      workflowId: "builtin:bug-repro",
+      slug: "bug-repro",
+      name: "Bug Repro Blueprint",
+      sourceKind: "builtin",
+      isReadOnly: true,
+      projectId: null,
+      inputs: {},
+    };
+    vi.mocked(api.listWorkflows).mockResolvedValue([
+      releaseCutWorkflow,
+      builtinBlueprint,
+    ]);
+
+    render(
+      <SessionView
+        session={nullProjectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.listWorkflows).mock.calls[0]).toEqual([null]);
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    expect(screen.getByTestId("workflow-option-release-cut")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-option-feature-ship"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("passes a null project to Browse Library and New Workflow callbacks in Workspace Captain", async () => {
+    const onBrowseWorkflowLibrary = vi.fn();
+    const onCreateNewWorkflow = vi.fn();
+    const workspaceCaptainSession: Session = {
+      ...projectSession,
+      id: "cap-ws-callbacks",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+    };
+    vi.mocked(api.listWorkflows).mockImplementation(
+      async (_projectId, options) =>
+        options?.allProjects ? [releaseCutWorkflow] : [],
+    );
+
+    render(
+      <SessionView
+        session={workspaceCaptainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+        onCreateNewWorkflow={onCreateNewWorkflow}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith(null, {
+        allProjects: true,
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("orchestration-browse-library"));
+    expect(onBrowseWorkflowLibrary).toHaveBeenCalledWith(null);
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("orchestration-new-workflow"));
+    expect(onCreateNewWorkflow).toHaveBeenCalledWith(null);
   });
 
   it("runs preview preflight, blocks strict fallback until confirmed, and sends bindingPolicyOverride only after confirmation", async () => {
@@ -1511,6 +1834,8 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     expect(api.previewWorkflowRun).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: "workspace:release-cut",
+        projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         presetId: null,
         agentConnectionId: null,
         configOptions: null,
@@ -1547,6 +1872,7 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         sessionId: "sess-wf-1",
         workflowId: "workspace:release-cut",
         projectId: "proj-helix",
+        workingDir: "C:/dev/helix-acp",
         presetId: null,
         agentConnectionId: null,
         configOptions: null,
@@ -1694,6 +2020,8 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
     });
     const payload = vi.mocked(api.startWorkflowRun).mock.calls[0][0];
     expect(payload.workflowId).toBe("workspace:release-cut");
+    expect(payload.projectId).toBe("proj-helix");
+    expect(payload.workingDir).toBe("C:/dev/helix-acp");
     expect(payload.bindingPolicyOverride).toBeUndefined();
     expect(payload.presetId).toBeNull();
     expect(payload.agentConnectionId).toBeNull();

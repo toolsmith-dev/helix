@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentConnection,
   GeneratedWorkflowResult,
+  SessionConfigOption,
   WorkflowAiProgressEvent,
   WorkflowDefinition,
   WorkflowValidationDiagnostic,
@@ -21,6 +22,7 @@ import WorkflowAiBuilderPanel, {
 } from "./WorkflowAiBuilderPanel";
 
 const generateWorkflowWithAiMock = vi.fn();
+const probeAgentConfigOptionsMock = vi.fn();
 let progressHandler: ((event: WorkflowAiProgressEvent) => void) | null = null;
 const onWorkflowAiProgressMock = vi.fn(
   async (handler: (event: WorkflowAiProgressEvent) => void) => {
@@ -38,7 +40,37 @@ vi.mock("../../api", () => ({
     generateWorkflowWithAiMock(...args),
   onWorkflowAiProgress: (handler: (event: WorkflowAiProgressEvent) => void) =>
     onWorkflowAiProgressMock(handler),
+  probeAgentConfigOptions: (...args: unknown[]) =>
+    probeAgentConfigOptionsMock(...args),
+  probeWorkerAgentConfigOptions: vi.fn().mockResolvedValue([]),
+  listWorkerAgentConnections: vi.fn().mockResolvedValue([]),
 }));
+
+const modelThinkingCatalog: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "claude-sonnet-4-5",
+    options: [
+      { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      { value: "claude-opus-4-5", name: "Claude Opus 4.5" },
+    ],
+  },
+  {
+    id: "thinking",
+    name: "Thinking",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  },
+];
 
 const sampleAgents: AgentConnection[] = [
   {
@@ -182,6 +214,7 @@ describe("WorkflowAiBuilderPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     progressHandler = null;
+    probeAgentConfigOptionsMock.mockResolvedValue(modelThinkingCatalog);
   });
 
   it("shows generating state, live repair progress events, and a structured result card", async () => {
@@ -885,5 +918,226 @@ describe("WorkflowAiBuilderPanel", () => {
         value: originalMatchMedia,
       });
     }
+  });
+
+  it("renders the SessionComposer form without chat-only controls", () => {
+    renderPanel();
+    expect(screen.getByTestId("workflow-ai-composer-form")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-prompt-textarea")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-attach-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-submit-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-file-input")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-ai-composer-dropzone"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("workflow-ai-builder-panel")).getByTestId(
+        "unified-model-picker-trigger",
+      ),
+    ).toBeInTheDocument();
+    // No Workflow launch button, dispatch worker selector, MCP/Teamwork, voice, or slash controls.
+    expect(screen.queryByTestId("teamwork-composer-trigger")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /launch workflow|dispatch|mcp|teamwork|voice/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Slash Commands")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat Macros")).not.toBeInTheDocument();
+    expect(screen.queryByText("Agent Skills")).not.toBeInTheDocument();
+    expect(screen.queryByText("Workspace Files")).not.toBeInTheDocument();
+  });
+
+  it("submits on Enter, allows Shift+Enter, and forwards the picked agent/model/thinking options", async () => {
+    generateWorkflowWithAiMock.mockResolvedValueOnce(makeResult());
+    renderPanel();
+
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Build a CI workflow" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(generateWorkflowWithAiMock).not.toHaveBeenCalled();
+
+    const picker = screen.getByTestId("workflow-ai-composer-form");
+    fireEvent.click(
+      within(picker).getByTestId("unified-model-picker-trigger"),
+    );
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="model-picker-models-list"]'),
+      ).not.toBeNull();
+    });
+    const modelsList = document.querySelector(
+      '[data-testid="model-picker-models-list"]',
+    ) as HTMLElement;
+    fireEvent.click(within(modelsList).getByText("Claude Opus 4.5"));
+    const thinkingPane = document.querySelector(
+      '[data-testid="model-picker-models-pane"]',
+    ) as HTMLElement;
+    expect(thinkingPane).not.toBeNull();
+    const pickerDialog = screen.getByRole("dialog", {
+      name: /Agent and model selector/i,
+    });
+    fireEvent.click(within(pickerDialog).getByRole("button", { name: "High" }));
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(1);
+    });
+    expect(generateWorkflowWithAiMock.mock.calls[0][0]).toMatchObject({
+      projectId: "proj-1",
+      prompt: "Build a CI workflow",
+      agentConnectionId: "agent-1",
+      configOptions: {
+        model: "claude-opus-4-5",
+        thinking: "high",
+      },
+      attachments: [],
+    });
+
+    // After a successful submit starts, the prompt and composer attachments clear.
+    await waitFor(() => {
+      expect(textarea.value).toBe("");
+    });
+  });
+
+  it("attaches text files via file input, paste, and drag/drop and forwards decoded attachments", async () => {
+    generateWorkflowWithAiMock.mockResolvedValueOnce(makeResult());
+    renderPanel();
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+
+    const inputFile = new File(["# Spec\nBuild the release"], "spec.md", {
+      type: "text/markdown",
+    });
+    fireEvent.change(screen.getByTestId("workflow-ai-file-input"), {
+      target: { files: [inputFile] },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("spec.md")).toBeInTheDocument();
+    });
+
+    const pasteFile = new File(["console.log('hi')"], "notes.ts", {
+      type: "text/plain",
+    });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [
+          {
+            kind: "file",
+            getAsFile: () => pasteFile,
+          },
+        ],
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("notes.ts")).toBeInTheDocument();
+    });
+
+    const droppedFile = new File(["key: value"], "config.yaml", {
+      type: "application/x-yaml",
+    });
+    const dropzone = screen.getByTestId("workflow-ai-composer-dropzone");
+    const dataTransfer = {
+      types: ["Files"],
+      files: [droppedFile],
+      items: [],
+      dropEffect: "",
+    };
+    fireEvent.dragEnter(dropzone, { dataTransfer });
+    fireEvent.dragOver(dropzone, { dataTransfer });
+    fireEvent.drop(dropzone, { dataTransfer });
+    await waitFor(() => {
+      expect(screen.getByText("config.yaml")).toBeInTheDocument();
+    });
+
+    fireEvent.change(textarea, { target: { value: "Use the attached files" } });
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(1);
+    });
+    const request = generateWorkflowWithAiMock.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(request.attachments).toEqual([
+      {
+        name: "spec.md",
+        mimeType: "text/markdown",
+        text: "# Spec\nBuild the release",
+      },
+      {
+        name: "notes.ts",
+        mimeType: "text/plain",
+        text: "console.log('hi')",
+      },
+      {
+        name: "config.yaml",
+        mimeType: "application/x-yaml",
+        text: "key: value",
+      },
+    ]);
+  });
+
+  it("allows submitting attachments without prompt text and retries with the same context", async () => {
+    generateWorkflowWithAiMock
+      .mockRejectedValueOnce(new Error("generation failed"))
+      .mockResolvedValueOnce(makeResult());
+    renderPanel();
+    const inputFile = new File(["details"], "context.txt", {
+      type: "text/plain",
+    });
+    fireEvent.change(screen.getByTestId("workflow-ai-file-input"), {
+      target: { files: [inputFile] },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("context.txt")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("workflow-ai-submit-btn")).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId("workflow-ai-submit-btn"));
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(1);
+    });
+    expect(generateWorkflowWithAiMock.mock.calls[0][0]).toMatchObject({
+      prompt: "",
+      attachments: [
+        { name: "context.txt", mimeType: "text/plain", text: "details" },
+      ],
+    });
+    await screen.findByTestId("workflow-ai-error");
+    fireEvent.click(screen.getByTestId("workflow-ai-retry-btn"));
+    await waitFor(() => {
+      expect(generateWorkflowWithAiMock).toHaveBeenCalledTimes(2);
+    });
+    expect(generateWorkflowWithAiMock.mock.calls[1][0]).toMatchObject({
+      prompt: "",
+      attachments: [
+        { name: "context.txt", mimeType: "text/plain", text: "details" },
+      ],
+    });
+  });
+
+  it("shows an oversized-file notice while keeping valid attachments", async () => {
+    renderPanel();
+    const oversized = new File(["x"], "huge.bin", {
+      type: "application/octet-stream",
+    });
+    Object.defineProperty(oversized, "size", {
+      value: 20 * 1024 * 1024 + 1,
+    });
+    const small = new File(["details"], "small.txt", { type: "text/plain" });
+
+    fireEvent.change(screen.getByTestId("workflow-ai-file-input"), {
+      target: { files: [oversized, small] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("small.txt")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("workflow-ai-attachment-error")).toHaveTextContent(
+      "Some files are too large to attach: huge.bin",
+    );
+    expect(screen.queryByText("huge.bin")).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-submit-btn")).not.toBeDisabled();
   });
 });

@@ -258,24 +258,6 @@ pub(crate) mod win_job {
                 }
             }
         }
-
-        /// Clears `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so dropping the handle does not
-        /// terminate processes that are still in the job after a normal command exit.
-        pub fn clear_kill_on_close(&self) {
-            if self.handle.is_null() {
-                return;
-            }
-            unsafe {
-                let mut info = JobObjectExtendedLimitInformation::default();
-                info.basic_limit_information.limit_flags = 0;
-                let _ = SetInformationJobObject(
-                    self.handle,
-                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-                    &info as *const _ as *const c_void,
-                    size_of::<JobObjectExtendedLimitInformation>() as u32,
-                );
-            }
-        }
     }
 
     impl Drop for WindowsJobObject {

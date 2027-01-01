@@ -4942,8 +4942,11 @@ function App() {
 
   const openWorkflowLibrary = useCallback(
     (projectId?: string | null) => {
-      const resolvedProjectId = resolveWorkflowProjectId(projectId);
-      setWorkflowsLibraryProjectId(resolvedProjectId);
+      const nextProjectId =
+        projectId === undefined
+          ? null
+          : (projectId ?? "").trim() || null;
+      setWorkflowsLibraryProjectId(nextProjectId);
       setSimpleOverlayStack([]);
       setSimpleShowInbox(false);
       setFocusedPrTabId(null);
@@ -4954,34 +4957,32 @@ function App() {
       setShowWorkflows(true);
       if (isMobile) setSidebarOpen(false);
     },
-    [isMobile, resolveWorkflowProjectId],
+    [isMobile],
   );
 
   const openNewWorkflowEditor = useCallback(
     (projectId?: string | null, options?: { openAiBuilder?: boolean }) => {
-      const resolvedProjectId = resolveWorkflowProjectId(projectId);
-      refreshTeamPresetsForEditor(resolvedProjectId);
+      const nextProjectId = (projectId ?? "").trim() || null;
+      refreshTeamPresetsForEditor(nextProjectId);
       setWorkflowEditorState({
         open: true,
         initialRecord: null,
         initialYaml: null,
         initialSlug: null,
         initialTitle: null,
-        projectId: resolvedProjectId,
+        projectId: nextProjectId,
         initialAiBuilderOpen: Boolean(options?.openAiBuilder),
       });
     },
-    [resolveWorkflowProjectId, refreshTeamPresetsForEditor],
+    [refreshTeamPresetsForEditor],
   );
 
   const handleEditWorkflowFromLibrary = useCallback(
     async (workflow: WorkflowSummary) => {
       const activeProjId =
-        workflow.projectId ??
-        workflowsLibraryProjectId ??
-        resolveWorkflowProjectId();
+        workflow.projectId ?? workflowsLibraryProjectId ?? null;
       refreshTeamPresetsForEditor(activeProjId);
-      let record: WorkflowRecord | null = null;
+        let record: WorkflowRecord | null = null;
       try {
         if (typeof getWorkflow === "function") {
           record =
@@ -5014,7 +5015,6 @@ function App() {
     },
     [
       workflowsLibraryProjectId,
-      resolveWorkflowProjectId,
       refreshTeamPresetsForEditor,
       t,
     ],
@@ -5022,8 +5022,7 @@ function App() {
 
   const handleImportWorkflowYaml = useCallback(
     (rawContent: string, suggestedSlug?: string) => {
-      const activeProjId =
-        workflowsLibraryProjectId ?? resolveWorkflowProjectId();
+      const activeProjId = workflowsLibraryProjectId ?? null;
       refreshTeamPresetsForEditor(activeProjId);
       setWorkflowEditorState({
         open: true,
@@ -5037,7 +5036,6 @@ function App() {
     },
     [
       workflowsLibraryProjectId,
-      resolveWorkflowProjectId,
       refreshTeamPresetsForEditor,
     ],
   );
@@ -5082,9 +5080,7 @@ function App() {
   const handleRunWorkflowFromLibrary = useCallback(
     async (workflow: WorkflowSummary) => {
       const targetProjectId =
-        workflow.sourceKind === "repo"
-          ? (workflowsLibraryProjectId ?? resolveWorkflowProjectId())
-          : (workflowsLibraryProjectId ?? null);
+        workflow.projectId ?? workflowsLibraryProjectId ?? null;
 
       setSimpleOverlayStack([]);
       setSimpleShowInbox(false);
@@ -5182,7 +5178,6 @@ function App() {
     },
     [
       workflowsLibraryProjectId,
-      resolveWorkflowProjectId,
       isSimpleMode,
       openSessions,
       focusedSessionId,
@@ -9176,7 +9171,7 @@ function App() {
           onOpenMemory={() => setShowMemory(true)}
           onOpenMissionControl={openMissionControl}
           onOpenWorkflowLibrary={() => openWorkflowLibrary()}
-          onNewWorkflow={() => openNewWorkflowEditor()}
+          onNewWorkflow={() => openNewWorkflowEditor(workflowsLibraryProjectId)}
           onOpenInbox={openInbox}
           onOpenPullRequests={openPullRequestInboxTab}
           onOpenIssues={() => openIssuesInboxTab()}
@@ -9293,6 +9288,15 @@ function App() {
               .find((p) => p.id === workflowEditorState.projectId)
               ?.working_dir?.trim(),
         )}
+        projects={projects.filter(
+          (p) => p.lifecycle_status !== "archived",
+        )}
+        onProjectChange={(nextProjectId) => {
+          setWorkflowEditorState((prev) =>
+            prev.open ? { ...prev, projectId: nextProjectId } : prev,
+          );
+          refreshTeamPresetsForEditor(nextProjectId);
+        }}
         teamPresets={teamPresets}
         workerNodes={workerNodes}
         agentConnections={agentConnections}

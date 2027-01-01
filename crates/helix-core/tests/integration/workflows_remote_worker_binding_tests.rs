@@ -894,6 +894,7 @@ async fn compile_persist_yaml(
         agent_connection_id: None,
         config_options: None,
         binding_policy_override: None,
+        working_dir: None,
     };
     let resolved =
         validate_and_resolve_inputs(&def, &input.inputs, None).expect("resolve workflow inputs");

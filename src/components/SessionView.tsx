@@ -179,6 +179,9 @@ import {
   findPrimaryWorkflowInput,
   formatWorkflowInputLabel,
   formatWorkflowPipelineSummary,
+  resolveComposerWorkflowListScope,
+  resolveWorkflowLaunchProject,
+  resolveWorkflowProjectName,
   validateWorkflowInputs,
 } from "../utils/workflowComposer";
 import { hasBrowserMicrophoneSupport } from "../utils/voiceRecorder";
@@ -6860,9 +6863,24 @@ export default function SessionView({
     session.project_id ??
     null;
 
+  const composerWorkflowListScope = useMemo(
+    () =>
+      resolveComposerWorkflowListScope({
+        isWorkspaceCaptain:
+          isCaptainSession && !(session.project_id ?? "").trim(),
+        sessionProjectId: session.project_id,
+      }),
+    [isCaptainSession, session.project_id],
+  );
+
   useEffect(() => {
     let active = true;
-    listWorkflows?.(effectiveWorkflowProjectId)
+    const request = composerWorkflowListScope.allProjects
+      ? listWorkflows?.(composerWorkflowListScope.projectId, {
+          allProjects: true,
+        })
+      : listWorkflows?.(composerWorkflowListScope.projectId);
+    request
       ?.then((list) => {
         if (active && Array.isArray(list)) {
           setAvailableWorkflows((prev) =>
@@ -6878,7 +6896,13 @@ export default function SessionView({
     return () => {
       active = false;
     };
-  }, [session.id, effectiveWorkflowProjectId, workflowsRefreshKey]);
+  }, [
+    session.id,
+    session.project_id,
+    composerWorkflowListScope.allProjects,
+    composerWorkflowListScope.projectId,
+    workflowsRefreshKey,
+  ]);
 
   const consumedPendingWorkflowNonceRef = useRef<number | null>(null);
   useEffect(() => {
@@ -8617,6 +8641,7 @@ export default function SessionView({
         const matchedWf = parseSlashWorkflowAutocomplete(
           `/${cmdName} ${arg}`,
           availableWorkflows,
+          projects ?? [],
         )?.workflows[0];
         if (matchedWf) {
           selectSlashWorkflow(matchedWf);
@@ -8684,8 +8709,12 @@ export default function SessionView({
         );
       }
 
-      const effectiveProjectId =
-        pendingDispatchOverride?.projectId ?? session.project_id ?? null;
+      const resolvedLaunchProject = resolveWorkflowLaunchProject({
+        workflow: selectedWorkflow,
+        dispatchProjectId: pendingDispatchOverride?.projectId,
+        sessionProjectId: session.project_id,
+        projects,
+      });
       const effectiveWorkerNodeId =
         pendingDispatchOverride?.destination === "local"
           ? null
@@ -8699,7 +8728,8 @@ export default function SessionView({
         sessionId: session.id,
         workflowId: selectedWorkflow.workflowId,
         inputs: collectedInputs,
-        projectId: effectiveProjectId,
+        projectId: resolvedLaunchProject.projectId,
+        workingDir: resolvedLaunchProject.workingDir,
         // `team.preset` from the YAML is resolved (softly) on the backend;
         // only an explicit launch-bar override belongs in RunDefaults.
         presetId: workflowPresetOverrideId,
@@ -10301,7 +10331,11 @@ export default function SessionView({
     : null;
   const slashWorkflowMatch =
     isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork
-      ? parseSlashWorkflowAutocomplete(input, availableWorkflows)
+      ? parseSlashWorkflowAutocomplete(
+          input,
+          availableWorkflows,
+          projects ?? [],
+        )
       : null;
   const rawSlashProjectMatch = isWorkspaceCaptain
     ? parseSlashProjectAutocomplete(input, projects ?? [], composerCursor)
@@ -16758,6 +16792,10 @@ export default function SessionView({
                     slashWorkflowMatch.workflows.map((wf, idx) => {
                       const isSelected = idx === selectedSlashIndex;
                       const pipelineSummary = formatWorkflowPipelineSummary(wf);
+                      const wfProjectName = resolveWorkflowProjectName(
+                        wf,
+                        projects ?? [],
+                      );
                       return (
                         <button
                           key={wf.workflowId}
@@ -16769,6 +16807,8 @@ export default function SessionView({
                           tabIndex={-1}
                           aria-selected={isSelected}
                           data-testid={`slash-workflow-option-${wf.slug}`}
+                          data-workflow-id={wf.workflowId}
+                          data-project-id={wf.projectId ?? ""}
                           onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setSelectedSlashIndex(idx)}
                           onClick={() => selectSlashWorkflow(wf)}
@@ -16797,6 +16837,21 @@ export default function SessionView({
                               >
                                 {t(`workflows:picker.sources.${wf.sourceKind}`)}
                               </span>
+                              {wf.sourceKind === "repo" && wfProjectName && (
+                                <span
+                                  data-testid="slash-workflow-project-badge"
+                                  data-project-id={wf.projectId ?? ""}
+                                  className="inline-flex items-center gap-1 h-[18px] px-1.5 rounded-full border border-border/80 bg-background/75 text-muted-foreground text-[10px] font-medium leading-none shrink-0"
+                                >
+                                  <FolderGit2
+                                    className="h-2.5 w-2.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate max-w-[120px]">
+                                    {wfProjectName}
+                                  </span>
+                                </span>
+                              )}
                             </div>
                             <span className="font-mono text-[10px] text-muted-foreground truncate">
                               {pipelineSummary}
@@ -18327,6 +18382,7 @@ export default function SessionView({
               enabled={teamworkEnabled && !isCaptainDispatchIncompatibleWithTeamwork}
               disabled={isCaptainDispatchIncompatibleWithTeamwork}
               workflows={availableWorkflows}
+              projects={projects}
               selectedWorkflow={selectedWorkflow}
               isMobile={isMobileViewport}
               onSelectWorkflow={(wf) => {
@@ -18338,13 +18394,14 @@ export default function SessionView({
               }}
               onBrowseWorkflowLibrary={() => {
                 setOpenMenu(null);
+                const projectId = session.project_id ?? null;
                 if (onBrowseWorkflowLibrary) {
-                  onBrowseWorkflowLibrary(effectiveWorkflowProjectId);
+                  onBrowseWorkflowLibrary(projectId);
                   return;
                 }
                 window.dispatchEvent(
                   new CustomEvent("helix:open-workflow-library", {
-                    detail: { projectId: effectiveWorkflowProjectId },
+                    detail: { projectId },
                   }),
                 );
                 setComposerNotice({
@@ -18353,13 +18410,14 @@ export default function SessionView({
               }}
               onCreateNewWorkflow={() => {
                 setOpenMenu(null);
+                const projectId = session.project_id ?? null;
                 if (onCreateNewWorkflow) {
-                  onCreateNewWorkflow(effectiveWorkflowProjectId);
+                  onCreateNewWorkflow(projectId);
                   return;
                 }
                 window.dispatchEvent(
                   new CustomEvent("helix:create-workflow", {
-                    detail: { projectId: effectiveWorkflowProjectId },
+                    detail: { projectId },
                   }),
                 );
                 setComposerNotice({

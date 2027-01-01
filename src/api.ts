@@ -2009,8 +2009,16 @@ export const deleteTeamPreset = (id: string): Promise<void> =>
 // Helix Workflows
 export const listWorkflows = (
   projectId?: string | null,
-): Promise<WorkflowSummary[]> =>
-  invoke("list_workflows", { projectId: projectId ?? null });
+  options?: { allProjects?: boolean },
+): Promise<WorkflowSummary[]> => {
+  if (options?.allProjects) {
+    return invoke("list_workflows", {
+      projectId: projectId ?? null,
+      allProjects: true,
+    });
+  }
+  return invoke("list_workflows", { projectId: projectId ?? null });
+};
 
 export const getWorkflow = (
   workflowId: string,

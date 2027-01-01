@@ -248,6 +248,7 @@ fn full_workflow_definition() -> WorkflowDefinition {
             default_agent_kind: Some("claude-code".to_string()),
             default_agent_name: Some("Claude".to_string()),
             default_model: Some("opus".to_string()),
+            default_config_options: BTreeMap::new(),
         }),
         roles,
         inputs,

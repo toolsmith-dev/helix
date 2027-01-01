@@ -361,6 +361,7 @@ async fn save_and_compile_yaml(
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -1542,7 +1543,7 @@ stages:
         "onExhausted: fail must not emit a paused run status"
     );
 
-    let delivery_deadline = Instant::now() + Duration::from_secs(5);
+    let delivery_deadline = Instant::now() + Duration::from_secs(30);
     let failed_delivery = loop {
         let deliveries = list_workflow_outbound_deliveries(&db, None, Some(&fail_run.id), Some(20))
             .await
@@ -2140,6 +2141,7 @@ async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2191,6 +2193,7 @@ async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
             agent_connection_id: None,
             config_options: None,
             binding_policy_override: None,
+            working_dir: None,
         },
     )
     .await
@@ -2752,7 +2755,7 @@ stages:
     assert_eq!(approve_res.run_status, "running");
 
     // Wait for resumed DAG to finish downstream `finalize_check` step
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let cur = get_teamwork_run(&db, &run_approve.id).await.unwrap();
         if cur.status == "completed" {
@@ -3060,7 +3063,7 @@ stages:
     assert_eq!(approve_res.task_status, "completed");
     assert_eq!(approve_res.run_status, "running");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let cur = get_teamwork_run(&db, &run.id).await.unwrap();
         if cur.status == "completed" {

@@ -746,6 +746,80 @@ async fn workflows_mcp_tools_end_to_end() {
     assert_eq!(listed_wfs.len(), 1);
     assert_eq!(listed_wfs[0]["slug"], "bug-repro-fix");
 
+    // 2b. app_list_workflows allProjects lists repo workflows from every eligible project.
+    let temp_proj_b = TempDir::new("helix-mcp-workflows-b");
+    let project_b = service::create_project(
+        &db,
+        "MCP Workflows Project B".to_string(),
+        String::new(),
+        String::new(),
+        temp_proj_b.path.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project B");
+    for (dir, slug) in [(&temp_proj.path, "mcp-repo-a"), (&temp_proj_b.path, "mcp-repo-b")] {
+        let workflows_dir = dir.join(".helix").join("workflows");
+        fs::create_dir_all(&workflows_dir).expect("create mcp repo workflows dir");
+        fs::write(
+            workflows_dir.join(format!("{}.yaml", slug)),
+            rpc_repo_check_yaml(slug, "mcp_check"),
+        )
+        .expect("write mcp repo workflow");
+    }
+    let all_resp = call_mcp_jsonrpc(
+        &client,
+        &server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "app_list_workflows",
+                "arguments": { "allProjects": true }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        all_resp["result"].get("isError").is_none(),
+        "unexpected MCP error: {}",
+        all_resp
+    );
+    let all_payload = parse_mcp_tool_text(&all_resp);
+    assert_eq!(all_payload["ok"], true);
+    let all_wfs = all_payload["data"]["workflows"]
+        .as_array()
+        .expect("all-projects workflows list");
+    let repo_a = all_wfs
+        .iter()
+        .find(|w| w["workflowId"] == format!("repo:{}:mcp-repo-a", project.id))
+        .unwrap_or_else(|| panic!("missing project A repo card in {:?}", all_wfs));
+    assert_eq!(repo_a["projectId"], project.id);
+    let repo_b = all_wfs
+        .iter()
+        .find(|w| w["workflowId"] == format!("repo:{}:mcp-repo-b", project_b.id))
+        .unwrap_or_else(|| panic!("missing project B repo card in {:?}", all_wfs));
+    assert_eq!(repo_b["projectId"], project_b.id);
+
+    let conflict_resp = call_mcp_jsonrpc(
+        &client,
+        &server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "app_list_workflows",
+                "arguments": { "allProjects": true, "projectId": project.id }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(conflict_resp["result"]["isError"], true);
+
     // 3. app_get_workflow
     let get_resp = call_mcp_jsonrpc(
         &client,
@@ -973,7 +1047,8 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
             "prompt": "",
             "currentYaml": null,
             "requestId": null,
-            "history": null
+            "history": null,
+            "attachments": null
         }),
     )
     .await;
@@ -997,6 +1072,14 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
                 "format": "yaml",
                 "agentConnectionId": null,
                 "configOptions": { "model": "fast" },
+                "attachments": [
+                    {
+                        "name": "notes.md",
+                        "mimeType": "text/markdown",
+                        "path": "docs/notes.md",
+                        "text": "Use cargo test before release."
+                    }
+                ],
                 "requestId": "req-rpc-contract",
                 "history": [
                     { "role": "user", "content": "Build a CI workflow" },
@@ -1010,6 +1093,36 @@ async fn rpc_generate_workflow_with_ai_accepts_wrapped_and_flat_payloads_and_val
     assert!(
         body.contains("No agent connection configured"),
         "Expected clear no-agent error, got ({}): {}",
+        status,
+        body
+    );
+
+    // 4. Attachments-only payload with an empty prompt passes input validation and
+    // reaches agent resolution (no configured agent gives the same clear error).
+    let (status, body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "generate_workflow_with_ai",
+        json!({
+            "input": {
+                "prompt": "",
+                "format": "yaml",
+                "attachments": [
+                    {
+                        "name": "notes.md",
+                        "mimeType": "text/markdown",
+                        "text": "Use cargo test before release."
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert!(!status.is_success());
+    assert!(
+        body.contains("No agent connection configured"),
+        "Expected attachments-only request to pass validation, got ({}): {}",
         status,
         body
     );
@@ -1058,4 +1171,331 @@ stages:
     assert_eq!(unknown["path"], "stages[0].steps[0].agentConnectionId");
     assert_eq!(unknown["severity"], "error");
     assert!(unknown["line"].is_number());
+}
+
+fn rpc_repo_check_yaml(slug: &str, step_id: &str) -> String {
+    format!(
+        r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: {slug}
+version: 1
+category: release
+mode: strict
+stages:
+  - id: preflight
+    name: Preflight
+    steps:
+      - id: {step_id}
+        kind: check
+        title: Verify Checkout
+        command: "echo ok"
+        expect: exit_0
+        timeoutSeconds: 20
+        onFail:
+          action: fail
+"#
+    )
+}
+
+async fn rpc_create_project(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    name: &str,
+    dir: &TempDir,
+) -> String {
+    let project = rpc(
+        client,
+        base_url,
+        token,
+        "create_project",
+        json!({
+            "name": name,
+            "description": "All-projects listing fixture",
+            "instructions": "",
+            "workingDir": dir.path.to_string_lossy()
+        }),
+    )
+    .await;
+    project["id"].as_str().expect("project id").to_string()
+}
+
+#[tokio::test]
+async fn workflows_rpc_list_workflows_all_projects_scope() {
+    let (base_url, token) = start_test_server().await;
+    let client = reqwest::Client::new();
+    let dir_a = TempDir::new("helix-rpc-all-projects-a");
+    let dir_b = TempDir::new("helix-rpc-all-projects-b");
+    let project_a = rpc_create_project(&client, &base_url, &token, "RPC All A", &dir_a).await;
+    let project_b = rpc_create_project(&client, &base_url, &token, "RPC All B", &dir_b).await;
+
+    for (dir, slug, step_id) in [
+        (&dir_a, "deploy", "a_check"),
+        (&dir_b, "deploy", "b_check"),
+        (&dir_a, "shared", "a_shared_check"),
+        (&dir_b, "shared", "b_shared_check"),
+    ] {
+        let workflows_dir = dir.path.join(".helix").join("workflows");
+        fs::create_dir_all(&workflows_dir).expect("create repo workflows dir");
+        fs::write(workflows_dir.join(format!("{}.yaml", slug)), rpc_repo_check_yaml(slug, step_id))
+            .expect("write repo workflow");
+    }
+
+    // Global workspace workflow + project A workspace workflow.
+    let global_ws = rpc(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "format": "yaml",
+                "rawContent": rpc_repo_check_yaml("global-ws", "global_ws_check")
+            }
+        }),
+    )
+    .await;
+    let global_ws_id = global_ws["summary"]["workflowId"].as_str().expect("global ws id").to_string();
+    let a_ws = rpc(
+        &client,
+        &base_url,
+        &token,
+        "save_workflow",
+        json!({
+            "input": {
+                "targetScope": "workspace",
+                "projectId": project_a,
+                "format": "yaml",
+                "rawContent": rpc_repo_check_yaml("a-ws", "a_ws_check")
+            }
+        }),
+    )
+    .await;
+    let a_ws_id = a_ws["summary"]["workflowId"].as_str().expect("a ws id").to_string();
+
+    let all = rpc(&client, &base_url, &token, "list_workflows", json!({ "allProjects": true })).await;
+    let cards = all.as_array().expect("all-projects array");
+
+    let deploy_a_id = format!("repo:{}:deploy", project_a);
+    let deploy_b_id = format!("repo:{}:deploy", project_b);
+    let deploy_a = cards
+        .iter()
+        .find(|w| w["workflowId"] == deploy_a_id)
+        .unwrap_or_else(|| panic!("missing {} in {:?}", deploy_a_id, all));
+    let deploy_b = cards
+        .iter()
+        .find(|w| w["workflowId"] == deploy_b_id)
+        .unwrap_or_else(|| panic!("missing {} in {:?}", deploy_b_id, all));
+    assert_eq!(deploy_a["projectId"], project_a);
+    assert_eq!(deploy_a["sourceKind"], "repo");
+    assert_eq!(deploy_b["projectId"], project_b);
+    assert_eq!(deploy_b["sourceKind"], "repo");
+
+    // Same slug across projects stays distinct with unique composite workflow ids.
+    let shared_a_id = format!("repo:{}:shared", project_a);
+    let shared_b_id = format!("repo:{}:shared", project_b);
+    let shared_a = cards.iter().find(|w| w["workflowId"] == shared_a_id).expect("shared A");
+    let shared_b = cards.iter().find(|w| w["workflowId"] == shared_b_id).expect("shared B");
+    assert_eq!(shared_a["slug"], "shared");
+    assert_eq!(shared_b["slug"], "shared");
+    assert_eq!(shared_a["projectId"], project_a);
+    assert_eq!(shared_b["projectId"], project_b);
+    assert_ne!(shared_a["workflowId"], shared_b["workflowId"]);
+    let unique_ids: std::collections::HashSet<&str> = cards
+        .iter()
+        .filter_map(|w| w["workflowId"].as_str())
+        .collect();
+    assert_eq!(unique_ids.len(), cards.len(), "workflowId values must be unique");
+
+    // Workspace rows appear once with attribution; builtins appear once.
+    assert_eq!(cards.iter().filter(|w| w["workflowId"] == global_ws_id).count(), 1);
+    let a_ws_cards: Vec<&Value> = cards.iter().filter(|w| w["workflowId"] == a_ws_id).collect();
+    assert_eq!(a_ws_cards.len(), 1);
+    assert_eq!(a_ws_cards[0]["projectId"], project_a);
+    assert_eq!(cards.iter().filter(|w| w["workflowId"] == "builtin:feature-ship").count(), 1);
+
+    // Legacy project-scoped listing keeps legacy repo:<slug> ids and excludes other projects.
+    let scoped = rpc(
+        &client,
+        &base_url,
+        &token,
+        "list_workflows",
+        json!({ "projectId": project_a }),
+    )
+    .await;
+    let scoped_cards = scoped.as_array().expect("scoped array");
+    let legacy_deploy = scoped_cards
+        .iter()
+        .find(|w| w["workflowId"] == "repo:deploy")
+        .expect("legacy repo:deploy for project A");
+    assert_eq!(legacy_deploy["projectId"], project_a);
+    assert!(scoped_cards.iter().any(|w| w["workflowId"] == "repo:shared"));
+    assert!(!scoped_cards.iter().any(|w| w["workflowId"] == deploy_b_id));
+    assert!(!scoped_cards.iter().any(|w| w["workflowId"] == format!("repo:{}:deploy", project_a)));
+
+    // projectId + allProjects: true is rejected.
+    let (conflict_status, conflict_body) = rpc_raw(
+        &client,
+        &base_url,
+        &token,
+        "list_workflows",
+        json!({ "projectId": project_a, "allProjects": true }),
+    )
+    .await;
+    assert!(!conflict_status.is_success());
+    assert!(
+        conflict_body.contains("projectId cannot be combined with allProjects"),
+        "unexpected conflict body: {}",
+        conflict_body
+    );
+
+    // Omitted allProjects behaves as before: global workspace + builtins, zero repo cards.
+    let legacy_global = rpc(&client, &base_url, &token, "list_workflows", json!({})).await;
+    let legacy_cards = legacy_global.as_array().expect("legacy global array");
+    assert!(legacy_cards.iter().all(|w| w["sourceKind"] != "repo"));
+    assert!(legacy_cards.iter().any(|w| w["workflowId"] == global_ws_id));
+    assert!(!legacy_cards.iter().any(|w| w["workflowId"] == a_ws_id));
+}
+
+#[tokio::test]
+async fn workflows_rpc_preview_composite_repo_workflow_resolves_working_dir() {
+    let (base_url, token) = start_test_server().await;
+    let client = reqwest::Client::new();
+    let dir_a = TempDir::new("helix-rpc-preview-a");
+    let dir_b = TempDir::new("helix-rpc-preview-b");
+    let project_a = rpc_create_project(&client, &base_url, &token, "RPC Preview A", &dir_a).await;
+    let project_b = rpc_create_project(&client, &base_url, &token, "RPC Preview B", &dir_b).await;
+    for (dir, step_id) in [(&dir_a, "preview_a_check"), (&dir_b, "preview_b_check")] {
+        let workflows_dir = dir.path.join(".helix").join("workflows");
+        fs::create_dir_all(&workflows_dir).expect("create repo workflows dir");
+        fs::write(workflows_dir.join("deploy.yaml"), rpc_repo_check_yaml("deploy", step_id))
+            .expect("write repo workflow");
+    }
+
+    let session = rpc(
+        &client,
+        &base_url,
+        &token,
+        "create_session",
+        json!({ "title": "Workspace Captain", "sessionKind": "captain" }),
+    )
+    .await;
+    let session_id = session["id"].as_str().expect("session id").to_string();
+    let composite_a = format!("repo:{}:deploy", project_a);
+
+    // Composite id + projectId + workingDir resolves project A through HTTP, DB, and FS.
+    let preview = rpc(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": composite_a,
+                "projectId": project_a,
+                "workingDir": dir_a.path.to_string_lossy(),
+                "inputs": {}
+            }
+        }),
+    )
+    .await;
+    let errors = preview
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        errors
+            .iter()
+            .all(|e| e["code"] != "WORKFLOW_NOT_FOUND" && e["code"] != "REPO_WORKFLOW_UNBOUND"),
+        "unexpected preview errors: {:?}",
+        errors
+    );
+
+    // workingDir + composite id without projectId also resolves via the embedded project.
+    let fallback_preview = rpc(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": composite_a,
+                "projectId": null,
+                "workingDir": dir_a.path.to_string_lossy(),
+                "inputs": {}
+            }
+        }),
+    )
+    .await;
+    let fallback_errors = fallback_preview
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        fallback_errors
+            .iter()
+            .all(|e| e["code"] != "WORKFLOW_NOT_FOUND" && e["code"] != "REPO_WORKFLOW_UNBOUND"),
+        "unexpected fallback preview errors: {:?}",
+        fallback_errors
+    );
+
+    // A composite id whose embedded project differs from projectId is rejected.
+    let mismatch = rpc(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "input": {
+                "sessionId": session_id,
+                "workflowId": composite_a,
+                "projectId": project_b,
+                "inputs": {}
+            }
+        }),
+    )
+    .await;
+    let mismatch_errors = mismatch
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        mismatch_errors.iter().any(|e| e["code"] == "WORKFLOW_NOT_FOUND"),
+        "mismatched composite id must fail resolution: {:?}",
+        mismatch_errors
+    );
+
+    // Flat payload shape is accepted for preview_workflow_run too.
+    let flat_preview = rpc(
+        &client,
+        &base_url,
+        &token,
+        "preview_workflow_run",
+        json!({
+            "sessionId": session_id,
+            "workflowId": composite_a,
+            "projectId": project_a,
+            "workingDir": dir_a.path.to_string_lossy(),
+            "inputs": {}
+        }),
+    )
+    .await;
+    let flat_errors = flat_preview
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        flat_errors
+            .iter()
+            .all(|e| e["code"] != "WORKFLOW_NOT_FOUND" && e["code"] != "REPO_WORKFLOW_UNBOUND"),
+        "unexpected flat preview errors: {:?}",
+        flat_errors
+    );
 }

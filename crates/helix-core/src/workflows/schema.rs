@@ -224,6 +224,8 @@ pub struct WorkflowTeamDefaults {
     pub default_agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_none_or_blank_string")]
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_config_options: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -982,4 +984,9 @@ pub struct StartWorkflowRunInput {
     pub config_options: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub binding_policy_override: Option<WorkflowBindingPolicy>,
+    /// Optional working-directory hint for the selected workflow's project, carried by
+    /// cross-project composer selection. Used only as a fallback when project lookup
+    /// yields no directory; the persisted run config keeps it for later resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }

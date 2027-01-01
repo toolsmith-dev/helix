@@ -8,7 +8,7 @@ import TeamworkComposerControl, {
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./TeamworkComposerControl";
-import type { TeamPreset, WorkflowSummary } from "../../types";
+import type { Project, TeamPreset, WorkflowSummary } from "../../types";
 
 const SAMPLE_WORKFLOWS: WorkflowSummary[] = [
   {
@@ -1041,6 +1041,145 @@ describe("TeamworkComposerControl", () => {
       // formRect.left (366) - containerRect.left (443) = -77px (aligned to composer left edge)
       expect(popover.style.left).toBe("-77px");
       expect(popover.style.maxHeight).toBe("500px");
+    });
+
+    it("renders repo project attribution badges, matches project names in search, and selects cross-project cards", () => {
+      const projects: Project[] = [
+        {
+          id: "proj-helix",
+          name: "Helix",
+          description: "",
+          instructions: "",
+          working_dir: "C:/dev/helix-acp",
+          default_agent_connection_id: null,
+          default_config_options: "{}",
+          permission_policy: "ask",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "proj-skyward",
+          name: "Skyward Salvage",
+          description: "",
+          instructions: "",
+          working_dir: "C:/dev/skyward-salvage",
+          default_agent_connection_id: null,
+          default_config_options: "{}",
+          permission_policy: "ask",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ];
+      const sharedA: WorkflowSummary = {
+        ...SAMPLE_WORKFLOWS[0],
+        workflowId: "repo:proj-helix:shared",
+        slug: "shared",
+        name: "Shared Pipeline",
+        projectId: "proj-helix",
+      };
+      const sharedB: WorkflowSummary = {
+        ...SAMPLE_WORKFLOWS[0],
+        workflowId: "repo:proj-skyward:shared",
+        slug: "shared",
+        name: "Shared Pipeline",
+        projectId: "proj-skyward",
+      };
+      const skywardRelease: WorkflowSummary = {
+        ...SAMPLE_WORKFLOWS[0],
+        workflowId: "repo:proj-skyward:skyward-release",
+        slug: "skyward-release",
+        name: "Skyward Release",
+        projectId: "proj-skyward",
+      };
+      const workspace: WorkflowSummary = {
+        ...SAMPLE_WORKFLOWS[1],
+        projectId: "proj-skyward",
+      };
+      const builtin = SAMPLE_WORKFLOWS[2];
+      const onSelectWorkflow = vi.fn();
+
+      render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={vi.fn()}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={[sharedA, sharedB, skywardRelease, workspace, builtin]}
+          projects={projects}
+          selectedWorkflow={null}
+          onSelectWorkflow={onSelectWorkflow}
+          isMobile={false}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      expect(screen.getByTestId("orchestration-popover")).toBeInTheDocument();
+
+      const sharedCards = screen.getAllByTestId("workflow-option-shared");
+      expect(sharedCards).toHaveLength(2);
+      const helixCard = sharedCards.find(
+        (card) => card.getAttribute("data-workflow-id") === "repo:proj-helix:shared",
+      ) as HTMLElement;
+      const skywardCard = screen
+        .getAllByTestId("workflow-option-shared")
+        .find(
+          (card) =>
+            card.getAttribute("data-workflow-id") === "repo:proj-skyward:shared",
+        ) as HTMLElement;
+      expect(helixCard).toBeDefined();
+      expect(skywardCard).toBeDefined();
+      expect(helixCard.getAttribute("data-project-id")).toBe("proj-helix");
+      expect(skywardCard.getAttribute("data-project-id")).toBe("proj-skyward");
+      expect(within(helixCard).getByTestId("workflow-project-badge")).toHaveTextContent(
+        "Helix",
+      );
+      expect(
+        within(skywardCard).getByTestId("workflow-project-badge"),
+      ).toHaveTextContent("Skyward Salvage");
+
+      const workspaceCard = screen.getByTestId("workflow-option-release-cut");
+      expect(
+        within(workspaceCard).getByTestId("workflow-source-badge-workspace"),
+      ).toHaveTextContent("Workspace");
+      expect(
+        within(workspaceCard).queryByTestId("workflow-project-badge"),
+      ).not.toBeInTheDocument();
+
+      const builtinCard = screen.getByTestId("workflow-option-bug-repro");
+      expect(
+        within(builtinCard).getByTestId("workflow-source-badge-builtin"),
+      ).toHaveTextContent("Blueprint");
+      expect(
+        within(builtinCard).queryByTestId("workflow-project-badge"),
+      ).not.toBeInTheDocument();
+
+      // Searching by project name matches only Skyward repo workflows.
+      fireEvent.change(screen.getByTestId("orchestration-workflow-search"), {
+        target: { value: "sky" },
+      });
+      expect(
+        screen
+          .getAllByTestId(/^workflow-option-/)
+          .map((card) => card.getAttribute("data-workflow-id")),
+      ).toEqual([
+        "repo:proj-skyward:shared",
+        "repo:proj-skyward:skyward-release",
+      ]);
+
+      // Duplicate slugs are independently selectable by composite workflowId.
+      fireEvent.click(
+        document.querySelector('[data-workflow-id="repo:proj-skyward:shared"]') as HTMLElement,
+      );
+      expect(onSelectWorkflow).toHaveBeenLastCalledWith(sharedB);
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.change(screen.getByTestId("orchestration-workflow-search"), {
+        target: { value: "helix" },
+      });
+      fireEvent.click(
+        document.querySelector('[data-workflow-id="repo:proj-helix:shared"]') as HTMLElement,
+      );
+      expect(onSelectWorkflow).toHaveBeenLastCalledWith(sharedA);
     });
   });
 

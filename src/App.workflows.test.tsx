@@ -103,6 +103,7 @@ const featureShipSummary: WorkflowSummary = {
   workflowId: "repo:feature-ship",
   slug: "feature-ship",
   name: "Feature Ship Pipeline",
+  projectId: "p1",
   description: "Spec -> Gate -> Parallel Impl -> Check -> Loop -> PR",
   category: "shipping",
   version: 1,
@@ -214,6 +215,10 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
 
     expect(await screen.findByTestId("workflow-library-view")).toBeInTheDocument();
     expect(await screen.findByTestId("workflow-card-feature-ship")).toBeInTheDocument();
+    expect(api.listWorkflows).toHaveBeenCalledWith(null, { allProjects: true });
+    expect(screen.getByTestId("workflow-library-project-select")).toHaveTextContent(
+      "All projects",
+    );
 
     // Edit workflow -> fetches full record and opens z-[60] WorkflowEditorModal
     await user.click(screen.getByTestId("workflow-edit-btn-feature-ship"));
@@ -299,7 +304,261 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
     });
     await user.type(paletteInput2, "New Workflow");
     await user.click(within(paletteDialog).getByText("New Workflow"));
-    expect(await screen.findByTestId("workflow-editor-modal")).toBeInTheDocument();
+    const editorModal = await screen.findByTestId("workflow-editor-modal");
+    expect(editorModal).toBeInTheDocument();
+    // Command palette New Workflow does not silently pin a project in All scope.
+    expect(within(editorModal).getByTestId("workflow-editor-project-select")).toBeInTheDocument();
+    expect(within(editorModal).queryByTestId("workflow-editor-project-chip")).not.toBeInTheDocument();
+    expect(within(editorModal).getByTestId("workflow-save-btn")).toBeDisabled();
+    expect(
+      within(editorModal).getByTestId("workflow-editor-project-required-hint"),
+    ).toBeInTheDocument();
+  });
+
+  it("opens All-scope New Workflow and Generate with AI without preselecting a project, and selecting a project refreshes team presets", async () => {
+    const user = userEvent.setup();
+    const secondProject: Project = {
+      ...sampleProject,
+      id: "p2",
+      name: "cloud-workers",
+      description: "Cloud workers",
+      working_dir: "C:/dev/cloud-workers",
+      default_agent_connection_id: null,
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([sampleProject, secondProject]);
+    vi.mocked(api.listWorkflows).mockResolvedValue([featureShipSummary]);
+    vi.mocked(api.listTeamPresets).mockResolvedValue([]);
+    render(<App />);
+
+    await user.click(await screen.findByTestId("sidebar-nav-workflows"));
+    expect(await screen.findByTestId("workflow-library-view")).toBeInTheDocument();
+    expect(api.listWorkflows).toHaveBeenCalledWith(null, { allProjects: true });
+
+    // + New Workflow opens with no project preselection.
+    await user.click(screen.getByTestId("workflow-library-new-btn"));
+    let modal = await screen.findByTestId("workflow-editor-modal");
+    expect(within(modal).getByTestId("workflow-editor-project-select")).toBeInTheDocument();
+    expect(within(modal).getByTestId("workflow-save-btn")).toBeDisabled();
+    expect(
+      within(modal).getByTestId("workflow-editor-project-required-hint"),
+    ).toBeInTheDocument();
+    await user.click(within(modal).getByTestId("workflow-editor-close-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("workflow-editor-modal")).not.toBeInTheDocument();
+    });
+
+    // Generate with AI in All scope also opens the editor with no preselection.
+    await user.click(screen.getByTestId("workflow-library-generate-ai-btn"));
+    modal = await screen.findByTestId("workflow-editor-modal");
+    expect(within(modal).queryByTestId("workflow-editor-project-chip")).not.toBeInTheDocument();
+    expect(within(modal).getByTestId("workflow-editor-project-select")).toBeInTheDocument();
+    expect(within(modal).getByTestId("workflow-ai-builder-panel")).not.toHaveAttribute("hidden");
+
+    // Edit the draft before selecting a project; App flipping hasGitProject on selection
+    // must not reset the editor back to a fresh starter.
+    fireEvent.change(within(modal).getByTestId("workflow-editor-name-input"), {
+      target: { value: "My Release Flow" },
+    });
+
+    // Selecting a project refreshes team presets, updates the save target, and enables Save.
+    fireEvent.click(within(modal).getByTestId("workflow-editor-project-select"));
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement | null;
+    expect(listbox).not.toBeNull();
+    fireEvent.click(within(listbox!).getByText("cloud-workers"));
+    await waitFor(() => {
+      expect(api.listTeamPresets).toHaveBeenCalledWith("p2");
+    });
+    expect(within(modal).getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "cloud-workers · .helix/workflows/",
+    );
+    expect(within(modal).getByTestId("workflow-editor-project-select")).toHaveTextContent(
+      "cloud-workers",
+    );
+    await waitFor(() => {
+      expect(within(modal).getByTestId("workflow-save-btn")).not.toBeDisabled();
+    });
+    expect(within(modal).getByTestId("workflow-editor-name-input")).toHaveValue(
+      "My Release Flow",
+    );
+  });
+
+  it("edits an All-scope repo card with its projectId and composite workflowId", async () => {
+    const user = userEvent.setup();
+    const compositeSummary: WorkflowSummary = {
+      ...featureShipSummary,
+      workflowId: "repo:p1:feature-ship",
+      projectId: "p1",
+    };
+    const compositeRecord: WorkflowRecord = {
+      ...featureShipRecord,
+      summary: compositeSummary,
+    };
+    vi.mocked(api.listWorkflows).mockResolvedValue([compositeSummary]);
+    vi.mocked(api.getWorkflow).mockResolvedValue(compositeRecord);
+    render(<App />);
+
+    await user.click(await screen.findByTestId("sidebar-nav-workflows"));
+    const editBtn = await screen.findByTestId("workflow-edit-btn-feature-ship");
+    await user.click(editBtn);
+    await waitFor(() => {
+      expect(api.getWorkflow).toHaveBeenCalledWith("repo:p1:feature-ship", "p1");
+    });
+    const modal = await screen.findByTestId("workflow-editor-modal");
+    expect(within(modal).getByTestId("workflow-editor-project-chip")).toHaveTextContent(
+      "helix-acp",
+    );
+    expect(within(modal).getByTestId("workflow-editor-save-target")).toHaveTextContent(
+      "helix-acp · .helix/workflows/feature-ship.yaml",
+    );
+  });
+
+  it("launches an All-scope repo workflow from the Workspace Captain composer against its own project", async () => {
+    const skywardProject: Project = {
+      ...sampleProject,
+      id: "p2",
+      name: "Skyward Salvage",
+      description: "Skyward app",
+      working_dir: "C:/dev/skyward-salvage",
+      default_agent_connection_id: null,
+    };
+    const workspaceCaptain: Session = {
+      id: "cap-app-ws",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const skywardSummary: WorkflowSummary = {
+      ...featureShipSummary,
+      workflowId: "repo:p2:skyward-release",
+      slug: "skyward-release",
+      name: "Skyward Release",
+      projectId: "p2",
+      description: "Skyward release pipeline",
+      inputs: {
+        goal: {
+          type: "text",
+          label: "Goal",
+          required: true,
+          primary: true,
+        },
+      },
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([sampleProject, skywardProject]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([workspaceCaptain]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listWorkflows).mockImplementation(async (_projectId, options) =>
+      options?.allProjects ? [featureShipSummary, skywardSummary] : [],
+    );
+    const childSession: Session = {
+      ...workspaceCaptain,
+      id: "child-app-ws",
+      project_id: "p2",
+      parent_session_id: "cap-app-ws",
+      session_kind: "standard",
+      title: "Workflow: Skyward Release",
+    };
+    vi.mocked(api.createSession).mockResolvedValue(childSession);
+    vi.mocked(api.startWorkflowRun).mockResolvedValue({
+      id: "run-app-ws-1",
+      session_id: "child-app-ws",
+      preset_id: null,
+      goal_prompt: "Ship skyward",
+      status: "running",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-session-id="cap-app-ws"]'),
+      ).not.toBeNull();
+    });
+    fireEvent.click(document.querySelector('[data-session-id="cap-app-ws"]') as HTMLElement);
+    const trigger = await screen.findByTestId("teamwork-composer-trigger");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith(null, { allProjects: true });
+    });
+    const textarea = document.querySelector(
+      'textarea[data-allow-native-context-menu="true"]',
+    ) as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+
+    // Set a dispatch target project (helix-acp) through /p.
+    fireEvent.change(textarea, { target: { value: "/p helix" } });
+    fireEvent.click(await screen.findByTestId("slash-project-option-p1"));
+    expect(screen.getByTestId("captain-project-target-chip")).toHaveTextContent(
+      "helix-acp",
+    );
+    fireEvent.change(textarea, { target: { value: "" } });
+
+    fireEvent.click(trigger);
+    const skywardCard = await screen.findByTestId(
+      "workflow-option-skyward-release",
+    );
+    expect(
+      within(skywardCard).getByTestId("workflow-project-badge"),
+    ).toHaveTextContent("Skyward Salvage");
+    fireEvent.click(skywardCard);
+    expect(
+      await screen.findByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("Skyward Release");
+
+    fireEvent.change(textarea, { target: { value: "Ship skyward" } });
+    expect(textarea.value).toBe("Ship skyward");
+    expect(screen.getByTestId("composer-workflow-launch-btn")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "child-app-ws",
+          workflowId: "repo:p2:skyward-release",
+          projectId: "p2",
+          workingDir: "C:/dev/skyward-salvage",
+        }),
+      );
+    });
+    expect(api.createSession).toHaveBeenCalledWith(
+      "p2",
+      "Workflow: Skyward Release",
+      undefined,
+      undefined,
+      undefined,
+      "cap-app-ws",
+    );
+    expect(api.previewWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: "repo:p2:skyward-release",
+        projectId: "p2",
+        workingDir: "C:/dev/skyward-salvage",
+      }),
+    );
+  });
+
+  it("narrows the library to the session project when browsing from a project session composer", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Ship Wave 4" }));
+    await user.click(await screen.findByTestId("teamwork-composer-trigger"));
+    await user.click(await screen.findByTestId("orchestration-browse-library"));
+    expect(await screen.findByTestId("workflow-library-view")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("p1", { allProjects: false });
+    });
+    expect(
+      screen.getByRole("heading", { name: "Workflow Library · helix-acp" }),
+    ).toBeInTheDocument();
   });
 
   it("exposes Workflows tab in Simple Mode navigation", async () => {

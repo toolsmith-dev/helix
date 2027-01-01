@@ -2051,6 +2051,34 @@ describe("api Tauri invoke wrappers", () => {
       projectId: null,
     });
 
+    mockedInvoke.mockResolvedValueOnce([]);
+    await api.listWorkflows(null, { allProjects: true });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_workflows", {
+      projectId: null,
+      allProjects: true,
+    });
+
+    mockedInvoke.mockResolvedValueOnce([]);
+    await api.listWorkflows("proj-1", { allProjects: false });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_workflows", {
+      projectId: "proj-1",
+    });
+
+    const aiInput = {
+      projectId: "proj-1",
+      prompt: "Build a workflow",
+      agentConnectionId: "agent-1",
+      configOptions: { model: "gpt-5", thinking: "high" },
+      attachments: [
+        { name: "spec.md", mimeType: "text/markdown", text: "# Spec" },
+      ],
+    };
+    mockedInvoke.mockResolvedValueOnce({});
+    await api.generateWorkflowWithAi(aiInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("generate_workflow_with_ai", {
+      input: aiInput,
+    });
+
     mockedInvoke.mockResolvedValueOnce({});
     await api.getWorkflow("builtin:feature-ship", "proj-1");
     expect(mockedInvoke).toHaveBeenCalledWith("get_workflow", {
