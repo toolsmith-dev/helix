@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import AutomationsPanel from "./AutomationsPanel";
 import * as api from "../api";
 import type {
@@ -288,8 +288,178 @@ describe("AutomationsPanel", () => {
     fireEvent.click(historyButtons[0]);
     expect(await screen.findByText("All 42 tests passed.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Open Session/i }));
+    const historyModal = await screen.findByRole("dialog", {
+      name: /History for Nightly Test Audit/,
+    });
+    expect(within(historyModal).getByText("Session sess-99")).toBeInTheDocument();
+    fireEvent.click(
+      within(historyModal).getByRole("button", { name: /Open Session/i }),
+    );
     expect(onOpenSession).toHaveBeenCalledWith("sess-99");
+  });
+
+  it("confirms a manual run with a session banner and blocks Run Now while a run is active", async () => {
+    const runningRun: AutomationRun = {
+      ...SAMPLE_RUN,
+      id: "run-live",
+      status: "running",
+      sessionId: "sess-live",
+      outputSummary: null,
+      finishedAt: null,
+    };
+    vi.mocked(api.listAutomations)
+      .mockResolvedValueOnce([SAMPLE_AUTO])
+      .mockResolvedValue([{ ...SAMPLE_AUTO, lastStatus: "running" }]);
+    vi.mocked(api.listAutomationRuns)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([runningRun]);
+    vi.mocked(api.triggerAutomationNow).mockResolvedValue(runningRun);
+    const onOpenSession = vi.fn();
+    render(<AutomationsPanel onOpenSession={onOpenSession} />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Now/i }));
+
+    expect(
+      await screen.findByText(/Session started for 'Nightly Test Audit'/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /History \(1\)/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Open Running Session/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open Session$/ }));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-live");
+    expect(screen.queryByText(/Session started for/)).not.toBeInTheDocument();
+  });
+
+  it("shows a Starting… pending label while the Run Now RPC is in flight", async () => {
+    vi.mocked(api.triggerAutomationNow).mockImplementation(
+      () => new Promise<AutomationRun>(() => {}),
+    );
+    render(<AutomationsPanel onOpenSession={vi.fn()} />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Run Now/i })[0]);
+
+    const pendingButton = await screen.findByRole("button", { name: /Starting/i });
+    expect(pendingButton).toBeDisabled();
+  });
+
+  it("disables Run Now and links the active session when a run is already running", async () => {
+    const runningRun: AutomationRun = {
+      ...SAMPLE_RUN,
+      id: "run-live",
+      status: "running",
+      sessionId: "sess-live",
+      outputSummary: null,
+      finishedAt: null,
+    };
+    vi.mocked(api.listAutomations).mockResolvedValue([{ ...SAMPLE_AUTO, lastStatus: "running" }]);
+    vi.mocked(api.listAutomationRuns).mockResolvedValue([runningRun]);
+    const onOpenSession = vi.fn();
+    render(<AutomationsPanel onOpenSession={onOpenSession} />);
+    await screen.findByText("Nightly Test Audit");
+
+    expect(screen.getByRole("button", { name: /Run Now/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Open Running Session/i }));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-live");
+    expect(api.triggerAutomationNow).not.toHaveBeenCalled();
+  });
+
+  it("shows the latest session directly on a completed automation card", async () => {
+    const onOpenSession = vi.fn();
+    render(<AutomationsPanel onOpenSession={onOpenSession} />);
+    await screen.findByText("Nightly Test Audit");
+
+    const viewSessionButton = screen.getAllByRole("button", { name: /View Session/i })[0];
+    const headerRow = viewSessionButton.parentElement!;
+    expect(headerRow).toHaveTextContent(/completed/i);
+    expect(within(headerRow).queryByRole("button", { name: /Run Now/i })).toBeNull();
+
+    fireEvent.click(viewSessionButton);
+    expect(onOpenSession).toHaveBeenCalledWith("sess-99");
+    expect(screen.getAllByRole("button", { name: /History \(1\)/i }).length).toBeGreaterThan(0);
+  });
+
+  it("truncates long session ids in run history without a leading separator", async () => {
+    vi.mocked(api.listAutomationRuns).mockResolvedValue([
+      {
+        ...SAMPLE_RUN,
+        id: "run-long",
+        sessionId: "auto-sess-manual-176727643428692-3",
+      },
+      {
+        ...SAMPLE_RUN,
+        id: "run-sep",
+        sessionId: "auto-sess-manual-1767276434286___-1234",
+      },
+    ]);
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getAllByRole("button", { name: /History/i })[0]);
+    const historyModal = await screen.findByRole("dialog", {
+      name: /History for Nightly Test Audit/,
+    });
+    expect(within(historyModal).getByText("Session 428692-3")).toBeInTheDocument();
+    expect(within(historyModal).getByText("Session 1234")).toBeInTheDocument();
+    expect(within(historyModal).queryByText(/Session [_.-]/)).not.toBeInTheDocument();
+  });
+
+  it("keeps manual runs available for paused automations and explains why", async () => {
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Nightly Test Audit" }));
+    await waitFor(() => {
+      expect(api.toggleAutomationEnabled).toHaveBeenCalledWith("auto-1", false);
+    });
+
+    const helper = screen.getByText(/Manual runs allowed while paused/);
+    expect(helper.tagName).toBe("SPAN");
+    expect(helper.closest("button")).toBeNull();
+    expect(helper).toHaveClass("text-muted-foreground");
+    expect(screen.getAllByRole("button", { name: /Run Now/i })[0]).not.toBeDisabled();
+  });
+
+  it("does not show the empty state after a load error, retries, and reports load status", async () => {
+    vi.mocked(api.listAutomations).mockRejectedValueOnce(new Error("simulated backend error"));
+    vi.mocked(api.listAutomationRuns).mockResolvedValue([SAMPLE_RUN]);
+    const onLoadStateChange = vi.fn();
+    render(<AutomationsPanel onLoadStateChange={onLoadStateChange} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/simulated backend error/);
+    expect(screen.queryByText(/No automations configured yet/)).not.toBeInTheDocument();
+    expect(onLoadStateChange).toHaveBeenCalledWith("loading");
+    await waitFor(() => {
+      expect(onLoadStateChange).toHaveBeenCalledWith("error");
+    });
+
+    const retryButton = screen.getByRole("button", { name: /Retry/i });
+    vi.mocked(api.listAutomations).mockResolvedValue([SAMPLE_AUTO]);
+    fireEvent.click(retryButton);
+
+    expect(await screen.findByText("Nightly Test Audit")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(onLoadStateChange).toHaveBeenLastCalledWith("ready");
+    });
+  });
+
+  it("clears modal validation errors as soon as the corresponding field is edited", async () => {
+    render(<AutomationsPanel />);
+    await screen.findByText("Nightly Test Audit");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Automation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Create Automation/i }));
+    const modal = await screen.findByRole("dialog", { name: "New Scheduled Automation" });
+    const nameInput = within(modal).getByPlaceholderText(/Nightly Test Suite Audit/i);
+    expect(nameInput).toHaveAttribute("aria-invalid", "true");
+    expect(within(modal).getByRole("alert")).toHaveTextContent(/automation name/i);
+
+    fireEvent.change(nameInput, { target: { value: "Fixed name" } });
+    expect(within(modal).queryByRole("alert")).not.toBeInTheDocument();
+    expect(nameInput).not.toHaveAttribute("aria-invalid");
   });
 
   it("opens portaled modal with visual cron builder, zero native selects, and creates scheduled automation", async () => {
@@ -418,6 +588,7 @@ describe("AutomationsPanel", () => {
       expect(api.rotateAutomationWebhookSecret).toHaveBeenCalledWith("auto-wh-1", null);
     });
     expect(await screen.findByText("whsec_newrotatedsecret99aa")).toBeInTheDocument();
+    expect(screen.getByText(/active immediately/i)).toBeInTheDocument();
   });
 
   it("opens webhook delivery logs viewer showing accepted and skipped_project_paused statuses", async () => {

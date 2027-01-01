@@ -19,6 +19,7 @@ import {
   FlaskConical,
   GitBranch,
   History,
+  Info,
   KeyRound,
   ListTodo,
   Loader2,
@@ -275,12 +276,67 @@ function formatDateTime(iso?: string | null): string {
   });
 }
 
+function formatDateTimeSeconds(iso?: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function shortSessionId(sessionId?: string | null): string {
+  const value = String(sessionId ?? "").trim();
+  if (!value) return "";
+  if (value.length <= 12) return value;
+  // Keep the distinguishing tail only; strip leading separators so the chip
+  // never renders with a stray leading "_" or "-".
+  const tail = value.slice(-8).replace(/^[_\-.]+/, "");
+  return tail || value.slice(-8);
+}
+
+const HISTORY_RUN_LIMIT = 50;
+
+interface AutomationRunSummary {
+  runs: AutomationRun[];
+  count: number;
+  truncated: boolean;
+}
+
+function summarizeRuns(runs: AutomationRun[]): AutomationRunSummary {
+  return {
+    runs: runs.slice(0, HISTORY_RUN_LIMIT),
+    count: runs.length,
+    truncated: runs.length >= HISTORY_RUN_LIMIT,
+  };
+}
+
+function mergeRunIntoSummary(
+  existing: AutomationRunSummary | undefined,
+  run: AutomationRun,
+): AutomationRunSummary {
+  const previous = existing?.runs ?? [];
+  const alreadyTracked = previous.some((r) => r.id === run.id);
+  const runs = [run, ...previous.filter((r) => r.id !== run.id)]
+    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
+    .slice(0, HISTORY_RUN_LIMIT);
+  return {
+    runs,
+    count: existing ? existing.count + (alreadyTracked ? 0 : 1) : runs.length,
+    truncated: existing?.truncated ?? false,
+  };
+}
+
 function statusBadgeClass(status?: string | null): string {
   switch (status) {
     case "completed":
-      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-500";
+      return "border-success/35 bg-success/10 text-success";
     case "running":
-      return "border-sky-500/35 bg-sky-500/10 text-sky-500";
+      return "border-info/35 bg-info/10 text-info";
     case "failed":
       return "border-destructive/40 bg-destructive/10 text-destructive";
     case "cancelled":
@@ -381,14 +437,18 @@ function parseQueuedTaskMode(auto: Automation): "prompt" | "teamwork" {
     : "prompt";
 }
 
+export type AutomationsLoadState = "idle" | "loading" | "ready" | "error";
+
 interface AutomationsPanelProps {
   projectId?: string | null;
   onOpenSession?: (sessionId: string) => void;
+  onLoadStateChange?: (state: AutomationsLoadState) => void;
 }
 
 export default function AutomationsPanel({
   projectId = null,
   onOpenSession,
+  onLoadStateChange,
 }: AutomationsPanelProps) {
   const { t } = useTranslation("settings");
   const [automations, setAutomations] = useState<Automation[]>([]);
@@ -403,6 +463,15 @@ export default function AutomationsPanel({
   const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [runSummaries, setRunSummaries] = useState<Record<string, AutomationRunSummary>>({});
+  const [runNotice, setRunNotice] = useState<{
+    automationId: string;
+    automationName: string;
+    run: AutomationRun;
+  } | null>(null);
+  const [invalidField, setInvalidField] = useState<
+    "name" | "prompt" | "project" | "cron" | null
+  >(null);
 
   // Create / Edit modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -465,6 +534,20 @@ export default function AutomationsPanel({
 
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  // Report load status to the parent settings dialog so its footer doesn't claim
+  // "All changes saved" while automations are still loading or failed to load.
+  useEffect(() => {
+    if (!onLoadStateChange) return;
+    if (loading) onLoadStateChange("loading");
+    else if (error) onLoadStateChange("error");
+    else onLoadStateChange("ready");
+  }, [loading, error, onLoadStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onLoadStateChange?.("idle");
+    };
+  }, [onLoadStateChange]);
 
   // Run History & Delivery Logs modal state
   const [historyAutomation, setHistoryAutomation] = useState<Automation | null>(null);
@@ -535,6 +618,30 @@ export default function AutomationsPanel({
       setAgents(conns);
       setPresets(teamPresets);
       setWorkerNodes(nodes);
+      setRunNotice((prev) =>
+        prev && !autos.some((a) => a.id === prev.automationId) ? null : prev,
+      );
+      if (autos.length > 0) {
+        const summaries = await Promise.all(
+          autos.map(async (auto) => {
+            try {
+              const list = await listAutomationRuns(auto.id, HISTORY_RUN_LIMIT);
+              return [auto.id, summarizeRuns(list)] as const;
+            } catch {
+              return [auto.id, null] as const;
+            }
+          }),
+        );
+        setRunSummaries(
+          Object.fromEntries(
+            summaries.filter(
+              (entry): entry is readonly [string, AutomationRunSummary] => entry[1] !== null,
+            ),
+          ),
+        );
+      } else {
+        setRunSummaries({});
+      }
 
       // Resolve server origin for copyable webhook URLs
       const remote = typeof getActiveRemoteBackend === "function" ? getActiveRemoteBackend() : null;
@@ -629,6 +736,7 @@ export default function AutomationsPanel({
     setTestResult(null);
     setTestError(null);
     setModalError(null);
+    setInvalidField(null);
   }, []);
 
   useEffect(() => {
@@ -694,6 +802,7 @@ export default function AutomationsPanel({
     setTestResult(null);
     setTestError(null);
     setModalError(null);
+    setInvalidField(null);
     setIsModalOpen(true);
   };
 
@@ -748,6 +857,7 @@ export default function AutomationsPanel({
     setTestResult(null);
     setTestError(null);
     setModalError(null);
+    setInvalidField(null);
     setIsModalOpen(true);
   };
 
@@ -820,22 +930,27 @@ export default function AutomationsPanel({
 
   const handleSave = async () => {
     if (!name.trim()) {
-      setModalError("Please enter an automation name.");
+      setModalError(t("automations.nameRequired"));
+      setInvalidField("name");
       return;
     }
     if (!promptTemplate.trim()) {
-      setModalError("Please enter a prompt template.");
+      setModalError(t("automations.promptRequired"));
+      setInvalidField("prompt");
       return;
     }
     if (executionMode === "enqueue_task" && !selectedProjectId) {
-      setModalError("Enqueue Task target action requires selecting a Project.");
+      setModalError(t("automations.projectRequired"));
+      setInvalidField("project");
       return;
     }
     if (triggerType === "schedule" && cronPreview && !cronPreview.valid) {
-      setModalError(cronPreview.error || "Invalid cron schedule.");
+      setModalError(cronPreview.error || t("automations.cronInvalid"));
+      setInvalidField("cron");
       return;
     }
 
+    setInvalidField(null);
     setSaving(true);
     setModalError(null);
     try {
@@ -908,10 +1023,25 @@ export default function AutomationsPanel({
   };
 
   const handleRunNow = async (auto: Automation) => {
+    const currentSummary = runSummaries[auto.id];
+    const latest = currentSummary?.runs[0];
+    if (
+      runningIds[auto.id] ||
+      auto.lastStatus === "running" ||
+      latest?.status === "running"
+    ) {
+      return;
+    }
     setRunningIds((prev) => ({ ...prev, [auto.id]: true }));
+    setRunNotice(null);
     setError(null);
     try {
-      await triggerAutomationNow(auto.id);
+      const run = await triggerAutomationNow(auto.id);
+      setRunNotice({ automationId: auto.id, automationName: auto.name, run });
+      setRunSummaries((prev) => ({
+        ...prev,
+        [auto.id]: mergeRunIntoSummary(prev[auto.id], run),
+      }));
       await loadAll();
     } catch (err) {
       setError(String(err));
@@ -924,6 +1054,7 @@ export default function AutomationsPanel({
     try {
       await deleteAutomation(id);
       setConfirmDeleteId(null);
+      setRunNotice((prev) => (prev?.automationId === id ? null : prev));
       await loadAll();
     } catch (err) {
       setError(String(err));
@@ -947,6 +1078,10 @@ export default function AutomationsPanel({
       ]);
       setRuns(runsList);
       setDeliveries(deliveriesList);
+      setRunSummaries((prev) => ({
+        ...prev,
+        [auto.id]: summarizeRuns(runsList),
+      }));
     } catch (err) {
       setError(String(err));
       setRuns([]);
@@ -1275,10 +1410,68 @@ export default function AutomationsPanel({
         </div>
       )}
 
+      {runNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs text-success flex flex-wrap items-center gap-2"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span className="flex-1 min-w-0 break-words">
+            {runNotice.run.sessionId
+              ? t("automations.sessionStarted", { name: runNotice.automationName })
+              : t("automations.runStarted", { name: runNotice.automationName })}
+          </span>
+          {runNotice.run.sessionId && onOpenSession && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 border-success/50 bg-background text-success hover:bg-success/15 hover:text-success"
+              onClick={() => {
+                const sessionId = runNotice.run.sessionId;
+                setRunNotice(null);
+                if (sessionId) onOpenSession(sessionId);
+              }}
+            >
+              <ExternalLink className="h-3 w-3 mr-1" />
+              {t("automations.openSession")}
+            </Button>
+          )}
+          <button
+            type="button"
+            aria-label={t("automations.dismiss")}
+            title={t("automations.dismiss")}
+            onClick={() => setRunNotice(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-success hover:bg-success/15"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-center gap-2">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive flex flex-wrap items-center gap-2"
+        >
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span className="flex-1">{error}</span>
+          <span className="flex-1 min-w-0 break-words">{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 border-destructive/50 bg-background text-destructive hover:bg-destructive/10 hover:text-destructive"
+            disabled={loading}
+            onClick={() => void loadAll()}
+          >
+            {loading ? (
+              <Loader2 className="h-3 w-3 animate-spin mr-1" />
+            ) : (
+              <RefreshCw className="h-3 w-3 mr-1" />
+            )}
+            {t("automations.retry")}
+          </Button>
         </div>
       )}
 
@@ -1287,7 +1480,7 @@ export default function AutomationsPanel({
           <Loader2 className="h-4 w-4 animate-spin" />
           {t("automations.loading")}
         </div>
-      ) : automations.length === 0 ? (
+      ) : error && automations.length === 0 ? null : automations.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/40 p-8 text-center space-y-2">
           <CalendarClock className="h-8 w-8 text-muted-foreground/60 mx-auto" />
           <p className="text-sm font-medium text-foreground">
@@ -1332,18 +1525,28 @@ export default function AutomationsPanel({
               : null;
             const isProjectPaused =
               proj && proj.lifecycle_status && proj.lifecycle_status !== "active";
+            const summary = runSummaries[auto.id];
+            const latestRun = summary?.runs[0] ?? null;
+            const runningRun = latestRun?.status === "running" ? latestRun : null;
+            const isRunActive = auto.lastStatus === "running" || Boolean(runningRun);
+            const activeSessionId = runningRun?.sessionId ?? null;
+            const recentSessionId = !isRunActive ? latestRun?.sessionId ?? null : null;
+            const historyCount = summary?.truncated ? "50+" : summary?.count;
+            const historyLabel =
+              historyCount === undefined
+                ? t("automations.history")
+                : t("automations.historyCount", { count: historyCount });
 
             return (
               <div
                 key={auto.id}
                 className={cn(
                   "rounded-lg border border-border bg-card p-3.5 transition-colors",
-                  !auto.enabled && "opacity-70",
+                  !auto.enabled && "border-border/70 bg-card/30",
                 )}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         role="switch"
@@ -1364,7 +1567,12 @@ export default function AutomationsPanel({
                           )}
                         />
                       </button>
-                      <span className="text-sm font-medium text-foreground truncate">
+                      <span
+                        className={cn(
+                          "text-sm font-medium truncate",
+                          auto.enabled ? "text-foreground" : "text-muted-foreground",
+                        )}
+                      >
                         {auto.name}
                       </span>
                       {isWebhook ? (
@@ -1389,15 +1597,15 @@ export default function AutomationsPanel({
                           {auto.cronExpression} ({auto.timezone})
                         </Badge>
                       )}
-                      {auto.lastStatus && (
+                      {(isRunActive || auto.lastStatus) && (
                         <Badge
                           variant="outline"
                           className={cn(
                             "text-[10px] capitalize px-1.5 py-0",
-                            statusBadgeClass(auto.lastStatus),
+                            statusBadgeClass(isRunActive ? "running" : auto.lastStatus),
                           )}
                         >
-                          {auto.lastStatus}
+                          {isRunActive ? "running" : auto.lastStatus}
                         </Badge>
                       )}
                       {isProjectPaused && (
@@ -1407,6 +1615,35 @@ export default function AutomationsPanel({
                         >
                           Project {proj.lifecycle_status}
                         </Badge>
+                      )}
+                      {isRunActive && activeSessionId && onOpenSession && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[11px] border-primary/50 bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
+                          title={t("automations.runInProgressTooltip")}
+                          onClick={() => {
+                            setRunNotice(null);
+                            onOpenSession(activeSessionId);
+                          }}
+                        >
+                          <ExternalLink className="h-3 w-3 mr-1" />
+                          {t("automations.openRunningSession")}
+                        </Button>
+                      )}
+                      {!isRunActive && recentSessionId && onOpenSession && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          title={t("automations.viewSessionTooltip")}
+                          onClick={() => onOpenSession(recentSessionId)}
+                        >
+                          <ExternalLink className="h-3 w-3 mr-1" />
+                          {t("automations.viewSession")}
+                        </Button>
                       )}
                     </div>
 
@@ -1484,29 +1721,58 @@ export default function AutomationsPanel({
                       )}
                       {auto.lastRunAt && <span>Last: {formatDateTime(auto.lastRunAt)}</span>}
                     </div>
-                  </div>
+                </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isTriggering}
-                      onClick={() => void handleRunNow(auto)}
-                      title="Run now"
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {!auto.enabled && (
+                    <span
+                      className="inline-flex items-center gap-1 text-[10px] text-muted-foreground"
+                      title={t("automations.runNowPausedTooltip")}
                     >
-                      {isTriggering ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                      ) : (
-                        <Play className="h-3.5 w-3.5 mr-1" />
-                      )}
-                      Run Now
-                    </Button>
+                      <Info className="h-3 w-3 shrink-0" />
+                      {t("automations.pausedManualAllowed")}
+                    </span>
+                  )}
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="inline-flex"
+                      title={
+                        isRunActive
+                          ? t("automations.runInProgressTooltip")
+                          : auto.enabled
+                            ? t("automations.runNowTooltip")
+                            : t("automations.runNowPausedTooltip")
+                      }
+                    >
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="px-2"
+                        disabled={isTriggering || isRunActive}
+                        onClick={() => void handleRunNow(auto)}
+                        title={
+                          isRunActive
+                            ? t("automations.runInProgressTooltip")
+                            : auto.enabled
+                              ? t("automations.runNowTooltip")
+                              : t("automations.runNowPausedTooltip")
+                        }
+                      >
+                        {isTriggering ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 mr-1" />
+                        )}
+                        {isTriggering ? t("automations.starting") : t("automations.runNow")}
+                      </Button>
+                    </span>
                     {isWebhook && (
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="px-2"
                         onClick={() => void openHistoryModal(auto, "deliveries")}
                         title="View webhook delivery logs"
                       >
@@ -1518,11 +1784,12 @@ export default function AutomationsPanel({
                       type="button"
                       variant="outline"
                       size="sm"
+                      className="px-2"
                       onClick={() => void openHistoryModal(auto, "runs")}
                       title="View run history"
                     >
                       <History className="h-3.5 w-3.5 mr-1" />
-                      History
+                      {historyLabel}
                     </Button>
                     <Button
                       type="button"
@@ -1607,9 +1874,12 @@ export default function AutomationsPanel({
                 </Button>
               </div>
 
-              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3">
                 {modalError && (
-                  <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  >
                     {modalError}
                   </div>
                 )}
@@ -1675,12 +1945,24 @@ export default function AutomationsPanel({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-foreground">Name *</label>
                     <Input
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      aria-invalid={invalidField === "name" || undefined}
+                      className={cn(
+                        "h-8 text-xs",
+                        invalidField === "name" &&
+                          "border-destructive focus-visible:ring-destructive",
+                      )}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (invalidField === "name") {
+                          setInvalidField(null);
+                          setModalError(null);
+                        }
+                      }}
                       placeholder={
                         isWebhookForm
                           ? "e.g. Auto-Review Opened PRs"
@@ -1688,10 +1970,12 @@ export default function AutomationsPanel({
                       }
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 sm:col-span-2">
                     <label className="text-xs font-medium text-foreground">Description</label>
                     <Input
                       value={description}
+                      title={description || undefined}
+                      className="h-8 text-xs"
                       onChange={(e) => setDescription(e.target.value)}
                       placeholder="Optional summary"
                     />
@@ -1700,7 +1984,7 @@ export default function AutomationsPanel({
 
                 {/* Trigger-Specific Section: Cron Builder OR Webhook Config */}
                 {!isWebhookForm ? (
-                  <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                  <div className="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-foreground">
                         Schedule Builder
@@ -1750,6 +2034,7 @@ export default function AutomationsPanel({
                             value={String(intervalMinutes)}
                             choices={intervalOptions}
                             optionName="Interval"
+                            triggerClassName="h-8 text-xs"
                             onChange={(v) => setIntervalMinutes(Number.parseInt(v, 10) || 15)}
                             ariaLabel="Interval minutes"
                           />
@@ -1765,6 +2050,7 @@ export default function AutomationsPanel({
                             value={String(cronHour)}
                             choices={hourOptions}
                             optionName="Hour"
+                            triggerClassName="h-8 text-xs"
                             onChange={(v) => setCronHour(Number.parseInt(v, 10) || 0)}
                             ariaLabel="Schedule hour"
                           />
@@ -1781,6 +2067,7 @@ export default function AutomationsPanel({
                             value={String(cronMinute)}
                             choices={minuteOptions}
                             optionName="Minute"
+                            triggerClassName="h-8 text-xs"
                             onChange={(v) => setCronMinute(Number.parseInt(v, 10) || 0)}
                             ariaLabel="Schedule minute"
                           />
@@ -1796,6 +2083,7 @@ export default function AutomationsPanel({
                             value={String(cronDom)}
                             choices={domOptions}
                             optionName="Day of Month"
+                            triggerClassName="h-8 text-xs"
                             onChange={(v) => setCronDom(Number.parseInt(v, 10) || 1)}
                             ariaLabel="Day of month"
                           />
@@ -1809,9 +2097,20 @@ export default function AutomationsPanel({
                           </label>
                           <Input
                             value={customCron}
-                            onChange={(e) => setCustomCron(e.target.value)}
+                            aria-invalid={invalidField === "cron" || undefined}
+                            onChange={(e) => {
+                              setCustomCron(e.target.value);
+                              if (invalidField === "cron") {
+                                setInvalidField(null);
+                                setModalError(null);
+                              }
+                            }}
                             placeholder="0 9 * * 1-5"
-                            className="font-mono text-xs"
+                            className={cn(
+                              "h-8 font-mono text-xs",
+                              invalidField === "cron" &&
+                                "border-destructive focus-visible:ring-destructive",
+                            )}
                           />
                         </div>
                       )}
@@ -1822,6 +2121,7 @@ export default function AutomationsPanel({
                           value={timezone}
                           choices={timezoneOptions}
                           optionName="Timezone"
+                          triggerClassName="h-8 text-xs"
                           onChange={setTimezone}
                           ariaLabel="Timezone"
                         />
@@ -1872,11 +2172,11 @@ export default function AutomationsPanel({
                         )}
                       >
                         {cronPreview.valid ? (
-                          <div className="space-y-1">
-                            <div className="font-medium text-foreground">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="font-medium text-foreground">
                               {cronPreview.description} ({timezone})
-                            </div>
-                            <div className="flex flex-wrap gap-2">
+                            </span>
+                            <span className="flex flex-wrap gap-1.5">
                               {cronPreview.nextRuns.map((iso) => (
                                 <span
                                   key={iso}
@@ -1885,7 +2185,7 @@ export default function AutomationsPanel({
                                   {formatDateTime(iso)}
                                 </span>
                               ))}
-                            </div>
+                            </span>
                           </div>
                         ) : (
                           <span>{cronPreview.error || "Invalid cron expression"}</span>
@@ -1896,7 +2196,7 @@ export default function AutomationsPanel({
                 ) : (
                   <div className="space-y-3">
                     {/* Webhook Endpoint & Signing Secret */}
-                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                    <div className="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                           <Webhook className="h-3.5 w-3.5 text-primary" />
@@ -1916,6 +2216,7 @@ export default function AutomationsPanel({
                             value={webhookProvider}
                             choices={WEBHOOK_PROVIDER_OPTIONS}
                             optionName="Webhook Provider"
+                            triggerClassName="h-8 text-xs"
                             onChange={(v) => {
                               const next = normalizeWebhookProvider(v);
                               setWebhookProvider(next);
@@ -2022,21 +2323,21 @@ export default function AutomationsPanel({
                         </div>
 
                         {rotatedSecretOnce && (
-                          <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 space-y-1.5">
+                          <div className="rounded-md border border-success/40 bg-success/10 p-2.5 space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                                New signing secret generated — copy now (shown once):
+                              <span className="text-[11px] font-medium text-success">
+                                {t("automations.rotateSecretGenerated")}
                               </span>
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="sm"
-                                className="h-6 text-[11px]"
+                                className="h-6 text-[11px] border-success/50 bg-background text-success hover:bg-success/15 hover:text-success"
                                 onClick={() => void copyText("rotated-secret", rotatedSecretOnce)}
                               >
                                 {copiedKey === "rotated-secret" ? (
                                   <>
-                                    <Check className="h-3 w-3 mr-1 text-emerald-500" />
+                                    <Check className="h-3 w-3 mr-1 text-success" />
                                     Copied
                                   </>
                                 ) : (
@@ -2050,6 +2351,9 @@ export default function AutomationsPanel({
                             <code className="block break-all rounded bg-background/80 px-2 py-1 text-[11px] font-mono text-foreground border border-border">
                               {rotatedSecretOnce}
                             </code>
+                            <p className="text-[10px] leading-snug text-muted-foreground">
+                              {t("automations.rotateSecretNote")}
+                            </p>
                           </div>
                         )}
 
@@ -2085,7 +2389,7 @@ export default function AutomationsPanel({
                     </div>
 
                     {/* Event & Payload Filter Rules */}
-                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+                    <div className="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                           <Filter className="h-3.5 w-3.5 text-primary" />
@@ -2212,6 +2516,7 @@ export default function AutomationsPanel({
                                 value={rule.operator}
                                 choices={RULE_OPERATOR_OPTIONS}
                                 optionName="Operator"
+                                triggerClassName="h-8 text-xs"
                                 onChange={(op) =>
                                   setFilterRules((prev) =>
                                     prev.map((r, i) =>
@@ -2260,7 +2565,7 @@ export default function AutomationsPanel({
                     </div>
 
                     {/* Test Webhook Dry-Run Preview */}
-                    <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-2.5">
+                    <div className="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -2331,7 +2636,7 @@ export default function AutomationsPanel({
                               Sample JSON Payload
                             </label>
                             <Textarea
-                              rows={5}
+                              rows={4}
                               aria-label="Test webhook payload JSON"
                               value={testPayloadJson}
                               onChange={(e) => setTestPayloadJson(e.target.value)}
@@ -2434,148 +2739,69 @@ export default function AutomationsPanel({
                   </div>
                 )}
 
-                {/* Target Project & Working Dir */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">
-                      Project {executionMode === "enqueue_task" ? "*" : ""}
-                    </label>
-                    <SearchableConfigSelect
-                      value={selectedProjectId}
-                      choices={projectOptions}
-                      optionName="Project"
-                      onChange={setSelectedProjectId}
-                      ariaLabel="Target project"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">
-                      Working Directory Override
-                    </label>
-                    <Input
-                      value={workingDir}
-                      onChange={(e) => setWorkingDir(e.target.value)}
-                      placeholder="Optional (defaults to project directory)"
-                    />
-                  </div>
-                </div>
-
-                {/* Target Action & Agent/Preset */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">Target Action</label>
-                    <SearchableConfigSelect
-                      value={executionMode}
-                      choices={executionModeOptions}
-                      optionName="Target Action"
-                      onChange={(v) => setExecutionMode(normalizeExecutionMode(v))}
-                      ariaLabel="Target action"
-                    />
-                  </div>
-
-                  {executionMode === "enqueue_task" ? (
+                {/* Target, execution, and delivery options */}
+                <div className="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    Target &amp; Delivery
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-start">
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-foreground">
-                        Queued Task Type
+                        Project {executionMode === "enqueue_task" ? "*" : ""}
                       </label>
                       <SearchableConfigSelect
-                        value={queuedTaskMode}
-                        choices={[
-                          { value: "prompt", name: "Single Agent Prompt" },
-                          { value: "teamwork", name: "Teamwork Mission Preset" },
-                        ]}
-                        optionName="Queued Task Type"
-                        onChange={(v) =>
-                          setQueuedTaskMode(v === "teamwork" ? "teamwork" : "prompt")
-                        }
-                        ariaLabel="Queued task type"
-                      />
-                    </div>
-                  ) : executionMode === "teamwork" ? (
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-foreground">
-                        Teamwork Preset
-                      </label>
-                      <SearchableConfigSelect
-                        value={teamPresetId}
-                        choices={presetOptions}
-                        optionName="Teamwork Preset"
-                        onChange={setTeamPresetId}
-                        ariaLabel="Teamwork preset"
-                      />
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-foreground">Agent</label>
-                      <SearchableConfigSelect
-                        value={agentConnectionId}
-                        choices={agentOptions}
-                        optionName="Agent"
-                        onChange={setAgentConnectionId}
-                        ariaLabel="Agent"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {showModelThinkingSelectors && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-foreground">Model</label>
-                      <SearchableConfigSelect
-                        ariaLabel="Model"
-                        optionName={modelConfigOption?.name || "Model"}
-                        optionId={modelConfigOption?.id}
-                        optionCategory={modelConfigOption?.category ?? "model"}
-                        choices={modelConfigChoices}
-                        value={modelConfigValue}
-                        emptyOptionLabel={
-                          isProbingConfig && modelConfigChoices.length === 0
-                            ? "Loading models…"
-                            : modelEmptyOptionLabel
-                        }
-                        alwaysShowSearch
-                        onChange={(v) =>
-                          setConfigOptions((prev) =>
-                            updateModelThinkingConfigOption(
-                              prev,
-                              "model",
-                              modelConfigKey,
-                              v,
-                            ),
-                          )
-                        }
+                        value={selectedProjectId}
+                        choices={projectOptions}
+                        optionName="Project"
+                        triggerClassName={cn(
+                          "h-8 text-xs",
+                          invalidField === "project" &&
+                            "border-destructive focus:ring-destructive",
+                        )}
+                        onChange={(v) => {
+                          setSelectedProjectId(v);
+                          if (invalidField === "project") {
+                            setInvalidField(null);
+                            setModalError(null);
+                          }
+                        }}
+                        ariaLabel="Target project"
                       />
                     </div>
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-foreground">
-                        Thinking Level
+                        Target Action
                       </label>
                       <SearchableConfigSelect
-                        ariaLabel="Thinking level"
-                        optionName="Thinking Level"
-                        choices={thinkingConfigChoices}
-                        value={thoughtConfigValue}
-                        emptyOptionLabel={thinkingEmptyOptionLabel}
-                        onChange={(v) =>
-                          setConfigOptions((prev) =>
-                            updateModelThinkingConfigOption(
-                              prev,
-                              "thinking",
-                              thoughtConfigKey,
-                              v,
-                            ),
-                          )
-                        }
+                        value={executionMode}
+                        choices={executionModeOptions}
+                        optionName="Target Action"
+                        triggerClassName="h-8 text-xs"
+                        onChange={(v) => setExecutionMode(normalizeExecutionMode(v))}
+                        ariaLabel="Target action"
                       />
                     </div>
-                  </div>
-                )}
-
-                {executionMode === "enqueue_task" && (
-                  <div className="space-y-2">
                     <div className="space-y-1">
-                      {queuedTaskMode === "teamwork" ? (
+                      {executionMode === "enqueue_task" ? (
+                        <>
+                          <label className="text-xs font-medium text-foreground">
+                            Queued Task Type
+                          </label>
+                          <SearchableConfigSelect
+                            value={queuedTaskMode}
+                            choices={[
+                              { value: "prompt", name: "Single Agent Prompt" },
+                              { value: "teamwork", name: "Teamwork Mission Preset" },
+                            ]}
+                            optionName="Queued Task Type"
+                            triggerClassName="h-8 text-xs"
+                            onChange={(v) =>
+                              setQueuedTaskMode(v === "teamwork" ? "teamwork" : "prompt")
+                            }
+                            ariaLabel="Queued task type"
+                          />
+                        </>
+                      ) : executionMode === "teamwork" ? (
                         <>
                           <label className="text-xs font-medium text-foreground">
                             Teamwork Preset
@@ -2584,57 +2810,187 @@ export default function AutomationsPanel({
                             value={teamPresetId}
                             choices={presetOptions}
                             optionName="Teamwork Preset"
+                            triggerClassName="h-8 text-xs"
                             onChange={setTeamPresetId}
-                            ariaLabel="Queued task teamwork preset"
+                            ariaLabel="Teamwork preset"
                           />
                         </>
                       ) : (
                         <>
-                          <label className="text-xs font-medium text-foreground">
-                            Agent
-                          </label>
+                          <label className="text-xs font-medium text-foreground">Agent</label>
                           <SearchableConfigSelect
                             value={agentConnectionId}
                             choices={agentOptions}
                             optionName="Agent"
+                            triggerClassName="h-8 text-xs"
                             onChange={setAgentConnectionId}
-                            ariaLabel="Queued task agent"
+                            ariaLabel="Agent"
                           />
                         </>
                       )}
                     </div>
+
+                    {showModelThinkingSelectors && (
+                      <>
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium text-foreground">Model</label>
+                          <SearchableConfigSelect
+                            ariaLabel="Model"
+                            optionName={modelConfigOption?.name || "Model"}
+                            optionId={modelConfigOption?.id}
+                            optionCategory={modelConfigOption?.category ?? "model"}
+                            choices={modelConfigChoices}
+                            value={modelConfigValue}
+                            triggerClassName="h-8 text-xs"
+                            emptyOptionLabel={
+                              isProbingConfig && modelConfigChoices.length === 0
+                                ? "Loading models…"
+                                : modelEmptyOptionLabel
+                            }
+                            alwaysShowSearch
+                            onChange={(v) =>
+                              setConfigOptions((prev) =>
+                                updateModelThinkingConfigOption(
+                                  prev,
+                                  "model",
+                                  modelConfigKey,
+                                  v,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium text-foreground">
+                            Thinking Level
+                          </label>
+                          <SearchableConfigSelect
+                            ariaLabel="Thinking level"
+                            optionName="Thinking Level"
+                            triggerClassName="h-8 text-xs"
+                            choices={thinkingConfigChoices}
+                            value={thoughtConfigValue}
+                            emptyOptionLabel={thinkingEmptyOptionLabel}
+                            onChange={(v) =>
+                              setConfigOptions((prev) =>
+                                updateModelThinkingConfigOption(
+                                  prev,
+                                  "thinking",
+                                  thoughtConfigKey,
+                                  v,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {executionMode === "enqueue_task" && (
+                      <div className="space-y-1">
+                        {queuedTaskMode === "teamwork" ? (
+                          <>
+                            <label className="text-xs font-medium text-foreground">
+                              Teamwork Preset
+                            </label>
+                            <SearchableConfigSelect
+                              value={teamPresetId}
+                              choices={presetOptions}
+                              optionName="Teamwork Preset"
+                              triggerClassName="h-8 text-xs"
+                              onChange={setTeamPresetId}
+                              ariaLabel="Queued task teamwork preset"
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <label className="text-xs font-medium text-foreground">
+                              Agent
+                            </label>
+                            <SearchableConfigSelect
+                              value={agentConnectionId}
+                              choices={agentOptions}
+                              optionName="Agent"
+                              triggerClassName="h-8 text-xs"
+                              onChange={setAgentConnectionId}
+                              ariaLabel="Queued task agent"
+                            />
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">
+                        Working Directory Override
+                      </label>
+                      <Input
+                        value={workingDir}
+                        onChange={(e) => setWorkingDir(e.target.value)}
+                        placeholder="Optional (defaults to project directory)"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">
+                        Remote Worker Target
+                      </label>
+                      <SearchableConfigSelect
+                        value={targetNodeId}
+                        choices={workerOptions}
+                        optionName="Remote Worker"
+                        triggerClassName="h-8 text-xs"
+                        onChange={setTargetNodeId}
+                        ariaLabel="Remote worker target"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">
+                        Permission Policy
+                      </label>
+                      <SearchableConfigSelect
+                        value={permissionPolicy}
+                        choices={permissionOptions}
+                        optionName="Permission Policy"
+                        triggerClassName="h-8 text-xs"
+                        onChange={setPermissionPolicy}
+                        ariaLabel="Permission policy"
+                      />
+                    </div>
+                    <div className="space-y-1 text-xs text-foreground">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useWorktree}
+                          onChange={(e) => setUseWorktree(e.target.checked)}
+                        />
+                        Run in isolated git worktree
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={notifyOnCompletion}
+                          onChange={(e) => setNotifyOnCompletion(e.target.checked)}
+                        />
+                        Notify on completion
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={notifyOnFailure}
+                          onChange={(e) => setNotifyOnFailure(e.target.checked)}
+                        />
+                        Notify on failure
+                      </label>
+                    </div>
+                  </div>
+
+                  {executionMode === "enqueue_task" && (
                     <p className="text-[11px] text-muted-foreground rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
                       Enqueued tasks are added to the selected project&apos;s Mission Control Task
                       Queue and respect its concurrency, auto-run, and lifecycle pause settings.
                     </p>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">
-                      Remote Worker Target
-                    </label>
-                    <SearchableConfigSelect
-                      value={targetNodeId}
-                      choices={workerOptions}
-                      optionName="Remote Worker"
-                      onChange={setTargetNodeId}
-                      ariaLabel="Remote worker target"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-foreground">
-                      Permission Policy
-                    </label>
-                    <SearchableConfigSelect
-                      value={permissionPolicy}
-                      choices={permissionOptions}
-                      optionName="Permission Policy"
-                      onChange={setPermissionPolicy}
-                      ariaLabel="Permission policy"
-                    />
-                  </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -2681,42 +3037,26 @@ export default function AutomationsPanel({
                     </div>
                   )}
                   <Textarea
-                    rows={4}
+                    rows={3}
                     value={promptTemplate}
-                    onChange={(e) => setPromptTemplate(e.target.value)}
+                    aria-invalid={invalidField === "prompt" || undefined}
+                    className={cn(
+                      invalidField === "prompt" &&
+                        "border-destructive focus-visible:ring-destructive",
+                    )}
+                    onChange={(e) => {
+                      setPromptTemplate(e.target.value);
+                      if (invalidField === "prompt") {
+                        setInvalidField(null);
+                        setModalError(null);
+                      }
+                    }}
                     placeholder={
                       isWebhookForm
                         ? "Review {{event.type}} #{{event.number}} ({{event.title}}) on {{event.branch}}: {{event.url}}"
                         : "Run tests for {{project}} on {{date}}, summarize any failures, and propose fixes."
                     }
                   />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-4 text-xs text-foreground">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={useWorktree}
-                      onChange={(e) => setUseWorktree(e.target.checked)}
-                    />
-                    Run in isolated git worktree
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={notifyOnCompletion}
-                      onChange={(e) => setNotifyOnCompletion(e.target.checked)}
-                    />
-                    Notify on completion
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={notifyOnFailure}
-                      onChange={(e) => setNotifyOnFailure(e.target.checked)}
-                    />
-                    Notify on failure
-                  </label>
                 </div>
               </div>
 
@@ -2970,13 +3310,13 @@ export default function AutomationsPanel({
                       className="rounded-lg border border-border bg-card p-3 space-y-1.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {run.status === "completed" ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                           ) : run.status === "failed" ? (
                             <XCircle className="h-3.5 w-3.5 text-destructive" />
                           ) : (
-                            <Loader2 className="h-3.5 w-3.5 text-sky-500 animate-spin" />
+                            <Loader2 className="h-3.5 w-3.5 text-info animate-spin" />
                           )}
                           <Badge
                             variant="outline"
@@ -2990,9 +3330,22 @@ export default function AutomationsPanel({
                           <Badge variant="outline" className="text-[10px] capitalize px-1.5 py-0">
                             {run.trigger}
                           </Badge>
-                          <span className="text-[11px] text-muted-foreground">
-                            {formatDateTime(run.startedAt)}
+                          <span
+                            className="text-[11px] text-muted-foreground tabular-nums"
+                            title={run.startedAt}
+                          >
+                            {formatDateTimeSeconds(run.startedAt)}
                           </span>
+                          {run.sessionId && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                              title={run.sessionId}
+                            >
+                              {t("automations.sessionLabel", {
+                                id: shortSessionId(run.sessionId),
+                              })}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5">
                           {run.queuedTaskId && (

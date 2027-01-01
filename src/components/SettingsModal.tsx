@@ -151,7 +151,7 @@ import ModelFallbackSettingsSection from "./ModelFallbackSettingsSection";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
-import AutomationsPanel from "./AutomationsPanel";
+import AutomationsPanel, { type AutomationsLoadState } from "./AutomationsPanel";
 import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
 import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
 import WorktreeStorageSection from "./WorktreeStorageSection";
@@ -529,6 +529,9 @@ export default function SettingsModal({
     isRemoteServer &&
     Boolean(serverUpdateConfig?.selfUpdateSupported) &&
     serverUpdateConfig?.autoUpdateSupported !== false;
+
+  const [automationsLoadState, setAutomationsLoadState] =
+    useState<AutomationsLoadState>("idle");
 
   const scopedFooterNote =
     activeTab === "agents"
@@ -2204,6 +2207,7 @@ export default function SettingsModal({
                   onClose();
                   onOpenSession?.(sid);
                 }}
+                onLoadStateChange={setAutomationsLoadState}
               />
             )}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
@@ -4268,11 +4272,17 @@ export default function SettingsModal({
             ) : null}
           </div>
           <div className="flex items-center gap-3">
-            {activeTab !== "shortcuts" && activeTab !== "about" && (
+            {activeTab === "automations" && automationsLoadState === "loading" ? (
+              <span className="text-[11px] text-muted-foreground">
+                {t("settings:automations.loading")}
+              </span>
+            ) : activeTab !== "shortcuts" &&
+              activeTab !== "about" &&
+              !(activeTab === "automations" && automationsLoadState === "error") ? (
               <span className="text-[11px] text-muted-foreground">
                 {t("settings:footer.allChangesSaved")}
               </span>
-            )}
+            ) : null}
             <Button type="button" variant="secondary" size="sm" onClick={onClose}>
               {t("settings:footer.close")}
             </Button>

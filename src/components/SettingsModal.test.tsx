@@ -118,6 +118,19 @@ vi.mock("../api", () => ({
   updateSecret: vi.fn(),
   deleteSecret: vi.fn(),
   listProjects: vi.fn().mockResolvedValue([]),
+  listAutomations: vi.fn().mockResolvedValue([]),
+  listAutomationRuns: vi.fn().mockResolvedValue([]),
+  listTeamPresets: vi.fn().mockResolvedValue([]),
+  listWorkerNodes: vi.fn().mockResolvedValue([]),
+  getEmbeddedServerStatus: vi.fn().mockResolvedValue({
+    enabled: false,
+    running: false,
+    host: "127.0.0.1",
+    port: 0,
+    localUrl: null,
+    lanUrl: null,
+  }),
+  onWebhookDeliveryReceived: vi.fn().mockResolvedValue(() => {}),
   getWorktreeConfig: vi.fn(),
   setWorktreeRepoTrust: vi.fn(),
   listWorktreeStorageSummary: vi.fn().mockResolvedValue({
@@ -594,6 +607,36 @@ describe("SettingsModal", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("hides the saved footer when automations fail to load and restores it after refresh", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAutomations).mockRejectedValueOnce(new Error("automation load failed"));
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Automations" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/automation load failed/);
+    await waitFor(() => {
+      expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("No automations configured yet")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("No automations configured yet")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    });
   });
 
   it("saves a new Hindsight API key to the Secrets Vault via SecretFieldInput", async () => {
