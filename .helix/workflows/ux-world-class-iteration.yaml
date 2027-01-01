@@ -1,21 +1,21 @@
 apiVersion: helix.workflow/v1
 id: ux-world-class-iteration
 name: UX Review Iteration
-description: Build and run the app -> exercise each requested view and capture screenshots of every state -> describe what each view does -> review the UX -> apply improvements and recapture every state -> repeat until the UX is "looking good".
+description: Build and run the app -> exercise each requested view, capture screenshots of every state, and describe what each view does in one combined step -> review the UX -> apply improvements and recapture every state -> repeat until the UX is "looking good".
 version: 1
 category: review
 mode: strict
 
 # -- Configure your agent/model here -------------------------------------------
 # Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
-# capture, view describer, optimizer, and report agents, and GitHub Copilot CLI +
-# gemini-4-hydrogen for the UX reviewer. To use another stack, change
-# team.defaultAgentKind / team.defaultModel
-# (and the ux_engineer `thinking` option), and point roles.ux_describer and
-# roles.ux_reviewer at the agents/models you want. bindingPolicy: fallback skips
-# layers that do not resolve on the executing machine and lets session/project
-# defaults apply instead. Do not add team.preset or machine-local UUID pins to
-# this shared repo workflow.
+# agent that captures and describes each view in one step plus the optimizer and
+# report agents, and GitHub Copilot CLI + gemini-4-hydrogen for the UX reviewer.
+# To use another stack, change team.defaultAgentKind / team.defaultModel (and the
+# ux_engineer `thinking` option), and point roles.ux_reviewer at the
+# agents/models you want. bindingPolicy: fallback skips layers that do not
+# resolve on the executing machine and lets session/project defaults apply
+# instead. Do not add team.preset or machine-local UUID pins to this shared repo
+# workflow.
 bindingPolicy: fallback
 
 team:
@@ -27,9 +27,6 @@ team:
   defaultModel: homelab/auto
 
 roles:
-  ux_describer:
-    agentKind: omp
-    model: homelab/auto
   ux_reviewer:
     agentKind: copilot
     agentName: GitHub Copilot CLI
@@ -91,16 +88,16 @@ stages:
           action: fail
 
   - id: capture
-    name: Exercise Views and Capture Screenshots
-    description: Runs the app in QA mode, exercises every control on the requested views, and screenshots every state for the selected theme(s) (the `themes` input, dark by default).
+    name: Exercise Views, Capture Screenshots, and Describe Views
+    description: Runs the app in QA mode, exercises every control on the requested views, screenshots every state for the selected theme(s) (the `themes` input, dark by default), and writes a factual description of each view and state.
     steps:
-      - id: capture_baseline
+      - id: capture_and_describe
         kind: agent
-        title: Exercise Views and Capture Baseline Screenshots
+        title: Exercise Views, Capture Baseline Screenshots, and Describe Views
         role: ux_engineer
         useWorktree: false
         prompt: |
-          Exercise the Helix app in QA mode and capture UX screenshots for these sections / views:
+          Exercise the Helix app in QA mode, capture UX screenshots for these sections / views, and describe what each view and state does:
           ${{ inputs.sections }}
 
           Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
@@ -140,10 +137,30 @@ stages:
                could not exercise (with the reason)
              The screenshot count must reflect the selected theme(s): one file per state for `dark` or `light`,
              two files per state for `both`.
-          5. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
+          5. Write a factual description of each view and state from the live app you are already driving,
+             for the selected theme(s) (`${{ inputs.themes }}`) only, based on what you actually observed.
+             Do NOT open or re-read the captured PNG screenshots with any image-reading capability or
+             vision tool; the UX reviewer is the only step that visually inspects screenshots. Derive each
+             description from the live UI and runtime: DOM and accessibility tree, visible text, labels
+             and roles, controls and routes, network/API responses and seeded QA data, before/after changes
+             observed while exercising interactions, and layout metrics at both viewports (bounding boxes,
+             overflow, truncation, hidden/collapsed controls). Do not describe themes or states you did not
+             capture. For each view, cover:
+             - purpose and main job of the view
+             - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
+             - what each exercised interaction did and how the UI changed between states
+             - data shown and where it comes from (seeded QA data), plus empty/loading/error behavior observed
+             - anything ambiguous, hidden, or confusing about what the view does
+             Structural or visual anomalies can be inferred from the DOM, layout metrics, and observed
+             behavior; the reviewer confirms visual issues from the screenshots.
+             Write the full description to `${{ run.artifactsDir }}/ux-view-descriptions.md`, organized by
+             view, then state. You may optionally include short descriptions in the manifest, but the full
+             canonical descriptions file must be written.
+          6. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files
              and never commit screenshots or scratch scripts.
-          6. Return `screenshot_dir` (the baseline screenshots directory), `manifest_path`, and
-             `screenshot_files` (every PNG captured for the selected theme(s)).
+          7. Return `screenshot_dir` (the baseline screenshots directory), `manifest_path`,
+             `screenshot_files` (every PNG captured for the selected theme(s)), `descriptions_path`
+             (the full view descriptions file), and `summary` (one-paragraph summary of the views).
         outputs:
           screenshot_dir:
             type: file_path
@@ -157,37 +174,6 @@ stages:
             type: file_path_array
             required: false
             description: Every PNG screenshot captured
-
-  - id: describe
-    name: Describe Views
-    description: Inspects the captured state screenshots and describes what each view actually does.
-    steps:
-      - id: describe_views
-        kind: agent
-        title: Describe Views
-        role: ux_describer
-        useWorktree: false
-        prompt: |
-          You are describing what the Helix app's views actually do, using the captured state screenshots for these sections / views:
-          ${{ inputs.sections }}
-
-          Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
-
-          Screenshot directory: `${{ steps.capture_baseline.outputs.screenshot_dir }}`
-          State manifest: `${{ steps.capture_baseline.outputs.manifest_path }}`
-
-          Read the manifest, then open and visually inspect every captured state screenshot for the selected
-          theme(s) (`${{ inputs.themes }}`) with your image-reading tool. Do not expect screenshots for
-          unselected themes. For each view, write a clear, factual description of what the view does:
-          - purpose and main job of the view
-          - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
-          - what each exercised interaction did and how the UI changed between states
-          - data shown and where it comes from (seeded QA data), plus empty/loading/error behavior observed
-          - anything ambiguous, hidden, or confusing about what the view does
-
-          Write the full description to `${{ run.artifactsDir }}/ux-view-descriptions.md` (organized by view,
-          then state) and return `descriptions_path` and `summary`.
-        outputs:
           descriptions_path:
             type: file_path
             required: true
@@ -218,11 +204,11 @@ stages:
             Selected theme(s): `${{ inputs.themes }}` (`dark` = dark only, `light` = light only, `both` = dark + light).
 
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
-            View descriptions written by the describer:
-            `${{ steps.describe_views.outputs.descriptions_path }}`
+            View descriptions written during capture and description:
+            `${{ steps.capture_and_describe.outputs.descriptions_path }}`
 
             Screenshots of the current build:
-            - Iteration 1: `${{ steps.capture_baseline.outputs.screenshot_dir }}` (manifest: `${{ steps.capture_baseline.outputs.manifest_path }}`)
+            - Iteration 1: `${{ steps.capture_and_describe.outputs.screenshot_dir }}` (manifest: `${{ steps.capture_and_describe.outputs.manifest_path }}`)
             - Later iterations: list `${{ run.artifactsDir }}/ux-screenshots/` and use the newest
               `after-iteration-*` directory (normally `after-iteration-<previous iteration>`; it contains its own `manifest.json`).
             Previous findings to keep resolved: ${{ loop.previousFindings }}
@@ -330,7 +316,7 @@ stages:
 
           Loop verdict: ${{ steps.ux_review_loop.outputs.verdict }}
           Iterations used: ${{ steps.ux_review_loop.outputs.iterationsUsed }} of ${{ steps.ux_review_loop.outputs.maxIterations }}
-          View descriptions: `${{ steps.describe_views.outputs.descriptions_path }}`
+          View descriptions: `${{ steps.capture_and_describe.outputs.descriptions_path }}`
 
           Write a concise report to `${{ run.artifactsDir }}/ux-review-report.md` covering:
           - Each reviewed view and its final verdict

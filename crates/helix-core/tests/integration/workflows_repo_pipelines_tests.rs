@@ -718,13 +718,17 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(team.auto_merge_worktrees, Some(true));
                 assert_eq!(team.auto_approve_workers, Some(true));
 
-                let describer_role = def
-                    .roles
-                    .get("ux_describer")
-                    .expect("ux workflow must declare a 'ux_describer' role");
-                assert_eq!(describer_role.agent_kind.as_deref(), Some("omp"));
-                assert_eq!(describer_role.agent_name, None);
-                assert_eq!(describer_role.model.as_deref(), Some("homelab/auto"));
+                assert!(
+                    !def.roles.contains_key("ux_describer"),
+                    "ux workflow must not declare a separate 'ux_describer' role"
+                );
+                let mut role_names: Vec<&str> = def.roles.keys().map(String::as_str).collect();
+                role_names.sort_unstable();
+                assert_eq!(
+                    role_names,
+                    vec!["ux_engineer", "ux_reviewer"],
+                    "ux workflow roles must be ux_engineer and ux_reviewer only"
+                );
 
                 let reviewer_role = def
                     .roles
@@ -810,8 +814,32 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_build must depend on check_node_deps"
                 );
 
-                let capture = find_step("capture_baseline");
+                assert_eq!(
+                    def.stages.len(),
+                    4,
+                    "ux workflow must have 4 stages: build, capture, iterate, report"
+                );
+                assert_eq!(
+                    def.stages.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                    vec!["build", "capture", "iterate", "report"],
+                    "ux workflow must run build -> capture -> iterate -> report"
+                );
+                assert_eq!(
+                    all_steps.len(),
+                    6,
+                    "ux workflow must have 6 steps: 3 build checks, capture_and_describe, ux_review_loop, ux_report"
+                );
+                assert!(
+                    all_steps.iter().all(|s| s.id != "describe_views"),
+                    "ux workflow must not have a separate describe_views step"
+                );
+
+                let capture = find_step("capture_and_describe");
                 assert_eq!(capture.kind, WorkflowStepKind::Agent);
+                assert_eq!(
+                    capture.title,
+                    "Exercise Views, Capture Baseline Screenshots, and Describe Views"
+                );
                 assert_eq!(capture.role.as_deref(), Some("ux_engineer"));
                 assert_eq!(capture.use_worktree, Some(false));
                 let capture_prompt = capture.prompt.as_deref().unwrap_or("");
@@ -827,29 +855,90 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     capture_prompt.contains("manifest.json"),
                     "capture prompt must write a state manifest"
                 );
-                assert!(capture.outputs.contains_key("screenshot_dir"));
+                assert!(
+                    capture_prompt.contains("ux-view-descriptions.md"),
+                    "capture prompt must write the canonical view descriptions file"
+                );
+                assert!(
+                    capture_prompt.contains("1440x900"),
+                    "capture prompt must specify the desktop viewport"
+                );
+                assert!(
+                    capture_prompt.contains("390x844"),
+                    "capture prompt must specify the mobile pass for mobile-critical surfaces"
+                );
+                assert!(
+                    capture_prompt.contains("${{ run.artifactsDir }}/ux-screenshots/baseline")
+                        && capture_prompt.contains("purpose and main job of the view")
+                        && capture_prompt.contains("visible layout regions")
+                        && capture_prompt.contains("what each exercised interaction did")
+                        && capture_prompt.contains("seeded QA data")
+                        && capture_prompt.contains("empty/loading/error")
+                        && capture_prompt.contains("ambiguous, hidden, or confusing"),
+                    "capture prompt must include the view and state description requirements"
+                );
+                assert!(
+                    capture_prompt.contains("DOM and accessibility tree")
+                        && capture_prompt.contains("network/API")
+                        && capture_prompt.contains("layout metrics")
+                        && capture_prompt.contains("bounding boxes")
+                        && capture_prompt.contains("overflow, truncation, hidden/collapsed controls"),
+                    "capture prompt must derive descriptions from the live DOM, accessibility tree, network/API data, and layout metrics"
+                );
+                assert!(
+                    capture_prompt.contains("Do NOT open or re-read the captured PNG screenshots")
+                        && capture_prompt.contains("image-reading")
+                        && !capture_prompt.contains("image-reading tool")
+                        && !capture_prompt.to_lowercase().contains("screenshots you captured"),
+                    "capture prompt must forbid image-reading the captured screenshots and must not describe from captured screenshots"
+                );
+                assert!(
+                    capture_prompt
+                        .contains("the UX reviewer is the only step that visually inspects screenshots"),
+                    "capture prompt must state the UX reviewer is the only step that visually inspects screenshots"
+                );
+                assert!(
+                    capture_prompt.contains("Selected theme(s): `${{ inputs.themes }}`"),
+                    "capture prompt must reference the selected theme(s)"
+                );
+                assert!(
+                    capture_prompt.contains("ONLY the selected theme(s)"),
+                    "capture prompt must restrict capture and description to the selected theme(s)"
+                );
+
+                let screenshot_dir_out = capture
+                    .outputs
+                    .get("screenshot_dir")
+                    .expect("capture step must emit screenshot_dir");
+                assert_eq!(screenshot_dir_out.output_type, WorkflowOutputType::FilePath);
+                assert!(screenshot_dir_out.required);
                 let manifest_out = capture
                     .outputs
                     .get("manifest_path")
                     .expect("capture step must emit manifest_path");
                 assert_eq!(manifest_out.output_type, WorkflowOutputType::FilePath);
                 assert!(manifest_out.required);
-
-                let describe = find_step("describe_views");
-                assert_eq!(describe.kind, WorkflowStepKind::Agent);
-                assert_eq!(describe.role.as_deref(), Some("ux_describer"));
-                assert_eq!(describe.use_worktree, Some(false));
-                let describe_prompt = describe.prompt.as_deref().unwrap_or("");
-                assert!(
-                    describe_prompt.contains("steps.capture_baseline.outputs.manifest_path"),
-                    "describe prompt must read the capture manifest"
+                let screenshot_files_out = capture
+                    .outputs
+                    .get("screenshot_files")
+                    .expect("capture step must emit screenshot_files");
+                assert_eq!(
+                    screenshot_files_out.output_type,
+                    WorkflowOutputType::FilePathArray
                 );
-                let descriptions_out = describe
+                assert!(!screenshot_files_out.required);
+                let descriptions_out = capture
                     .outputs
                     .get("descriptions_path")
-                    .expect("describe step must emit descriptions_path");
+                    .expect("capture step must emit descriptions_path");
                 assert_eq!(descriptions_out.output_type, WorkflowOutputType::FilePath);
                 assert!(descriptions_out.required);
+                let summary_out = capture
+                    .outputs
+                    .get("summary")
+                    .expect("capture step must emit optional summary");
+                assert_eq!(summary_out.output_type, WorkflowOutputType::String);
+                assert!(!summary_out.required);
 
                 let loop_step = find_step("ux_review_loop");
                 assert_eq!(loop_step.kind, WorkflowStepKind::Loop);
@@ -869,8 +958,25 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(
                     evaluator
                         .prompt
-                        .contains("steps.describe_views.outputs.descriptions_path"),
+                        .contains("steps.capture_and_describe.outputs.descriptions_path"),
                     "evaluator prompt must read the view descriptions"
+                );
+                assert!(
+                    evaluator
+                        .prompt
+                        .contains("steps.capture_and_describe.outputs.screenshot_dir"),
+                    "evaluator prompt must read the baseline screenshot directory"
+                );
+                assert!(
+                    evaluator
+                        .prompt
+                        .contains("steps.capture_and_describe.outputs.manifest_path"),
+                    "evaluator prompt must read the baseline manifest path"
+                );
+                assert!(
+                    evaluator.prompt.contains("visually inspect")
+                        && evaluator.prompt.contains("image-reading tool"),
+                    "evaluator prompt must visually inspect screenshots with its image-reading tool"
                 );
                 assert!(evaluator.outputs.contains_key("feedback"));
                 assert!(evaluator.outputs.contains_key("improvements"));
@@ -905,10 +1011,13 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     report_prompt.contains("steps.ux_review_loop.outputs.verdict"),
                     "report prompt must include the loop verdict"
                 );
+                assert!(
+                    report_prompt.contains("steps.capture_and_describe.outputs.descriptions_path"),
+                    "report prompt must read the view descriptions"
+                );
 
                 for (name, prompt) in [
-                    ("capture_baseline", capture_prompt),
-                    ("describe_views", describe_prompt),
+                    ("capture_and_describe", capture_prompt),
                     ("ux_reviewer", evaluator.prompt.as_str()),
                     ("ux_optimizer", optimizer_prompt),
                     ("ux_report", report_prompt),
@@ -950,9 +1059,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .unwrap_or_else(|| panic!("step '{}' not found in build stage", step_id))
                 };
                 assert!(build_step_idx("check_repo_root") < build_step_idx("check_node_deps"));
-                assert!(stage_idx("check_build") < stage_idx("capture_baseline"));
-                assert!(stage_idx("capture_baseline") < stage_idx("describe_views"));
-                assert!(stage_idx("describe_views") < stage_idx("ux_review_loop"));
+                assert!(stage_idx("check_build") < stage_idx("capture_and_describe"));
+                assert!(stage_idx("capture_and_describe") < stage_idx("ux_review_loop"));
                 assert!(stage_idx("ux_review_loop") < stage_idx("ux_report"));
 
                 for step in &all_steps {
