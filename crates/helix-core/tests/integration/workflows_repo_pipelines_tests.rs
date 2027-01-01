@@ -878,6 +878,26 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must include the view and state description requirements"
                 );
                 assert!(
+                    capture_prompt.contains("DOM and accessibility tree")
+                        && capture_prompt.contains("network/API")
+                        && capture_prompt.contains("layout metrics")
+                        && capture_prompt.contains("bounding boxes")
+                        && capture_prompt.contains("overflow, truncation, hidden/collapsed controls"),
+                    "capture prompt must derive descriptions from the live DOM, accessibility tree, network/API data, and layout metrics"
+                );
+                assert!(
+                    capture_prompt.contains("Do NOT open or re-read the captured PNG screenshots")
+                        && capture_prompt.contains("image-reading")
+                        && !capture_prompt.contains("image-reading tool")
+                        && !capture_prompt.to_lowercase().contains("screenshots you captured"),
+                    "capture prompt must forbid image-reading the captured screenshots and must not describe from captured screenshots"
+                );
+                assert!(
+                    capture_prompt
+                        .contains("the UX reviewer is the only step that visually inspects screenshots"),
+                    "capture prompt must state the UX reviewer is the only step that visually inspects screenshots"
+                );
+                assert!(
                     capture_prompt.contains("Selected theme(s): `${{ inputs.themes }}`"),
                     "capture prompt must reference the selected theme(s)"
                 );
@@ -952,6 +972,11 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .prompt
                         .contains("steps.capture_and_describe.outputs.manifest_path"),
                     "evaluator prompt must read the baseline manifest path"
+                );
+                assert!(
+                    evaluator.prompt.contains("visually inspect")
+                        && evaluator.prompt.contains("image-reading tool"),
+                    "evaluator prompt must visually inspect screenshots with its image-reading tool"
                 );
                 assert!(evaluator.outputs.contains_key("feedback"));
                 assert!(evaluator.outputs.contains_key("improvements"));

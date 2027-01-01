@@ -137,14 +137,22 @@ stages:
                could not exercise (with the reason)
              The screenshot count must reflect the selected theme(s): one file per state for `dark` or `light`,
              two files per state for `both`.
-          5. Write a factual description of each view and state from the live UI and the screenshots you
-             captured for the selected theme(s) (`${{ inputs.themes }}`) only, based on what you actually
-             observed. Do not describe themes or states you did not capture. For each view, cover:
+          5. Write a factual description of each view and state from the live app you are already driving,
+             for the selected theme(s) (`${{ inputs.themes }}`) only, based on what you actually observed.
+             Do NOT open or re-read the captured PNG screenshots with any image-reading capability or
+             vision tool; the UX reviewer is the only step that visually inspects screenshots. Derive each
+             description from the live UI and runtime: DOM and accessibility tree, visible text, labels
+             and roles, controls and routes, network/API responses and seeded QA data, before/after changes
+             observed while exercising interactions, and layout metrics at both viewports (bounding boxes,
+             overflow, truncation, hidden/collapsed controls). Do not describe themes or states you did not
+             capture. For each view, cover:
              - purpose and main job of the view
              - visible layout regions and every control (buttons, menus, tabs, pickers, fields, lists, cards, modals)
              - what each exercised interaction did and how the UI changed between states
              - data shown and where it comes from (seeded QA data), plus empty/loading/error behavior observed
              - anything ambiguous, hidden, or confusing about what the view does
+             Structural or visual anomalies can be inferred from the DOM, layout metrics, and observed
+             behavior; the reviewer confirms visual issues from the screenshots.
              Write the full description to `${{ run.artifactsDir }}/ux-view-descriptions.md`, organized by
              view, then state. You may optionally include short descriptions in the manifest, but the full
              canonical descriptions file must be written.
