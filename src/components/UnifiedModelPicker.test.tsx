@@ -843,4 +843,227 @@ describe("UnifiedModelPicker", () => {
       });
     }
   });
+
+  it("keeps a right-anchored narrow desktop picker inside the viewport and outside narrow overflow-hidden panes", () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 768,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 600,
+      });
+      // Trigger at the right edge of a narrow overflow-hidden planner pane.
+      rectSpy.mockReturnValue({
+        x: 608,
+        y: 480,
+        left: 608,
+        top: 480,
+        right: 768,
+        bottom: 508,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      render(
+        <div
+          data-testid="narrow-clipping-pane"
+          style={{ width: 320, overflow: "hidden" }}
+        >
+          <UnifiedModelPicker
+            agents={agents}
+            selectedAgentId="ag-1"
+            configOptions={configOptions}
+            align="right"
+            open={true}
+            onOpenChange={vi.fn()}
+            onSelectAgent={vi.fn()}
+            onChangeConfigOption={vi.fn()}
+            onManageAgents={vi.fn()}
+          />
+        </div>,
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      const pane = screen.getByTestId("narrow-clipping-pane");
+      expect(dialog.parentElement).toBe(document.body);
+      expect(pane.contains(dialog)).toBe(false);
+      expect(dialog.className).toContain("fixed");
+      expect(dialog.style.transform).toBe("");
+
+      // Clamped to the viewport right margin (768 - 12 - 640 = 116), never
+      // shifted left offscreen or clipped by the pane's overflow-hidden edge.
+      expect(dialog.style.left).toBe("116px");
+      expect(dialog.style.top).toBe("92px");
+      expect(dialog.style.width).toBe("640px");
+      expect(parseInt(dialog.style.left, 10)).toBeGreaterThanOrEqual(12);
+      expect(parseInt(dialog.style.left, 10) + 640).toBeLessThanOrEqual(768 - 12);
+      expect(dialog.contains(screen.getByTestId("model-picker-agent-strip"))).toBe(
+        true,
+      );
+      expect(dialog.contains(screen.getByTestId("model-picker-models-pane"))).toBe(
+        true,
+      );
+      expect(parseInt(dialog.style.top, 10)).toBeGreaterThanOrEqual(12);
+    } finally {
+      rectSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
+  it("re-anchors the open popover when the trigger or popover height changes without a window resize", () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    let popoverHeight = 380;
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockImplementation(() => popoverHeight);
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1024,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 600,
+      });
+      rectSpy.mockReturnValue({
+        x: 600,
+        y: 500,
+        left: 600,
+        top: 500,
+        right: 760,
+        bottom: 528,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+
+      const picker = (config: SessionConfigOption[]) => (
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={config}
+          align="right"
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />
+      );
+      const { rerender } = render(picker(configOptions));
+      let dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.style.top).toBe("112px");
+
+      // Async config probe grows content while open: clamp max-height and
+      // flip to the top margin instead of overflowing upward.
+      popoverHeight = 520;
+      rerender(
+        picker([
+          ...configOptions,
+          {
+            id: "mode_extra",
+            name: "Extra",
+            type: "select",
+            currentValue: "a",
+            options: [
+              { value: "a", name: "A" },
+              { value: "b", name: "B" },
+            ],
+          },
+        ]),
+      );
+      dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.style.maxHeight).toBe("480px");
+      expect(dialog.style.top).toBe("12px");
+      expect(
+        parseInt(dialog.style.top, 10) +
+          parseInt(dialog.style.maxHeight, 10),
+      ).toBeLessThanOrEqual(600 - 12);
+
+      // Trigger moves up after a planner layout shift without a resize event.
+      popoverHeight = 380;
+      rectSpy.mockReturnValue({
+        x: 600,
+        y: 120,
+        left: 600,
+        top: 120,
+        right: 760,
+        bottom: 148,
+        width: 160,
+        height: 28,
+        toJSON: () => ({}),
+      });
+      rerender(picker(configOptions));
+      dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.style.top).toBe("156px");
+    } finally {
+      offsetHeightSpy.mockRestore();
+      rectSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
 });

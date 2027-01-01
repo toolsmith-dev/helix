@@ -28,7 +28,6 @@ const FAVORITES_STORAGE_KEY = "helix:favorite-models";
 const PORTAL_MARGIN = 12;
 const PORTAL_GAP = 8;
 const PORTAL_MAX_WIDTH = 640;
-const PORTAL_MIN_WIDTH = 280;
 const PORTAL_MAX_HEIGHT = 560;
 const PORTAL_FALLBACK_HEIGHT = 380;
 
@@ -183,7 +182,7 @@ export default function UnifiedModelPicker({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const naturalHeightRef = useRef<number>(0);
+  const updatePortalPositionRef = useRef<(() => void) | null>(null);
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() =>
@@ -201,15 +200,27 @@ export default function UnifiedModelPicker({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const mobileQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 767px)")
+        : null;
     const updateViewport = () => setMobileViewport(isNarrowMobileViewport());
     updateViewport();
     window.addEventListener("resize", updateViewport);
-    return () => window.removeEventListener("resize", updateViewport);
+    if (mobileQuery && typeof mobileQuery.addEventListener === "function") {
+      mobileQuery.addEventListener("change", updateViewport);
+    }
+    return () => {
+      window.removeEventListener("resize", updateViewport);
+      if (mobileQuery && typeof mobileQuery.removeEventListener === "function") {
+        mobileQuery.removeEventListener("change", updateViewport);
+      }
+    };
   }, []);
 
   useLayoutEffect(() => {
     if (embedded || !open || mobileViewport) {
-      naturalHeightRef.current = 0;
+      updatePortalPositionRef.current = null;
       setPortalStyle(null);
       return;
     }
@@ -219,10 +230,8 @@ export default function UnifiedModelPicker({
       const triggerRect = containerEl.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
-      const width = Math.min(
-        PORTAL_MAX_WIDTH,
-        Math.max(PORTAL_MIN_WIDTH, viewportWidth - PORTAL_MARGIN * 2),
-      );
+      const usableWidth = Math.max(0, viewportWidth - PORTAL_MARGIN * 2);
+      const width = Math.min(PORTAL_MAX_WIDTH, usableWidth);
       const unclampedLeft =
         align === "right" ? triggerRect.right - width : triggerRect.left;
       const maxLeft = Math.max(
@@ -230,26 +239,30 @@ export default function UnifiedModelPicker({
         viewportWidth - PORTAL_MARGIN - width,
       );
       const left = Math.min(Math.max(unclampedLeft, PORTAL_MARGIN), maxLeft);
-      const viewportMaxHeight = Math.max(
-        160,
-        viewportHeight - PORTAL_MARGIN * 2,
-      );
       const maxPopoverHeight = Math.min(
         PORTAL_MAX_HEIGHT,
-        viewportMaxHeight,
+        Math.max(0, viewportHeight - PORTAL_MARGIN * 2),
       );
-      if (naturalHeightRef.current <= 0) {
-        const measured =
-          popoverRef.current?.offsetHeight || PORTAL_FALLBACK_HEIGHT;
-        naturalHeightRef.current = Math.max(120, measured);
+      const popoverEl = popoverRef.current;
+      let naturalHeight = PORTAL_FALLBACK_HEIGHT;
+      if (popoverEl) {
+        const previousMaxHeight = popoverEl.style.maxHeight;
+        popoverEl.style.maxHeight = `${maxPopoverHeight}px`;
+        const measured = popoverEl.offsetHeight;
+        popoverEl.style.maxHeight = previousMaxHeight;
+        if (measured > 0) {
+          naturalHeight = measured;
+        }
       }
-      const measuredHeight = Math.min(
-        naturalHeightRef.current,
-        maxPopoverHeight,
+      const measuredHeight = Math.min(naturalHeight, maxPopoverHeight);
+      const spaceBelow = Math.max(
+        0,
+        viewportHeight - PORTAL_MARGIN - (triggerRect.bottom + PORTAL_GAP),
       );
-      const spaceBelow =
-        viewportHeight - PORTAL_MARGIN - (triggerRect.bottom + PORTAL_GAP);
-      const spaceAbove = triggerRect.top - PORTAL_MARGIN - PORTAL_GAP;
+      const spaceAbove = Math.max(
+        0,
+        triggerRect.top - PORTAL_MARGIN - PORTAL_GAP,
+      );
       let top: number;
       let maxHeight = maxPopoverHeight;
       if (spaceBelow >= measuredHeight) {
@@ -257,11 +270,11 @@ export default function UnifiedModelPicker({
       } else if (spaceAbove >= measuredHeight) {
         top = triggerRect.top - PORTAL_GAP - measuredHeight;
       } else if (spaceAbove >= spaceBelow) {
-        maxHeight = Math.max(120, Math.min(maxPopoverHeight, spaceAbove));
+        maxHeight = Math.min(maxPopoverHeight, spaceAbove);
         top =
           triggerRect.top - PORTAL_GAP - Math.min(measuredHeight, maxHeight);
       } else {
-        maxHeight = Math.max(120, Math.min(maxPopoverHeight, spaceBelow));
+        maxHeight = Math.min(maxPopoverHeight, spaceBelow);
         top = triggerRect.bottom + PORTAL_GAP;
       }
       const renderedHeight = Math.min(measuredHeight, maxHeight);
@@ -286,14 +299,22 @@ export default function UnifiedModelPicker({
           : nextStyle,
       );
     };
+    updatePortalPositionRef.current = updatePortalPosition;
     updatePortalPosition();
     window.addEventListener("resize", updatePortalPosition);
     window.addEventListener("scroll", updatePortalPosition, true);
     return () => {
+      updatePortalPositionRef.current = null;
       window.removeEventListener("resize", updatePortalPosition);
       window.removeEventListener("scroll", updatePortalPosition, true);
     };
   }, [open, embedded, mobileViewport, align]);
+
+  // Re-anchor after content/geometry changes while open (agent switch,
+  // async config option probes, model search filtering, layout shifts).
+  useLayoutEffect(() => {
+    updatePortalPositionRef.current?.();
+  });
 
   useEffect(() => {
     if (embedded) return;
