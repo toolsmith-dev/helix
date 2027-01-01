@@ -730,11 +730,123 @@ stages:
         "warnings={:?}",
         plan.binding_warnings
     );
-    assert!(
-        plan.binding_warnings
-            .iter()
-            .all(|w| w.code != "MODEL_APPLY_FAILED"),
+    assert!(plan
+        .binding_warnings
+        .iter()
+        .all(|w| w.code != "MODEL_APPLY_FAILED"),
         "warnings={:?}",
         plan.binding_warnings
     );
+}
+
+#[tokio::test]
+async fn team_default_config_options_parse_validate_and_resolve() {
+    let yaml = r#"apiVersion: helix.workflow/v1
+id: team-default-config
+name: Team Default Config
+version: 1
+mode: strict
+team:
+  defaultConfigOptions:
+    thinking: high
+stages:
+  - id: work
+    name: Work
+    steps:
+      - id: review
+        kind: agent
+        title: Review
+        role: reviewer
+        prompt: "Review"
+"#;
+
+    let parsed = parse_workflow_yaml(yaml).expect("parse team default config options");
+    let def = parsed.definition;
+    let team = def.team.as_ref().expect("team defaults");
+    assert_eq!(
+        team.default_config_options
+            .get("thinking")
+            .map(String::as_str),
+        Some("high")
+    );
+
+    // Non-string values are rejected during raw YAML schema inspection.
+    let non_string = yaml.replace("thinking: high", "thinking: 3");
+    let err = parse_workflow_yaml(&non_string).expect_err("non-string option must fail");
+    let diag = err
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "INVALID_CONFIG_OPTIONS")
+        .expect("INVALID_CONFIG_OPTIONS diagnostic");
+    assert_eq!(diag.path, "team.defaultConfigOptions");
+    assert_eq!(diag.severity, WorkflowDiagnosticSeverity::Error);
+    assert!(
+        diag.message.contains("mapping of option ids to string values"),
+        "message={}",
+        diag.message
+    );
+
+    let db = init_memory_db().await.expect("init memory db");
+    let (_agent, project_id, session) = setup_single_agent(
+        &db,
+        "Thinking Agent",
+        "thinking-agent",
+        &[
+            model_option("m1", &[("m1", "Model 1")]),
+            thinking_option("thinking", "thought", &["low", "medium", "high"]),
+        ],
+        None,
+        None,
+    )
+    .await;
+
+    // DB-aware validation checks team default options against the seeded catalog.
+    let validation = validate_workflow_with_db(
+        &db,
+        yaml,
+        Some(WorkflowFormat::Yaml),
+        Some(&project_id),
+    )
+    .await;
+    assert!(validation.valid, "diags={:?}", validation.diagnostics);
+
+    let invalid_value = yaml.replace("thinking: high", "thinking: ultra");
+    let invalid_validation = validate_workflow_with_db(
+        &db,
+        &invalid_value,
+        Some(WorkflowFormat::Yaml),
+        Some(&project_id),
+    )
+    .await;
+    assert!(!invalid_validation.valid);
+    let unsupported = invalid_validation
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "CONFIG_OPTION_UNSUPPORTED")
+        .expect("CONFIG_OPTION_UNSUPPORTED diagnostic");
+    assert!(
+        unsupported.message.contains("Valid values: low, medium, high"),
+        "message={}",
+        unsupported.message
+    );
+
+    // Team defaults layer carries the parsed config options into effective resolution.
+    let layer = AgentBindingLayer::from_team_defaults(Some(team));
+    assert_eq!(layer.source, BindingSource::TeamDefaults);
+    assert_eq!(
+        layer.config_options.get("thinking").map(String::as_str),
+        Some("high")
+    );
+    let resolved = resolve_binding_layers(&[layer], None);
+    assert_eq!(
+        resolved.config_options.get("thinking").map(String::as_str),
+        Some("high")
+    );
+
+    // Compilation applies the team default option to the resolved task.
+    let plan = compile_yaml(&db, &session.id, Some(&project_id), yaml, None)
+        .await
+        .expect("compile team default config options");
+    let opts = parse_opts(&plan.tasks[0].config_options_json);
+    assert_eq!(opts.get("thinking").map(String::as_str), Some("high"));
 }

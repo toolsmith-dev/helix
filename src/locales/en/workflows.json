@@ -515,8 +515,6 @@
       "modeGenerate": "New Draft",
       "modeRefine": "Refining Current",
       "agentLabel": "Agent",
-      "agentAria": "Select AI agent for workflow generation",
-      "agentOptionName": "AI Agent",
       "agentDefault": "Default Agent",
       "promptAria": "Describe the workflow to build or refine",
       "placeholderGenerate": "Describe the workflow you want (e.g., run repo tests, pause for approval, implement in parallel, open PR)…",

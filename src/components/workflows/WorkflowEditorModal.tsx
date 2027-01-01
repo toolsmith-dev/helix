@@ -2228,7 +2228,6 @@ export function WorkflowEditorModal({
                         }
                         diagnostics={teamDefaultsDiagnostics}
                         isReadOnly={yamlOutOfSync}
-                        compact
                       />
                     </div>
                   )}

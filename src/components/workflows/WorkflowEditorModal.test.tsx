@@ -4048,6 +4048,107 @@ describe("WorkflowEditorModal", () => {
     expect(optimizerBlock).toContain("thinking: high");
   });
 
+  it("persists loop parent thinking selections onto the loop step, not the evaluator or optimizer", async () => {
+    const def: WorkflowDefinition = {
+      apiVersion: "helix.workflow/v1",
+      id: "loop-parent-thinking",
+      name: "Loop Parent Thinking",
+      description: "",
+      version: 1,
+      category: "general",
+      mode: "strict",
+      stages: [
+        {
+          id: "quality",
+          name: "Quality",
+          steps: [
+            {
+              id: "review_fix",
+              kind: "loop",
+              title: "Review & Fix",
+              role: "reviewer",
+              agentConnectionId: "agent-claude",
+              maxIterations: 3,
+              onExhausted: "human_gate",
+              evaluator: {
+                kind: "agent",
+                role: "reviewer",
+                prompt: "Evaluate the change.",
+              },
+              optimizer: {
+                kind: "agent",
+                role: "implementer",
+                prompt: "Fix the findings.",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const claudeThinkingCatalog: SessionConfigOption[] = [
+      ...claudeModelCatalog,
+      {
+        id: "thinking",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    probeAgentConfigOptionsMock.mockImplementation(
+      async () => claudeThinkingCatalog,
+    );
+
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={makeBindingRecord(def)}
+        hasGitProject={true}
+        projectId="proj-1"
+        teamPresets={[]}
+        agentConnections={sampleAgents}
+        defaultAgentConnectionId="agent-claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("inspector-loop-parent-binding")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("inspector-loop-parent-toggle"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("inspector-loop-parent-model-loading"),
+      ).not.toBeInTheDocument();
+    });
+
+    chooseActorThinking("inspector-loop-parent", "High");
+
+    const yaml = getEditorYaml();
+    const loopStart = yaml.indexOf("- id: review_fix");
+    const evaluatorStart = yaml.indexOf("evaluator:");
+    const optimizerStart = yaml.indexOf("optimizer:");
+    expect(loopStart).toBeGreaterThan(-1);
+    expect(evaluatorStart).toBeGreaterThan(loopStart);
+    expect(optimizerStart).toBeGreaterThan(evaluatorStart);
+    const parentBlock = yaml.slice(loopStart, evaluatorStart);
+    expect(parentBlock).toContain("configOptions:");
+    expect(parentBlock).toContain("thinking: high");
+    expect(yaml.slice(evaluatorStart, optimizerStart)).not.toContain(
+      "thinking: high",
+    );
+    expect(yaml.slice(optimizerStart)).not.toContain("thinking: high");
+  });
+
   it("renders inline agent-kind and target-node binding diagnostics", async () => {
     const def: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",

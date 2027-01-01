@@ -515,8 +515,6 @@
       "modeGenerate": "Nouveau brouillon",
       "modeRefine": "Affinage en cours",
       "agentLabel": "Agent",
-      "agentAria": "Sélectionner l'agent IA pour la génération de workflow",
-      "agentOptionName": "Agent IA",
       "agentDefault": "Agent par défaut",
       "promptAria": "Décrivez le workflow à créer ou affiner",
       "placeholderGenerate": "Décrivez le workflow souhaité (ex. : exécuter les tests, pause de validation, implémentation parallèle, ouvrir une PR)…",

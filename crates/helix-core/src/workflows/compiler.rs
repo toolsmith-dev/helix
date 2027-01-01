@@ -67,10 +67,13 @@ async fn resolve_launch_workflow_record(
         Some(pid) => match get_workflow(db, workflow_id, Some(pid)).await {
             Ok(record) => Ok(record),
             Err(project_err) => match wt {
+                // Keep the project scope on the worktree fallback so a composite
+                // repo:<other-project>:<slug> id is rejected instead of resolving
+                // through the embedded project.
                 Some(wt) => get_workflow_with_dirs(
                     db,
                     workflow_id,
-                    None,
+                    Some(pid),
                     Some(std::path::Path::new(wt)),
                     None,
                 )

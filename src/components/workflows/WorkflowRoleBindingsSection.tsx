@@ -507,7 +507,6 @@ export function WorkflowRoleBindingsSection({
                         }
                         diagnostics={roleFieldDiagnostics}
                         isReadOnly={isReadOnly || !onUpdateRoleBinding}
-                        compact
                         stacked
                       />
 
