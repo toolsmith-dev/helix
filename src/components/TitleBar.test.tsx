@@ -1116,6 +1116,6 @@ describe("TitleBar", () => {
       "simple-captain-switcher-unread-dot",
     );
     expect(dot).toHaveAttribute("data-unread-kind", "milestone");
-    expect(dot.className).toContain("bg-emerald-500");
+    expect(dot.className).toContain("bg-success");
   });
 });

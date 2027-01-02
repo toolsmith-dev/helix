@@ -231,7 +231,7 @@ export default function CaptainSwitcher({
               className={cn(
                 "h-2 w-2 rounded-full shrink-0",
                 otherUnreadKind === "milestone"
-                  ? "bg-emerald-500"
+                  ? "bg-success"
                   : "bg-primary",
               )}
             />
@@ -441,14 +441,14 @@ export default function CaptainSwitcher({
                                   className={cn(
                                     "h-2 w-2 rounded-full shrink-0",
                                     unreadKind === "milestone"
-                                      ? "bg-emerald-500"
+                                      ? "bg-success"
                                       : "bg-primary",
                                   )}
                                 />
                               )}
                               {isRunning && (
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+                                  className="h-1.5 w-1.5 rounded-full bg-success animate-pulse"
                                   aria-label={t("common:states.running")}
                                 />
                               )}
