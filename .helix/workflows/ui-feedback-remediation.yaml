@@ -7,14 +7,14 @@ category: review
 mode: strict
 
 # -- Configure your agent/model here -------------------------------------------
-# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto for the
-# triage, remediation, and reporter agents, and GitHub Copilot CLI +
-# gemini-4-hydrogen for the UI reviewer. To use another stack, change
-# team.defaultAgentKind / team.defaultModel
-# (and the ui_engineer `thinking` option), and point roles.ui_reviewer at the
-# agent/model you want. bindingPolicy: fallback skips layers that do not resolve
-# on the executing machine and lets session/project defaults apply instead. Do
-# not add team.preset or machine-local UUID pins to this shared repo workflow.
+# Defaults target the Helix homelab stack: DeepSeek Harness (deepseek-harness) +
+# Auto (Homelab) for the triage, remediation, and reporter agents, and GitHub
+# Copilot CLI + gemini-4-hydrogen for the UI reviewer. To use another stack,
+# change team.defaultAgentKind / team.defaultModel, and point roles.ui_reviewer
+# at the agent/model you want. bindingPolicy: fallback skips layers that do not
+# resolve on the executing machine and lets session/project defaults apply
+# instead. Do not add team.preset or machine-local UUID pins to this shared repo
+# workflow.
 bindingPolicy: fallback
 
 team:
@@ -22,20 +22,18 @@ team:
   maxRetries: 3
   autoMergeWorktrees: true
   autoApproveWorkers: true
-  defaultAgentKind: omp
-  defaultModel: homelab/auto
+  defaultAgentKind: deepseek-harness
+  defaultModel: "Auto (Homelab)"
 
 roles:
-  ui_engineer:
-    configOptions:
-      thinking: auto
+  ui_engineer: {}
   ui_reviewer:
     agentKind: copilot
     agentName: GitHub Copilot CLI
     model: gemini-4-hydrogen
   ui_reporter:
-    agentKind: omp
-    model: homelab/auto
+    agentKind: deepseek-harness
+    model: "Auto (Homelab)"
 
 inputs:
   report_json:

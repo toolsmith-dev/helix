@@ -199,8 +199,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
                 let team = def.team.as_ref().expect("feature-development team defaults");
                 assert!(team.preset.is_none(), "repo workflows must not use local team.preset");
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(team.max_parallel_workers, Some(3));
                 assert_eq!(team.max_retries, Some(3));
 
@@ -231,10 +231,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .roles
                         .get(role)
                         .unwrap_or_else(|| panic!("missing role binding '{}'", role));
-                    assert_eq!(
-                        binding.config_options.get("thinking").map(String::as_str),
-                        Some("auto"),
-                        "role '{}' must default thinking to auto",
+                    assert!(
+                        binding.config_options.is_empty(),
+                        "role '{}' must not pin config options unsupported by DeepSeek Harness",
                         role
                     );
                     assert!(binding.agent_connection_id.is_none());
@@ -432,8 +431,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(def.binding_policy, WorkflowBindingPolicy::Fallback);
                 let team = def.team.as_ref().expect("release-qa team defaults");
                 assert!(team.preset.is_none(), "repo workflows must not use local team.preset");
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(team.max_parallel_workers, Some(2));
                 assert_eq!(team.max_retries, Some(3));
 
@@ -457,10 +456,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .roles
                         .get(role)
                         .unwrap_or_else(|| panic!("missing role binding '{}'", role));
-                    assert_eq!(
-                        binding.config_options.get("thinking").map(String::as_str),
-                        Some("auto"),
-                        "role '{}' must default thinking to auto",
+                    assert!(
+                        binding.config_options.is_empty(),
+                        "role '{}' must not pin config options unsupported by DeepSeek Harness",
                         role
                     );
                     assert!(binding.agent_connection_id.is_none());
@@ -714,8 +712,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     team.preset.is_none(),
                     "repo workflows must not use local team.preset"
                 );
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(team.auto_merge_worktrees, Some(true));
                 assert_eq!(team.auto_approve_workers, Some(true));
 
@@ -746,9 +744,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .roles
                     .get("ux_engineer")
                     .expect("ux workflow must declare a 'ux_engineer' role");
-                assert_eq!(
-                    engineer_role.config_options.get("thinking").map(String::as_str),
-                    Some("auto")
+                assert!(
+                    engineer_role.config_options.is_empty(),
+                    "DeepSeek Harness roles must not pin thinking: auto"
                 );
 
                 let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
@@ -1136,16 +1134,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(team.max_retries, Some(3));
                 assert_eq!(team.auto_merge_worktrees, Some(true));
                 assert_eq!(team.auto_approve_workers, Some(true));
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
 
                 let engineer_role = def
                     .roles
                     .get("ui_engineer")
                     .expect("ui-screen-feedback-audit must declare a 'ui_engineer' role");
-                assert_eq!(
-                    engineer_role.config_options.get("thinking").map(String::as_str),
-                    Some("auto")
+                assert!(
+                    engineer_role.config_options.is_empty(),
+                    "DeepSeek Harness roles must not pin thinking: auto"
                 );
 
                 let reviewer_role = def
@@ -1163,9 +1161,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .roles
                     .get("ui_reporter")
                     .expect("ui-screen-feedback-audit must declare a 'ui_reporter' role");
-                assert_eq!(reporter_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(reporter_role.agent_kind.as_deref(), Some("deepseek-harness"));
                 assert_eq!(reporter_role.agent_name, None);
-                assert_eq!(reporter_role.model.as_deref(), Some("homelab/auto"));
+                assert_eq!(reporter_role.model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(def.roles.len(), 3);
                 assert!(
                     !def.roles.contains_key("ui_describer"),
@@ -1572,16 +1570,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert_eq!(team.max_retries, Some(3));
                 assert_eq!(team.auto_merge_worktrees, Some(true));
                 assert_eq!(team.auto_approve_workers, Some(true));
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
 
                 let engineer_role = def
                     .roles
                     .get("ui_engineer")
                     .expect("ui-feedback-remediation must declare a 'ui_engineer' role");
-                assert_eq!(
-                    engineer_role.config_options.get("thinking").map(String::as_str),
-                    Some("auto")
+                assert!(
+                    engineer_role.config_options.is_empty(),
+                    "DeepSeek Harness roles must not pin thinking: auto"
                 );
                 assert!(engineer_role.agent_kind.is_none());
                 assert!(engineer_role.model.is_none());
@@ -1601,9 +1599,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .roles
                     .get("ui_reporter")
                     .expect("ui-feedback-remediation must declare a 'ui_reporter' role");
-                assert_eq!(reporter_role.agent_kind.as_deref(), Some("omp"));
+                assert_eq!(reporter_role.agent_kind.as_deref(), Some("deepseek-harness"));
                 assert_eq!(reporter_role.agent_name, None);
-                assert_eq!(reporter_role.model.as_deref(), Some("homelab/auto"));
+                assert_eq!(reporter_role.model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(def.roles.len(), 3);
 
                 assert_eq!(
@@ -2145,8 +2143,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     team.preset.is_none(),
                     "repo workflows must not use local team.preset"
                 );
-                assert_eq!(team.default_agent_kind.as_deref(), Some("omp"));
-                assert_eq!(team.default_model.as_deref(), Some("homelab/auto"));
+                assert_eq!(team.default_agent_kind.as_deref(), Some("deepseek-harness"));
+                assert_eq!(team.default_model.as_deref(), Some("Auto (Homelab)"));
                 assert_eq!(team.auto_merge_worktrees, Some(true));
                 assert_eq!(team.auto_approve_workers, Some(true));
 
@@ -2176,12 +2174,9 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .roles
                     .get("video_engineer")
                     .expect("promo video workflow must declare a 'video_engineer' role");
-                assert_eq!(
-                    engineer_role
-                        .config_options
-                        .get("thinking")
-                        .map(String::as_str),
-                    Some("auto")
+                assert!(
+                    engineer_role.config_options.is_empty(),
+                    "video_engineer must not pin thinking: auto (unsupported by DeepSeek Harness)"
                 );
 
                 let all_steps: Vec<_> = def.stages.iter().flat_map(|s| &s.steps).collect();
@@ -3373,7 +3368,7 @@ async fn repo_helix_workflows_discover_shadow_builtins_and_compile_cleanly() {
 }
 
 #[tokio::test]
-async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_omp_is_absent() {
+async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_deepseek_harness_is_absent() {
     let db = init_memory_db().await.unwrap();
     let root = repo_root();
     let empty_home = make_empty_temp_dir("quality-fallback-home");
@@ -3473,7 +3468,7 @@ async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_omp_is_absent
             assert_eq!(
                 task.agent_connection_id.as_deref(),
                 Some(compile_agent.id.as_str()),
-                "task '{}' in '{}' should fall back to the runtime default agent when OMP is absent",
+                "task '{}' in '{}' should fall back to the runtime default agent when DeepSeek Harness is absent",
                 task.task_key,
                 slug
             );
@@ -3483,7 +3478,7 @@ async fn repo_quality_workflows_fall_back_to_runtime_defaults_when_omp_is_absent
                 entry.agent.resolved_id.as_deref() == Some(compile_agent.id.as_str())
                     && !entry.warnings.is_empty()
             }),
-            "fallback for '{}' must resolve the runtime default agent and record skipped OMP/model warnings; report={:?} warnings={:?}",
+            "fallback for '{}' must resolve the runtime default agent and record skipped DeepSeek Harness/model warnings; report={:?} warnings={:?}",
             slug,
             compiled.binding_report,
             compiled.binding_warnings

@@ -7,16 +7,15 @@ category: media
 mode: strict
 
 # -- Configure your agent/model here -------------------------------------------
-# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto +
-# thinking: auto for capture, optimization, and reporting; GitHub Copilot CLI +
+# Defaults target the Helix homelab stack: DeepSeek Harness (deepseek-harness) +
+# Auto (Homelab) for capture, optimization, and reporting; GitHub Copilot CLI +
 # gemini-4-neon for the live-clip-driven planner; GitHub Copilot CLI +
 # gemini-4-hydrogen for the video reviewer. To use another stack, change
-# team.defaultAgentKind / team.defaultModel (and the video_engineer `thinking`
-# option), and point roles.video_planner and roles.video_reviewer at the
-# agents/models you want. bindingPolicy: fallback skips layers that do not
-# resolve on the executing machine and lets session/project defaults apply
-# instead. Do not add team.preset or machine-local UUID pins to this shared
-# repo workflow.
+# team.defaultAgentKind / team.defaultModel, and point roles.video_planner and
+# roles.video_reviewer at the agents/models you want. bindingPolicy: fallback
+# skips layers that do not resolve on the executing machine and lets
+# session/project defaults apply instead. Do not add team.preset or
+# machine-local UUID pins to this shared repo workflow.
 bindingPolicy: fallback
 
 team:
@@ -24,8 +23,8 @@ team:
   maxRetries: 3
   autoMergeWorktrees: true
   autoApproveWorkers: true
-  defaultAgentKind: omp
-  defaultModel: homelab/auto
+  defaultAgentKind: deepseek-harness
+  defaultModel: "Auto (Homelab)"
 
 roles:
   video_planner:
@@ -36,9 +35,7 @@ roles:
     agentKind: copilot
     agentName: GitHub Copilot CLI
     model: gemini-4-hydrogen
-  video_engineer:
-    configOptions:
-      thinking: auto
+  video_engineer: {}
 
 inputs:
   views:

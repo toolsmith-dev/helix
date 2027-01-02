@@ -7,13 +7,11 @@ category: release
 mode: strict
 
 # ── Configure your agent/model here ───────────────────────────────────────────
-# Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto +
-# thinking: auto. To use another stack, change team.defaultAgentKind and
-# team.defaultModel, and adjust the role-level `thinking` config option (or remove
-# it if your agent does not expose that option). bindingPolicy: fallback skips
-# layers that do not resolve on the executing machine and lets session/project
-# defaults apply instead. Do not add team.preset or machine-local UUID pins to
-# this shared repo workflow.
+# Defaults target the Helix homelab stack: DeepSeek Harness (deepseek-harness) +
+# Auto (Homelab). To use another stack, change team.defaultAgentKind and
+# team.defaultModel. bindingPolicy: fallback skips layers that do not resolve on
+# the executing machine and lets session/project defaults apply instead. Do not
+# add team.preset or machine-local UUID pins to this shared repo workflow.
 bindingPolicy: fallback
 
 team:
@@ -21,22 +19,14 @@ team:
   maxRetries: 3
   autoMergeWorktrees: true
   autoApproveWorkers: true
-  defaultAgentKind: omp
-  defaultModel: homelab/auto
+  defaultAgentKind: deepseek-harness
+  defaultModel: "Auto (Homelab)"
 
 roles:
-  qa_engineer:
-    configOptions:
-      thinking: auto
-  reviewer:
-    configOptions:
-      thinking: auto
-  implementer:
-    configOptions:
-      thinking: auto
-  release_engineer:
-    configOptions:
-      thinking: auto
+  qa_engineer: {}
+  reviewer: {}
+  implementer: {}
+  release_engineer: {}
 
 inputs:
   release_version:

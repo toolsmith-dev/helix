@@ -72,42 +72,49 @@ fn choice(value: &str, name: &str) -> ConfigOptionChoice {
     }
 }
 
-fn omp_catalog() -> Vec<SessionConfigOption> {
+const DSH_HOMELAB_AUTO: &str = r#"["homelab","auto"]"#;
+
+fn dsh_catalog() -> Vec<SessionConfigOption> {
     vec![
         SessionConfigOption {
             id: "model".to_string(),
             name: "Model".to_string(),
             category: Some("model".to_string()),
             kind: "select".to_string(),
-            current_value: "homelab/auto".to_string(),
+            current_value: DSH_HOMELAB_AUTO.to_string(),
             options: vec![
-                choice("homelab/auto", "Auto (Homelab)"),
-                choice("nvidia/foo-x", "Nvidia Foo X"),
+                choice(DSH_HOMELAB_AUTO, "Auto (Homelab)"),
+                choice(r#"["nvidia","foo-x"]"#, "Nvidia Foo X"),
             ],
         },
         SessionConfigOption {
-            id: "thinking".to_string(),
-            name: "Thinking".to_string(),
-            category: Some("thought".to_string()),
+            id: "reasoning_effort".to_string(),
+            name: "Reasoning effort".to_string(),
+            category: Some("thought_level".to_string()),
             kind: "select".to_string(),
-            current_value: "auto".to_string(),
-            options: vec![choice("auto", "Auto"), choice("high", "High")],
+            current_value: "high".to_string(),
+            options: vec![
+                choice("off", "Off"),
+                choice("low", "Low"),
+                choice("high", "High"),
+                choice("max", "Max"),
+            ],
         },
     ]
 }
 
-async fn seed_omp_agent(db: &Db) -> AgentConnection {
+async fn seed_dsh_agent(db: &Db) -> AgentConnection {
     let agent = service::create_agent_connection_with_kind(
         db,
-        "Oh My Pi".to_string(),
+        "DeepSeek Harness".to_string(),
         "stdio".to_string(),
-        json!({ "command": "omp", "args": ["acp"] }).to_string(),
+        json!({ "command": "dsh", "args": ["--profile", "acp"] }).to_string(),
         None,
-        Some("omp".to_string()),
+        Some("deepseek-harness".to_string()),
     )
     .await
-    .expect("create OMP agent connection");
-    let options_json = serde_json::to_string(&omp_catalog()).expect("serialize OMP catalog");
+    .expect("create DeepSeek Harness agent connection");
+    let options_json = serde_json::to_string(&dsh_catalog()).expect("serialize DSH catalog");
     query(
         "INSERT INTO agent_config_catalogs \
          (agent_connection_id, options_json, available_commands_json, supports_images, supports_mcp_http, probe_cwd, fingerprint, fetched_at_ms) \
@@ -121,7 +128,7 @@ async fn seed_omp_agent(db: &Db) -> AgentConnection {
     .bind(&options_json)
     .execute(db)
     .await
-    .expect("seed OMP catalog");
+    .expect("seed DSH catalog");
     agent
 }
 
@@ -169,9 +176,9 @@ async fn wait_for_run_status(
 }
 
 #[tokio::test]
-async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
+async fn repo_quality_workflows_validate_and_compile_on_deepseek_harness_homelab_stack() {
     let db = init_memory_db().await.expect("init memory db");
-    let omp = seed_omp_agent(&db).await;
+    let dsh = seed_dsh_agent(&db).await;
     let root = repo_root();
     let temp_home = TempDir::new("helix-quality-home");
 
@@ -181,7 +188,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         String::new(),
         String::new(),
         root.to_string_lossy().to_string(),
-        Some(omp.id.clone()),
+        Some(dsh.id.clone()),
         None,
         None,
     )
@@ -191,7 +198,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         &db,
         Some(project.id.clone()),
         "Quality Pipeline E2E".to_string(),
-        Some(omp.id.clone()),
+        Some(dsh.id.clone()),
     )
     .await
     .expect("create session");
@@ -263,7 +270,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         let raw = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
 
-        // Repo-scope DB-aware validation against the documented OMP/homelab stack must
+        // Repo-scope DB-aware validation against the documented DeepSeek Harness/homelab stack must
         // be completely clean: no errors, no portability warnings, no fallback warnings.
         let validation = validate_workflow_with_db_scoped(
             &db,
@@ -334,7 +341,7 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         assert_eq!(preview.policy, WorkflowBindingPolicy::Fallback);
         assert!(
             !preview.requires_fallback_confirmation,
-            "'{}' preview must resolve cleanly on the OMP stack",
+            "'{}' preview must resolve cleanly on the DeepSeek Harness stack",
             slug
         );
         assert!(
@@ -353,21 +360,21 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         for entry in &preview.binding_report {
             assert_eq!(
                 entry.agent.resolved_id.as_deref(),
-                Some(omp.id.as_str()),
-                "'{}' actor {} should resolve OMP",
+                Some(dsh.id.as_str()),
+                "'{}' actor {} should resolve DeepSeek Harness",
                 slug,
                 entry.actor
             );
             assert_eq!(
                 entry.agent.resolved_kind.as_deref(),
-                Some("omp"),
+                Some("deepseek-harness"),
                 "'{}' actor {} kind",
                 slug,
                 entry.actor
             );
             assert_eq!(
                 entry.model.resolved_value.as_deref(),
-                Some("homelab/auto"),
+                Some(DSH_HOMELAB_AUTO),
                 "'{}' actor {} model",
                 slug,
                 entry.actor
@@ -407,13 +414,14 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
             );
         }
 
-        // Every compiled agent/loop task must carry the resolved OMP connection and the
-        // workflow's model + thinking config options (no silent drop during compile).
+        // Every compiled agent/loop task must carry the resolved DeepSeek Harness
+        // connection and the canonical DSH model config option (no silent drop during
+        // compile) without pinning an unsupported thinking option.
         for task in &plan.tasks {
             if matches!(task.node_kind.as_str(), "agent" | "loop") {
                 assert_eq!(
                     task.agent_connection_id.as_deref(),
-                    Some(omp.id.as_str()),
+                    Some(dsh.id.as_str()),
                     "'{}' task '{}' agent",
                     slug,
                     task.task_key
@@ -423,15 +431,14 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
                         .expect("parse compiled task config options");
                 assert_eq!(
                     opts.get("model").map(String::as_str),
-                    Some("homelab/auto"),
+                    Some(DSH_HOMELAB_AUTO),
                     "'{}' task '{}' model config option",
                     slug,
                     task.task_key
                 );
-                assert_eq!(
-                    opts.get("thinking").map(String::as_str),
-                    Some("auto"),
-                    "'{}' task '{}' thinking config option",
+                assert!(
+                    opts.get("thinking").is_none() && opts.get("reasoning_effort").is_none(),
+                    "'{}' task '{}' must not pin a thinking/reasoning option the DSH homelab model rejects",
                     slug,
                     task.task_key
                 );
@@ -448,15 +455,15 @@ async fn repo_quality_workflows_validate_and_compile_on_omp_homelab_stack() {
         assert_eq!(loop_cfg.max_iterations, Some(3));
         let evaluator = loop_cfg.evaluator.as_ref().expect("resolved evaluator");
         let optimizer = loop_cfg.optimizer.as_ref().expect("resolved optimizer");
-        assert_eq!(evaluator.model.as_deref(), Some("homelab/auto"));
-        assert_eq!(optimizer.model.as_deref(), Some("homelab/auto"));
-        assert_eq!(
-            evaluator.config_options.get("thinking").map(String::as_str),
-            Some("auto")
+        assert_eq!(evaluator.model.as_deref(), Some(DSH_HOMELAB_AUTO));
+        assert_eq!(optimizer.model.as_deref(), Some(DSH_HOMELAB_AUTO));
+        assert!(
+            evaluator.config_options.get("thinking").is_none()
+                && evaluator.config_options.get("reasoning_effort").is_none()
         );
-        assert_eq!(
-            optimizer.config_options.get("thinking").map(String::as_str),
-            Some("auto")
+        assert!(
+            optimizer.config_options.get("thinking").is_none()
+                && optimizer.config_options.get("reasoning_effort").is_none()
         );
         assert!(loop_cfg.post_fix_check.is_some());
 
