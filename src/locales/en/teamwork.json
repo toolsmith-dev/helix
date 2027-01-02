@@ -214,7 +214,10 @@
   "readOnlyFooter": {
     "agent": " · Agent: {{name}}",
     "model": " · Model: {{name}}",
-    "thinking": " · Thinking: {{level}}"
+    "thinking": " · Thinking: {{level}}",
+    "agentMeta": "Agent: {{name}}",
+    "modelMeta": "Model: {{name}}",
+    "thinkingMeta": "Thinking: {{level}}"
   },
   "dag": {
     "merged": "Merged",

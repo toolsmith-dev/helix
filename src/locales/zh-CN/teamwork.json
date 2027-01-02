@@ -214,7 +214,10 @@
   "readOnlyFooter": {
     "agent": " · 智能体：{{name}}",
     "model": " · 模型：{{name}}",
-    "thinking": " · 思考深度：{{level}}"
+    "thinking": " · 思考深度：{{level}}",
+    "agentMeta": "智能体：{{name}}",
+    "modelMeta": "模型：{{name}}",
+    "thinkingMeta": "思考深度：{{level}}"
   },
   "dag": {
     "merged": "已合并",

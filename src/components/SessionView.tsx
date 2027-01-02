@@ -4412,6 +4412,36 @@ export default function SessionView({
       ].join(""),
     [readOnlyChildAgentName, readOnlyChildModel, readOnlyChildThinking, t],
   );
+  const readOnlyChildFooterMetaItems = useMemo(() => {
+    const items: string[] = [];
+    if (readOnlyChildAgentName) {
+      items.push(
+        t("teamwork:readOnlyFooter.agentMeta", {
+          name: readOnlyChildAgentName,
+        }),
+      );
+    }
+    if (readOnlyChildModel) {
+      items.push(
+        t("teamwork:readOnlyFooter.modelMeta", {
+          name: readOnlyChildModel,
+        }),
+      );
+    }
+    if (readOnlyChildThinking) {
+      items.push(
+        t("teamwork:readOnlyFooter.thinkingMeta", {
+          level: readOnlyChildThinking,
+        }),
+      );
+    }
+    return items;
+  }, [
+    readOnlyChildAgentName,
+    readOnlyChildModel,
+    readOnlyChildThinking,
+    t,
+  ]);
   const activeBackendIdForMessages = resolveActiveBackendId();
   const isMessagesForCurrentContext =
     messagesLoadState.sessionId === session.id &&
@@ -17528,19 +17558,37 @@ export default function SessionView({
                 className="h-3.5 w-3.5 shrink-0 text-loop mt-0.5"
                 aria-hidden="true"
               />
-              <span className="min-w-0 break-words" title={readOnlyChildFooterTooltip}>
-                Read-only subtask output — control this run from the{" "}
-                {onOpenSession && session.parent_session_id ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSession(session.parent_session_id!)}
-                    className="underline decoration-dotted underline-offset-2 text-foreground/90 hover:text-loop transition-colors cursor-pointer"
+              <span
+                className="min-w-0 break-words flex flex-col sm:inline"
+                title={readOnlyChildFooterTooltip}
+              >
+                <span className="min-w-0 break-words">
+                  Read-only subtask output — control this run from the{" "}
+                  {onOpenSession && session.parent_session_id ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(session.parent_session_id!)}
+                      className="underline decoration-dotted underline-offset-2 text-foreground/90 hover:text-loop transition-colors cursor-pointer"
+                    >
+                      parent session
+                    </button>
+                  ) : (
+                    "parent session"
+                  )}
+                  {!readOnlyChildAgentName &&
+                  !readOnlyChildModel &&
+                  !readOnlyChildThinking
+                    ? "."
+                    : null}
+                </span>
+                {readOnlyChildFooterMetaItems.length > 0 ? (
+                  <span
+                    data-testid="readonly-child-session-footer-meta-mobile"
+                    className="sm:hidden mt-0.5 block text-muted-foreground"
                   >
-                    parent session
-                  </button>
-                ) : (
-                  "parent session"
-                )}
+                    {readOnlyChildFooterMetaItems.join(" · ")}
+                  </span>
+                ) : null}
                 {readOnlyChildAgentName ? (
                   <span className="hidden sm:inline">
                     {t("teamwork:readOnlyFooter.agent", {
@@ -17562,11 +17610,6 @@ export default function SessionView({
                     })}
                   </span>
                 ) : null}
-                {!readOnlyChildAgentName &&
-                !readOnlyChildModel &&
-                !readOnlyChildThinking
-                  ? "."
-                  : null}
               </span>
             </span>
           </div>

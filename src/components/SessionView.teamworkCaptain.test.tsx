@@ -1372,6 +1372,14 @@ describe("SessionView (teamwork & captain)", () => {
         expect(footer).toHaveTextContent("Agent: Antigravity");
         expect(footer).toHaveTextContent("Model: Gemini 4 Neon");
       });
+      const mobileMeta = within(footer).getByTestId(
+        "readonly-child-session-footer-meta-mobile",
+      );
+      expect(mobileMeta.className).toContain("sm:hidden");
+      expect(mobileMeta.textContent).toBe(
+        "Agent: Antigravity · Model: Gemini 4 Neon · Thinking: High",
+      );
+      expect(mobileMeta.textContent?.startsWith(" · ")).toBe(false);
       const telemetryBar = screen.getByTestId("session-telemetry-bar");
       expect(telemetryBar).toHaveTextContent("0 turns 3 steps");
       // The footer row sits directly adjacent to the telemetry chip
@@ -1429,6 +1437,11 @@ describe("SessionView (teamwork & captain)", () => {
       );
       expect(footer).not.toHaveTextContent("Agent:");
       expect(footer).not.toHaveTextContent("Model:");
+      expect(
+        within(footer).queryByTestId(
+          "readonly-child-session-footer-meta-mobile",
+        ),
+      ).not.toBeInTheDocument();
     });
 
     it("displays output messages on a read-only Teamwork child session without Quote action or composer", async () => {

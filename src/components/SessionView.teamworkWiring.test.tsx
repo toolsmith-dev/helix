@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import TeamworkDrawer from "./teamwork/TeamworkDrawer";
@@ -111,6 +111,14 @@ describe("SessionView teamwork auto-scroll wiring", () => {
         "Agent: Antigravity · Model: Gemini 4 Neon · Thinking: High",
       );
     });
+    const mobileMeta = within(footer).getByTestId(
+      "readonly-child-session-footer-meta-mobile",
+    );
+    expect(mobileMeta.className).toContain("sm:hidden");
+    expect(mobileMeta.textContent).toBe(
+      "Agent: Antigravity · Model: Gemini 4 Neon · Thinking: High",
+    );
+    expect(mobileMeta.textContent?.startsWith(" · ")).toBe(false);
     const summarySpan = footer.querySelector("span[title]");
     expect(summarySpan).not.toBeNull();
     expect(summarySpan).toHaveAttribute(
@@ -184,6 +192,11 @@ describe("SessionView teamwork auto-scroll wiring", () => {
     await waitFor(() => {
       expect(footer1).toHaveTextContent("· Thinking: max");
     });
+    const mobileMeta1 = within(footer1).getByTestId(
+      "readonly-child-session-footer-meta-mobile",
+    );
+    expect(mobileMeta1.textContent).toBe("Thinking: max");
+    expect(mobileMeta1.textContent?.startsWith(" · ")).toBe(false);
     expect(footer1.textContent?.trim().endsWith(".")).toBe(false);
     unmount1();
 
@@ -233,5 +246,10 @@ describe("SessionView teamwork auto-scroll wiring", () => {
       );
     });
     expect(footer3).not.toHaveTextContent("Thinking:");
+    expect(
+      within(footer3).queryByTestId(
+        "readonly-child-session-footer-meta-mobile",
+      ),
+    ).not.toBeInTheDocument();
   });
 });
