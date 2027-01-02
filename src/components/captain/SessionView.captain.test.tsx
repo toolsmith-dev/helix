@@ -1018,7 +1018,7 @@ describe("SessionView Captain Mode integration", () => {
       const modelBtn = screen.getByRole("button", { name: "Select agent" });
       expect(modelBtn.getAttribute("data-telemetry-tooltip")).toContain("4 turns 12 steps");
       expect(modelBtn.getAttribute("title")).toContain("12K tok");
-      expect(modelBtn.getAttribute("title")).toContain("Cache hit 80%");
+      expect(modelBtn.getAttribute("title")).toContain("Cache share 44%");
     });
 
     // Expanding controls reveals Internal Log and git branch badge on demand

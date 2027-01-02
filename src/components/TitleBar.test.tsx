@@ -545,6 +545,24 @@ describe("TitleBar", () => {
     expect(onQuitApp).toHaveBeenCalledTimes(1);
   });
 
+  it("opens the Usage report from the Helix menu and closes the menu", async () => {
+    const user = userEvent.setup();
+    const onOpenUsageReport = vi.fn();
+
+    render(<TitleBar onOpenUsageReport={onOpenUsageReport} />);
+
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+    const menu = screen.getByRole("menu", { name: "Helix menu" });
+    const usageItem = within(menu).getByRole("menuitem", { name: "Usage" });
+    expect(usageItem.querySelector("svg")).toBeInTheDocument();
+
+    await user.click(usageItem);
+    expect(onOpenUsageReport).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("menu", { name: "Helix menu" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("updates maximize button icon and labels when toggled or resized", async () => {
     const user = userEvent.setup();
     render(<TitleBar />);

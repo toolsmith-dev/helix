@@ -74,6 +74,32 @@ describe("App (simple mode, preferences & windows)", () => {
     resetAppMocks({ api, backend, updater, listen });
   });
 
+  it("opens the Usage report from the Helix menu in Advanced mode", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Helix menu" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Usage" }));
+
+    const usageDialog = await screen.findByRole("dialog", {
+      name: "Usage & Statistics",
+    });
+    expect(usageDialog).toBeInTheDocument();
+    expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    expect(api.getUsageReport).toHaveBeenCalledWith("7d");
+
+    await user.click(
+      within(usageDialog).getByRole("button", { name: "Close usage report" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Usage & Statistics" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   it("shows the title bar update pill without a full-width banner and opens an update popover", async () => {
     const user = userEvent.setup();
     const install = vi.fn().mockResolvedValue(undefined);
@@ -1952,6 +1978,28 @@ describe("App (simple mode, preferences & windows)", () => {
     await waitFor(() => {
       expect(
         screen.queryByRole("dialog", { name: /Settings/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
+
+    // Clicking Usage from the Helix menu opens the usage report above the overlay
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+    await user.click(screen.getByRole("menuitem", { name: "Usage" }));
+    const usageDialog = await screen.findByRole("dialog", {
+      name: "Usage & Statistics",
+    });
+    expect(usageDialog.className).toContain("z-50");
+    expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    expect(api.getUsageReport).toHaveBeenCalledWith("7d");
+    expect(
+      await within(usageDialog).findByText("No recorded turns yet"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(usageDialog).getByRole("button", { name: "Close usage report" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Usage & Statistics" }),
       ).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();

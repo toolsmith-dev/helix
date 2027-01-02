@@ -24,6 +24,7 @@ import type {
 import { readSubagentActivity } from "../api";
 import { cn } from "../lib/utils";
 import { capLiveSubagentState } from "../utils/payloadCaps";
+import { formatCompactTokens } from "../utils/sessionStats";
 import MarkdownMessage from "./MarkdownMessage";
 import { Button } from "./ui/button";
 
@@ -77,13 +78,6 @@ function extractConversationId(output?: string): string | null {
     /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
   );
   return uuidMatch ? uuidMatch[0] : null;
-}
-
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) {
-    return `${(tokens / 1000).toFixed(1)}k`;
-  }
-  return String(tokens);
 }
 
 function buildOmpJobMetrics(job: Record<string, unknown>): SubagentMetric[] {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import UsageReportModal from "./UsageReportModal";
 import * as api from "../api";
@@ -59,13 +59,17 @@ const sampleReport7d: UsageReport = {
   outputTokens: 4300,
   cachedReadTokens: 8000,
   totalTokens: 14300,
-  cacheHitPercent: 80,
+  cacheHitPercent: 44,
   daily: [
     {
       date: "2026-12-12",
       turns: 5,
       steps: 14,
+      inputTokens: 4200,
+      outputTokens: 1800,
+      cachedReadTokens: 3000,
       totalTokens: 6000,
+      cacheHitPercent: 42,
       llmMs: 8000,
       toolMs: 2000,
     },
@@ -73,7 +77,11 @@ const sampleReport7d: UsageReport = {
       date: "2026-12-13",
       turns: 7,
       steps: 20,
+      inputTokens: 5800,
+      outputTokens: 2500,
+      cachedReadTokens: 5000,
       totalTokens: 8300,
+      cacheHitPercent: 46,
       llmMs: 12000,
       toolMs: 3000,
     },
@@ -84,8 +92,11 @@ const sampleReport7d: UsageReport = {
       modelId: "kimi-k2.7",
       turns: 12,
       steps: 34,
-      totalTokens: 14300,
+      inputTokens: 10000,
       outputTokens: 4300,
+      cachedReadTokens: 8000,
+      totalTokens: 14300,
+      cacheHitPercent: 44,
       llmMs: 20000,
       avgTps: 215,
     },
@@ -125,10 +136,32 @@ describe("UsageReportModal", () => {
     );
 
     expect(await screen.findByText("12 turns · 34 steps")).toBeInTheDocument();
-    expect(screen.getByText("14K tok")).toBeInTheDocument();
+    const reportedTotal = screen.getByTestId("usage-kpi-reported-total");
+    expect(reportedTotal).toHaveTextContent("Reported Total");
+    expect(reportedTotal).toHaveTextContent("14.3K tok");
+    expect(reportedTotal).toHaveTextContent(
+      "Provider-reported; cache inclusion varies",
+    );
+    const cacheRead = screen.getByTestId("usage-kpi-cache-read");
+    expect(cacheRead).toHaveTextContent("Cache Read");
+    expect(cacheRead).toHaveTextContent("8K tok");
+    const cacheShare = screen.getByTestId("usage-kpi-cache-share");
+    expect(cacheShare).toHaveTextContent("Cache Share");
+    expect(cacheShare).toHaveTextContent("44%");
     expect(screen.getByText("215 tok/s")).toBeInTheDocument();
     expect(screen.getByText("OMP")).toBeInTheDocument();
     expect(screen.getByText("Build Usage Report")).toBeInTheDocument();
+    expect(
+      screen.getByTitle(
+        "2026-12-12: 5 turns, 14 steps, 6K tok, Input 4.2K tok, Output 1.8K tok, Cache Read 3K tok, Cache Share 42%",
+      ),
+    ).toBeInTheDocument();
+    const agentBreakdown = screen.getByTestId("usage-agent-breakdown");
+    expect(within(agentBreakdown).getByText("10K")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("4.3K")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("8K")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("44%")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("14.3K")).toBeInTheDocument();
 
     vi.mocked(api.getUsageReport).mockResolvedValueOnce({
       ...sampleReport7d,
@@ -146,6 +179,54 @@ describe("UsageReportModal", () => {
     await user.click(screen.getByRole("button", { name: /Build Usage Report/ }));
     expect(onOpenSessionById).toHaveBeenCalledWith("s-top");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("renders token breakdown and formats large totals across units", async () => {
+    vi.mocked(api.getUsageReport).mockResolvedValueOnce({
+      ...sampleReport7d,
+      inputTokens: 1_500_000_000,
+      outputTokens: 590_000_000,
+      cachedReadTokens: 1_000_000_000,
+      totalTokens: 2_090_000_000,
+      cacheHitPercent: 40,
+      byAgent: [
+        {
+          ...sampleReport7d.byAgent[0],
+          inputTokens: 1_500_000_000,
+          outputTokens: 590_000_000,
+          cachedReadTokens: 1_000_000_000,
+          totalTokens: 2_090_000_000,
+          cacheHitPercent: 40,
+        },
+      ],
+    });
+
+    render(<UsageReportModal onClose={vi.fn()} />);
+
+    const breakdown = await screen.findByTestId("usage-modal-token-breakdown");
+    expect(within(breakdown).getByText("Token Breakdown")).toBeInTheDocument();
+    expect(
+      within(breakdown).getByText("Reported Total: 2.09B tok"),
+    ).toBeInTheDocument();
+    expect(within(breakdown).getByText("Input")).toBeInTheDocument();
+    expect(within(breakdown).getByText("1.5B tok")).toBeInTheDocument();
+    expect(within(breakdown).getByText("Output")).toBeInTheDocument();
+    expect(within(breakdown).getByText("590M tok")).toBeInTheDocument();
+    expect(within(breakdown).getByText("Cache Read")).toBeInTheDocument();
+    expect(within(breakdown).getByText("1B tok")).toBeInTheDocument();
+    expect(
+      within(breakdown).queryByText(/Cache Write|Reasoning/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("2.09B tok")).toBeInTheDocument();
+    expect(screen.getByTestId("usage-kpi-cache-share")).toHaveTextContent(
+      "40%",
+    );
+    const agentBreakdown = screen.getByTestId("usage-agent-breakdown");
+    expect(within(agentBreakdown).getByText("1.5B")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("590M")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("1B")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("40%")).toBeInTheDocument();
+    expect(within(agentBreakdown).getByText("2.09B")).toBeInTheDocument();
   });
 
   it("renders empty state when no turns are recorded", async () => {

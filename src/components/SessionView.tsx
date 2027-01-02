@@ -17998,10 +17998,10 @@ export default function SessionView({
                       }),
                     );
                   }
-                  if (derived.cacheHitPercent !== null) {
+                  if (derived.cacheSharePercent !== null) {
                     parts.push(
-                      t("telemetry.cacheHitPercent", {
-                        pct: derived.cacheHitPercent,
+                      t("telemetry.cacheSharePercent", {
+                        pct: derived.cacheSharePercent,
                       }),
                     );
                   }
@@ -19320,13 +19320,13 @@ export default function SessionView({
                               </span>
                             </div>
                           )}
-                          {derived.cacheHitPercent !== null && (
+                          {derived.cacheSharePercent !== null && (
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                {t("telemetry.cacheHit")}
+                                {t("telemetry.cacheShare")}
                               </span>
                               <span className="font-mono">
-                                {derived.cacheHitPercent}%
+                                {derived.cacheSharePercent}%
                               </span>
                             </div>
                           )}
@@ -19403,9 +19403,9 @@ export default function SessionView({
                                 sessionStats.totalTokens,
                               ),
                             })}
-                        {derived.cacheHitPercent !== null && (
+                        {derived.cacheSharePercent !== null && (
                           <span className="hidden sm:inline">
-                            {` · ${t("telemetry.cacheHitPercent", { pct: derived.cacheHitPercent })}`}
+                            {` · ${t("telemetry.cacheSharePercent", { pct: derived.cacheSharePercent })}`}
                           </span>
                         )}
                       </span>

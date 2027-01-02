@@ -872,7 +872,7 @@ describe("SessionView (core)", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("tracks and displays session statistics with turns, steps, tokens, cache hit, and context %", async () => {
+  it("tracks and displays session statistics with turns, steps, tokens, cache share, and context %", async () => {
     const user = userEvent.setup();
     let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
     vi.mocked(listen).mockImplementation(async (eventName, cb) => {
@@ -971,7 +971,7 @@ describe("SessionView (core)", () => {
     });
     expect(statsBtn).toHaveTextContent("1 turn 2 steps · 118 tok/s");
     expect(screen.getByText(/1\.2K tok/)).toBeInTheDocument();
-    expect(screen.getByText(/Cache hit 95%/)).toBeInTheDocument();
+    expect(screen.getByText(/Cache share 49%/)).toBeInTheDocument();
     expect(screen.getByText("4%")).toBeInTheDocument();
 
     await user.click(statsBtn);
@@ -983,8 +983,8 @@ describe("SessionView (core)", () => {
       screen.getByText("Avg time to first token (TTFT)"),
     ).toBeInTheDocument();
     expect(screen.getByText("0.3s")).toBeInTheDocument();
-    expect(screen.getByText("Cache hit")).toBeInTheDocument();
-    expect(screen.getByText("95%")).toBeInTheDocument();
+    expect(screen.getByText("Cache share")).toBeInTheDocument();
+    expect(screen.getByText("49%")).toBeInTheDocument();
   });
 
   it("renders persisted non-image file attachments as downloadable badges alongside images", async () => {

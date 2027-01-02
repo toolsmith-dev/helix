@@ -388,6 +388,8 @@ export function createAppApiMock() {
     readSessionWorkspaceFile: vi.fn(),
     sendPrompt: vi.fn(),
     getSessionStats: vi.fn(),
+    getUsageReport: vi.fn(),
+    getProviderQuotas: vi.fn(),
     getAutostartEnabled: vi.fn(),
     setAutostartEnabled: vi.fn(),
     updateSessionProject: vi.fn(),
@@ -453,6 +455,28 @@ export function resetAppMocks(deps: {
     totalTokens: 0,
     contextUsed: null,
     contextSize: null,
+  });
+  vi.mocked(api.getUsageReport).mockResolvedValue({
+    timeframe: "7d",
+    totalSessions: 0,
+    totalTurns: 0,
+    totalSteps: 0,
+    totalLlmMs: 0,
+    totalToolMs: 0,
+    avgTtftMs: null,
+    avgTps: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    totalTokens: 0,
+    cacheHitPercent: null,
+    daily: [],
+    byAgent: [],
+    topSessions: [],
+  });
+  vi.mocked(api.getProviderQuotas).mockResolvedValue({
+    providers: [],
+    updatedAt: "2026-12-22T12:00:00Z",
   });
   vi.mocked(api.getCustomThemes).mockResolvedValue([]);
   vi.mocked(api.saveCustomThemes).mockImplementation(async (themes) => themes);

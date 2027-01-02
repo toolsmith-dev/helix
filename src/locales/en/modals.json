@@ -326,5 +326,21 @@
     "notice": {
       "dismissAria": "Dismiss context transfer notice"
     }
+  },
+  "usageReport": {
+    "tokenBreakdown": "Token Breakdown",
+    "reportedTotal": "Reported Total",
+    "reportedTotalHint": "Provider-reported; cache inclusion varies",
+    "total": "Total",
+    "input": "Input",
+    "output": "Output",
+    "cacheRead": "Cache Read",
+    "cacheReadHint": "Input tokens served from cache",
+    "cacheShare": "Cache Share",
+    "cacheShareHint": "Share of cached + input tokens",
+    "agent": "Agent",
+    "model": "Model",
+    "turns": "Turns",
+    "tps": "TPS"
   }
 }

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   BarChart3,
   Clock,
   Database,
   Gauge,
+  Layers,
   MessageSquare,
+  Percent,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -16,7 +19,11 @@ import type {
   UsageTimeframe,
 } from "../types";
 import { cn } from "../lib/utils";
-import { formatCompactTokens, formatStatDuration } from "../utils/sessionStats";
+import {
+  computeCacheSharePercent,
+  formatCompactTokens,
+  formatStatDuration,
+} from "../utils/sessionStats";
 import { formatQuotaCountdown, getQuotaStatusTone } from "../utils/quotaFormat";
 import { Button } from "./ui/button";
 
@@ -32,10 +39,19 @@ const TIMEFRAMES: Array<{ id: UsageTimeframe; label: string }> = [
   { id: "all", label: "All time" },
 ];
 
+function resolveCacheShare(
+  reported: number | null | undefined,
+  inputTokens: number,
+  cachedReadTokens: number,
+): number | null {
+  return reported ?? computeCacheSharePercent(inputTokens, cachedReadTokens);
+}
+
 export default function UsageReportModal({
   onClose,
   onOpenSessionById,
 }: UsageReportModalProps) {
+  const { t } = useTranslation(["navigation", "chat", "modals"]);
   const [timeframe, setTimeframe] = useState<UsageTimeframe>("7d");
   const [report, setReport] = useState<UsageReport | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -86,19 +102,28 @@ export default function UsageReportModal({
     const val = report.totalTokens > 0 ? d.totalTokens : d.turns;
     return Math.max(max, val);
   }, 0) ?? 0;
+  const cacheShare = report
+    ? resolveCacheShare(
+        report.cacheHitPercent,
+        report.inputTokens,
+        report.cachedReadTokens,
+      )
+    : null;
 
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Usage & Statistics"
+      aria-label={t("navigation:sidebar.usageAndStatistics")}
     >
       <div className="w-full max-w-4xl max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-primary" />
-            <h2 className="text-sm font-semibold">Usage &amp; Statistics</h2>
+            <h2 className="text-sm font-semibold">
+              {t("navigation:sidebar.usageAndStatistics")}
+            </h2>
           </div>
 
           <div className="flex items-center gap-2">
@@ -157,7 +182,7 @@ export default function UsageReportModal({
             </div>
           ) : report ? (
             <>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                 <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
                   <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <MessageSquare className="h-3.5 w-3.5" />
@@ -172,21 +197,55 @@ export default function UsageReportModal({
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
+                <div
+                  className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1"
+                  data-testid="usage-kpi-reported-total"
+                >
                   <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <Database className="h-3.5 w-3.5" />
-                    <span>Total Tokens</span>
+                    <span>{t("modals:usageReport.reportedTotal")}</span>
                   </div>
                   <div className="text-lg font-semibold tabular-nums">
-                    {formatCompactTokens(report.totalTokens)} tok
+                    {t("chat:telemetry.tokensCompact", {
+                      tokens: formatCompactTokens(report.totalTokens),
+                    })}
                   </div>
-                  <div className="text-[11px] text-muted-foreground font-mono">
-                    {formatCompactTokens(report.inputTokens)} in /{" "}
-                    {formatCompactTokens(report.outputTokens)} out
-                    {report.cacheHitPercent !== null &&
-                    report.cacheHitPercent !== undefined
-                      ? ` · ${report.cacheHitPercent}% cache`
-                      : ""}
+                  <div className="text-[11px] text-muted-foreground">
+                    {t("modals:usageReport.reportedTotalHint")}
+                  </div>
+                </div>
+
+                <div
+                  className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1"
+                  data-testid="usage-kpi-cache-read"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>{t("modals:usageReport.cacheRead")}</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {t("chat:telemetry.tokensCompact", {
+                      tokens: formatCompactTokens(report.cachedReadTokens),
+                    })}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {t("modals:usageReport.cacheReadHint")}
+                  </div>
+                </div>
+
+                <div
+                  className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1"
+                  data-testid="usage-kpi-cache-share"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Percent className="h-3.5 w-3.5" />
+                    <span>{t("modals:usageReport.cacheShare")}</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {cacheShare !== null ? `${cacheShare}%` : "-"}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {t("modals:usageReport.cacheShareHint")}
                   </div>
                 </div>
 
@@ -198,13 +257,13 @@ export default function UsageReportModal({
                   <div className="text-lg font-semibold tabular-nums">
                     {report.avgTps !== null && report.avgTps !== undefined
                       ? `${Math.round(report.avgTps)} tok/s`
-                      : "—"}
+                      : "-"}
                   </div>
                   <div className="text-[11px] text-muted-foreground font-mono">
                     Avg TTFT:{" "}
                     {report.avgTtftMs !== null && report.avgTtftMs !== undefined
                       ? formatStatDuration(report.avgTtftMs)
-                      : "—"}
+                      : "-"}
                   </div>
                 </div>
 
@@ -222,6 +281,56 @@ export default function UsageReportModal({
                 </div>
               </div>
 
+              <section
+                className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2.5"
+                aria-label={t("modals:usageReport.tokenBreakdown")}
+                data-testid="usage-modal-token-breakdown"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold">
+                    {t("modals:usageReport.tokenBreakdown")}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground font-mono tabular-nums">
+                    {t("modals:usageReport.reportedTotal")}:{" "}
+                    {t("chat:telemetry.tokensCompact", {
+                      tokens: formatCompactTokens(report.totalTokens),
+                    })}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="rounded-md border border-border/60 bg-card/50 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("modals:usageReport.input")}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {t("chat:telemetry.tokensCompact", {
+                        tokens: formatCompactTokens(report.inputTokens),
+                      })}
+                    </span>
+                  </div>
+                  <div className="rounded-md border border-border/60 bg-card/50 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("modals:usageReport.output")}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {t("chat:telemetry.tokensCompact", {
+                        tokens: formatCompactTokens(report.outputTokens),
+                      })}
+                    </span>
+                  </div>
+                  <div className="rounded-md border border-border/60 bg-card/50 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("modals:usageReport.cacheRead")}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {t("chat:telemetry.tokensCompact", {
+                        tokens: formatCompactTokens(report.cachedReadTokens),
+                      })}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
               {report.daily.length > 0 && (
                 <div className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
@@ -238,11 +347,37 @@ export default function UsageReportModal({
                         maxDailyMetric > 0
                           ? Math.max(8, Math.round((val / maxDailyMetric) * 100))
                           : 8;
+                      const dayCacheShare = resolveCacheShare(
+                        d.cacheHitPercent,
+                        d.inputTokens,
+                        d.cachedReadTokens,
+                      );
+                      const titleParts = [
+                        t("chat:telemetry.turns", { count: d.turns }),
+                        t("chat:telemetry.steps", { count: d.steps }),
+                        t("chat:telemetry.tokensCompact", {
+                          tokens: formatCompactTokens(d.totalTokens),
+                        }),
+                        `${t("modals:usageReport.input")} ${t("chat:telemetry.tokensCompact", {
+                          tokens: formatCompactTokens(d.inputTokens),
+                        })}`,
+                        `${t("modals:usageReport.output")} ${t("chat:telemetry.tokensCompact", {
+                          tokens: formatCompactTokens(d.outputTokens),
+                        })}`,
+                        `${t("modals:usageReport.cacheRead")} ${t("chat:telemetry.tokensCompact", {
+                          tokens: formatCompactTokens(d.cachedReadTokens),
+                        })}`,
+                      ];
+                      if (dayCacheShare !== null) {
+                        titleParts.push(
+                          `${t("modals:usageReport.cacheShare")} ${dayCacheShare}%`,
+                        );
+                      }
                       return (
                         <div
                           key={d.date}
                           className="flex-1 min-w-0 flex flex-col items-center gap-1 h-full justify-end"
-                          title={`${d.date}: ${d.turns} turns, ${d.steps} steps, ${formatCompactTokens(d.totalTokens)} tok`}
+                          title={`${d.date}: ${titleParts.join(", ")}`}
                         >
                           <div
                             className="w-full max-w-8 rounded-t bg-primary/75 hover:bg-primary transition-colors"
@@ -258,42 +393,88 @@ export default function UsageReportModal({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2">
+              <div className="space-y-4">
+                <div
+                  className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2"
+                  data-testid="usage-agent-breakdown"
+                >
                   <h3 className="text-xs font-semibold">By Agent / Model</h3>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
+                    <table className="w-full min-w-[760px] text-xs">
                       <thead>
                         <tr className="text-left text-[11px] text-muted-foreground border-b border-border/60">
-                          <th className="pb-1.5 font-medium">Agent</th>
-                          <th className="pb-1.5 font-medium">Model</th>
-                          <th className="pb-1.5 font-medium text-right">Turns</th>
-                          <th className="pb-1.5 font-medium text-right">Tokens</th>
-                          <th className="pb-1.5 font-medium text-right">TPS</th>
+                          <th className="pb-1.5 font-medium whitespace-nowrap">
+                            {t("modals:usageReport.agent")}
+                          </th>
+                          <th className="pb-1.5 font-medium whitespace-nowrap">
+                            {t("modals:usageReport.model")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.turns")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.input")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.output")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.cacheRead")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.cacheShare")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.total")}
+                          </th>
+                          <th className="pb-1.5 font-medium text-right whitespace-nowrap">
+                            {t("modals:usageReport.tps")}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/40">
-                        {report.byAgent.map((row, idx) => (
-                          <tr key={`${row.agentName}-${row.modelId ?? idx}`}>
-                            <td className="py-1.5 pr-2 font-medium truncate max-w-[110px]">
-                              {row.agentName}
-                            </td>
-                            <td className="py-1.5 pr-2 font-mono text-[11px] text-muted-foreground truncate max-w-[130px]">
-                              {row.modelId ?? "default"}
-                            </td>
-                            <td className="py-1.5 text-right tabular-nums">
-                              {row.turns}
-                            </td>
-                            <td className="py-1.5 text-right font-mono tabular-nums">
-                              {formatCompactTokens(row.totalTokens)}
-                            </td>
-                            <td className="py-1.5 text-right font-mono tabular-nums">
-                              {row.avgTps !== null && row.avgTps !== undefined
-                                ? Math.round(row.avgTps)
-                                : "—"}
-                            </td>
-                          </tr>
-                        ))}
+                        {report.byAgent.map((row, idx) => {
+                          const rowCacheShare = resolveCacheShare(
+                            row.cacheHitPercent,
+                            row.inputTokens,
+                            row.cachedReadTokens,
+                          );
+                          return (
+                            <tr key={`${row.agentName}-${row.modelId ?? idx}`}>
+                              <td className="py-1.5 pr-2 font-medium truncate max-w-[110px]">
+                                {row.agentName}
+                              </td>
+                              <td className="py-1.5 pr-2 font-mono text-[11px] text-muted-foreground truncate max-w-[130px]">
+                                {row.modelId ?? "default"}
+                              </td>
+                              <td className="py-1.5 text-right tabular-nums">
+                                {row.turns}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {formatCompactTokens(row.inputTokens)}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {formatCompactTokens(row.outputTokens)}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {formatCompactTokens(row.cachedReadTokens)}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {rowCacheShare !== null
+                                  ? `${rowCacheShare}%`
+                                  : "-"}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {formatCompactTokens(row.totalTokens)}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums">
+                                {row.avgTps !== null && row.avgTps !== undefined
+                                  ? Math.round(row.avgTps)
+                                  : "-"}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

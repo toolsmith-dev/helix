@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   ArrowLeftRight,
+  BarChart3,
   Bell,
   Check,
   ChevronDown,
@@ -57,6 +58,7 @@ interface TitleBarProps {
   onNewQuickChat?: () => void;
   onNewProject?: () => void;
   onOpenSettings?: () => void;
+  onOpenUsageReport?: () => void;
   onOpenBackends?: () => void;
   activeBackendLabel?: string;
   darkMode?: boolean;
@@ -121,6 +123,7 @@ export default function TitleBar({
   onNewQuickChat,
   onNewProject,
   onOpenSettings,
+  onOpenUsageReport,
   onOpenBackends,
   activeBackendLabel,
   darkMode = true,
@@ -340,7 +343,7 @@ export default function TitleBar({
   const hasQuickActions =
     showWorkspaceControls && Boolean(onNewQuickChat || onNewProject);
   const hasSettingsActions = Boolean(
-    onOpenSettings || onOpenBackends || onToggleDarkMode,
+    onOpenSettings || onOpenUsageReport || onOpenBackends || onToggleDarkMode,
   );
 
   useEffect(() => {
@@ -500,6 +503,19 @@ export default function TitleBar({
                       </span>
                       <span className="text-[10px] font-mono text-muted-foreground">
                         {settingsShortcut}
+                      </span>
+                    </button>
+                  )}
+                  {onOpenUsageReport && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => runMenuAction(onOpenUsageReport)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{t("navigation:titleBar.usage")}</span>
                       </span>
                     </button>
                   )}

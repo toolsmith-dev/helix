@@ -1557,7 +1557,11 @@ export interface DailyUsageBucket {
   date: string;
   turns: number;
   steps: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
   totalTokens: number;
+  cacheHitPercent?: number | null;
   llmMs: number;
   toolMs: number;
 }
@@ -1567,8 +1571,11 @@ export interface AgentUsageSummary {
   modelId?: string | null;
   turns: number;
   steps: number;
-  totalTokens: number;
+  inputTokens: number;
   outputTokens: number;
+  cachedReadTokens: number;
+  totalTokens: number;
+  cacheHitPercent?: number | null;
   llmMs: number;
   avgTps?: number | null;
 }
@@ -1598,6 +1605,7 @@ export interface UsageReport {
   outputTokens: number;
   cachedReadTokens: number;
   totalTokens: number;
+  // Cache reads as a share of cached reads plus uncached input (0-100).
   cacheHitPercent?: number | null;
   daily: DailyUsageBucket[];
   byAgent: AgentUsageSummary[];

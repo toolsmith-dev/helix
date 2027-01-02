@@ -17,7 +17,7 @@ export interface SessionStats {
 export interface DerivedSessionStats {
   avgTtftMs: number | null;
   tps: number | null;
-  cacheHitPercent: number | null;
+  cacheSharePercent: number | null;
   contextPercent: number | null;
 }
 
@@ -125,31 +125,80 @@ export function computeDerivedStats(stats: SessionStats): DerivedSessionStats {
     stats.outputTokens > 0 && decodeMs > 0
       ? Math.round(stats.outputTokens / (decodeMs / 1000))
       : null;
-  const cacheHitPercent =
-    stats.inputTokens > 0 && stats.cachedReadTokens > 0
-      ? Math.min(
-          100,
-          Math.round((stats.cachedReadTokens / stats.inputTokens) * 100),
-        )
-      : null;
+  const cacheSharePercent = computeCacheSharePercent(
+    stats.inputTokens,
+    stats.cachedReadTokens,
+  );
   const contextPercent = computeContextPercent(
     stats.contextUsed,
     stats.contextSize,
   );
 
-  return { avgTtftMs, tps, cacheHitPercent, contextPercent };
+  return { avgTtftMs, tps, cacheSharePercent, contextPercent };
+}
+
+export function computeCacheSharePercent(
+  inputTokens: number,
+  cachedReadTokens: number,
+): number | null {
+  if (
+    !Number.isFinite(inputTokens) ||
+    !Number.isFinite(cachedReadTokens) ||
+    cachedReadTokens <= 0
+  ) {
+    return null;
+  }
+  const total = Math.max(0, inputTokens) + cachedReadTokens;
+  if (total <= 0) {
+    return null;
+  }
+  return Math.max(
+    0,
+    Math.min(100, Math.round((cachedReadTokens / total) * 100)),
+  );
+}
+
+const COMPACT_TOKEN_UNITS = [
+  { suffix: "K", divisor: 1_000 },
+  { suffix: "M", divisor: 1_000_000 },
+  { suffix: "B", divisor: 1_000_000_000 },
+  { suffix: "T", divisor: 1_000_000_000_000 },
+] as const;
+
+function formatScaledCompact(value: number): string {
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  const fixed = value.toFixed(decimals);
+  if (decimals === 0) return fixed;
+  return fixed.replace(/0+$/, "").replace(/\.$/, "");
 }
 
 export function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) {
-    const val = n / 1_000_000;
-    return `${val >= 10 ? Math.round(val) : val.toFixed(1).replace(/\.0$/, "")}M`;
+  if (!Number.isFinite(n)) return String(n);
+  const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  if (abs < 1_000) {
+    const rounded = Math.round(abs);
+    if (rounded >= 1_000) return `${sign}1K`;
+    return rounded === 0 ? "0" : `${sign}${rounded}`;
   }
-  if (n >= 1_000) {
-    const val = n / 1_000;
-    return `${val >= 10 ? Math.round(val) : val.toFixed(1).replace(/\.0$/, "")}K`;
+
+  let unitIndex = COMPACT_TOKEN_UNITS.length - 1;
+  while (abs < COMPACT_TOKEN_UNITS[unitIndex].divisor) {
+    unitIndex -= 1;
   }
-  return String(Math.round(n));
+  let formatted = formatScaledCompact(
+    abs / COMPACT_TOKEN_UNITS[unitIndex].divisor,
+  );
+  if (
+    Number(formatted) >= 1_000 &&
+    unitIndex < COMPACT_TOKEN_UNITS.length - 1
+  ) {
+    unitIndex += 1;
+    formatted = formatScaledCompact(
+      abs / COMPACT_TOKEN_UNITS[unitIndex].divisor,
+    );
+  }
+  return `${sign}${formatted}${COMPACT_TOKEN_UNITS[unitIndex].suffix}`;
 }
 
 export function computeContextPercent(

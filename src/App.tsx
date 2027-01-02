@@ -7039,6 +7039,7 @@ function App() {
         onNewQuickChat={() => void handleCreateStandaloneSession()}
         onNewProject={() => setShowCreateProject(true)}
         onOpenSettings={() => openSettings("chat")}
+        onOpenUsageReport={() => setShowUsageReport(true)}
         onOpenBackends={() => setShowBackends(true)}
         activeBackendLabel={activeBackendLabel}
         darkMode={darkMode}

@@ -32917,7 +32917,11 @@ pub struct DailyUsageBucket {
     pub date: String,
     pub turns: i64,
     pub steps: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
     pub total_tokens: i64,
+    pub cache_hit_percent: Option<i64>,
     pub llm_ms: i64,
     pub tool_ms: i64,
 }
@@ -32929,8 +32933,11 @@ pub struct AgentUsageSummary {
     pub model_id: Option<String>,
     pub turns: i64,
     pub steps: i64,
-    pub total_tokens: i64,
+    pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub cache_hit_percent: Option<i64>,
     pub llm_ms: i64,
     pub avg_tps: Option<f64>,
 }
@@ -32968,6 +32975,21 @@ pub struct UsageReport {
     pub daily: Vec<DailyUsageBucket>,
     pub by_agent: Vec<AgentUsageSummary>,
     pub top_sessions: Vec<SessionUsageSummary>,
+}
+
+// Cache share is cached reads as a share of cached reads plus uncached input.
+// This avoids the old cached / input ratio saturating at 100% when cached reads
+// exceed reported input tokens.
+fn compute_cache_share_percent(input_tokens: i64, cached_read_tokens: i64) -> Option<i64> {
+    let cached = cached_read_tokens.max(0);
+    if cached == 0 {
+        return None;
+    }
+    let total = input_tokens.max(0) + cached;
+    if total == 0 {
+        return None;
+    }
+    Some(((cached as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as i64)
 }
 
 pub async fn record_turn_metric(db: &Db, input: TurnMetricInput) -> Result<(), String> {
@@ -33121,12 +33143,19 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
                 date: date_key,
                 turns: 0,
                 steps: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cached_read_tokens: 0,
                 total_tokens: 0,
+                cache_hit_percent: None,
                 llm_ms: 0,
                 tool_ms: 0,
             });
         day_entry.turns += 1;
         day_entry.steps += row.steps;
+        day_entry.input_tokens += row.input_tokens;
+        day_entry.output_tokens += row.output_tokens;
+        day_entry.cached_read_tokens += row.cached_read_tokens;
         day_entry.total_tokens += row.total_tokens;
         day_entry.llm_ms += row.llm_ms;
         day_entry.tool_ms += row.tool_ms;
@@ -33146,15 +33175,20 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
                 model_id: row.model_id.clone(),
                 turns: 0,
                 steps: 0,
-                total_tokens: 0,
+                input_tokens: 0,
                 output_tokens: 0,
+                cached_read_tokens: 0,
+                total_tokens: 0,
+                cache_hit_percent: None,
                 llm_ms: 0,
                 avg_tps: None,
             });
         agent_entry.turns += 1;
         agent_entry.steps += row.steps;
-        agent_entry.total_tokens += row.total_tokens;
+        agent_entry.input_tokens += row.input_tokens;
         agent_entry.output_tokens += row.output_tokens;
+        agent_entry.cached_read_tokens += row.cached_read_tokens;
+        agent_entry.total_tokens += row.total_tokens;
         agent_entry.llm_ms += row.llm_ms;
         *agent_decode_ms.entry(agent_key).or_insert(0) += row_decode_ms;
 
@@ -33194,14 +33228,14 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
     } else {
         None
     };
-    let cache_hit_percent = if input_tokens > 0 && cached_read_tokens > 0 {
-        Some((((cached_read_tokens as f64) / (input_tokens as f64)) * 100.0).round().min(100.0) as i64)
-    } else {
-        None
-    };
+    let cache_hit_percent = compute_cache_share_percent(input_tokens, cached_read_tokens);
 
     let mut daily: Vec<DailyUsageBucket> = daily_map.into_values().collect();
     daily.sort_by(|a, b| a.date.cmp(&b.date));
+    for day in &mut daily {
+        day.cache_hit_percent =
+            compute_cache_share_percent(day.input_tokens, day.cached_read_tokens);
+    }
 
     let mut by_agent: Vec<AgentUsageSummary> = agent_map
         .into_iter()
@@ -33210,6 +33244,8 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
             if a.output_tokens > 0 && decode_ms > 0 {
                 a.avg_tps = Some((a.output_tokens as f64) / ((decode_ms as f64) / 1000.0));
             }
+            a.cache_hit_percent =
+                compute_cache_share_percent(a.input_tokens, a.cached_read_tokens);
             a
         })
         .collect();

@@ -326,5 +326,21 @@
     "notice": {
       "dismissAria": "关闭上下文转移通知"
     }
+  },
+  "usageReport": {
+    "tokenBreakdown": "Token 明细",
+    "reportedTotal": "上报总量",
+    "reportedTotalHint": "提供商上报；是否包含缓存因提供商而异",
+    "total": "总计",
+    "input": "输入",
+    "output": "输出",
+    "cacheRead": "缓存读取",
+    "cacheReadHint": "由缓存提供的输入 Token",
+    "cacheShare": "缓存占比",
+    "cacheShareHint": "缓存与输入 Token 中的占比",
+    "agent": "智能体",
+    "model": "模型",
+    "turns": "轮次",
+    "tps": "TPS"
   }
 }

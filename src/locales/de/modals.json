@@ -326,5 +326,21 @@
     "notice": {
       "dismissAria": "Benachrichtigung zum Kontextwechsel schließen"
     }
+  },
+  "usageReport": {
+    "tokenBreakdown": "Token-Aufschlüsselung",
+    "reportedTotal": "Gemeldete Gesamtsumme",
+    "reportedTotalHint": "Vom Anbieter gemeldet; Cache-Einbeziehung variiert",
+    "total": "Gesamt",
+    "input": "Eingabe",
+    "output": "Ausgabe",
+    "cacheRead": "Cache-Lesezugriffe",
+    "cacheReadHint": "Aus dem Cache bediente Eingabe-Tokens",
+    "cacheShare": "Cache-Anteil",
+    "cacheShareHint": "Anteil an Cache- und Eingabe-Tokens",
+    "agent": "Agent",
+    "model": "Modell",
+    "turns": "Durchgänge",
+    "tps": "TPS"
   }
 }

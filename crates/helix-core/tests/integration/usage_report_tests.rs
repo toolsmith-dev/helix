@@ -139,7 +139,19 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
     assert_eq!(r24.total_turns, 1);
     assert_eq!(r24.total_steps, 5);
     assert_eq!(r24.total_tokens, 1400);
-    assert_eq!(r24.cache_hit_percent, Some(80));
+    assert_eq!(r24.cache_hit_percent, Some(44));
+    assert_eq!(r24.by_agent.len(), 1);
+    assert_eq!(r24.by_agent[0].input_tokens, 1000);
+    assert_eq!(r24.by_agent[0].output_tokens, 400);
+    assert_eq!(r24.by_agent[0].cached_read_tokens, 800);
+    assert_eq!(r24.by_agent[0].total_tokens, 1400);
+    assert_eq!(r24.by_agent[0].cache_hit_percent, Some(44));
+    assert_eq!(r24.daily.len(), 1);
+    assert_eq!(r24.daily[0].input_tokens, 1000);
+    assert_eq!(r24.daily[0].output_tokens, 400);
+    assert_eq!(r24.daily[0].cached_read_tokens, 800);
+    assert_eq!(r24.daily[0].total_tokens, 1400);
+    assert_eq!(r24.daily[0].cache_hit_percent, Some(44));
     let avg_tps = r24.avg_tps.expect("avg_tps");
     assert!((avg_tps - (400.0 / 1.7)).abs() < 0.01);
     assert_eq!(r24.avg_ttft_ms, Some(300.0));
@@ -160,6 +172,82 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
     assert_eq!(r_all.total_turns, 4);
     assert_eq!(r_all.total_tokens, 2650);
     assert_eq!(r_all.daily.len(), 4);
+}
+
+#[tokio::test]
+async fn usage_report_cache_share_handles_cached_reads_above_input() {
+    let db = init_memory_db().await.unwrap();
+    let session = create_session(&db, None, "Cache Share Session".to_string(), None)
+        .await
+        .unwrap();
+    let now = Utc::now().to_rfc3339();
+
+    record_turn_metric(
+        &db,
+        TurnMetricInput {
+            session_id: session.id.clone(),
+            project_id: None,
+            agent_connection_id: Some("a1".to_string()),
+            agent_name: Some("OMP".to_string()),
+            model_id: Some("kimi-k2.7".to_string()),
+            steps: 2,
+            llm_ms: 1000,
+            tool_ms: 100,
+            ttft_ms: Some(200),
+            input_tokens: 1000,
+            output_tokens: 500,
+            cached_read_tokens: 8000,
+            total_tokens: 9500,
+            context_used: None,
+            context_size: None,
+            created_at: Some(now.clone()),
+        },
+    )
+    .await
+    .unwrap();
+
+    record_turn_metric(
+        &db,
+        TurnMetricInput {
+            session_id: session.id.clone(),
+            project_id: None,
+            agent_connection_id: Some("a1".to_string()),
+            agent_name: Some("OMP".to_string()),
+            model_id: Some("kimi-k2.7".to_string()),
+            steps: 1,
+            llm_ms: 500,
+            tool_ms: 0,
+            ttft_ms: Some(100),
+            input_tokens: 500,
+            output_tokens: 100,
+            cached_read_tokens: 500,
+            total_tokens: 1100,
+            context_used: None,
+            context_size: None,
+            created_at: Some(now),
+        },
+    )
+    .await
+    .unwrap();
+
+    let report = get_usage_report(&db, "all".to_string()).await.unwrap();
+    assert_eq!(report.input_tokens, 1500);
+    assert_eq!(report.output_tokens, 600);
+    assert_eq!(report.cached_read_tokens, 8500);
+    assert_eq!(report.total_tokens, 10600);
+    assert_eq!(report.cache_hit_percent, Some(85));
+    assert_eq!(report.by_agent.len(), 1);
+    assert_eq!(report.by_agent[0].input_tokens, 1500);
+    assert_eq!(report.by_agent[0].output_tokens, 600);
+    assert_eq!(report.by_agent[0].cached_read_tokens, 8500);
+    assert_eq!(report.by_agent[0].total_tokens, 10600);
+    assert_eq!(report.by_agent[0].cache_hit_percent, Some(85));
+    assert_eq!(report.daily.len(), 1);
+    assert_eq!(report.daily[0].input_tokens, 1500);
+    assert_eq!(report.daily[0].output_tokens, 600);
+    assert_eq!(report.daily[0].cached_read_tokens, 8500);
+    assert_eq!(report.daily[0].total_tokens, 10600);
+    assert_eq!(report.daily[0].cache_hit_percent, Some(85));
 }
 
 #[tokio::test]

@@ -326,5 +326,21 @@
     "notice": {
       "dismissAria": "Fermer la notification de transfert de contexte"
     }
+  },
+  "usageReport": {
+    "tokenBreakdown": "Répartition des jetons",
+    "reportedTotal": "Total déclaré",
+    "reportedTotalHint": "Déclaré par le fournisseur ; l'inclusion du cache varie",
+    "total": "Total",
+    "input": "Entrée",
+    "output": "Sortie",
+    "cacheRead": "Lecture du cache",
+    "cacheReadHint": "Jetons d'entrée servis depuis le cache",
+    "cacheShare": "Part de cache",
+    "cacheShareHint": "Part des jetons en cache + entrée",
+    "agent": "Agent",
+    "model": "Modèle",
+    "turns": "Tours",
+    "tps": "TPS"
   }
 }

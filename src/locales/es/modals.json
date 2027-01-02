@@ -326,5 +326,21 @@
     "notice": {
       "dismissAria": "Cerrar aviso de transferencia de contexto"
     }
+  },
+  "usageReport": {
+    "tokenBreakdown": "Desglose de tokens",
+    "reportedTotal": "Total informado",
+    "reportedTotalHint": "Informado por el proveedor; la inclusión de caché varía",
+    "total": "Total",
+    "input": "Entrada",
+    "output": "Salida",
+    "cacheRead": "Lectura de caché",
+    "cacheReadHint": "Tokens de entrada servidos desde caché",
+    "cacheShare": "Cuota de caché",
+    "cacheShareHint": "Proporción de tokens de caché + entrada",
+    "agent": "Agente",
+    "model": "Modelo",
+    "turns": "Turnos",
+    "tps": "TPS"
   }
 }

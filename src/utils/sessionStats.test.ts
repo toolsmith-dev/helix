@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyCompactionToStats,
   applyUsagePayload,
+  computeCacheSharePercent,
   computeContextPercent,
   computeDerivedStats,
   createEmptySessionStats,
@@ -37,8 +38,16 @@ describe("sessionStats", () => {
     });
     expect(derived.tps).toBe(179);
     expect(derived.avgTtftMs).toBe(300);
-    expect(derived.cacheHitPercent).toBe(80);
+    expect(derived.cacheSharePercent).toBe(44);
     expect(derived.contextPercent).toBe(5);
+  });
+
+  it("computes cache share without clamping cached reads above input", () => {
+    expect(computeCacheSharePercent(1000, 8000)).toBe(89);
+    expect(computeCacheSharePercent(1000, 0)).toBeNull();
+    expect(computeCacheSharePercent(0, 500)).toBe(100);
+    expect(computeCacheSharePercent(0, 0)).toBeNull();
+    expect(computeCacheSharePercent(Number.NaN, 500)).toBeNull();
   });
 
   it("formats compact tokens and durations", () => {
@@ -48,6 +57,27 @@ describe("sessionStats", () => {
     expect(formatStatDuration(300)).toBe("0.3s");
     expect(formatStatDuration(21400)).toBe("21.4s");
     expect(formatStatDuration(72000)).toBe("1m 12s");
+  });
+
+  it("formats compact token counts across K, M, B, and T with trimmed zeros", () => {
+    expect(formatCompactTokens(0)).toBe("0");
+    expect(formatCompactTokens(999)).toBe("999");
+    expect(formatCompactTokens(999.4)).toBe("999");
+    expect(formatCompactTokens(999.6)).toBe("1K");
+    expect(formatCompactTokens(1_000)).toBe("1K");
+    expect(formatCompactTokens(1_234.5)).toBe("1.23K");
+    expect(formatCompactTokens(12_345)).toBe("12.3K");
+    expect(formatCompactTokens(999_499)).toBe("999K");
+    expect(formatCompactTokens(999_500)).toBe("1M");
+    expect(formatCompactTokens(1_050_000)).toBe("1.05M");
+    expect(formatCompactTokens(1_500_000)).toBe("1.5M");
+    expect(formatCompactTokens(999_999_999)).toBe("1B");
+    expect(formatCompactTokens(1_234_567_890)).toBe("1.23B");
+    expect(formatCompactTokens(2_090_000_000)).toBe("2.09B");
+    expect(formatCompactTokens(1_972_403_217)).toBe("1.97B");
+    expect(formatCompactTokens(1_000_000_000_000)).toBe("1T");
+    expect(formatCompactTokens(2_090_000_000_000)).toBe("2.09T");
+    expect(formatCompactTokens(-1_500_000)).toBe("-1.5M");
   });
 
   it("updates contextUsed immediately on completed compaction with afterTokens", () => {
