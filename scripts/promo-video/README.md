@@ -5,7 +5,7 @@ Deterministic storyboard-to-MP4 renderer used by the `feature-promo-video` workf
 Every rendered video uses the required three-part structure:
 
 1. **Intro** — the Helix logo centered with the video title.
-2. **Demo**: one scene per showcase view/feature. The `feature-promo-video` workflow records genuine live UI clips with `capture-live-demo.mjs` and renders each demo scene from a `clip` recording inside the framed scene card with an animated caption pill (the renderer extracts the clip frames at the output fps and swaps them per frame). Legacy screenshot storyboards still render without `--require-clips`; the workflow passes `--require-clips` so screenshot scenes are rejected.
+2. **Demo**: one scene per showcase view/feature. The `feature-promo-video` workflow plans the exact capture list in its `plan` stage (`capture-plan.json` plus an optional per-run `custom-flows.mjs`), records genuine live UI clips with `capture-live-demo.mjs`, and renders each demo scene from a `clip` recording inside the framed scene card with an animated caption pill (the renderer extracts the clip frames at the output fps and swaps them per frame). Legacy screenshot storyboards still render without `--require-clips`; the workflow passes `--require-clips` so screenshot scenes are rejected.
 3. **Outro** — the Helix logo centered with the closing phrase (default: `Come try the workflows now`).
 
 Frames are rendered in headless Chrome/Edge over the Chrome DevTools Protocol (no Playwright or npm dependencies) and piped as JPEG frames into `ffmpeg`. Every visual state is a pure function of time, so renders are deterministic.
@@ -127,16 +127,25 @@ node scripts/promo-video/capture-live-demo.mjs \
 # Capture one or more flows by id or alias
 node scripts/promo-video/capture-live-demo.mjs --out <capture-dir> --flow context-switch
 
-# Discover available flows and aliases
+# Capture from a planner-authored capture plan (with optional per-run custom flows)
+node scripts/promo-video/capture-live-demo.mjs \
+  --out <capture-dir> --plan <artifacts>/promo-video/capture-plan.json \
+  --flows-module <artifacts>/promo-video/custom-flows.mjs \
+  --theme dark --fps 30
+
+# Discover available flows, aliases, and milestones as JSON
+node scripts/promo-video/capture-live-demo.mjs --list-flows --json
+
+# Discover available flows and aliases (human-readable listing)
 node scripts/promo-video/capture-live-demo.mjs --list-flows
 
 # Capture every registered flow (QA sweep)
 node scripts/promo-video/capture-live-demo.mjs --out <capture-dir> --all
 ```
 
-Flags: `--out <dir>`, `--views <list>`, `--flow <id[,id...]>`, `--all`, `--list-flows`, `--theme <dark|light>` (default `dark`), `--fps <n>` (default `30`), `--pace <n>` (default `1`, scales pauses and cursor movement), `--viewport <WxH>` (default `1440x900`), `--device-scale-factor <n>` (default `1.2`), `--no-stills`, `--scenario <name>` (override the scenario for all flows), `--url <existing-app-url>` (skip spawning the mock server), `--browser <path>`.
+Flags: `--out <dir>`, `--plan <path>` (JSON capture plan), `--flows-module <path>` (per-run ESM custom flows module), `--views <list>`, `--flow <id[,id...]>`, `--all`, `--list-flows`, `--json` (with `--list-flows`), `--theme <dark|light>` (default `dark`), `--fps <n>` (default `30`), `--pace <n>` (default `1`, scales pauses and cursor movement), `--viewport <WxH>` (default `1440x900`), `--device-scale-factor <n>` (default `1.2`), `--no-stills`, `--scenario <name>` (override the scenario for all flows), `--url <existing-app-url>` (skip spawning the mock server), `--browser <path>`.
 
-`--views` splits on commas/newlines/semicolons, resolves each entry against flow ids, slugs, views, and aliases (case-insensitive, punctuation-normalized), supports combined phrases that map to multiple flows (for example `Appearance & Theme Generator` resolves to `appearance` and `theme-generator`, and `Terminal/Worktrees` resolves to `terminal` and `worktrees`), deduplicates repeated flows while preserving order, and fails loudly with the unmatched entry names when nothing matches. `--flow` accepts flow ids or exact aliases.
+`--views` splits on commas/newlines/semicolons, resolves each entry against flow ids, slugs, views, and aliases (case-insensitive, punctuation-normalized), supports combined phrases that map to multiple flows (for example `Appearance & Theme Generator` resolves to `appearance` and `theme-generator`, and `Terminal/Worktrees` resolves to `terminal` and `worktrees`), deduplicates repeated flows while preserving order, and fails loudly with the unmatched entry names when nothing matches. `--flow` accepts flow ids or exact aliases. When `--flows-module` is provided, `--views`, `--flow`, `--all`, and `--plan` resolve against the merged custom + built-in registry. `--plan` cannot be combined with `--views`, `--flow`, or `--all`.
 
 ### Flow registry
 
@@ -167,6 +176,72 @@ Scenarios come from `scripts/qa-mock-server.mjs`:
 - `live-context-switch` seeds Simple mode, a Workspace Captain (`cap-switch`), the model handoff chat (`switch-demo`) exposed through the Captain workstreams drawer, and handoff RPC routes for the context-switch flow.
 - `live-overview` seeds Simple mode, reuses the default seeded QA workspace data, exposes the seeded follow-up chat (`overview-chat`) through the Workspace Captain workstreams drawer, and adds focused mock data and routes needed for deterministic overview interactions: open pull requests and issues (list, detail, diffs), scheduled and webhook automations (list, toggle, runs, trigger), chat macros, agent skills, memory config/context/list/retain, `generate_custom_theme` for the AI Theme Designer, a rendered mock browser viewport screenshot and cursor state for `browser_open`/`browser_get_state`, and simulated PowerShell PTY sessions (`pty_create`, `pty_get_scrollback`, `pty_list`, `pty_close`). Product UI code is unchanged.
 
+### Capture planning and per-run custom flows
+
+`capture-live-demo.mjs --plan <path> --flows-module <path>` lets the planner decide the exact recording list before capture and extend or replace flows for a single run without editing tracked files.
+
+Plan JSON schema (`capture-plan.json`):
+
+```json
+{
+  "clips": [
+    {
+      "flow": "chat",
+      "scenario": "live-overview",
+      "pace": 0.9,
+      "aliases": ["custom opener alias"],
+      "trimStartSeconds": 0.5,
+      "trimEndSeconds": 8.0,
+      "label": "Unified Chat",
+      "note": "Story opener"
+    }
+  ],
+  "unsupported": [
+    { "view": "Requested feature", "reason": "No live flow can demonstrate it" }
+  ]
+}
+```
+
+- `clips` is required and non-empty; entries capture in the exact array order. Each entry needs `flow` (flow id, alias, slug, or view); `scenario`, `pace` (0.25-3), `aliases`, `trimStartSeconds`, `trimEndSeconds`, `label`, and `note` are optional per-clip overrides. `trimStartSeconds` and `trimEndSeconds` must be non-negative and ordered when both are present.
+- Plan entries resolve through the built-in flow registry merged with the `--flows-module` custom flows; a custom flow with the same `id` overrides the built-in for that run. Unknown plan flows, duplicate flows, and invalid per-clip overrides fail fast before any browser or mock server launches.
+- `unsupported` entries (strings or `{ view, reason }` objects) are propagated to the combined manifest `unsupported_views` alongside their reasons.
+- Legacy `--views`, `--flow`, and `--all` behavior is unchanged. When `--plan` is given, the plan is authoritative and the capture stage must not invent its own flow list.
+
+Per-run custom flows are authored with the exported helpers in `scripts/promo-video/live-demo-flows.mjs`:
+
+- `defineLiveFlow({ id, slug, view, scenario, description, aliases, defaultDurationSeconds, requiresAdvanced, advancedReason, returnsToSimple, milestones, run })` validates and normalizes one flow. `id` is required (lowercase letters, digits, hyphens); `slug` defaults to `id`; `view`, `scenario`, and `run({ driver, cdp, theme, flow })` are required; `description` defaults to `view`, `aliases` and `milestones` default to `[]`, `defaultDurationSeconds` defaults to `8`, and `returnsToSimple` defaults to `true`. Every flow is stamped with `entryMode: "simple"`. `requiresAdvanced: true` requires a non-empty `advancedReason`; otherwise `advancedReason` normalizes to `null`. `milestones` is an optional string array of beat names used for planning.
+- `createLiveFlowRegistry(extraFlows)` merges custom flows over the built-ins and returns a per-run registry (`flows`, `getFlow`, `resolveFlowsForViews`, `listFlows`, `isCustom`, `formatListing`). A custom flow with an existing `id` overrides the built-in for this run only; omitting `run` reuses the built-in runner (metadata-only override). Invalid definitions and slug collisions throw with a clear `Invalid live flow ...` error.
+- `loadFlowsModule(path)` imports a per-run ESM module whose default export (or named `flows` export) is an array of flow definitions. Modules can import the helpers with a `file://` URL such as `import { defineLiveFlow } from "file:///C:/dev/helix-acp/scripts/promo-video/live-demo-flows.mjs";` or a computed relative `./` import from the artifacts directory; Node ESM requires a `file://` URL for absolute Windows paths. Invalid modules or invalid flows fail fast.
+- `resolvePlanFlows(plan, registry)` resolves plan entries in explicit order; `validateCapturePlan(plan)` validates the plan shape.
+
+A per-run module looks like:
+
+```js
+import { defineLiveFlow } from "file:///C:/dev/helix-acp/scripts/promo-video/live-demo-flows.mjs";
+
+export default [
+  defineLiveFlow({
+    id: "custom-smoke",
+    slug: "custom-smoke",
+    view: "Custom Smoke Flow",
+    scenario: "live-overview",
+    description: "Short custom sequence for this run",
+    aliases: ["smoke custom"],
+    defaultDurationSeconds: 6,
+    milestones: ["open", "result"],
+    run: async ({ driver }) => {
+      await driver.clickSelector('[data-testid="simple-mode-bar"]');
+      await driver.hold(500, "open");
+      await driver.hold(500, "result");
+    },
+  }),
+];
+```
+
+`--list-flows --json` prints the merged flow metadata as a JSON array (id, slug, view, scenario, description, aliases, defaultDurationSeconds, requiresAdvanced, advancedReason, returnsToSimple, milestones, entryMode, custom) for planning. The human-readable `--list-flows` listing format is unchanged (it includes custom flows when `--flows-module` is provided).
+
+In the `feature-promo-video` workflow, the `plan` stage step `plan_capture_shots` (role `video_planner`, no worktree) runs `node scripts/promo-video/capture-live-demo.mjs --list-flows --json`, writes `${{ run.artifactsDir }}/promo-video/capture-plan.json`, and only when a requested view/state is not covered by a built-in flow or needs an exact custom interaction sequence writes `${{ run.artifactsDir }}/promo-video/custom-flows.mjs`. The workflow's optional `instructions` input supplies free-text per-view direction to `plan_capture_shots` (treated as requirements for flow choice, custom flows, trimming, and ordering; instructions win for the referenced view, and unreachable states become per-run custom flows or `unsupported` entries with reasons), is verified by `capture_live_clips` for each instruction-covered view, and is honored by `write_storyboard` in scene order, captions, narration, and trims. Empty `instructions` leave planning, capture, and storyboard behavior exactly as before with no placeholder artifacts. The `capture_live_clips` step then runs `capture-live-demo.mjs --out ... --plan <plan_path> --theme <theme> --fps 30` plus `--flows-module <flows_module_path>` when provided.
+
 ### Outputs and manifest
 
 For each flow, the capture engine cleans and recreates `<out>/<slug>/`:
@@ -176,7 +251,7 @@ For each flow, the capture engine cleans and recreates `<out>/<slug>/`:
 - `raw-frames/`: the original variable-cadence screencast JPEGs.
 - `stills/still-01.jpg` ... `still-04.jpg` plus `contact-sheet.jpg`: representative frames sampled across the suggested trim for planner/reviewer inspection (`--no-stills` skips these).
 
-The combined `<out>/manifest.json` records `entryMode: "simple"`, `theme`, viewport/fps/pace settings, and a `clips` array (one entry per flow) with `flow`, `view`, `slug`, `scenario`, `entryMode`, `finalMode`, `modePolicy`, `clip` (absolute path), `relativeClipPath`, `captureManifest`, `clipDurationSeconds`, `trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `suggestedTrim`, `probe`, `milestones`, `stills`, and `contactSheet`, plus `unsupported_views`.
+The combined `<out>/manifest.json` records `entryMode: "simple"`, `theme`, viewport/fps/pace settings, and a `clips` array (one entry per flow) with `flow`, `view`, `slug`, `scenario`, `entryMode`, `finalMode`, `modePolicy`, `custom` (`true` when the clip uses a flow from the per-run custom module, including metadata-only overrides), `clip` (absolute path), `relativeClipPath`, `captureManifest`, `clipDurationSeconds`, `trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `suggestedTrim`, `probe`, `milestones`, `stills`, and `contactSheet`, plus `unsupported_views`. Plan-captured runs also record top-level `plannedBy: "plan"` and `planPath`, per-clip `pace`, optional `label`/`note`/`aliases` from the plan, and `trimOverridden` plus `trimOverride` when the plan supplied `trimStartSeconds` or `trimEndSeconds`. Plan trim overrides replace the suggested trim in `trimStartSeconds`/`trimEndSeconds`/`durationSeconds` (clamped to the actual clip duration); the original suggestion stays in `suggestedTrim`. Per-flow `capture-manifest.json` files record the same `plannedBy`, `custom`, label/note/aliases, and trim override fields.
 
 Suggested trim calculation (`computeSuggestedTrim`): start at the first milestone minus 1.4s lead-in, end at the last milestone plus 0.5s tail, clamped to the clip and widened to at least 1s if needed; flows with no milestones keep the full clip. Trim windows are suggestions: the planner can choose any `trimStartSeconds` / `trimEndSeconds` inside the clip as long as `durationSeconds` fits inside the trim range.
 
@@ -184,7 +259,7 @@ Suggested trim calculation (`computeSuggestedTrim`): start at the first mileston
 
 1. Create `scripts/promo-video/live-flows/<name>.mjs` exporting an async `run({ driver, cdp, theme, flow })` function. Use the driver helpers (`clickSelector`, `clickText`, `clickAriaLabel`, `typeInto`, `typeText`, `waitForSelector`, `waitForText`, `waitForExpression`, `waitForGone`, `ensureVisible`, `scrollSelectorIntoView`, `hold`, `mark`, `pressKey`). Mark the first meaningful state and the final result with `driver.hold(ms, "milestone-name")` so trim suggestions and reviewer inspection line up with actual interactions.
 2. Start the flow in Simple mode. Prefer Simple mode surfaces: the Simple view switcher (`simple-view-*`), Captain threads switcher and workstreams drawer, Helix app menu > Settings, the `/browse` command for the integrated browser, and the Simple session toolbar expand toggle (`simple-expand-controls-toggle`) for terminal controls. Do not switch to Advanced mode just to reach a sidebar. If (and only if) a specific interaction is genuinely unavailable in Simple mode, set `requiresAdvanced: true` with an `advancedReason`, wrap only those steps with `await driver.withAdvancedMode(async () => { ... })`, and return to Simple mode afterwards unless `returnsToSimple: false` is justified.
-3. Register the flow in `scripts/promo-video/live-demo-flows.mjs` with a unique `id`, `slug`, `view`, `scenario`, `description`, `aliases`, `defaultDurationSeconds` (4-12s), and `run`. Add aliases for the view names users are likely to pass through `--views`. The registry stamps every flow with `entryMode: "simple"`.
+3. Register the flow in `scripts/promo-video/live-demo-flows.mjs` with a unique `id`, `slug`, `view`, `scenario`, `description`, `aliases`, `defaultDurationSeconds` (4-12s), `milestones` (optional string array of beat names), and `run`. Add aliases for the view names users are likely to pass through `--views`. The registry validates and normalizes every flow with `defineLiveFlow` and stamps it with `entryMode: "simple"`. For a single run, author the flow in an untracked per-run module passed with `--flows-module` instead of editing the tracked registry; omit `run` to reuse a built-in runner with overridden metadata.
 4. If the flow needs seeded data or mock RPCs, add minimal seed data/routes to a scenario in `scripts/qa-mock-server.mjs` (prefer extending `live-overview` for overview flows) and keep scenario `uiSettings.uiMode` at `"simple"` for live scenarios. Do not fake UI state with static images or product-code changes; drive real UI interactions against seeded mock responses.
 5. Add focused tests (registry coverage/alias resolution/mode policy in `live-demo-flows.test.mjs`, argument/plan logic and Simple-mode seed script in `capture-live-demo.test.mjs`).
 6. Smoke-capture the flow with `node scripts/promo-video/capture-live-demo.mjs --out <tmp> --flow <id> --no-stills` and inspect `capture-manifest.json` (confirm `entryMode: "simple"`, `finalMode`, and milestone timings).
@@ -192,7 +267,12 @@ Suggested trim calculation (`computeSuggestedTrim`): start at the first mileston
 ### Rerun capture and render
 
 ```bash
-# Recapture after changing a flow or mock seed
+# Recapture after changing a flow or mock seed (planner plan path)
+node scripts/promo-video/capture-live-demo.mjs \
+  --out <run-artifacts>/promo-video/live-clips \
+  --plan <run-artifacts>/promo-video/capture-plan.json \
+  --theme dark --fps 30
+# Or recapture directly from requested views without a plan
 node scripts/promo-video/capture-live-demo.mjs \
   --out <run-artifacts>/promo-video/live-clips --views "<views>" --theme dark --fps 30 --pace 0.9
 
@@ -297,4 +377,4 @@ With `voiceover none` no narration fields are added to the output or metadata; c
 pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/capture-live-demo.test.mjs scripts/promo-video/live-demo-flows.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs scripts/promo-video/check-storyboard-plan.test.mjs
 ```
 
-Rendered MP4s, WAVs, and review artifacts are outputs; do not commit them.
+Rendered MP4s, WAVs, and review artifacts are outputs; do not commit them. The promo capture and flow tests cover `defineLiveFlow` validation and normalization, registry merge and metadata-only overrides, plan resolution ordering and per-clip scenario/pace/trim overrides, unknown plan flow failures, `--flows-module` loading from temp modules, and `--list-flows --json`.

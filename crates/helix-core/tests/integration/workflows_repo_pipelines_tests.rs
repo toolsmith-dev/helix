@@ -2103,6 +2103,43 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     Some(serde_json::json!("en-US-AndrewNeural"))
                 );
 
+                let instructions_input = def
+                    .inputs
+                    .get("instructions")
+                    .expect("promo video workflow must declare an 'instructions' input");
+                assert_eq!(instructions_input.input_type, WorkflowInputType::Text);
+                assert!(!instructions_input.required);
+                assert!(!instructions_input.primary);
+                assert_eq!(
+                    instructions_input.label.as_deref(),
+                    Some("Additional Instructions (optional)")
+                );
+                assert_eq!(instructions_input.default, Some(serde_json::json!("")));
+                assert!(
+                    instructions_input
+                        .placeholder
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("Theme Generator"),
+                    "instructions placeholder must include a per-view example"
+                );
+                assert!(
+                    instructions_input
+                        .placeholder
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("workstreams drawer"),
+                    "instructions placeholder must include a per-view example"
+                );
+                assert!(
+                    instructions_input
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("Optional"),
+                    "instructions input description must explain it is optional"
+                );
+
                 let team = def.team.as_ref().expect("promo video workflow team defaults");
                 assert!(
                     team.preset.is_none(),
@@ -2256,15 +2293,85 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_narration_tools must depend on check_repo_root"
                 );
 
+                let plan_step = find_step("plan_capture_shots");
+                assert_eq!(plan_step.kind, WorkflowStepKind::Agent);
+                assert_eq!(plan_step.role.as_deref(), Some("video_planner"));
+                assert_eq!(plan_step.use_worktree, Some(false));
+                let plan_prompt = plan_step.prompt.as_deref().unwrap_or("");
+                assert!(
+                    plan_prompt.contains("${{ inputs.views }}"),
+                    "planner prompt must reference inputs.views"
+                );
+                assert!(
+                    plan_prompt.contains("node scripts/promo-video/capture-live-demo.mjs --list-flows --json"),
+                    "planner prompt must discover flow metadata via --list-flows --json"
+                );
+                assert!(
+                    plan_prompt.contains("${{ run.artifactsDir }}/promo-video/capture-plan.json"),
+                    "planner prompt must write the capture plan under the run artifacts dir"
+                );
+                assert!(
+                    plan_prompt.contains("${{ run.artifactsDir }}/promo-video/custom-flows.mjs"),
+                    "planner prompt must document the optional per-run custom flows module path"
+                );
+                assert!(
+                    plan_prompt.contains("scripts/promo-video/live-demo-flows.mjs")
+                        && plan_prompt.contains("defineLiveFlow"),
+                    "planner prompt must import the live flow registry helpers for custom flows"
+                );
+                assert!(
+                    plan_prompt.contains("Simple mode")
+                        && plan_prompt.contains("requiresAdvanced")
+                        && plan_prompt.contains("advancedReason"),
+                    "planner prompt must enforce the Simple mode and Advanced exception rule"
+                );
+                assert!(
+                    plan_prompt.contains("exact array order"),
+                    "planner prompt must make the capture order explicit"
+                );
+                assert!(
+                    plan_prompt.contains("unsupported")
+                        && plan_prompt.contains("clear reason"),
+                    "planner prompt must record unsupported requested items with reasons"
+                );
+                assert!(
+                    plan_prompt.contains("${{ inputs.instructions }}"),
+                    "planner prompt must consume inputs.instructions"
+                );
+                assert!(
+                    plan_prompt.contains("the instruction wins for that view")
+                        && plan_prompt.contains("If an instruction asks for a state no built-in flow can reach")
+                        && plan_prompt.contains("under `unsupported` with the reason"),
+                    "planner prompt must resolve view/instruction conflicts and unsupported states"
+                );
+                assert!(
+                    plan_prompt.contains("When the additional instructions are empty"),
+                    "planner prompt must document empty instructions behavior"
+                );
+                let plan_path_out = plan_step
+                    .outputs
+                    .get("plan_path")
+                    .expect("plan step must emit plan_path");
+                assert_eq!(plan_path_out.output_type, WorkflowOutputType::FilePath);
+                assert!(plan_path_out.required);
+                let flows_module_out = plan_step
+                    .outputs
+                    .get("flows_module_path")
+                    .expect("plan step must emit flows_module_path");
+                assert_eq!(flows_module_out.output_type, WorkflowOutputType::FilePath);
+                assert!(!flows_module_out.required);
+                let planned_flows_out = plan_step
+                    .outputs
+                    .get("planned_flows")
+                    .expect("plan step must emit planned_flows");
+                assert_eq!(planned_flows_out.output_type, WorkflowOutputType::StringArray);
+                assert!(planned_flows_out.required);
+
                 let capture = find_step("capture_live_clips");
                 assert_eq!(capture.kind, WorkflowStepKind::Agent);
                 assert_eq!(capture.role.as_deref(), Some("video_engineer"));
                 assert_eq!(capture.use_worktree, Some(false));
                 let capture_prompt = capture.prompt.as_deref().unwrap_or("");
-                assert!(
-                    capture_prompt.contains("${{ inputs.views }}"),
-                    "capture prompt must reference inputs.views"
-                );
                 assert!(
                     capture_prompt.contains("${{ inputs.theme }}"),
                     "capture prompt must reference inputs.theme"
@@ -2274,12 +2381,36 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must run the live capture engine"
                 );
                 assert!(
-                    capture_prompt.contains("--views \"${{ inputs.views }}\""),
-                    "capture prompt must pass requested views to the live capture engine"
+                    capture_prompt.contains("steps.plan_capture_shots.outputs.plan_path"),
+                    "capture prompt must consume the planner capture plan path"
+                );
+                assert!(
+                    capture_prompt.contains("--plan \"${{ steps.plan_capture_shots.outputs.plan_path }}\""),
+                    "capture prompt must pass the capture plan to the live capture engine"
+                );
+                assert!(
+                    capture_prompt.contains("steps.plan_capture_shots.outputs.flows_module_path"),
+                    "capture prompt must consume the optional per-run custom flows module path"
+                );
+                assert!(
+                    capture_prompt.contains("--flows-module \"${{ steps.plan_capture_shots.outputs.flows_module_path }}\""),
+                    "capture prompt must pass the custom flows module when provided"
                 );
                 assert!(
                     capture_prompt.contains("--theme \"${{ inputs.theme }}\""),
                     "capture prompt must pass the video theme to the live capture engine"
+                );
+                assert!(
+                    capture_prompt.contains("--fps 30"),
+                    "capture prompt must pass the output fps to the live capture engine"
+                );
+                assert!(
+                    capture_prompt.contains("must not invent its own list"),
+                    "capture prompt must forbid inventing a separate flow list when the plan exists"
+                );
+                assert!(
+                    !capture_prompt.contains("--views \"${{ inputs.views }}\""),
+                    "capture prompt must not fall back to --views when the plan exists"
                 );
                 assert!(
                     capture_prompt.contains("Page.startScreencast"),
@@ -2294,8 +2425,20 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must verify capture mode metadata"
                 );
                 assert!(
-                    capture_prompt.contains("--list-flows"),
-                    "capture prompt must document flow discovery"
+                    capture_prompt.contains("plannedBy")
+                        && capture_prompt.contains("custom")
+                        && capture_prompt.contains("trimStartSeconds"),
+                    "capture prompt must verify plan manifest metadata"
+                );
+                assert!(
+                    capture_prompt.contains("${{ inputs.instructions }}"),
+                    "capture prompt must consume inputs.instructions"
+                );
+                assert!(
+                    capture_prompt.contains(
+                        "every view referenced by the additional instructions is captured as specified"
+                    ) && capture_prompt.contains("When the additional instructions are empty"),
+                    "capture prompt must verify instruction-covered views and empty instructions behavior"
                 );
                 assert!(
                     capture_prompt.contains("manifest.json"),
@@ -2402,6 +2545,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(storyboard_prompt.contains("helix-promo-video.mp4"));
                 assert!(storyboard_prompt.contains("${{ inputs.voiceover }}"));
                 assert!(storyboard_prompt.contains("${{ inputs.narration_voice }}"));
+                assert!(
+                    storyboard_prompt.contains("${{ inputs.instructions }}"),
+                    "storyboard prompt must consume inputs.instructions"
+                );
+                assert!(
+                    storyboard_prompt.contains("Honor the additional instructions for the referenced views in scene order, captions, narration,")
+                        && storyboard_prompt.contains("and trims.")
+                        && storyboard_prompt.contains("When the additional instructions are empty"),
+                    "storyboard prompt must honor instructions in scene order, captions, narration, and trims"
+                );
                 assert!(storyboard_prompt.contains("narration"));
                 assert!(
                     storyboard_prompt.contains("4-20"),
@@ -2945,7 +3098,17 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     resolved_default.get("narration_voice"),
                     Some(&serde_json::json!("en-US-AndrewNeural"))
                 );
+                assert_eq!(
+                    resolved_default.get("instructions"),
+                    Some(&serde_json::json!(""))
+                );
                 inputs.insert("theme".to_string(), serde_json::json!("light"));
+                inputs.insert(
+                    "instructions".to_string(),
+                    serde_json::json!(
+                        "For Theme Generator, focus on the generated theme preview and skip the color picker"
+                    ),
+                );
                 inputs.insert(
                     "closing_phrase".to_string(),
                     serde_json::json!("Try Helix today"),
@@ -2969,6 +3132,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     resolved_custom.get("narration_voice"),
                     Some(&serde_json::json!("en-GB-SoniaNeural"))
                 );
+                assert_eq!(
+                    resolved_custom.get("instructions"),
+                    Some(&serde_json::json!(
+                        "For Theme Generator, focus on the generated theme preview and skip the color picker"
+                    ))
+                );
 
                 let prepare_step_idx = |step_id: &str| {
                     prepare_stage
@@ -2986,7 +3155,22 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .position(|s| s.id == step_id)
                         .unwrap_or_else(|| panic!("step '{}' not found in workflow", step_id))
                 };
-                assert!(stage_idx("check_build") < stage_idx("capture_live_clips"));
+                let plan_stage_idx = def
+                    .stages
+                    .iter()
+                    .position(|s| s.id == "plan")
+                    .expect("promo video workflow must have a 'plan' stage");
+                let capture_stage_idx = def
+                    .stages
+                    .iter()
+                    .position(|s| s.id == "capture")
+                    .expect("promo video workflow must have a 'capture' stage");
+                assert!(
+                    plan_stage_idx < capture_stage_idx,
+                    "the plan stage must run before the capture stage"
+                );
+                assert!(stage_idx("check_build") < stage_idx("plan_capture_shots"));
+                assert!(stage_idx("plan_capture_shots") < stage_idx("capture_live_clips"));
                 assert!(stage_idx("capture_live_clips") < stage_idx("write_storyboard"));
                 assert!(workflow_step_idx("write_storyboard") < workflow_step_idx("check_storyboard_plan"));
                 assert!(workflow_step_idx("check_storyboard_plan") < workflow_step_idx("render_promo_video"));

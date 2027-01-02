@@ -19,8 +19,9 @@
  *
  * Usage:
  *   node scripts/promo-video/capture-live-demo.mjs --out <dir>
+ *     [--plan <capture-plan.json>] [--flows-module <custom-flows.mjs>]
  *     [--views "Chat, Captain, Mission Control"]
- *     [--flow context-switch] [--all] [--list-flows]
+ *     [--flow context-switch] [--all] [--list-flows] [--json]
  *     [--theme dark|light] [--scenario <name>]
  *     [--url <http://host:port>] [--viewport 1440x900]
  *     [--device-scale-factor 1.2] [--fps 30] [--pace 1]
@@ -34,12 +35,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LIVE_CAPTURE_MODE_POLICY,
-  LIVE_FLOWS,
   computeSuggestedTrim,
+  createLiveFlowRegistry,
   formatFlowListing,
   getFlowModePlan,
   getLiveFlow,
-  resolveFlowsForViews,
+  getPlanUnsupported,
+  loadFlowsModule,
+  resolvePlanFlows,
+  validateCapturePlan,
 } from "./live-demo-flows.mjs";
 import { createLiveDriver } from "./live-driver.mjs";
 
@@ -124,6 +128,85 @@ const CURSOR_OVERLAY_SCRIPT = `
 })();
 `;
 
+/** Print flow metadata as the JSON array consumed by the capture planner. */
+export function listLiveFlowsJson(registry = createLiveFlowRegistry([])) {
+  return registry.listFlows().map((flow) => ({
+    ...flow,
+    custom: registry.isCustom(flow.id),
+  }));
+}
+
+function applyFlowSelections(opts, registry, selectionEntries) {
+  const selectedFlowIds = [];
+  for (const selection of selectionEntries ?? []) {
+    if (selection.type === "flow") {
+      for (const part of selection.parts) {
+        const flow = registry.getFlow(part);
+        if (!flow) {
+          throw new Error(
+            `Invalid --flow "${part}" (supported: ${registry.flows.map((item) => item.id).join(", ")})`,
+          );
+        }
+        selectedFlowIds.push(flow.id);
+      }
+    } else if (selection.type === "views") {
+      const { flows, unmatched } = registry.resolveFlowsForViews(selection.raw);
+      if (unmatched.length > 0) {
+        throw new Error(
+          `Unknown --views ${unmatched.map((item) => `"${item}"`).join(", ")} (no live flow matches; supported: ${registry.flows.map((item) => item.id).join(", ")})`,
+        );
+      }
+      for (const flow of flows) selectedFlowIds.push(flow.id);
+    } else if (selection.type === "all") {
+      for (const flow of registry.flows) selectedFlowIds.push(flow.id);
+    }
+  }
+  const deduped = [];
+  const seen = new Set();
+  for (const flowId of selectedFlowIds) {
+    if (seen.has(flowId)) continue;
+    seen.add(flowId);
+    deduped.push(flowId);
+  }
+  return deduped;
+}
+
+function resolveOptionsAgainstRegistry(opts, registry, { allowDefault = true } = {}) {
+  opts.registry = registry;
+  if (opts.plan) {
+    const entries = resolvePlanFlows(opts.plan, registry);
+    opts.planEntries = entries;
+    opts.flowEntries = entries;
+    opts.flows = entries.map((entry) => entry.flow.id);
+    opts.flow = opts.flows[0] ?? null;
+    return opts;
+  }
+  const deduped = applyFlowSelections(opts, registry, opts.flowSelections);
+  if (deduped.length === 0 && allowDefault) deduped.push(LIVE_FLOW);
+  opts.flows = deduped;
+  opts.flow = deduped[0] ?? null;
+  opts.planEntries = null;
+  opts.flowEntries = deduped.map((flowId) => ({
+    flow: registry.getFlow(flowId),
+    flowId,
+    custom: registry.isCustom(flowId),
+  }));
+  return opts;
+}
+
+/**
+ * Load an optional per-run custom flows module and resolve selections/plan
+ * against the merged registry. Fails fast before any browser launches.
+ */
+export async function prepareCaptureOptions(opts) {
+  if (opts.registry) return opts;
+  const extraFlows = opts.flowsModulePath ? await loadFlowsModule(opts.flowsModulePath) : [];
+  const registry = createLiveFlowRegistry(extraFlows);
+  return resolveOptionsAgainstRegistry(opts, registry, {
+    allowDefault: !opts.listFlows && !opts.help,
+  });
+}
+
 export function parseArgs(argv) {
   const opts = {
     outDir: path.resolve("live-demo-capture"),
@@ -142,10 +225,18 @@ export function parseArgs(argv) {
     browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
     stills: true,
     listFlows: false,
+    json: false,
+    planPath: null,
+    plan: null,
+    planEntries: null,
+    flowsModulePath: null,
+    registry: null,
+    flowEntries: null,
+    flowSelections: [],
     help: false,
     entryMode: LIVE_CAPTURE_START_MODE,
   };
-  const selectedFlowIds = [];
+  const flowSelections = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -182,35 +273,47 @@ export function parseArgs(argv) {
         if (parts.length === 0) {
           throw new Error(`Invalid --flow "${raw}"`);
         }
-        for (const part of parts) {
-          const flow = getLiveFlow(part);
-          if (!flow) {
-            throw new Error(
-              `Invalid --flow "${part}" (supported: ${LIVE_FLOWS.map((item) => item.id).join(", ")})`,
-            );
-          }
-          selectedFlowIds.push(flow.id);
-        }
+        flowSelections.push({ type: "flow", parts });
         break;
       }
       case "--views": {
         const raw = nextVal();
         opts.views = raw;
-        const { flows, unmatched } = resolveFlowsForViews(raw);
-        if (unmatched.length > 0) {
-          throw new Error(
-            `Unknown --views ${unmatched.map((item) => `"${item}"`).join(", ")} (no live flow matches; supported: ${LIVE_FLOWS.map((item) => item.id).join(", ")})`,
-          );
-        }
-        for (const flow of flows) selectedFlowIds.push(flow.id);
+        flowSelections.push({ type: "views", raw });
         break;
       }
       case "--all":
-        for (const flow of LIVE_FLOWS) selectedFlowIds.push(flow.id);
+        flowSelections.push({ type: "all" });
         break;
       case "--list-flows":
         opts.listFlows = true;
         break;
+      case "--json":
+        opts.json = true;
+        break;
+      case "--plan": {
+        const planPath = path.resolve(nextVal());
+        let parsed;
+        try {
+          parsed = JSON.parse(fs.readFileSync(planPath, "utf-8"));
+        } catch (err) {
+          throw new Error(
+            `Failed to read --plan "${planPath}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        validateCapturePlan(parsed);
+        opts.planPath = planPath;
+        opts.plan = parsed;
+        break;
+      }
+      case "--flows-module": {
+        const modulePath = path.resolve(nextVal());
+        if (!fs.existsSync(modulePath)) {
+          throw new Error(`Flows module not found: ${modulePath}`);
+        }
+        opts.flowsModulePath = modulePath;
+        break;
+      }
       case "--theme": {
         const value = nextVal().trim().toLowerCase();
         if (value !== "dark" && value !== "light") {
@@ -268,21 +371,27 @@ export function parseArgs(argv) {
     }
   }
 
-  const deduped = [];
-  const seen = new Set();
-  for (const flowId of selectedFlowIds) {
-    if (seen.has(flowId)) continue;
-    seen.add(flowId);
-    deduped.push(flowId);
+  opts.flowSelections = flowSelections;
+  if (opts.json && !opts.listFlows) {
+    throw new Error("--json is only supported with --list-flows");
   }
-  if (opts.listFlows || opts.help) {
-    opts.flows = deduped;
-    opts.flow = deduped[0] ?? null;
+  if (opts.plan && flowSelections.length > 0) {
+    throw new Error("--plan cannot be combined with --views, --flow, or --all");
+  }
+  if (opts.help) {
+    opts.flows = [];
+    opts.flow = null;
     return opts;
   }
-  if (deduped.length === 0) deduped.push(LIVE_FLOW);
-  opts.flows = deduped;
-  opts.flow = deduped[0] ?? null;
+  if (opts.listFlows || opts.flowsModulePath) {
+    if (!opts.flowsModulePath) {
+      resolveOptionsAgainstRegistry(opts, createLiveFlowRegistry([]), {
+        allowDefault: false,
+      });
+    }
+    return opts;
+  }
+  resolveOptionsAgainstRegistry(opts, createLiveFlowRegistry([]));
   return opts;
 }
 
@@ -340,18 +449,33 @@ export function selectFramesForConstantFps({
  */
 export function planCaptureRuns({
   outDir,
-  flowIds,
+  flowIds = [],
+  entries = null,
   theme = "dark",
   scenarioOverride = null,
 }) {
-  if (!Array.isArray(flowIds) || flowIds.length === 0) {
+  let resolvedEntries = [];
+  if (Array.isArray(entries) && entries.length > 0) {
+    resolvedEntries = entries;
+  } else {
+    const list = Array.isArray(flowIds) ? flowIds : [];
+    if (list.length === 0) {
+      throw new Error("planCaptureRuns requires at least one flow id");
+    }
+    for (const raw of list) {
+      const flow = getLiveFlow(raw);
+      if (!flow) throw new Error(`Unknown live flow: ${raw}`);
+      resolvedEntries.push({ flow, flowId: flow.id, custom: false });
+    }
+  }
+  if (resolvedEntries.length === 0) {
     throw new Error("planCaptureRuns requires at least one flow id");
   }
   const runs = [];
   const seen = new Set();
-  for (const raw of flowIds) {
-    const flow = getLiveFlow(raw);
-    if (!flow) throw new Error(`Unknown live flow: ${raw}`);
+  for (const entry of resolvedEntries) {
+    const flow = entry?.flow;
+    if (!flow) throw new Error(`Unknown live flow: ${entry?.flowId ?? ""}`);
     if (seen.has(flow.id)) continue;
     seen.add(flow.id);
     const runDir = path.join(outDir, flow.slug);
@@ -360,13 +484,20 @@ export function planCaptureRuns({
       flow,
       slug: flow.slug,
       view: flow.view,
-      scenario: scenarioOverride || flow.scenario,
+      scenario: entry.scenario ?? scenarioOverride ?? flow.scenario,
       theme,
       outDir: runDir,
       clipPath: path.join(runDir, "live-clip.mp4"),
       captureManifestPath: path.join(runDir, "capture-manifest.json"),
       entryMode: flow.entryMode,
       modePolicy: getFlowModePlan(flow),
+      custom: Boolean(entry.custom),
+      pace: entry.pace ?? null,
+      trimStartSeconds: entry.trimStartSeconds ?? null,
+      trimEndSeconds: entry.trimEndSeconds ?? null,
+      label: entry.label ?? null,
+      note: entry.note ?? null,
+      aliases: entry.aliases ?? null,
     });
   }
   return runs;
@@ -378,11 +509,16 @@ function printUsage() {
 Zero-dependency live UI capture (CDP Page.startScreencast + synthetic cursor).
 
 Selection:
+  --plan <path>                  JSON capture plan ({ clips: [...] }) captured in
+                                 the explicit plan order with per-clip overrides
+  --flows-module <path>          ESM module exporting per-run custom flows
+                                 (default-export array or named 'flows')
   --views <list>                 Comma-separated requested views/features;
                                  aliases are resolved through the flow registry
   --flow <id[,id...]>            One or more flow ids or aliases
   --all                          Capture every registered live flow
   --list-flows                   Print the available live flows and exit
+  --json                         With --list-flows, print flow metadata JSON
 
 Output:
   --out <DIR>                    Root output directory. Each flow writes
@@ -907,6 +1043,7 @@ let activeCleanup = null;
 
 async function captureSingleFlow({ run, opts, browserPath }) {
   const flow = run.flow;
+  const pace = run.pace ?? opts.pace;
   fs.rmSync(run.outDir, { recursive: true, force: true });
   fs.mkdirSync(run.outDir, { recursive: true });
   const rawDir = path.join(run.outDir, "raw-frames");
@@ -1047,7 +1184,7 @@ async function captureSingleFlow({ run, opts, browserPath }) {
       console.log(`LIVE_CAPTURE_MILESTONE ${name} ${atSeconds.toFixed(2)}s`);
     };
 
-    const driver = createLiveDriver(cdp, { pace: opts.pace, mark });
+    const driver = createLiveDriver(cdp, { pace, mark });
     console.log(`LIVE_CAPTURE_FLOW ${flow.id} start`);
     await flow.run({ driver, cdp, theme: run.theme, flow });
     const finalMode = (await driver.isSimpleMode()) ? "simple" : "advanced";
@@ -1076,6 +1213,23 @@ async function captureSingleFlow({ run, opts, browserPath }) {
       milestones,
       clipDurationSeconds: encoded.durationSeconds,
     });
+    const trimStartOverride = run.trimStartSeconds ?? null;
+    const trimEndOverride = run.trimEndSeconds ?? null;
+    const trimOverridden = trimStartOverride !== null || trimEndOverride !== null;
+    let effectiveStart = trimStartOverride ?? suggestedTrim.startSeconds;
+    let effectiveEnd = trimEndOverride ?? suggestedTrim.endSeconds;
+    effectiveStart = Math.min(Math.max(0, effectiveStart), encoded.durationSeconds);
+    effectiveEnd = Math.min(Math.max(effectiveStart, effectiveEnd), encoded.durationSeconds);
+    if (effectiveEnd <= effectiveStart) {
+      effectiveStart = suggestedTrim.startSeconds;
+      effectiveEnd = suggestedTrim.endSeconds;
+    }
+    const round3 = (value) => Number(value.toFixed(3));
+    const effectiveTrim = {
+      startSeconds: round3(effectiveStart),
+      endSeconds: round3(effectiveEnd),
+      durationSeconds: round3(effectiveEnd - effectiveStart),
+    };
     let stills = [];
     let contactSheet = null;
     if (opts.stills) {
@@ -1083,7 +1237,7 @@ async function captureSingleFlow({ run, opts, browserPath }) {
         const extracted = extractStillsAndContactSheet(
           encoded.clipPath,
           run.outDir,
-          suggestedTrim,
+          effectiveTrim,
         );
         stills = extracted.stills;
         contactSheet = extracted.contactSheet;
@@ -1099,6 +1253,11 @@ async function captureSingleFlow({ run, opts, browserPath }) {
       view: flow.view,
       slug: flow.slug,
       description: flow.description,
+      plannedBy: opts.plan ? "plan" : null,
+      custom: Boolean(run.custom),
+      ...(run.label != null ? { label: run.label } : {}),
+      ...(run.note != null ? { note: run.note } : {}),
+      ...(run.aliases != null ? { aliases: run.aliases } : {}),
       capturedAt: new Date().toISOString(),
       url: targetUrl,
       scenario: opts.url ? null : run.scenario,
@@ -1113,7 +1272,7 @@ async function captureSingleFlow({ run, opts, browserPath }) {
         deviceScaleFactor: opts.deviceScaleFactor,
         requestedFrameSize: { width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT },
         fps: opts.fps,
-        pace: opts.pace,
+        pace,
         theme: run.theme,
         entryMode,
       },
@@ -1123,10 +1282,14 @@ async function captureSingleFlow({ run, opts, browserPath }) {
       clipDurationSeconds: encoded.durationSeconds,
       liveClip: encoded.clipPath,
       clip: encoded.clipPath,
-      trimStartSeconds: suggestedTrim.startSeconds,
-      trimEndSeconds: suggestedTrim.endSeconds,
-      durationSeconds: suggestedTrim.durationSeconds,
+      trimStartSeconds: effectiveTrim.startSeconds,
+      trimEndSeconds: effectiveTrim.endSeconds,
+      durationSeconds: effectiveTrim.durationSeconds,
       suggestedTrim,
+      trimOverridden,
+      trimOverride: trimOverridden
+        ? { trimStartSeconds: trimStartOverride, trimEndSeconds: trimEndOverride }
+        : null,
       probe,
       milestones: milestones.map((entry) => ({
         name: entry.name,
@@ -1161,14 +1324,20 @@ async function main(argv) {
     printUsage();
     return;
   }
+  await prepareCaptureOptions(opts);
   if (opts.listFlows) {
-    console.log(formatFlowListing());
+    if (opts.json) {
+      console.log(JSON.stringify(listLiveFlowsJson(opts.registry), null, 2));
+    } else {
+      console.log(formatFlowListing(opts.registry.flows));
+    }
     return;
   }
   const browserPath = discoverBrowser(opts.browser);
   const runs = planCaptureRuns({
     outDir: opts.outDir,
     flowIds: opts.flows,
+    entries: opts.plan ? opts.planEntries : opts.flowEntries,
     theme: opts.theme,
     scenarioOverride: opts.scenario,
   });
@@ -1188,8 +1357,12 @@ async function main(argv) {
     captured.push(manifest);
   }
 
+  const unsupportedViews = [
+    ...new Set([...opts.unmatchedViews, ...getPlanUnsupported(opts.plan)]),
+  ];
   const rootManifest = {
     capturedAt: new Date().toISOString(),
+    ...(opts.plan ? { plannedBy: "plan", planPath: opts.planPath } : {}),
     entryMode: LIVE_CAPTURE_START_MODE,
     theme: opts.theme,
     viewportCss: { width: opts.width, height: opts.height },
@@ -1205,6 +1378,10 @@ async function main(argv) {
       entryMode: manifest.entryMode,
       finalMode: manifest.finalMode,
       modePolicy: manifest.modePolicy,
+      custom: manifest.custom,
+      ...(manifest.label != null ? { label: manifest.label } : {}),
+      ...(manifest.note != null ? { note: manifest.note } : {}),
+      ...(manifest.aliases != null ? { aliases: manifest.aliases } : {}),
       clip: manifest.liveClip,
       relativeClipPath: path.relative(opts.outDir, manifest.liveClip),
       captureManifest: path.join(path.dirname(manifest.liveClip), "capture-manifest.json"),
@@ -1212,13 +1389,16 @@ async function main(argv) {
       trimStartSeconds: manifest.trimStartSeconds,
       trimEndSeconds: manifest.trimEndSeconds,
       durationSeconds: manifest.durationSeconds,
+      trimOverridden: manifest.trimOverridden,
+      trimOverride: manifest.trimOverride,
+      pace: manifest.capture?.pace ?? opts.pace,
       suggestedTrim: manifest.suggestedTrim,
       probe: manifest.probe,
       milestones: manifest.milestones,
       stills: manifest.stills,
       contactSheet: manifest.contactSheet,
     })),
-    unsupported_views: opts.unmatchedViews,
+    unsupported_views: unsupportedViews,
   };
   const rootManifestPath = path.join(opts.outDir, "manifest.json");
   fs.writeFileSync(rootManifestPath, JSON.stringify(rootManifest, null, 2), "utf-8");

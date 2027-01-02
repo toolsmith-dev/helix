@@ -23,8 +23,16 @@
  * mode. Flows that genuinely need an Advanced-only interaction must switch
  * explicitly inside the runner and return to Simple mode afterwards where
  * sensible.
+ *
+ * Per-run custom flows can be authored with `defineLiveFlow` and merged over
+ * the built-ins with `createLiveFlowRegistry` (or loaded from an ESM module
+ * with `loadFlowsModule`). Capture plans resolve their clips against the
+ * merged registry with `resolvePlanFlows`.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runContextSwitchFlow } from "./live-flows/context-switch.mjs";
 import {
   runCaptainFlow,
@@ -326,19 +334,150 @@ export const LIVE_CAPTURE_MODE_POLICY = {
     "Every live demo flow starts in Simple mode, the default Helix experience. Only switch to Advanced mode for an interaction that Simple mode cannot expose, and return to Simple mode afterwards where sensible.",
 };
 
-/** Normalize flow mode metadata and enforce the Simple-mode start policy. */
-function normalizeFlowEntry(flow) {
+const LIVE_FLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function cleanFlowStringList(value, label, flowId) {
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid live flow "${flowId}": \`${label}\` must be an array of strings`);
+  }
+  const result = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (typeof item !== "string" || item.trim() === "") {
+      throw new Error(`Invalid live flow "${flowId}": \`${label}\` must contain only non-empty strings`);
+    }
+    const trimmed = item.trim();
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Validate and normalize a live flow definition (or a metadata override of an
+ * existing flow when `base` is provided). Every flow starts in Simple mode and
+ * mode metadata is normalized through the existing capture mode policy.
+ */
+export function defineLiveFlow(definition, { base = null } = {}) {
+  if (!isPlainObject(definition)) {
+    throw new Error("Invalid live flow: definition must be an object");
+  }
+  const source = {};
+  if (base && isPlainObject(base)) {
+    for (const [key, value] of Object.entries(base)) source[key] = value;
+  }
+  for (const [key, value] of Object.entries(definition)) {
+    if (value !== undefined) source[key] = value;
+  }
+
+  const rawId = typeof source.id === "string" ? source.id.trim() : "";
+  if (!rawId) {
+    throw new Error('Invalid live flow: missing required non-empty string "id"');
+  }
+  if (!LIVE_FLOW_ID_PATTERN.test(rawId)) {
+    throw new Error(
+      `Invalid live flow "${rawId}": "id" must use lowercase letters, digits, or hyphens`,
+    );
+  }
+
+  const rawSlug = source.slug === undefined ? rawId : source.slug;
+  if (typeof rawSlug !== "string" || rawSlug.trim() === "") {
+    throw new Error(`Invalid live flow "${rawId}": "slug" must be a non-empty string`);
+  }
+  const slug = rawSlug.trim();
+  if (!LIVE_FLOW_ID_PATTERN.test(slug)) {
+    throw new Error(
+      `Invalid live flow "${rawId}": "slug" must use lowercase letters, digits, or hyphens`,
+    );
+  }
+
+  if (typeof source.view !== "string" || source.view.trim() === "") {
+    throw new Error(`Invalid live flow "${rawId}": missing required non-empty string "view"`);
+  }
+  const view = source.view.trim();
+
+  if (typeof source.scenario !== "string" || source.scenario.trim() === "") {
+    throw new Error(`Invalid live flow "${rawId}": missing required non-empty string "scenario"`);
+  }
+  const scenario = source.scenario.trim();
+
+  if (source.description !== undefined && typeof source.description !== "string") {
+    throw new Error(`Invalid live flow "${rawId}": "description" must be a string`);
+  }
+  const description =
+    typeof source.description === "string" && source.description.trim() !== ""
+      ? source.description.trim()
+      : view;
+
+  const aliases =
+    source.aliases === undefined ? [] : cleanFlowStringList(source.aliases, "aliases", rawId);
+
+  const defaultDurationSeconds =
+    source.defaultDurationSeconds === undefined ? 8 : source.defaultDurationSeconds;
+  if (
+    typeof defaultDurationSeconds !== "number" ||
+    !Number.isFinite(defaultDurationSeconds) ||
+    defaultDurationSeconds <= 0
+  ) {
+    throw new Error(
+      `Invalid live flow "${rawId}": "defaultDurationSeconds" must be a positive number`,
+    );
+  }
+
+  if (source.requiresAdvanced !== undefined && typeof source.requiresAdvanced !== "boolean") {
+    throw new Error(`Invalid live flow "${rawId}": "requiresAdvanced" must be a boolean`);
+  }
+  const requiresAdvanced = source.requiresAdvanced === true;
+  let advancedReason = null;
+  if (requiresAdvanced) {
+    if (typeof source.advancedReason !== "string" || source.advancedReason.trim() === "") {
+      throw new Error(
+        `Invalid live flow "${rawId}": "requiresAdvanced: true" requires a non-empty "advancedReason"`,
+      );
+    }
+    advancedReason = source.advancedReason.trim();
+  }
+
+  if (source.returnsToSimple !== undefined && typeof source.returnsToSimple !== "boolean") {
+    throw new Error(`Invalid live flow "${rawId}": "returnsToSimple" must be a boolean`);
+  }
+  const returnsToSimple = source.returnsToSimple !== false;
+
+  const milestones =
+    source.milestones === undefined
+      ? []
+      : cleanFlowStringList(source.milestones, "milestones", rawId);
+
+  if (typeof source.run !== "function") {
+    throw new Error(
+      `Invalid live flow "${rawId}": missing required run({ driver, cdp, theme, flow }) function`,
+    );
+  }
+
   return {
-    ...flow,
+    ...source,
+    id: rawId,
+    slug,
+    view,
+    scenario,
+    description,
+    aliases,
+    defaultDurationSeconds,
+    requiresAdvanced,
+    advancedReason,
+    returnsToSimple,
+    milestones,
     entryMode: LIVE_CAPTURE_MODE_POLICY.startMode,
-    requiresAdvanced: flow.requiresAdvanced === true,
-    advancedReason:
-      flow.requiresAdvanced === true ? (flow.advancedReason ?? null) : null,
-    returnsToSimple: flow.returnsToSimple !== false,
+    run: source.run,
   };
 }
 
-export const LIVE_FLOWS = RAW_LIVE_FLOWS.map(normalizeFlowEntry);
+export const LIVE_FLOWS = RAW_LIVE_FLOWS.map((flow) => defineLiveFlow(flow));
 
 const LIVE_FLOW_BY_ID = new Map(LIVE_FLOWS.map((flow) => [flow.id, flow]));
 
@@ -375,20 +514,21 @@ function flowMatchKeys(flow) {
 }
 
 /** Return flow metadata without runner functions (safe for logs/tests). */
-export function listLiveFlows() {
-  return LIVE_FLOWS.map(({ run: _run, ...meta }) => ({
+export function listLiveFlows(flows = LIVE_FLOWS) {
+  return flows.map(({ run: _run, ...meta }) => ({
     ...meta,
     aliases: [...meta.aliases],
+    milestones: [...(meta.milestones ?? [])],
   }));
 }
 
-/** Resolve a flow id, slug, view, or alias to a single flow entry. */
-export function getLiveFlow(value) {
+function resolveFlowFromList(flows, byId, value) {
+  const raw = String(value ?? "").trim();
   const query = normalizePhrase(value);
-  if (!query) return null;
-  const byId = LIVE_FLOW_BY_ID.get(String(value).trim());
-  if (byId) return byId;
-  const exact = LIVE_FLOWS.filter((flow) => flowMatchKeys(flow).includes(query));
+  if (!raw && !query) return null;
+  const byIdHit = byId.get(raw);
+  if (byIdHit) return byIdHit;
+  const exact = flows.filter((flow) => flowMatchKeys(flow).includes(query));
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) {
     return exact.find((flow) => flow.id === query) ?? null;
@@ -396,38 +536,39 @@ export function getLiveFlow(value) {
   return null;
 }
 
+/** Resolve a flow id, slug, view, or alias to a single flow entry. */
+export function getLiveFlow(value) {
+  return resolveFlowFromList(LIVE_FLOWS, LIVE_FLOW_BY_ID, value);
+}
+
 /** Return match keys for a flow (exported for tests). */
 export function getFlowMatchKeys(flow) {
   return flowMatchKeys(flow);
 }
 
-function matchFlowsForView(view) {
+function matchFlowsForViewInList(view, flows) {
   const query = normalizePhrase(view);
   if (!query) return [];
-  const exact = LIVE_FLOWS.filter((flow) => flowMatchKeys(flow).includes(query));
+  const exact = flows.filter((flow) => flowMatchKeys(flow).includes(query));
   if (exact.length > 0) return exact;
   const padded = ` ${query} `;
-  return LIVE_FLOWS.filter((flow) =>
+  return flows.filter((flow) =>
     flowMatchKeys(flow)
       .filter((key) => key.length >= 3)
       .some((key) => padded.includes(` ${key} `)),
   );
 }
 
-/**
- * Resolve a comma/newline-separated views input into an ordered, deduplicated
- * list of live flows plus any entries that matched no flow.
- */
-export function resolveFlowsForViews(viewsInput) {
+function resolveFlowsForViewsInList(viewsInput, flows) {
   const rawEntries = Array.isArray(viewsInput)
     ? viewsInput
     : String(viewsInput ?? "").split(/[,\n;]+/);
   const entries = rawEntries.map((entry) => String(entry).trim()).filter(Boolean);
-  const flows = [];
+  const resolved = [];
   const seen = new Set();
   const unmatched = [];
   for (const entry of entries) {
-    const matched = matchFlowsForView(entry);
+    const matched = matchFlowsForViewInList(entry, flows);
     if (matched.length === 0) {
       unmatched.push(entry);
       continue;
@@ -435,10 +576,292 @@ export function resolveFlowsForViews(viewsInput) {
     for (const flow of matched) {
       if (seen.has(flow.id)) continue;
       seen.add(flow.id);
-      flows.push(flow);
+      resolved.push(flow);
     }
   }
-  return { flows, unmatched };
+  return { flows: resolved, unmatched };
+}
+
+/**
+ * Resolve a comma/newline-separated views input into an ordered, deduplicated
+ * list of live flows plus any entries that matched no flow.
+ */
+export function resolveFlowsForViews(viewsInput) {
+  return resolveFlowsForViewsInList(viewsInput, LIVE_FLOWS);
+}
+
+/**
+ * Build a per-run flow registry by merging custom flows over the built-ins.
+ * A custom flow with an existing id overrides that built-in for this run only;
+ * omitting `run` on an override reuses the built-in runner (metadata-only
+ * override). Custom flows are validated with `defineLiveFlow`.
+ */
+export function createLiveFlowRegistry(extraFlows = []) {
+  if (extraFlows === undefined || extraFlows === null) extraFlows = [];
+  if (!Array.isArray(extraFlows)) {
+    throw new Error("Invalid custom flows: expected an array of flow definitions");
+  }
+  const byId = new Map(LIVE_FLOWS.map((flow) => [flow.id, flow]));
+  const customIds = new Set();
+  extraFlows.forEach((raw, index) => {
+    if (!isPlainObject(raw)) {
+      throw new Error(`Invalid live flow at index ${index}: definition must be an object`);
+    }
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!rawId) {
+      throw new Error(`Invalid live flow at index ${index}: missing required non-empty string "id"`);
+    }
+    const base = byId.get(rawId) ?? null;
+    const flow = defineLiveFlow(raw, { base });
+    for (const existing of byId.values()) {
+      if (existing.id !== flow.id && existing.slug === flow.slug) {
+        throw new Error(
+          `Invalid live flow "${flow.id}": slug "${flow.slug}" is already used by flow "${existing.id}"`,
+        );
+      }
+    }
+    byId.set(flow.id, flow);
+    customIds.add(flow.id);
+  });
+  const flows = [...byId.values()];
+  const registryById = new Map(flows.map((flow) => [flow.id, flow]));
+  return {
+    flows,
+    isCustom(id) {
+      return customIds.has(id);
+    },
+    listFlows() {
+      return listLiveFlows(flows);
+    },
+    getFlow(value) {
+      return resolveFlowFromList(flows, registryById, value);
+    },
+    resolveFlowsForViews(viewsInput) {
+      return resolveFlowsForViewsInList(viewsInput, flows);
+    },
+    formatListing() {
+      return formatFlowListing(flows);
+    },
+  };
+}
+
+const nativeRequire = (() => {
+  try {
+    const builtin =
+      typeof process.getBuiltinModule === "function"
+        ? process.getBuiltinModule("node:module")
+        : null;
+    return builtin?.createRequire ? builtin.createRequire(import.meta.url) : null;
+  } catch {
+    return null;
+  }
+})();
+
+/**
+ * Load a per-run custom flows ESM module. Accepts a module that default-exports
+ * an array of flow definitions or exports a named `flows` array.
+ */
+export async function loadFlowsModule(modulePath) {
+  const rawPath = String(modulePath ?? "").trim();
+  if (!rawPath) throw new Error("loadFlowsModule requires a module path");
+  const resolved = path.resolve(rawPath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Flows module not found: ${resolved}`);
+  }
+  if (!fs.statSync(resolved).isFile()) {
+    throw new Error(`Flows module is not a file: ${resolved}`);
+  }
+  let mod;
+  try {
+    mod = await import(/* @vite-ignore */ pathToFileURL(resolved).href);
+  } catch (importError) {
+    if (!nativeRequire) {
+      throw new Error(
+        `Failed to load flows module ${resolved}: ${importError instanceof Error ? importError.message : String(importError)}`,
+      );
+    }
+    try {
+      mod = nativeRequire(resolved);
+    } catch (requireError) {
+      throw new Error(
+        `Failed to load flows module ${resolved}: ${requireError instanceof Error ? requireError.message : String(requireError)}`,
+      );
+    }
+  }
+  const exported = mod.default !== undefined ? mod.default : mod.flows;
+  if (!Array.isArray(exported)) {
+    throw new Error(
+      `Flows module ${resolved} must default-export an array of flows or export a named \`flows\` array`,
+    );
+  }
+  return exported;
+}
+
+/** Validate the top-level shape of a capture plan JSON object. */
+export function validateCapturePlan(plan) {
+  if (!isPlainObject(plan)) {
+    throw new Error("Invalid capture plan: expected a JSON object");
+  }
+  if (!Array.isArray(plan.clips)) {
+    throw new Error("Invalid capture plan: `clips` must be an array");
+  }
+  if (plan.clips.length === 0) {
+    throw new Error("Invalid capture plan: `clips` must contain at least one clip");
+  }
+  getPlanUnsupported(plan);
+  return plan;
+}
+
+/**
+ * Normalize optional `unsupported` entries from a capture plan into strings
+ * recorded in the combined capture manifest (`unsupported_views`).
+ */
+export function getPlanUnsupported(plan) {
+  if (!plan || !Array.isArray(plan.unsupported)) return [];
+  return plan.unsupported.map((item, index) => {
+    if (typeof item === "string" && item.trim() !== "") return item.trim();
+    if (isPlainObject(item) && typeof item.view === "string" && item.view.trim() !== "") {
+      const view = item.view.trim();
+      const reason = typeof item.reason === "string" ? item.reason.trim() : "";
+      return reason ? `${view}: ${reason}` : view;
+    }
+    throw new Error(
+      `Invalid capture plan: unsupported[${index}] must be a non-empty string or { view, reason }`,
+    );
+  });
+}
+
+function cleanPlanStringList(value, label, position) {
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid capture plan: clip ${position} \`${label}\` must be an array of strings`);
+  }
+  const result = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item.trim() === "") {
+      throw new Error(
+        `Invalid capture plan: clip ${position} \`${label}\` must contain only non-empty strings`,
+      );
+    }
+    const trimmed = item.trim();
+    if (!result.includes(trimmed)) result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Resolve capture plan entries in explicit plan order against a flow registry.
+ * Throws on unknown flows, duplicate flows, or invalid per-clip overrides.
+ */
+export function resolvePlanFlows(plan, registry = createLiveFlowRegistry([])) {
+  validateCapturePlan(plan);
+  const entries = [];
+  const seen = new Set();
+  plan.clips.forEach((clip, index) => {
+    const position = index + 1;
+    if (!isPlainObject(clip)) {
+      throw new Error(`Invalid capture plan: clip ${position} must be an object`);
+    }
+    const flowRef = typeof clip.flow === "string" ? clip.flow.trim() : "";
+    if (!flowRef) {
+      throw new Error(`Invalid capture plan: clip ${position} requires a non-empty \`flow\` string`);
+    }
+    const flow = registry.getFlow(flowRef);
+    if (!flow) {
+      throw new Error(
+        `Unknown plan flow "${flowRef}" (clip ${position}; supported: ${registry.flows.map((item) => item.id).join(", ")})`,
+      );
+    }
+    if (seen.has(flow.id)) {
+      throw new Error(`Invalid capture plan: duplicate flow "${flow.id}" at clip ${position}`);
+    }
+    seen.add(flow.id);
+
+    let scenario = null;
+    if (clip.scenario !== undefined && clip.scenario !== null) {
+      if (typeof clip.scenario !== "string" || clip.scenario.trim() === "") {
+        throw new Error(
+          `Invalid capture plan: clip ${position} \`scenario\` must be a non-empty string`,
+        );
+      }
+      scenario = clip.scenario.trim();
+    }
+
+    let pace = null;
+    if (clip.pace !== undefined && clip.pace !== null) {
+      if (
+        typeof clip.pace !== "number" ||
+        !Number.isFinite(clip.pace) ||
+        clip.pace < 0.25 ||
+        clip.pace > 3
+      ) {
+        throw new Error(
+          `Invalid capture plan: clip ${position} \`pace\` must be a number 0.25-3`,
+        );
+      }
+      pace = clip.pace;
+    }
+
+    const readTrim = (field) => {
+      const value = clip[field];
+      if (value === undefined || value === null) return null;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+        throw new Error(
+          `Invalid capture plan: clip ${position} \`${field}\` must be a non-negative number`,
+        );
+      }
+      return Number(value.toFixed(3));
+    };
+    const trimStartSeconds = readTrim("trimStartSeconds");
+    const trimEndSeconds = readTrim("trimEndSeconds");
+    if (
+      trimStartSeconds !== null &&
+      trimEndSeconds !== null &&
+      trimStartSeconds >= trimEndSeconds
+    ) {
+      throw new Error(
+        `Invalid capture plan: clip ${position} trimStartSeconds must be less than trimEndSeconds`,
+      );
+    }
+
+    let aliases = null;
+    if (clip.aliases !== undefined && clip.aliases !== null) {
+      aliases = [
+        ...new Set([
+          ...flow.aliases,
+          ...cleanPlanStringList(clip.aliases, "aliases", position),
+        ]),
+      ];
+    }
+
+    let label = null;
+    if (clip.label !== undefined && clip.label !== null) {
+      if (typeof clip.label !== "string") {
+        throw new Error(`Invalid capture plan: clip ${position} \`label\` must be a string`);
+      }
+      label = clip.label.trim() || null;
+    }
+    let note = null;
+    if (clip.note !== undefined && clip.note !== null) {
+      if (typeof clip.note !== "string") {
+        throw new Error(`Invalid capture plan: clip ${position} \`note\` must be a string`);
+      }
+      note = clip.note.trim() || null;
+    }
+
+    entries.push({
+      flow,
+      flowId: flow.id,
+      custom: registry.isCustom(flow.id),
+      scenario,
+      pace,
+      trimStartSeconds,
+      trimEndSeconds,
+      aliases,
+      label,
+      note,
+    });
+  });
+  return entries;
 }
 
 /**
@@ -490,9 +913,9 @@ export function computeSuggestedTrim({
 }
 
 /** Human-readable flow listing used by `--list-flows` and docs. */
-export function formatFlowListing() {
+export function formatFlowListing(flows = LIVE_FLOWS) {
   const lines = ["Available live flows:"];
-  for (const flow of LIVE_FLOWS) {
+  for (const flow of flows) {
     const modeLabel = flow.requiresAdvanced
       ? `simple -> advanced${flow.returnsToSimple ? " -> simple" : ""}`
       : "simple";

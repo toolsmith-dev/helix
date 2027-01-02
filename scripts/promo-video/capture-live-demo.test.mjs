@@ -1,13 +1,35 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LIVE_FLOWS } from "./live-demo-flows.mjs";
+import { LIVE_FLOWS, createLiveFlowRegistry } from "./live-demo-flows.mjs";
 import {
   LIVE_CAPTURE_START_MODE,
   buildBrowserSeedScript,
+  listLiveFlowsJson,
   parseArgs,
   planCaptureRuns,
+  prepareCaptureOptions,
   selectFramesForConstantFps,
 } from "./capture-live-demo.mjs";
+
+const REGISTRY_URL = pathToFileURL(path.resolve("scripts/promo-video/live-demo-flows.mjs")).href;
+
+async function withTempDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-promo-capture-"));
+  try {
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function writePlan(dir, name, plan) {
+  const planPath = path.join(dir, name);
+  fs.writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf-8");
+  return planPath;
+}
 
 describe("capture-live-demo parseArgs", () => {
   it("applies defaults and skips the standalone separator forwarded by pnpm", () => {
@@ -148,6 +170,266 @@ describe("planCaptureRuns", () => {
     expect(() => planCaptureRuns({ outDir: "clips", flowIds: [] })).toThrow(
       /at least one flow id/,
     );
+  });
+});
+
+describe("capture plans and per-run custom flows", () => {
+  it("parses --plan, preserves explicit order, and carries per-clip overrides into runs", async () => {
+    await withTempDir(async (dir) => {
+      const planPath = writePlan(dir, "capture-plan.json", {
+        clips: [
+          {
+            flow: "Mission Control",
+            scenario: "live-context-switch",
+            pace: 0.8,
+            trimStartSeconds: 0.5,
+            trimEndSeconds: 5.5,
+            label: "Mission Control",
+            note: "Story opener",
+          },
+          { flow: "theme designer" },
+        ],
+        unsupported: [{ view: "Quantum panel", reason: "No live flow" }],
+      });
+      const opts = parseArgs(["--out", "capture", "--plan", planPath]);
+      expect(opts.planPath).toBe(path.resolve(planPath));
+      expect(opts.flows).toEqual(["mission-control", "theme-generator"]);
+      expect(opts.flow).toBe("mission-control");
+      expect(opts.planEntries).toHaveLength(2);
+      expect(opts.planEntries[0]).toMatchObject({
+        flowId: "mission-control",
+        custom: false,
+        scenario: "live-context-switch",
+        pace: 0.8,
+        trimStartSeconds: 0.5,
+        trimEndSeconds: 5.5,
+        label: "Mission Control",
+        note: "Story opener",
+      });
+
+      const runs = planCaptureRuns({
+        outDir: path.resolve("clips"),
+        entries: opts.planEntries,
+        theme: "light",
+        scenarioOverride: "live-overview",
+      });
+      expect(runs.map((run) => run.flowId)).toEqual(["mission-control", "theme-generator"]);
+      expect(runs[0]).toMatchObject({
+        scenario: "live-context-switch",
+        pace: 0.8,
+        trimStartSeconds: 0.5,
+        trimEndSeconds: 5.5,
+        label: "Mission Control",
+        note: "Story opener",
+        custom: false,
+        theme: "light",
+      });
+      expect(runs[1]).toMatchObject({
+        scenario: "live-overview",
+        pace: null,
+        trimStartSeconds: null,
+        trimEndSeconds: null,
+        label: null,
+        note: null,
+        custom: false,
+      });
+    });
+  });
+
+  it("fails fast on invalid plans, unknown plan flows, and mixed selection flags", async () => {
+    await withTempDir(async (dir) => {
+      const unknownPath = writePlan(dir, "unknown-plan.json", {
+        clips: [{ flow: "not-a-flow" }],
+      });
+      expect(() => parseArgs(["--out", "capture", "--plan", unknownPath])).toThrow(
+        /Unknown plan flow "not-a-flow"/,
+      );
+
+      const emptyPath = writePlan(dir, "empty-plan.json", { clips: [] });
+      expect(() => parseArgs(["--out", "capture", "--plan", emptyPath])).toThrow(
+        /at least one clip/,
+      );
+
+      const missingPath = path.join(dir, "missing-plan.json");
+      expect(() => parseArgs(["--out", "capture", "--plan", missingPath])).toThrow(
+        /Failed to read --plan/,
+      );
+
+      const validPath = writePlan(dir, "valid-plan.json", {
+        clips: [{ flow: "chat" }],
+      });
+      expect(() =>
+        parseArgs(["--out", "capture", "--plan", validPath, "--views", "Chat"]),
+      ).toThrow(/--plan cannot be combined/);
+    });
+  });
+
+  it("loads --flows-module ESM modules and resolves custom flows and overrides over built-ins", async () => {
+    await withTempDir(async (dir) => {
+      const modulePath = path.join(dir, "custom-flows.mjs");
+      fs.writeFileSync(
+        modulePath,
+        `import { defineLiveFlow } from ${JSON.stringify(REGISTRY_URL)};
+export default [
+  defineLiveFlow({
+    id: "custom-smoke",
+    slug: "custom-smoke",
+    view: "Custom Smoke Flow",
+    scenario: "live-overview",
+    description: "Tiny smoke flow",
+    aliases: ["smoke custom"],
+    defaultDurationSeconds: 6,
+    milestones: ["start custom", "finish custom"],
+    run: async () => {},
+  }),
+  {
+    id: "chat",
+    defaultDurationSeconds: 11,
+    milestones: ["send message", "reply"],
+  },
+];
+`,
+        "utf-8",
+      );
+      const planPath = writePlan(dir, "custom-plan.json", {
+        clips: [{ flow: "Custom Smoke Flow" }, { flow: "chat" }],
+      });
+
+      const opts = parseArgs([
+        "--out",
+        "capture",
+        "--plan",
+        planPath,
+        "--flows-module",
+        modulePath,
+      ]);
+      expect(opts.registry).toBeNull();
+      expect(opts.flowsModulePath).toBe(path.resolve(modulePath));
+      await prepareCaptureOptions(opts);
+      expect(opts.flows).toEqual(["custom-smoke", "chat"]);
+      expect(opts.planEntries[0]).toMatchObject({
+        flowId: "custom-smoke",
+        custom: true,
+        flow: { view: "Custom Smoke Flow", entryMode: "simple" },
+      });
+      expect(opts.planEntries[1]).toMatchObject({
+        flowId: "chat",
+        custom: true,
+        flow: { defaultDurationSeconds: 11, milestones: ["send message", "reply"] },
+      });
+      expect(typeof opts.planEntries[1].flow.run).toBe("function");
+
+      const runs = planCaptureRuns({ outDir: path.resolve("clips"), entries: opts.planEntries });
+      expect(runs.map((run) => run.flowId)).toEqual(["custom-smoke", "chat"]);
+      expect(runs.every((run) => run.custom)).toBe(true);
+
+      const viewsOpts = parseArgs([
+        "--out",
+        "capture",
+        "--views",
+        "Smoke Custom",
+        "--flows-module",
+        modulePath,
+      ]);
+      await prepareCaptureOptions(viewsOpts);
+      expect(viewsOpts.flows).toEqual(["custom-smoke"]);
+      expect(viewsOpts.flowEntries[0].custom).toBe(true);
+    });
+  });
+
+  it("rejects invalid custom flows and unknown plan flows during prepare without launching capture", async () => {
+    await withTempDir(async (dir) => {
+      const validPlan = writePlan(dir, "plan.json", { clips: [{ flow: "chat" }] });
+      const badFlowModule = path.join(dir, "bad-flow.mjs");
+      fs.writeFileSync(
+        badFlowModule,
+        `export default [
+  { id: "incomplete-custom", view: "Incomplete Custom", scenario: "live-overview" },
+];
+`,
+        "utf-8",
+      );
+      const badFlowOpts = parseArgs([
+        "--out",
+        "capture",
+        "--plan",
+        validPlan,
+        "--flows-module",
+        badFlowModule,
+      ]);
+      await expect(prepareCaptureOptions(badFlowOpts)).rejects.toThrow(
+        /Invalid live flow "incomplete-custom": missing required run/,
+      );
+
+      const goodFlowModule = path.join(dir, "good-flow.mjs");
+      fs.writeFileSync(
+        goodFlowModule,
+        `export default [
+  {
+    id: "module-custom",
+    slug: "module-custom",
+    view: "Module Custom",
+    scenario: "live-overview",
+    run: async () => {},
+  },
+];
+`,
+        "utf-8",
+      );
+      const unknownWithModule = writePlan(dir, "unknown-custom.json", {
+        clips: [{ flow: "module-only-missing" }],
+      });
+      const missingCustomOpts = parseArgs([
+        "--out",
+        "capture",
+        "--plan",
+        unknownWithModule,
+        "--flows-module",
+        goodFlowModule,
+      ]);
+      await expect(prepareCaptureOptions(missingCustomOpts)).rejects.toThrow(
+        /Unknown plan flow "module-only-missing"/,
+      );
+    });
+  });
+
+  it("emits flow metadata JSON for --list-flows --json including milestones and custom flags", () => {
+    const opts = parseArgs(["--list-flows", "--json"]);
+    expect(opts.listFlows).toBe(true);
+    expect(opts.json).toBe(true);
+    expect(opts.flows).toEqual([]);
+    expect(opts.registry).not.toBeNull();
+
+    const listed = listLiveFlowsJson();
+    expect(listed).toHaveLength(LIVE_FLOWS.length);
+    const chat = listed.find((flow) => flow.id === "chat");
+    expect(chat).toMatchObject({
+      id: "chat",
+      slug: "chat",
+      view: "Unified Chat & Workspace Sessions",
+      scenario: "live-overview",
+      requiresAdvanced: false,
+      advancedReason: null,
+      milestones: [],
+      entryMode: "simple",
+      custom: false,
+    });
+    expect(Array.isArray(chat.aliases)).toBe(true);
+    expect(chat.defaultDurationSeconds).toBe(8);
+    expect(listed.every((flow) => Array.isArray(flow.milestones))).toBe(true);
+    expect(listed.every((flow) => !("run" in flow))).toBe(true);
+
+    const customRegistry = createLiveFlowRegistry([
+      { id: "chat", defaultDurationSeconds: 11, milestones: ["send message"] },
+    ]);
+    const chatWithCustom = listLiveFlowsJson(customRegistry).find((flow) => flow.id === "chat");
+    expect(chatWithCustom).toMatchObject({
+      defaultDurationSeconds: 11,
+      milestones: ["send message"],
+      custom: true,
+    });
+
+    expect(() => parseArgs(["--json"])).toThrow(/--json is only supported with --list-flows/);
   });
 });
 

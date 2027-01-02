@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-promo-video
 name: Feature Promo Video
-description: Resolve the requested views/features to scripted live UI flows -> capture genuine live screen recordings (CDP Page.startScreencast, live-clip.mp4 clips, manifests, still frames, contact sheets) -> review the clips and manifests and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, live clip demo scenes, outro logo + closing phrase; all demo scenes must be live clips) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none. Optional Edge TTS voiceover (voiceover=edge) narrates the intro, scenes, and outro, fits the timeline to actual TTS durations, and ducks music under speech.
+description: Plan the capture shots from the live flow registry (capture-plan.json plus an optional per-run custom flows module) -> capture the planned genuine live screen recordings (CDP Page.startScreencast, live-clip.mp4 clips, manifests, still frames, contact sheets) -> review the clips and manifests and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, live clip demo scenes, outro logo + closing phrase; all demo scenes must be live clips) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none. Optional Edge TTS voiceover (voiceover=edge) narrates the intro, scenes, and outro, fits the timeline to actual TTS durations, and ducks music under speech.
 version: 1
 category: media
 mode: strict
@@ -48,6 +48,13 @@ inputs:
     description: Comma-separated list of app views or features to demonstrate in the promo video. Each one is resolved through the live capture flow registry (scripts/promo-video/live-demo-flows.mjs), recorded as a genuine live UI clip through headless Chrome/Edge CDP, and showcased as a clip scene in the demo section. Live flows start in Simple mode (the default Helix experience) and only switch to Advanced mode when a specific feature genuinely requires it.
     required: true
     primary: true
+  instructions:
+    type: text
+    label: Additional Instructions (optional)
+    placeholder: "For Theme Generator, focus on the generated theme preview and skip the color picker; for Captain, show the workstreams drawer open"
+    description: Free-text per-view/feature direction for the planner and capture stages. Use it to request specific states, interactions, trims, or scene emphasis for named views (for example "For Theme Generator, focus on the generated theme preview and skip the color picker; for Captain, show the workstreams drawer open"). Optional; leave empty to plan and capture from views alone. Instructions override the default flow behavior for the referenced views; when a requested state is not covered by a built-in flow, implement it with a per-run custom flow or report it as unsupported with a reason.
+    required: false
+    default: ""
   title:
     type: string
     label: Video Title
@@ -152,20 +159,134 @@ stages:
         onFail:
           action: fail
 
-  - id: capture
-    name: Capture Live UI Demo Clips
-    description: Resolves the requested views/features through the live flow registry, exercises them in the built app with headless Chrome/Edge over CDP, records every demo with Page.startScreencast, and writes live MP4 clips, per-flow and combined manifests, still frames, and contact sheets for planner review.
+  - id: plan
+    name: Plan Capture Shots
+    description: Resolves the requested views/features against the live flow registry, chooses the ordered capture list for the story, and authors a per-run custom flows module only when a requested view or exact interaction sequence is not covered by a built-in flow. Writes capture-plan.json before any recording starts.
     steps:
-      - id: capture_live_clips
+      - id: plan_capture_shots
         kind: agent
-        title: Record Live UI Demo Clips
-        role: video_engineer
+        title: Plan Capture Shots Before Recording
+        role: video_planner
         useWorktree: false
         prompt: |
-          Capture genuine live screen recordings of the Helix app for these views / features to showcase in a promo video:
+          You are the capture planner for a Helix promo video covering these views / features:
           ${{ inputs.views }}
 
           Video theme: `${{ inputs.theme }}` (`dark` or `light`).
+
+          Additional user instructions (optional, free-text direction per view/feature):
+          ${{ inputs.instructions }}
+
+          Treat the additional instructions as requirements when choosing flows, writing per-run custom
+          flows, trimming, and ordering. When an instruction conflicts with `${{ inputs.views }}` for a
+          referenced view, the instruction wins for that view (for example, focus on one state, skip a
+          step, or keep a drawer open). If an instruction asks for a state no built-in flow can reach,
+          implement it with a per-run custom flow in `custom-flows.mjs` via the helper module, or list it
+          under `unsupported` with the reason. When the additional instructions are empty, ignore them and
+          plan from `${{ inputs.views }}` and the built-in flow registry exactly as before; do not add
+          placeholder clips, notes, or artifacts.
+
+          Decide exactly what the capture stage must record BEFORE any recording starts. Do not record
+          anything in this step and do not modify tracked repository files.
+
+          Mode rule: every live flow MUST start in Simple mode, the default Helix experience. Simple mode
+          exposes the view switcher (Chat, Mission Control, Workflows, Inbox, PRs, Issues), Captain threads
+          and the workstreams drawer, Settings from the Helix app menu, the `/browse` command for the
+          integrated browser, and the Simple session toolbar expand toggle (`simple-expand-controls-toggle`)
+          for terminal controls. Keep every planned flow in Simple mode unless the specific feature being
+          demonstrated genuinely requires an Advanced-only interaction; in that case the flow definition
+          must declare `requiresAdvanced: true` with a non-empty `advancedReason` and switch explicitly with
+          `driver.withAdvancedMode(...)`, returning to Simple mode afterwards where sensible
+          (`returnsToSimple`, default true). Never plan a flow that starts in Advanced mode.
+
+          1. Discover the built-in flows and their metadata:
+             `node scripts/promo-video/capture-live-demo.mjs --list-flows --json`
+             The JSON array includes id, slug, view, scenario, aliases, defaultDurationSeconds,
+             requiresAdvanced, advancedReason, and milestones for each flow. Milestone names describe the
+             interaction beats a flow records.
+          2. Write the ordered capture plan to
+             `${{ run.artifactsDir }}/promo-video/capture-plan.json` using this schema:
+             {
+               "clips": [
+                 {
+                   "flow": "flow id, alias, slug, or view",
+                   "scenario": "optional qa-mock-server scenario override",
+                   "pace": 0.9,
+                   "aliases": ["optional extra aliases for this clip"],
+                   "trimStartSeconds": 0.5,
+                   "trimEndSeconds": 9.0,
+                   "label": "optional display label for the shot",
+                   "note": "optional planning note"
+                 }
+               ],
+               "unsupported": [
+                 { "view": "requested view/feature", "reason": "why no live flow can demonstrate it" }
+               ]
+             }
+             `clips` is required and non-empty; entries capture in the exact array order. Only `flow` is
+             required per clip. Set `scenario`, `pace`, `trimStartSeconds`, `trimEndSeconds`, `label`,
+             `aliases`, or `note` only when this run needs an override of the flow default or an explicit
+             story choice. Keep trims inside the expected clip length and `trimStartSeconds` less than
+             `trimEndSeconds`. Use built-in flow ids or aliases from the JSON listing whenever possible.
+             The plan must cover every requested view/feature in the order chosen for the story, either with
+             a planned clip or under `unsupported` with a clear reason. `planned_flows` must list the flow
+             ids in capture order.
+          3. Custom flows: only when a requested view/state is not covered by any built-in flow or needs an
+             exact custom interaction sequence, write a per-run ESM module at
+             `${{ run.artifactsDir }}/promo-video/custom-flows.mjs`. The module must import the exported
+             helpers from the repo registry instead of copying them. Node ESM resolves absolute Windows
+             paths only as `file://` URLs, so use a `file://` URL to the actual repo root, for example
+             `import { defineLiveFlow } from "file:///C:/dev/helix-acp/scripts/promo-video/live-demo-flows.mjs";`
+             when the repo root is `C:/dev/helix-acp` (replace with the actual checkout root), or compute a
+             relative `./` import path from the artifacts directory to
+             `<repo>/scripts/promo-video/live-demo-flows.mjs`. Default-export (or named-export `flows`) an
+             array of `defineLiveFlow({ id, slug, view, scenario, description, aliases,
+             defaultDurationSeconds, requiresAdvanced, advancedReason, returnsToSimple, milestones, run })`
+             entries. `run` is an async function `run({ driver, cdp, theme, flow })` using the live driver
+             helpers. To override metadata of a built-in flow, reuse its `id` and omit `run` (the built-in
+             runner is reused); a custom flow with the same `id` overrides the built-in for this run only.
+             Every custom flow is validated through `defineLiveFlow`: flows always start in Simple mode,
+             `requiresAdvanced: true` requires a non-empty `advancedReason`, and `milestones` is an
+             optional string array of beat names. Verify the module loads and validates with
+             `node scripts/promo-video/capture-live-demo.mjs --list-flows --json --flows-module "${{ run.artifactsDir }}/promo-video/custom-flows.mjs"`.
+          4. If no custom flow is needed, do not create `custom-flows.mjs` and leave `flows_module_path` empty.
+          5. Return `plan_path` (`${{ run.artifactsDir }}/promo-video/capture-plan.json`),
+             `flows_module_path` (only when the custom module was written), and `planned_flows` (the ordered
+             array of flow ids from the plan). Note unsupported requested items in the plan and your summary
+             with reasons; never invent coverage for a feature no flow can show.
+        outputs:
+          plan_path:
+            type: file_path
+            required: true
+            description: JSON capture plan (clips in explicit capture order) consumed by capture-live-demo.mjs --plan
+          flows_module_path:
+            type: file_path
+            required: false
+            description: Optional per-run custom flows ESM module passed to capture-live-demo.mjs --flows-module
+          planned_flows:
+            type: string_array
+            required: true
+            description: Ordered flow ids the capture stage must record
+
+  - id: capture
+    name: Capture Planned Live UI Demo Clips
+    description: Captures the planner-approved capture plan through the live flow registry plus the optional per-run custom flows module, exercises the built app with headless Chrome/Edge over CDP, records every planned demo with Page.startScreencast, and writes live MP4 clips, per-flow and combined manifests, still frames, and contact sheets for planner review.
+    steps:
+      - id: capture_live_clips
+        kind: agent
+        title: Record Planned Live UI Demo Clips
+        role: video_engineer
+        useWorktree: false
+        prompt: |
+          Capture genuine live screen recordings of the Helix app following the planner capture plan:
+          - Capture plan: `${{ steps.plan_capture_shots.outputs.plan_path }}`
+          - Per-run custom flows module (optional): `${{ steps.plan_capture_shots.outputs.flows_module_path }}`
+          - Planned flows: `${{ steps.plan_capture_shots.outputs.planned_flows }}`
+
+          Video theme: `${{ inputs.theme }}` (`dark` or `light`).
+
+          Additional user instructions (optional, free-text direction per view/feature):
+          ${{ inputs.instructions }}
 
           Mode rule: every live capture MUST start in Simple mode, the default Helix experience. The capture
           engine deterministically seeds and verifies Simple mode (`helix_settings` uiMode simple, mock
@@ -182,33 +303,49 @@ stages:
 
           The frontend build and node_modules are already prepared in this worktree.
 
-          1. Run the deterministic live capture engine from the repo root:
-             `node scripts/promo-video/capture-live-demo.mjs --out "${{ run.artifactsDir }}/promo-video/live-clips" --views "${{ inputs.views }}" --theme "${{ inputs.theme }}" --fps 30 --pace 0.9`
-             It resolves each requested view/feature to a scripted live flow through the flow registry
-             (`scripts/promo-video/live-demo-flows.mjs`), starts a fresh seeded QA mock server for each flow
-             when needed (`scripts/qa-mock-server.mjs --port 0 --scenario <scenario>`), drives real UI
-             interactions with headless Chrome/Edge over CDP (`Page.startScreencast`,
-             Input.dispatchMouseEvent, Input.insertText, Input.dispatchKeyEvent) plus a synthetic cursor and
-             click-ripple overlay, records frames at a 1440x900 CSS viewport with 1920x1080 output, encodes
-             `<slug>/live-clip.mp4` at 30fps, extracts still frames and a contact sheet, and writes
+          1. Run the deterministic live capture engine from the repo root, consuming the capture plan:
+             `node scripts/promo-video/capture-live-demo.mjs --out "${{ run.artifactsDir }}/promo-video/live-clips" --plan "${{ steps.plan_capture_shots.outputs.plan_path }}" --theme "${{ inputs.theme }}" --fps 30`
+             plus `--flows-module "${{ steps.plan_capture_shots.outputs.flows_module_path }}"` when the
+             planner returned a custom flows module. The capture step must not invent its own list when the
+             plan exists: capture exactly the plan entries in plan order with their per-clip scenario, pace,
+             and trim overrides. The plan already encodes the additional instructions; do not override them.
+             Do not rerun `--list-flows` to build a different selection, and do not add, drop, reorder, or
+             substitute flows. If the plan or custom module fails validation (unknown plan
+             flow or invalid custom flow), fix only the plan/module files under
+             `${{ run.artifactsDir }}/promo-video/` and rerun; never edit tracked repository files. If the
+             failure still cannot be resolved, stop and report the exact error.
+             The engine resolves each plan entry through the flow registry
+             (`scripts/promo-video/live-demo-flows.mjs`) merged with the optional per-run custom flows module,
+             starts a fresh seeded QA mock server for each flow when needed
+             (`scripts/qa-mock-server.mjs --port 0 --scenario <scenario>`), drives real UI interactions with
+             headless Chrome/Edge over CDP (`Page.startScreencast`, Input.dispatchMouseEvent,
+             Input.insertText, Input.dispatchKeyEvent) plus a synthetic cursor and click-ripple overlay,
+             records frames at a 1440x900 CSS viewport with 1920x1080 output, encodes `<slug>/live-clip.mp4`
+             at 30fps, extracts still frames and a contact sheet, and writes
              `<slug>/capture-manifest.json` plus the combined `manifest.json`.
-             Run `node scripts/promo-video/capture-live-demo.mjs --list-flows` first if you need the available
-             flow ids and aliases.
-          2. Inspect the capture output. If the command reports unknown views or a requested feature has no
-             matching flow, map each unmatched view to the closest registered flow using its aliases (or
-             rerun with explicit `--flow` ids). If a requested feature truly has no runnable live flow, record
-             it under `unsupported_views` in the manifest with the reason; never substitute a static
-             screenshot or fabricated UI state for a requested demo scene.
+          2. Inspect the capture output. If the capture engine reports an unknown plan flow or an invalid
+             custom flow, fix the plan or custom-flows module in `${{ run.artifactsDir }}/promo-video/` and
+             rerun the same command. If a planned flow fails during recording, stop and report the failure
+             with the exact error; never substitute a static screenshot or fabricated UI state for a planned
+             demo scene. Record any requested feature the planner marked unsupported under
+             `unsupported_views` in the manifest with the same reason.
           3. Verify the combined manifest at `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`:
-             - `entryMode` equals `simple`, and `theme` equals `${{ inputs.theme }}`
+             - `plannedBy` equals `plan` when `--plan` was used, and `theme` equals `${{ inputs.theme }}`
              - every clip exists at its absolute `clip` path with `clipDurationSeconds` > 0
-             - each clip entry records `flow`, `view`, `slug`, `scenario`, `entryMode`, `finalMode`,
-               `modePolicy`, `trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `milestones`,
-               `stills`, `contactSheet`, and `probe`
+             - every planned flow appears once, in plan order, with each clip entry recording `flow`, `view`,
+               `slug`, `scenario`, `entryMode`, `finalMode`, `modePolicy`, `custom`, `trimStartSeconds`,
+               `trimEndSeconds`, `durationSeconds`, `milestones`, `stills`, `contactSheet`, and `probe`
+             - plan trim overrides are reflected in `trimStartSeconds`/`trimEndSeconds` and `custom` is
+               `true` only for clips backed by the per-run custom flows module
              - every clip starts in Simple mode (`entryMode: "simple"`); `finalMode` is `simple` unless the
                flow manifest explicitly documents `requiresAdvanced: true` with an `advancedReason`
-             - every requested view/feature is covered by a live clip (or is listed in `unsupported_views`
-               with a clear reason)
+             - every planned flow is covered by a live clip (or is listed in `unsupported_views` with a
+               clear reason)
+             - every view referenced by the additional instructions is captured as specified (including
+               instruction-driven custom flows and trim overrides) or is listed in `unsupported_views`
+               with the planner reason
+             When the additional instructions are empty, ignore them and perform the standard plan
+             verification without requiring extra instruction-specific fields or artifacts.
           4. Stop any mock server or browser you started, remove temporary browser profiles, and do not modify
              tracked files or commit clips, stills, or scratch files.
           5. Return `clip_dir`, `manifest_path`, `clips` (every live-clip.mp4), `stills` (available still frame
@@ -253,6 +390,9 @@ stages:
           views / features:
           ${{ inputs.views }}
 
+          Additional user instructions (optional, free-text direction per view/feature):
+          ${{ inputs.instructions }}
+
           Video inputs:
           - Title: `${{ inputs.title }}`
           - Closing phrase (outro, use exactly): `${{ inputs.closing_phrase }}`
@@ -265,6 +405,12 @@ stages:
           flows stay in Simple mode unless the capture manifest records `requiresAdvanced: true` with an
           `advancedReason`. Write captions and narration for the Simple mode experience shown in the clips;
           do not describe Advanced mode for flows that run in Simple mode.
+
+          Honor the additional instructions for the referenced views in scene order, captions, narration,
+          and trims. Instructions win over the default story choices for those views (for example, focus on
+          a requested state or keep a drawer open on screen), while keeping every trim inside the captured
+          clip and manifest constraints. When the additional instructions are empty, ignore them and write
+          the storyboard exactly as before with no placeholder text or extra scenes.
 
           Output video filename (`video_filename`): derive it deterministically from the video title
           `${{ inputs.title }}`; it must stay identical across loop iterations:
