@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use chrono::{Duration, Utc};
@@ -16,7 +17,7 @@ use crate::memory::{
 use crate::models::{
     AgentConnection, ChatMacro, ContextTransferMode, McpServer, Message, Project, Session, Skill,
 };
-use crate::service::{self, emit_console, AcpSessionManager, PendingPermission};
+use crate::service::{self, emit_console, AcpSessionManager, PendingPermission, PromptAttachment};
 use crate::skills::{SaveAgentSkillInput, SkillScope};
 use crate::teamwork::TeamworkSessionBinding;
 use crate::terminal::TerminalConfig;
@@ -809,20 +810,331 @@ async fn best_effort_close_session_tab(ctx: &WorkspaceContext<'_>, session_id: &
         .await;
 }
 
+const MAX_MCP_ATTACHMENTS: usize = 10;
+
+enum ParsedAttachmentInput {
+    File {
+        bytes: Vec<u8>,
+        name: String,
+        mime_type: String,
+        kind: String,
+    },
+    Existing {
+        id: String,
+        kind: String,
+        mime_type: String,
+        name: Option<String>,
+        size: Option<u64>,
+        has_thumbnail: Option<bool>,
+    },
+}
+
+fn opt_attachment_str(
+    obj: &Map<String, Value>,
+    key: &str,
+    label: &str,
+) -> Result<Option<String>, AppControlError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} '{}' must be a non-empty string.",
+                    label, key
+                )));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(AppControlError::invalid_params(format!(
+            "{} '{}' must be a string.",
+            label, key
+        ))),
+    }
+}
+
+async fn parse_mcp_attachments(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Vec<ParsedAttachmentInput>, AppControlError> {
+    let Some(raw) = args.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = raw.as_array().ok_or_else(|| {
+        AppControlError::invalid_params("'attachments' must be an array.")
+    })?;
+    if items.len() > MAX_MCP_ATTACHMENTS {
+        return Err(AppControlError::invalid_params(format!(
+            "'attachments' may contain at most {} items (got {}).",
+            MAX_MCP_ATTACHMENTS,
+            items.len()
+        )));
+    }
+    let max_bytes = service::MAX_EMBEDDED_BLOB_BYTES;
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let label = format!("'attachments[{}]'", index);
+        let obj = item.as_object().ok_or_else(|| {
+            AppControlError::invalid_params(format!("{} must be an object.", label))
+        })?;
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "path" | "id" | "name" | "mimeType") {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} has unknown field '{}'. Allowed fields: path, id, name, mimeType.",
+                    label, key
+                )));
+            }
+        }
+        let path_arg = opt_attachment_str(obj, "path", &label)?;
+        let id_arg = opt_attachment_str(obj, "id", &label)?;
+        let name_arg = opt_attachment_str(obj, "name", &label)?;
+        let mime_arg = opt_attachment_str(obj, "mimeType", &label)?;
+        match (path_arg, id_arg) {
+            (Some(_), Some(_)) => {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} must specify either 'path' or 'id', not both.",
+                    label
+                )));
+            }
+            (None, None) => {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} must specify either 'path' (absolute local file path) or 'id' (existing attachment id).",
+                    label
+                )));
+            }
+            (Some(raw_path), None) => {
+                if raw_path.chars().any(|c| c == '\0' || c.is_control()) {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path must not contain null bytes or control characters.",
+                        label
+                    )));
+                }
+                if raw_path.starts_with("\\\\") || raw_path.starts_with("//") {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' must be a local file path, not a UNC or network path.",
+                        label, raw_path
+                    )));
+                }
+                if raw_path.contains("://") {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' must be an absolute local file path, not a URI.",
+                        label, raw_path
+                    )));
+                }
+                let path = PathBuf::from(raw_path.as_str());
+                if !path.is_absolute() {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' must be an absolute path.",
+                        label, raw_path
+                    )));
+                }
+                let metadata = match tokio::fs::metadata(&path).await {
+                    Ok(metadata) => metadata,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(AppControlError::invalid_params(format!(
+                            "{} path '{}' does not exist.",
+                            label, raw_path
+                        )));
+                    }
+                    Err(err) => {
+                        return Err(AppControlError::invalid_params(format!(
+                            "{} path '{}' is not accessible: {}.",
+                            label, raw_path, err
+                        )));
+                    }
+                };
+                if metadata.is_dir() {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is a directory; only regular files can be attached.",
+                        label, raw_path
+                    )));
+                }
+                if !metadata.is_file() {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is not a regular file.",
+                        label, raw_path
+                    )));
+                }
+                if metadata.len() > max_bytes as u64 {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is too large ({} bytes); maximum attachment size is {} bytes (10 MiB).",
+                        label, raw_path, metadata.len(), max_bytes
+                    )));
+                }
+                if metadata.len() == 0 {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is empty; empty files cannot be attached.",
+                        label, raw_path
+                    )));
+                }
+                let bytes = tokio::fs::read(&path).await.map_err(|err| {
+                    AppControlError::invalid_params(format!(
+                        "{} failed to read attachment file '{}': {}.",
+                        label, raw_path, err
+                    ))
+                })?;
+                if bytes.len() > max_bytes {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is too large ({} bytes); maximum attachment size is {} bytes (10 MiB).",
+                        label, raw_path, bytes.len(), max_bytes
+                    )));
+                }
+                if bytes.is_empty() {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} path '{}' is empty; empty files cannot be attached.",
+                        label, raw_path
+                    )));
+                }
+                let name = name_arg.unwrap_or_else(|| {
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("attachment")
+                        .to_string()
+                });
+                let mime_type = mime_arg.unwrap_or_else(|| {
+                    crate::attachments::infer_mime_type_from_path(&path)
+                        .or_else(|| {
+                            crate::attachments::infer_mime_type_from_path(
+                                std::path::Path::new(&name),
+                            )
+                        })
+                        .unwrap_or("application/octet-stream")
+                        .to_string()
+                });
+                let kind = crate::attachments::attachment_kind_for_mime(&mime_type).to_string();
+                out.push(ParsedAttachmentInput::File {
+                    bytes,
+                    name,
+                    mime_type,
+                    kind,
+                });
+            }
+            (None, Some(id)) => {
+                let rec = crate::attachments::get_attachment(ctx.db, &id)
+                    .await
+                    .map_err(AppControlError::internal)?
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(format!(
+                            "{} attachment id '{}' was not found in the attachment store.",
+                            label, id
+                        ))
+                    })?;
+                if rec.size > max_bytes as i64 {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} attachment '{}' is too large ({} bytes); maximum attachment size is {} bytes (10 MiB).",
+                        label, id, rec.size, max_bytes
+                    )));
+                }
+                let blob_path = ctx
+                    .acp_manager
+                    .attachment_store
+                    .resolve_path(&rec.blob_rel_path)
+                    .map_err(|err| {
+                        AppControlError::invalid_params(format!(
+                            "{} attachment '{}' has an invalid stored path: {}.",
+                            label, id, err
+                        ))
+                    })?;
+                let blob_ok = tokio::fs::metadata(&blob_path)
+                    .await
+                    .map(|m| m.is_file())
+                    .unwrap_or(false);
+                if !blob_ok {
+                    return Err(AppControlError::invalid_params(format!(
+                        "{} attachment '{}' is missing its stored file data.",
+                        label, id
+                    )));
+                }
+                out.push(ParsedAttachmentInput::Existing {
+                    id: rec.id,
+                    kind: rec.kind,
+                    mime_type: rec.mime_type,
+                    name: rec.name,
+                    size: Some(rec.size.max(0) as u64),
+                    has_thumbnail: Some(rec.thumb_rel_path.is_some()),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn materialize_mcp_attachments(
+    ctx: &WorkspaceContext<'_>,
+    session_id: &str,
+    inputs: Vec<ParsedAttachmentInput>,
+) -> Result<Vec<PromptAttachment>, AppControlError> {
+    let mut out = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        match input {
+            ParsedAttachmentInput::File {
+                bytes,
+                name,
+                mime_type,
+                kind,
+            } => {
+                let stored = service::upload_attachment_bytes(
+                    ctx.db,
+                    &ctx.acp_manager,
+                    Some(session_id.to_string()),
+                    &bytes,
+                    mime_type,
+                    Some(name),
+                    Some(kind),
+                )
+                .await
+                .map_err(AppControlError::action_failed)?;
+                out.push(stored);
+            }
+            ParsedAttachmentInput::Existing {
+                id,
+                kind,
+                mime_type,
+                name,
+                size,
+                has_thumbnail,
+            } => {
+                out.push(PromptAttachment {
+                    id: Some(id),
+                    kind,
+                    data: String::new(),
+                    mime_type,
+                    name,
+                    size,
+                    has_thumbnail,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 async fn dispatch_prompt_async(
     ctx: &WorkspaceContext<'_>,
     session_id: String,
     prompt: String,
+    attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), AppControlError> {
-    service::create_agent_prompt_message(ctx.db, &session_id, &prompt)
-        .await
-        .map_err(AppControlError::action_failed)?;
+    service::create_agent_prompt_message_with_store(
+        ctx.db,
+        &ctx.acp_manager,
+        &session_id,
+        &prompt,
+        attachments.clone(),
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
 
     let db = ctx.db.clone();
     let acp = Arc::clone(&ctx.acp_manager);
     let sink = ctx.sink.cloned();
     tokio::spawn(async move {
-        let _ = service::send_prompt(sink, &db, &acp, session_id, prompt, None).await;
+        let _ = service::send_prompt(sink, &db, &acp, session_id, prompt, attachments).await;
     });
     Ok(())
 }
@@ -2198,6 +2510,13 @@ pub async fn handle_create_session(
     let prompt_arg = opt_str(args, "prompt");
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
     let include_config_options = opt_bool_val(args, "includeConfigOptions").unwrap_or(true);
+    let attachment_inputs = parse_mcp_attachments(ctx, args).await?;
+    let attachment_count = attachment_inputs.len();
+    if attachment_count > 0 && prompt_arg.is_none() {
+        return Err(AppControlError::invalid_params(
+            "'attachments' requires 'prompt' on app_create_session.",
+        ));
+    }
 
     let calling_session: Option<Session> = match ctx
         .calling_session_id
@@ -2395,15 +2714,39 @@ pub async fn handle_create_session(
         session.resolved_context_mode = resolved.context_mode;
     }
 
+    let prompt_attachments = if attachment_inputs.is_empty() {
+        None
+    } else {
+        Some(materialize_mcp_attachments(ctx, &session.id, attachment_inputs).await?)
+    };
+
     let mut prompt_dispatched = false;
     let mut queued_summary: Option<crate::workstream_governor::QueuedWorkstreamSummary> = None;
     if let Some(prompt) = prompt_arg {
         let is_remote = service::session_is_remote_workstream(ctx.db, &session.id).await;
+        let attachments_for_prompt = prompt_attachments.clone();
 
-        service::create_agent_prompt_message(ctx.db, &session.id, prompt)
-            .await
-            .map_err(AppControlError::action_failed)?;
+        service::create_agent_prompt_message_with_store(
+            ctx.db,
+            &ctx.acp_manager,
+            &session.id,
+            prompt,
+            attachments_for_prompt.clone(),
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
 
+        let payload = match attachments_for_prompt.clone() {
+            Some(attachments) => {
+                crate::workstream_governor::QueuedWorkstreamPayload::SessionPromptWithAttachments {
+                    prompt: prompt.to_string(),
+                    attachments: Some(attachments),
+                }
+            }
+            None => crate::workstream_governor::QueuedWorkstreamPayload::SessionPrompt {
+                prompt: prompt.to_string(),
+            },
+        };
         let submit = ctx
             .acp_manager
             .workstream_governor
@@ -2420,9 +2763,7 @@ pub async fn handle_create_session(
                     is_remote,
                     worker_node_id: session.worker_node_id.clone(),
                     calling_session_id: ctx.calling_session_id.map(str::to_string),
-                    payload: crate::workstream_governor::QueuedWorkstreamPayload::SessionPrompt {
-                        prompt: prompt.to_string(),
-                    },
+                    payload,
                 },
             )
             .await
@@ -2435,6 +2776,7 @@ pub async fn handle_create_session(
                 let sink = ctx.sink.cloned();
                 let sid = session.id.clone();
                 let prompt_str = prompt.to_string();
+                let attachments_for_spawn = attachments_for_prompt.clone();
                 let helper_guard = if lightweight {
                     Some(acp.workstream_governor.track_helper_in_flight(sid.clone()))
                 } else {
@@ -2446,7 +2788,15 @@ pub async fn handle_create_session(
                     } else {
                         Some(acp.workstream_governor.track_in_flight(sid.clone()))
                     };
-                    let _ = service::send_prompt(sink.clone(), &db, &acp, sid, prompt_str, None).await;
+                    let _ = service::send_prompt(
+                        sink.clone(),
+                        &db,
+                        &acp,
+                        sid,
+                        prompt_str,
+                        attachments_for_spawn,
+                    )
+                    .await;
                     drop(helper_guard);
                     drop(flight_guard);
                     acp.workstream_governor
@@ -2509,6 +2859,11 @@ pub async fn handle_create_session(
             "focused": focused,
             "message": message,
         });
+        if attachment_count > 0 {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("attachmentCount".to_string(), json!(attachment_count));
+            }
+        }
         attach_create_config_fields(
             &mut payload,
             create_options.as_deref(),
@@ -2525,6 +2880,11 @@ pub async fn handle_create_session(
         "lightweight": lightweight,
         "focused": focused,
     });
+    if attachment_count > 0 {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("attachmentCount".to_string(), json!(attachment_count));
+        }
+    }
     attach_create_config_fields(
         &mut payload,
         create_options.as_deref(),
@@ -2557,6 +2917,8 @@ pub async fn handle_send_prompt(
         .ok_or_else(|| AppControlError::invalid_params("Missing required non-empty 'prompt'."))?;
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
     let interrupt = opt_bool_val(args, "interrupt").unwrap_or(false);
+    let attachment_inputs = parse_mcp_attachments(ctx, args).await?;
+    let attachment_count = attachment_inputs.len();
 
     let session = resolve_session(ctx.db, session_query, project_name).await?;
     if is_self_session(ctx, &session.id) {
@@ -2577,6 +2939,12 @@ pub async fn handle_send_prompt(
         }
     }
 
+    let attachments = if attachment_inputs.is_empty() {
+        None
+    } else {
+        Some(materialize_mcp_attachments(ctx, &session.id, attachment_inputs).await?)
+    };
+
     let mut queued = false;
     let mut interrupted = false;
     let mut pending_message_id: Option<String> = None;
@@ -2584,13 +2952,20 @@ pub async fn handle_send_prompt(
     if interrupt {
         let busy = service::is_session_busy(&ctx.acp_manager, &session.id).await;
         if busy {
-            service::create_agent_prompt_message(ctx.db, &session.id, prompt)
-                .await
-                .map_err(AppControlError::action_failed)?;
+            service::create_agent_prompt_message_with_store(
+                ctx.db,
+                &ctx.acp_manager,
+                &session.id,
+                prompt,
+                attachments.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
             let input = crate::pending_messages::PendingMessageInput {
                 text: prompt.to_string(),
                 persisted_user_content: Some(prompt.to_string()),
                 prompt_text: Some(prompt.to_string()),
+                attachments: attachments.clone().unwrap_or_default(),
                 already_persisted: true,
                 ..Default::default()
             };
@@ -2639,11 +3014,52 @@ pub async fn handle_send_prompt(
                 }
             }
         } else {
-            dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+            dispatch_prompt_async(
+                ctx,
+                session.id.clone(),
+                prompt.to_string(),
+                attachments.clone(),
+            )
+            .await?;
         }
     } else {
         queued = service::is_session_busy(&ctx.acp_manager, &session.id).await;
-        dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+        if queued {
+            service::create_agent_prompt_message_with_store(
+                ctx.db,
+                &ctx.acp_manager,
+                &session.id,
+                prompt,
+                attachments.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let input = crate::pending_messages::PendingMessageInput {
+                text: prompt.to_string(),
+                persisted_user_content: Some(prompt.to_string()),
+                prompt_text: Some(prompt.to_string()),
+                attachments: attachments.clone().unwrap_or_default(),
+                already_persisted: true,
+                ..Default::default()
+            };
+            service::enqueue_pending_message(
+                ctx.sink.cloned(),
+                ctx.db,
+                &ctx.acp_manager,
+                session.id.clone(),
+                input,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+        } else {
+            dispatch_prompt_async(
+                ctx,
+                session.id.clone(),
+                prompt.to_string(),
+                attachments.clone(),
+            )
+            .await?;
+        }
     }
     emit_app_control_changed(ctx.sink, "sessions");
 
@@ -2661,6 +3077,11 @@ pub async fn handle_send_prompt(
         "interrupted": interrupted,
         "focused": focused,
     });
+    if attachment_count > 0 {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("attachmentCount".to_string(), json!(attachment_count));
+        }
+    }
     if let Some(message_id) = pending_message_id {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("pendingMessageId".to_string(), json!(message_id));
@@ -2691,7 +3112,7 @@ pub async fn handle_answer_question(
         ));
     }
 
-    dispatch_prompt_async(ctx, session.id.clone(), answer.to_string()).await?;
+    dispatch_prompt_async(ctx, session.id.clone(), answer.to_string(), None).await?;
     emit_app_control_changed(ctx.sink, "sessions");
 
     let focused = if focus {

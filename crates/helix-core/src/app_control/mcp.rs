@@ -422,7 +422,25 @@ pub fn app_control_tool_definitions() -> Value {
     ])
 }
 
+fn attachment_input_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 10,
+        "description": "Optional files to attach (max 10, max 10 MiB per file). Each item must provide either 'path' (absolute local file path; the server reads and stores it) or 'id' (existing attachment store id). Optional 'name' and 'mimeType' override inferred values.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Absolute local file path to read and attach." },
+                "id": { "type": "string", "description": "Existing attachment id to link." },
+                "name": { "type": "string", "description": "Optional display/file name; defaults to the file name." },
+                "mimeType": { "type": "string", "description": "Optional MIME type; inferred from the file extension when omitted." }
+            }
+        }
+    })
+}
+
 pub fn app_control_workspace_tool_definitions() -> Value {
+    let attachments_schema = attachment_input_schema();
     let mut tools = json!([
         {
             "name": "app_list_sessions",
@@ -505,7 +523,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_create_session",
-            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. Agent precedence for Captain callers: explicit agentId/agentName > saved Captain child default agent > the Captain session's current agent > project default agent > global default agent. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
+            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. Agent precedence for Captain callers: explicit agentId/agentName > saved Captain child default agent > the Captain session's current agent > project default agent > global default agent. Optional 'attachments' (max 10) attaches files to the initial prompt: items with 'path' (absolute local file path, read and stored by the server, max 10 MiB per file) or 'id' (existing attachment store id), with optional 'name' and 'mimeType' inferred from the file when omitted. Invalid attachments are rejected before the session is created. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -528,6 +546,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
                     "parentSessionId": { "type": "string", "description": "Optional parent session ID. Automatically set to the calling Captain session when omitted." },
                     "prompt": { "type": "string" },
+                    "attachments": attachments_schema.clone(),
                     "focus": { "type": "boolean" },
                     "includeConfigOptions": {
                         "type": "boolean",
@@ -538,7 +557,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_send_prompt",
-            "description": "Send a prompt asynchronously to another Helix session (cannot target the calling session itself). By default the prompt waits behind any running turn. Set interrupt=true to cancel the active turn and deliver the prompt immediately.",
+            "description": "Send a prompt asynchronously to another Helix session (cannot target the calling session itself). By default the prompt waits behind any running turn. Set interrupt=true to cancel the active turn and deliver the prompt immediately. Optional 'attachments' (max 10) attaches files to the prompt: items with 'path' (absolute local file path, read and stored by the server, max 10 MiB per file) or 'id' (existing attachment store id), with optional 'name' and 'mimeType' inferred from the file when omitted. Invalid attachments are rejected before the prompt is persisted or dispatched.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -547,6 +566,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "projectName": { "type": "string" },
                     "prompt": { "type": "string" },
+                    "attachments": attachments_schema,
                     "focus": { "type": "boolean" },
                     "interrupt": {
                         "type": "boolean",
@@ -2518,6 +2538,58 @@ fn validate_ask_user_args(
     Ok(Value::Object(obj.clone()))
 }
 
+fn validate_attachments_arg(obj: &Map<String, Value>) -> Result<(), AppControlError> {
+    let Some(value) = obj.get("attachments") else {
+        return Ok(());
+    };
+    if value.is_null() {
+        return Ok(());
+    }
+    let items = value.as_array().ok_or_else(|| {
+        AppControlError::invalid_params("'attachments' must be an array.")
+    })?;
+    if items.len() > 10 {
+        return Err(AppControlError::invalid_params(format!(
+            "'attachments' may contain at most 10 items (got {}).",
+            items.len()
+        )));
+    }
+    for (idx, item) in items.iter().enumerate() {
+        let label = format!("'attachments[{}]'", idx);
+        let item_obj = item.as_object().ok_or_else(|| {
+            AppControlError::invalid_params(format!("{} must be an object.", label))
+        })?;
+        for key in item_obj.keys() {
+            if !matches!(key.as_str(), "path" | "id" | "name" | "mimeType") {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} has unknown field '{}'. Allowed fields: path, id, name, mimeType.",
+                    label, key
+                )));
+            }
+        }
+        let path = opt_non_empty_str(item_obj, "path")?;
+        let id = opt_non_empty_str(item_obj, "id")?;
+        match (path, id) {
+            (Some(_), Some(_)) => {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} must specify either 'path' or 'id', not both.",
+                    label
+                )));
+            }
+            (None, None) => {
+                return Err(AppControlError::invalid_params(format!(
+                    "{} must specify either 'path' or 'id'.",
+                    label
+                )));
+            }
+            _ => {}
+        }
+        let _ = opt_non_empty_str(item_obj, "name")?;
+        let _ = opt_non_empty_str(item_obj, "mimeType")?;
+    }
+    Ok(())
+}
+
 pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppControlError> {
     let obj = as_object(args)?;
 
@@ -3033,10 +3105,12 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "workerNodeName",
                     "parentSessionId",
                     "prompt",
+                    "attachments",
                     "focus",
                     "includeConfigOptions",
                 ],
             )?;
+            validate_attachments_arg(obj)?;
             let _ = opt_bool(obj, "standalone")?;
             let _ = opt_non_empty_str(obj, "projectId")?;
             let _ = opt_non_empty_str(obj, "projectName")?;
@@ -3080,10 +3154,12 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "title",
                     "projectName",
                     "prompt",
+                    "attachments",
                     "focus",
                     "interrupt",
                 ],
             )?;
+            validate_attachments_arg(obj)?;
             let sid = opt_non_empty_str(obj, "sessionId")?;
             let q = opt_non_empty_str(obj, "query")?;
             let t = opt_non_empty_str(obj, "title")?;

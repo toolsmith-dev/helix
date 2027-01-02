@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::host_resources::{self, HostResourceMetrics};
-use crate::service::{self, AcpSessionManager};
+use crate::service::{self, AcpSessionManager, PromptAttachment};
 use crate::teamwork::StartTeamworkRunInput;
 use crate::ui_preferences::UiSettings;
 
@@ -181,6 +181,10 @@ impl QueuedSlotSignal {
 #[derive(Debug, Clone)]
 pub enum QueuedWorkstreamPayload {
     SessionPrompt { prompt: String },
+    SessionPromptWithAttachments {
+        prompt: String,
+        attachments: Option<Vec<PromptAttachment>>,
+    },
     TeamworkRun { input: StartTeamworkRunInput },
     /// Caller-managed execution waiting on a governor admission slot (used by remote worker
     /// `PeerWorkerManager::start_task`, peer `dispatch_prompt`, and `start_teamwork_run`).
@@ -193,7 +197,10 @@ pub enum QueuedWorkstreamPayload {
 impl QueuedWorkstreamPayload {
     pub fn kind(&self) -> QueuedWorkstreamKind {
         match self {
-            QueuedWorkstreamPayload::SessionPrompt { .. } => QueuedWorkstreamKind::Session,
+            QueuedWorkstreamPayload::SessionPrompt { .. }
+            | QueuedWorkstreamPayload::SessionPromptWithAttachments { .. } => {
+                QueuedWorkstreamKind::Session
+            }
             QueuedWorkstreamPayload::TeamworkRun { .. } => QueuedWorkstreamKind::Teamwork,
             QueuedWorkstreamPayload::Waiter { kind, .. } => *kind,
         }
@@ -965,6 +972,25 @@ impl LocalWorkstreamGovernor {
                         sid,
                         prompt,
                         None,
+                    )
+                    .await;
+                    drop(flight_guard);
+                    gov.trigger_drain(sink, db, acp_manager);
+                });
+            }
+            QueuedWorkstreamPayload::SessionPromptWithAttachments {
+                prompt,
+                attachments,
+            } => {
+                tokio::spawn(async move {
+                    let flight_guard = gov.track_in_flight(sid.clone());
+                    let _ = service::send_prompt(
+                        sink.clone(),
+                        &db,
+                        &acp_manager,
+                        sid,
+                        prompt,
+                        attachments,
                     )
                     .await;
                     drop(flight_guard);

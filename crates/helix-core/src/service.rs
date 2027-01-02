@@ -6519,6 +6519,51 @@ pub async fn create_message_with_store(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<Message, String> {
+    create_message_with_store_inner(
+        db,
+        acp_manager,
+        session_id,
+        role,
+        content,
+        attachments,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+        None,
+    )
+    .await
+}
+
+/// Persist an agent-authored prompt with attachments, visibility, and metadata
+/// matching [`create_agent_prompt_message`].
+pub(crate) async fn create_agent_prompt_message_with_store(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    content: &str,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Result<Message, String> {
+    create_message_with_store_inner(
+        db,
+        acp_manager,
+        session_id.to_string(),
+        "user".to_string(),
+        content.to_string(),
+        attachments,
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+        Some(AGENT_PROMPT_METADATA_JSON),
+    )
+    .await
+}
+
+async fn create_message_with_store_inner(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    role: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    visibility: &str,
+    metadata_json: Option<&str>,
+) -> Result<Message, String> {
     let mut stored_metas: Vec<PromptAttachment> = Vec::new();
     let mut linked_ids: Vec<String> = Vec::new();
 
@@ -6582,12 +6627,14 @@ pub async fn create_message_with_store(
     } else {
         serde_json::to_string(&stored_metas).map_err(|e| e.to_string())?
     };
-    let msg = create_message_internal_with_attachments(
+    let msg = create_message_with_visibility(
         db,
         &session_id,
         &role,
         &content,
         &attachments_json,
+        visibility,
+        metadata_json,
     )
     .await?;
 
@@ -8194,7 +8241,7 @@ pub struct PromptAttachmentCapabilities {
 }
 
 const MAX_INLINE_TEXT_BYTES: usize = 200 * 1024;
-const MAX_EMBEDDED_BLOB_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_EMBEDDED_BLOB_BYTES: usize = 10 * 1024 * 1024;
 
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     fn decode_char(b: u8) -> Option<u8> {

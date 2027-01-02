@@ -5710,6 +5710,7 @@ enum InterruptFirstTurnMode {
 
 struct InterruptMockTransport {
     prompts: Arc<Mutex<Vec<String>>>,
+    prompt_blocks: Arc<Mutex<Vec<Vec<Value>>>>,
     cancel_count: AtomicUsize,
     prompt_count: AtomicUsize,
     first_started: Arc<Notify>,
@@ -5722,6 +5723,7 @@ impl InterruptMockTransport {
     fn new(first_turn_mode: InterruptFirstTurnMode) -> Arc<Self> {
         Arc::new(Self {
             prompts: Arc::new(Mutex::new(Vec::new())),
+            prompt_blocks: Arc::new(Mutex::new(Vec::new())),
             cancel_count: AtomicUsize::new(0),
             prompt_count: AtomicUsize::new(0),
             first_started: Arc::new(Notify::new()),
@@ -5735,20 +5737,12 @@ impl InterruptMockTransport {
         self.prompts.lock().unwrap().clone()
     }
 
-    fn cancel_count(&self) -> usize {
-        self.cancel_count.load(Ordering::SeqCst)
+    fn prompt_blocks(&self) -> Vec<Vec<Value>> {
+        self.prompt_blocks.lock().unwrap().clone()
     }
 
-    fn extract_prompt_text(request: &str) -> String {
-        let v: Value = serde_json::from_str(request).unwrap_or(Value::Null);
-        v.get("params")
-            .and_then(|p| p.get("prompt"))
-            .and_then(|arr| arr.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|block| block.get("text"))
-            .and_then(|t| t.as_str())
-            .unwrap_or("")
-            .to_string()
+    fn cancel_count(&self) -> usize {
+        self.cancel_count.load(Ordering::SeqCst)
     }
 
     fn extract_id(request: &str) -> u64 {
@@ -5811,9 +5805,23 @@ impl Transport for InterruptMockTransport {
             .to_string());
         }
 
-        let prompt_text = Self::extract_prompt_text(&request);
+        let blocks = parsed
+            .get("params")
+            .and_then(|p| p.get("prompt"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let prompt_text = blocks
+            .first()
+            .and_then(|block| block.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
         if let Ok(mut guard) = self.prompts.lock() {
             guard.push(prompt_text.clone());
+        }
+        if let Ok(mut guard) = self.prompt_blocks.lock() {
+            guard.push(blocks);
         }
         let turn = self.prompt_count.fetch_add(1, Ordering::SeqCst);
         let mut stop_reason = "end_turn";
@@ -6230,4 +6238,839 @@ async fn app_send_prompt_interrupt_rejects_remote_worker_bound_session() {
         messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>()
     );
     assert_eq!(transport.prompts().len(), 0);
+}
+
+struct TempAttachmentFile {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+impl TempAttachmentFile {
+    fn new(name: &str, bytes: &[u8]) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "helix-mcp-attachments-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        Self { dir, path }
+    }
+
+    fn new_sparse(name: &str, len: u64) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "helix-mcp-attachments-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(len).unwrap();
+        Self { dir, path }
+    }
+
+    fn path_str(&self) -> String {
+        self.path.to_string_lossy().to_string()
+    }
+}
+
+impl Drop for TempAttachmentFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct TempAttachmentDir {
+    path: std::path::PathBuf,
+}
+
+impl TempAttachmentDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "helix-mcp-attachments-dir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path_str(&self) -> String {
+        self.path.to_string_lossy().to_string()
+    }
+}
+
+impl Drop for TempAttachmentDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn tiny_png_bytes() -> Vec<u8> {
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([200, 30, 30, 255]),
+    ));
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut cursor, image::ImageFormat::Png)
+        .expect("encode png");
+    cursor.into_inner()
+}
+
+fn parse_message_attachment_list(raw: &str) -> Vec<helix_core::service::PromptAttachment> {
+    serde_json::from_str(raw).expect("valid message attachments json")
+}
+
+#[test]
+fn mcp_create_session_and_send_prompt_schemas_expose_attachments() {
+    let defs = app_control_workspace_tool_definitions();
+    let arr = defs.as_array().expect("workspace tool definitions");
+    for name in ["app_create_session", "app_send_prompt"] {
+        let tool = arr
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool schema {}", name));
+        let attachments = &tool["inputSchema"]["properties"]["attachments"];
+        assert_eq!(attachments["type"], json!("array"), "{} attachments type", name);
+        assert_eq!(attachments["maxItems"], json!(10), "{} maxItems", name);
+        let props = attachments["items"]["properties"]
+            .as_object()
+            .expect("attachment item properties");
+        for key in ["path", "id", "name", "mimeType"] {
+            assert!(
+                props.contains_key(key),
+                "{} attachments schema missing {}",
+                name,
+                key
+            );
+        }
+        let desc = tool["description"].as_str().unwrap_or_default();
+        assert!(desc.contains("attachments"), "{} description", name);
+        assert!(desc.contains("10 MiB"), "{} description size limit", name);
+    }
+
+    assert!(validate_tool_params(
+        "app_create_session",
+        &json!({
+            "prompt": "hi",
+            "attachments": [{ "path": "C:\\tmp\\a.png" }, { "id": "att-1" }]
+        })
+    )
+    .is_ok());
+    assert!(validate_tool_params(
+        "app_send_prompt",
+        &json!({
+            "sessionId": "s1",
+            "prompt": "hi",
+            "attachments": [{ "path": "C:\\tmp\\a.png", "name": "a.png", "mimeType": "image/png" }]
+        })
+    )
+    .is_ok());
+    for bad in [
+        json!({ "sessionId": "s1", "prompt": "hi", "attachments": "nope" }),
+        json!({ "sessionId": "s1", "prompt": "hi", "attachments": [{ "path": "a", "id": "b" }] }),
+        json!({ "sessionId": "s1", "prompt": "hi", "attachments": [{}] }),
+        json!({ "sessionId": "s1", "prompt": "hi", "attachments": [{ "id": "a", "bogus": 1 }] }),
+    ] {
+        let err = validate_tool_params("app_send_prompt", &bad)
+            .expect_err("invalid attachments schema must be rejected");
+        assert_eq!(err.code, "INVALID_PARAMS");
+    }
+    let too_many: Vec<Value> = (0..11)
+        .map(|i| json!({ "id": format!("att-{}", i) }))
+        .collect();
+    let err = validate_tool_params(
+        "app_send_prompt",
+        &json!({ "sessionId": "s1", "prompt": "hi", "attachments": too_many }),
+    )
+    .expect_err("more than 10 attachments must be rejected");
+    assert_eq!(err.code, "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn app_create_session_attachments_persist_message_and_store_file() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Attachment Create Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let caller = service::create_session(
+        &h.db,
+        None,
+        "Attachment Caller".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let png_bytes = tiny_png_bytes();
+    let file = TempAttachmentFile::new("diagram.png", &png_bytes);
+
+    let resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_create_session",
+            json!({
+                "title": "Attachment Child",
+                "agentId": agent.id,
+                "prompt": "Inspect this screenshot",
+                "attachments": [{ "path": file.path_str() }]
+            }),
+        )
+        .await;
+    assert!(
+        resp["result"].get("isError").is_none(),
+        "app_create_session should succeed: {}",
+        resp
+    );
+    let data = parse_tool_text(&resp)["data"].clone();
+    assert_eq!(data["attachmentCount"], json!(1));
+    let child_id = data["session"]["id"].as_str().unwrap().to_string();
+
+    let messages = service::list_messages_for_session(&h.db, child_id.clone())
+        .await
+        .unwrap();
+    let user_messages: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(
+        user_messages.len(),
+        1,
+        "create_session must persist exactly one user message, got {:?}",
+        messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect::<Vec<_>>()
+    );
+    let user_msg = user_messages[0];
+    assert_eq!(user_msg.content, "Inspect this screenshot");
+    assert_eq!(user_msg.visibility, "visible");
+    let meta: Value =
+        serde_json::from_str(user_msg.metadata_json.as_deref().expect("metadata_json")).unwrap();
+    assert_eq!(meta["renderMarkdown"], json!(true));
+
+    let atts = parse_message_attachment_list(&user_msg.attachments);
+    assert_eq!(atts.len(), 1);
+    let att = &atts[0];
+    let att_id = att.id.clone().expect("stored attachment id");
+    assert_eq!(att.kind, "image");
+    assert_eq!(att.mime_type, "image/png");
+    assert_eq!(att.name.as_deref(), Some("diagram.png"));
+    assert_eq!(att.size, Some(png_bytes.len() as u64));
+    assert!(att.data.is_empty(), "message metadata must not carry base64 data");
+
+    let rec = helix_core::attachments::get_attachment(&h.db, &att_id)
+        .await
+        .unwrap()
+        .expect("attachment record exists");
+    assert_eq!(rec.session_id.as_deref(), Some(child_id.as_str()));
+    assert_eq!(rec.message_id.as_deref(), Some(user_msg.id.as_str()));
+    assert_eq!(rec.kind, "image");
+    assert_eq!(rec.mime_type, "image/png");
+    let blob_path = h
+        ._acp
+        .attachment_store
+        .resolve_path(&rec.blob_rel_path)
+        .unwrap();
+    assert!(
+        blob_path.is_file(),
+        "attachment blob should exist on disk: {}",
+        blob_path.display()
+    );
+    assert_eq!(std::fs::read(&blob_path).unwrap(), png_bytes);
+}
+
+#[tokio::test]
+async fn app_send_prompt_attachments_idle_persist_and_forward_to_agent() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::Immediate);
+    let (h, _agent, caller, target) = seed_interrupt_test(transport.clone()).await;
+    let content = "attachment secret payload\nline two\n";
+    let file = TempAttachmentFile::new("notes.txt", content.as_bytes());
+
+    let resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "Review the attached notes",
+                "attachments": [{ "path": file.path_str() }]
+            }),
+        )
+        .await;
+    assert!(
+        resp["result"].get("isError").is_none(),
+        "idle app_send_prompt should succeed: {}",
+        resp
+    );
+    let data = parse_tool_text(&resp)["data"].clone();
+    assert_eq!(data["attachmentCount"], json!(1));
+    assert_eq!(data["dispatched"], json!(true));
+    assert_eq!(data["queued"], json!(false));
+
+    wait_until(
+        || {
+            transport.prompts().len() >= 1
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "idle attachment prompt completion",
+    )
+    .await;
+
+    let blocks = transport.prompt_blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(
+        blocks[0].len(),
+        2,
+        "prompt should include text plus attachment block: {:?}",
+        blocks[0]
+    );
+    let prompt_text = blocks[0]
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        prompt_text.contains("notes.txt"),
+        "agent prompt should reference attachment name: {}",
+        prompt_text
+    );
+    assert!(
+        prompt_text.contains(content),
+        "agent prompt should include attachment content: {}",
+        prompt_text
+    );
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let user_msg = messages
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("persisted user message");
+    assert_eq!(user_msg.content, "Review the attached notes");
+    assert_eq!(user_msg.visibility, "visible");
+    let meta: Value =
+        serde_json::from_str(user_msg.metadata_json.as_deref().expect("metadata_json")).unwrap();
+    assert_eq!(meta["renderMarkdown"], json!(true));
+    let atts = parse_message_attachment_list(&user_msg.attachments);
+    assert_eq!(atts.len(), 1);
+    let att = &atts[0];
+    let att_id = att.id.clone().expect("stored attachment id");
+    assert_eq!(att.kind, "file");
+    assert_eq!(att.mime_type, "text/plain");
+    assert_eq!(att.name.as_deref(), Some("notes.txt"));
+    assert_eq!(att.size, Some(content.len() as u64));
+    assert!(att.data.is_empty());
+    let rec = helix_core::attachments::get_attachment(&h.db, &att_id)
+        .await
+        .unwrap()
+        .expect("attachment record exists");
+    assert!(h
+        ._acp
+        .attachment_store
+        .resolve_path(&rec.blob_rel_path)
+        .unwrap()
+        .is_file());
+}
+
+#[tokio::test]
+async fn app_send_prompt_attachments_busy_queue_preserves_pending_and_drained_prompt() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::WaitForRelease);
+    let (h, _agent, caller, target) = seed_interrupt_test(transport.clone()).await;
+
+    let started = transport.first_started.notified();
+    let first = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({ "sessionId": target.id, "prompt": "long running busy turn" }),
+        )
+        .await;
+    assert!(
+        first["result"].get("isError").is_none(),
+        "first app_send_prompt should succeed: {}",
+        first
+    );
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .expect("first turn should reach the transport");
+
+    let content = "queued attachment body";
+    let file = TempAttachmentFile::new("queued.txt", content.as_bytes());
+    let second = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "queued prompt with file",
+                "attachments": [{ "path": file.path_str() }]
+            }),
+        )
+        .await;
+    assert!(
+        second["result"].get("isError").is_none(),
+        "queued app_send_prompt should succeed: {}",
+        second
+    );
+    let second_data = parse_tool_text(&second)["data"].clone();
+    assert_eq!(second_data["dispatched"], json!(true));
+    assert_eq!(second_data["queued"], json!(true));
+    assert_eq!(second_data["attachmentCount"], json!(1));
+    assert!(second_data.get("pendingMessageId").is_none());
+
+    let pending = service::get_pending_messages(&h._acp, target.id.clone());
+    assert_eq!(
+        pending.items.len(),
+        1,
+        "busy queued prompt must be added to the pending queue"
+    );
+    let pending_item = &pending.items[0];
+    assert_eq!(pending_item.text, "queued prompt with file");
+    assert_eq!(pending_item.attachments.len(), 1);
+    let pending_att = &pending_item.attachments[0];
+    assert!(pending_att.id.is_some());
+    assert_eq!(pending_att.kind, "file");
+    assert_eq!(pending_att.mime_type, "text/plain");
+    assert_eq!(pending_att.name.as_deref(), Some("queued.txt"));
+    assert_eq!(pending_att.size, Some(content.len() as u64));
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let queued_rows: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == "user" && m.content == "queued prompt with file")
+        .collect();
+    assert_eq!(
+        queued_rows.len(),
+        1,
+        "queued prompt should be persisted once before enqueueing"
+    );
+    assert_eq!(
+        parse_message_attachment_list(&queued_rows[0].attachments).len(),
+        1
+    );
+
+    transport.release_first.notify_waiters();
+    wait_until(
+        || {
+            transport.prompts().len() >= 2
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "queued attachment prompt drain",
+    )
+    .await;
+
+    let blocks = transport.prompt_blocks();
+    assert!(blocks.len() >= 2, "expected two prompt turns: {:?}", blocks);
+    let drained_prompt_text = blocks[1]
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(drained_prompt_text.contains("queued prompt with file"));
+    assert!(
+        drained_prompt_text.contains(content),
+        "drained queued prompt must include attachment content: {}",
+        drained_prompt_text
+    );
+
+    let messages_after = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let queued_rows_after: Vec<_> = messages_after
+        .iter()
+        .filter(|m| m.role == "user" && m.content == "queued prompt with file")
+        .collect();
+    assert_eq!(
+        queued_rows_after.len(),
+        1,
+        "queued prompt must not be double persisted during drain"
+    );
+    let pending_after = service::get_pending_messages(&h._acp, target.id.clone());
+    assert!(pending_after.items.is_empty());
+    assert!(pending_after.priority_id.is_none());
+}
+
+#[tokio::test]
+async fn app_send_prompt_attachments_interrupt_preserves_attachment_and_delivers_once() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::WaitForCancel);
+    let (h, _agent, caller, target) = seed_interrupt_test(transport.clone()).await;
+
+    let started = transport.first_started.notified();
+    let first = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({ "sessionId": target.id, "prompt": "long running first turn" }),
+        )
+        .await;
+    assert!(
+        first["result"].get("isError").is_none(),
+        "first app_send_prompt should succeed: {}",
+        first
+    );
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .expect("first turn should reach the transport");
+
+    let content = "urgent interrupted attachment body";
+    let file = TempAttachmentFile::new("urgent.txt", content.as_bytes());
+    let second = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "urgent steer with file",
+                "interrupt": true,
+                "attachments": [{ "path": file.path_str() }]
+            }),
+        )
+        .await;
+    assert!(
+        second["result"].get("isError").is_none(),
+        "interrupt app_send_prompt should succeed: {}",
+        second
+    );
+    let second_data = parse_tool_text(&second)["data"].clone();
+    assert_eq!(second_data["interrupted"], json!(true));
+    assert_eq!(second_data["queued"], json!(false));
+    assert_eq!(second_data["attachmentCount"], json!(1));
+    assert!(second_data["pendingMessageId"].as_str().is_some());
+
+    wait_until(
+        || {
+            transport.prompts().len() >= 2
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "interrupted attachment prompt delivery",
+    )
+    .await;
+    assert_eq!(transport.cancel_count(), 1);
+    let blocks = transport.prompt_blocks();
+    assert!(blocks.len() >= 2);
+    let interrupted_prompt_text = blocks[1]
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(interrupted_prompt_text.contains("urgent steer with file"));
+    assert!(
+        interrupted_prompt_text.contains(content),
+        "interrupted prompt must include attachment content: {}",
+        interrupted_prompt_text
+    );
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let urgent_rows: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == "user" && m.content == "urgent steer with file")
+        .collect();
+    assert_eq!(urgent_rows.len(), 1, "interrupt prompt must be persisted once");
+    assert_eq!(urgent_rows[0].visibility, "visible");
+    let atts = parse_message_attachment_list(&urgent_rows[0].attachments);
+    assert_eq!(atts.len(), 1);
+    assert_eq!(atts[0].kind, "file");
+    assert_eq!(atts[0].mime_type, "text/plain");
+    assert_eq!(atts[0].name.as_deref(), Some("urgent.txt"));
+    let pending = service::get_pending_messages(&h._acp, target.id.clone());
+    assert!(pending.items.is_empty());
+    assert!(pending.priority_id.is_none());
+}
+
+#[tokio::test]
+async fn app_send_prompt_attachment_id_links_existing_attachment_without_duplicating() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::Immediate);
+    let (h, _agent, caller, target) = seed_interrupt_test(transport.clone()).await;
+    let content = "linked attachment contents";
+    let preuploaded = service::upload_attachment_bytes(
+        &h.db,
+        &h._acp,
+        Some(target.id.clone()),
+        content.as_bytes(),
+        "text/plain".to_string(),
+        Some("linked.txt".to_string()),
+        Some("file".to_string()),
+    )
+    .await
+    .unwrap();
+    let preuploaded_id = preuploaded.id.clone().expect("preuploaded attachment id");
+
+    let resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "Use the linked file",
+                "attachments": [{ "id": preuploaded_id }]
+            }),
+        )
+        .await;
+    assert!(
+        resp["result"].get("isError").is_none(),
+        "id-linked app_send_prompt should succeed: {}",
+        resp
+    );
+    let data = parse_tool_text(&resp)["data"].clone();
+    assert_eq!(data["attachmentCount"], json!(1));
+
+    wait_until(
+        || {
+            transport.prompts().len() >= 1
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "id linked prompt completion",
+    )
+    .await;
+
+    let attachment_rows: i64 = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM attachments")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        attachment_rows, 1,
+        "linking an existing attachment must not duplicate the attachment row"
+    );
+    let rec = helix_core::attachments::get_attachment(&h.db, &preuploaded_id)
+        .await
+        .unwrap()
+        .expect("original attachment record");
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let user_msg = messages
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("persisted user message");
+    assert_eq!(rec.message_id.as_deref(), Some(user_msg.id.as_str()));
+
+    let atts = parse_message_attachment_list(&user_msg.attachments);
+    assert_eq!(atts.len(), 1);
+    assert_eq!(atts[0].id.as_deref(), Some(preuploaded_id.as_str()));
+    assert_eq!(atts[0].kind, "file");
+    assert_eq!(atts[0].mime_type, "text/plain");
+    assert_eq!(atts[0].name.as_deref(), Some("linked.txt"));
+    assert_eq!(atts[0].size, Some(content.len() as u64));
+    assert!(atts[0].data.is_empty());
+
+    let blocks = transport.prompt_blocks();
+    assert_eq!(blocks.len(), 1);
+    let prompt_text = blocks[0]
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        prompt_text.contains(content),
+        "agent prompt must include linked attachment content: {}",
+        prompt_text
+    );
+}
+
+#[tokio::test]
+async fn app_create_session_and_send_prompt_reject_invalid_attachments_before_side_effects() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Invalid Attachment Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let caller = service::create_session(
+        &h.db,
+        None,
+        "Invalid Attachment Caller".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let target = service::create_session(
+        &h.db,
+        None,
+        "Invalid Attachment Target".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let dir = TempAttachmentDir::new();
+    let oversized = TempAttachmentFile::new_sparse("huge.bin", 10 * 1024 * 1024 + 1);
+    let missing = std::env::temp_dir().join(format!(
+        "helix-mcp-missing-{}.txt",
+        uuid::Uuid::new_v4().simple()
+    ));
+    assert!(!missing.exists());
+    let valid_noprompt = TempAttachmentFile::new("noprompt.txt", b"hello prompt check");
+
+    let cases: Vec<(String, &str)> = vec![
+        (missing.to_string_lossy().to_string(), "does not exist"),
+        ("relative-attachment.txt".to_string(), "absolute"),
+        (dir.path_str(), "directory"),
+        (oversized.path_str(), "too large"),
+    ];
+    let sessions_before: i64 = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+
+    for (idx, (path, expected)) in cases.iter().enumerate() {
+        let send_resp = h
+            .call_tool(
+                Some(&caller.id),
+                "app_send_prompt",
+                json!({
+                    "sessionId": target.id,
+                    "prompt": format!("bad attachment {}", idx),
+                    "attachments": [{ "path": path }]
+                }),
+            )
+            .await;
+        assert_eq!(
+            send_resp["result"]["isError"],
+            json!(true),
+            "app_send_prompt should reject {}: {}",
+            path,
+            send_resp
+        );
+        let err = parse_tool_text(&send_resp)["error"].clone();
+        assert_eq!(err["code"], json!("INVALID_PARAMS"), "error: {}", err);
+        let message = err["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(expected),
+            "error for {} should mention '{}': {}",
+            path,
+            expected,
+            message
+        );
+
+        let create_resp = h
+            .call_tool(
+                Some(&caller.id),
+                "app_create_session",
+                json!({
+                    "title": "Invalid Attachment Child",
+                    "agentId": agent.id,
+                    "prompt": "bad create attachment",
+                    "attachments": [{ "path": path }]
+                }),
+            )
+            .await;
+        assert_eq!(
+            create_resp["result"]["isError"],
+            json!(true),
+            "app_create_session should reject {}: {}",
+            path,
+            create_resp
+        );
+        let err = parse_tool_text(&create_resp)["error"].clone();
+        assert_eq!(err["code"], json!("INVALID_PARAMS"), "error: {}", err);
+        let message = err["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(expected),
+            "error for {} should mention '{}': {}",
+            path,
+            expected,
+            message
+        );
+    }
+
+    let too_many: Vec<Value> = (0..11)
+        .map(|_| json!({ "path": missing.to_string_lossy() }))
+        .collect();
+    let many_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "too many attachments",
+                "attachments": too_many
+            }),
+        )
+        .await;
+    assert_eq!(many_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        parse_tool_text(&many_resp)["error"]["code"],
+        json!("INVALID_PARAMS")
+    );
+
+    let missing_id_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "missing id attachment",
+                "attachments": [{ "id": "no-such-attachment" }]
+            }),
+        )
+        .await;
+    assert_eq!(missing_id_resp["result"]["isError"], json!(true));
+    let missing_id_err = parse_tool_text(&missing_id_resp)["error"].clone();
+    assert_eq!(missing_id_err["code"], json!("INVALID_PARAMS"));
+    assert!(missing_id_err["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("not found"));
+
+    let no_prompt_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_create_session",
+            json!({
+                "title": "Attachments Without Prompt",
+                "agentId": agent.id,
+                "attachments": [{ "path": valid_noprompt.path_str() }]
+            }),
+        )
+        .await;
+    assert_eq!(no_prompt_resp["result"]["isError"], json!(true));
+    let no_prompt_err = parse_tool_text(&no_prompt_resp)["error"].clone();
+    assert_eq!(no_prompt_err["code"], json!("INVALID_PARAMS"));
+    assert!(no_prompt_err["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("prompt"));
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        messages.is_empty(),
+        "invalid attachments must not create messages: {:?}",
+        messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>()
+    );
+    let sessions_after: i64 = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        sessions_after, sessions_before,
+        "invalid attachments must not create sessions"
+    );
+    let attachment_rows: i64 = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM attachments")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        attachment_rows, 0,
+        "invalid attachments must not create attachment rows"
+    );
+    let pending = service::get_pending_messages(&h._acp, target.id.clone());
+    assert!(pending.items.is_empty());
+    assert!(pending.priority_id.is_none());
 }

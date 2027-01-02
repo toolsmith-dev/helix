@@ -159,8 +159,11 @@ impl AttachmentStore {
         };
         let mime_lower = clean_mime.to_ascii_lowercase();
         let is_image = kind_override == Some("image") || mime_lower.starts_with("image/");
+        let is_audio = kind_override == Some("audio") || mime_lower.starts_with("audio/");
         let kind = if is_image {
             "image".to_string()
+        } else if is_audio {
+            "audio".to_string()
         } else {
             "file".to_string()
         };
@@ -274,6 +277,76 @@ fn resolve_extension(mime_lower: &str, name: Option<&str>) -> String {
         "audio/mpeg" | "audio/mp3" => "mp3".to_string(),
         "audio/wav" | "audio/x-wav" => "wav".to_string(),
         _ => "bin".to_string(),
+    }
+}
+
+/// Infer an attachment kind from its MIME type: image, audio, or file.
+pub fn attachment_kind_for_mime(mime_type: &str) -> &'static str {
+    let base = mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.starts_with("image/") {
+        "image"
+    } else if base.starts_with("audio/") {
+        "audio"
+    } else {
+        "file"
+    }
+}
+
+/// Infer a MIME type from a local file path's extension.
+pub fn infer_mime_type_from_path(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "aac" => Some("audio/aac"),
+        "opus" => Some("audio/opus"),
+        "pdf" => Some("application/pdf"),
+        "txt" | "log" | "text" => Some("text/plain"),
+        "md" | "markdown" => Some("text/markdown"),
+        "csv" => Some("text/csv"),
+        "json" => Some("application/json"),
+        "xml" => Some("application/xml"),
+        "html" | "htm" => Some("text/html"),
+        "css" => Some("text/css"),
+        "js" | "mjs" | "cjs" | "jsx" => Some("text/javascript"),
+        "ts" | "tsx" | "mts" | "cts" => Some("text/plain"),
+        "rs" | "py" | "go" | "java" | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb"
+        | "php" | "swift" | "kt" | "sh" | "bash" | "zsh" | "ps1" | "toml" | "yaml" | "yml"
+        | "sql" | "ini" | "conf" => Some("text/plain"),
+        "zip" => Some("application/zip"),
+        "doc" => Some("application/msword"),
+        "docx" => Some(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        "xls" => Some("application/vnd.ms-excel"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "ppt" => Some("application/vnd.ms-powerpoint"),
+        "pptx" => Some(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
     }
 }
 
