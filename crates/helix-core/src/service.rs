@@ -171,6 +171,31 @@ pub(crate) fn next_active_turn_id() -> u64 {
     NEXT_ACTIVE_TURN_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+static NEXT_PROMPT_ATTEMPT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_prompt_attempt_id() -> u64 {
+    NEXT_PROMPT_ATTEMPT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Tracks the prompt attempt currently holding a session's prompt lock so
+/// pre-prompt cancellation can target that exact attempt without canceling a
+/// later promoted pending message.
+struct PromptAttemptGuard {
+    attempts: Arc<StdMutex<HashMap<String, u64>>>,
+    session_id: String,
+    attempt_id: u64,
+}
+
+impl Drop for PromptAttemptGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.attempts.lock() {
+            if map.get(&self.session_id).copied() == Some(self.attempt_id) {
+                map.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ActiveTurnEntry {
     pub turn_id: u64,
@@ -547,6 +572,11 @@ pub struct AcpSessionManager {
     pub cancel_grace_timeout: std::time::Duration,
     pub force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
     pub pre_prompt_cancels: Arc<StdMutex<HashSet<String>>>,
+    /// Scoped pre-prompt cancel targets keyed by session id with the targeted
+    /// prompt attempt id, so a stale cancel cannot hit a later promoted prompt.
+    pub pre_prompt_cancel_targets: Arc<StdMutex<HashMap<String, u64>>>,
+    /// Prompt attempt id currently holding each session's prompt lock.
+    pub current_prompt_attempts: Arc<StdMutex<HashMap<String, u64>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub session_completion_state: Arc<StdMutex<HashMap<String, CompletionRecord>>>,
@@ -659,6 +689,8 @@ impl Default for AcpSessionManager {
             cancel_grace_timeout: DEFAULT_CANCEL_GRACE_TIMEOUT,
             force_cancelled_turns: Arc::new(StdMutex::new(HashSet::new())),
             pre_prompt_cancels: Arc::new(StdMutex::new(HashSet::new())),
+            pre_prompt_cancel_targets: Arc::new(StdMutex::new(HashMap::new())),
+            current_prompt_attempts: Arc::new(StdMutex::new(HashMap::new())),
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
@@ -1385,6 +1417,12 @@ impl AcpSessionManager {
         }
         if let Ok(mut set) = self.pre_prompt_cancels.lock() {
             set.remove(session_id);
+        }
+        if let Ok(mut targets) = self.pre_prompt_cancel_targets.lock() {
+            targets.remove(session_id);
+        }
+        if let Ok(mut attempts) = self.current_prompt_attempts.lock() {
+            attempts.remove(session_id);
         }
         if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
             attachments.remove(session_id);
@@ -12903,11 +12941,55 @@ pub async fn cancel_prompt(
     cancel_prompt_for_session(sink, None, acp_manager, session_id).await
 }
 
+fn current_active_turn_id(acp_manager: &AcpSessionManager, session_id: &str) -> Option<u64> {
+    acp_manager
+        .active_turns
+        .lock()
+        .ok()
+        .and_then(|m| m.get(session_id).map(|e| e.turn_id))
+}
+
+fn current_prompt_attempt_id(acp_manager: &AcpSessionManager, session_id: &str) -> Option<u64> {
+    acp_manager
+        .current_prompt_attempts
+        .lock()
+        .ok()
+        .and_then(|m| m.get(session_id).copied())
+}
+
+#[derive(Clone, Copy)]
+enum CancelScope {
+    /// Existing behavior: cancel whatever is currently active or mid-dispatch.
+    Any,
+    /// Only cancel the exact active turn id captured by the caller.
+    ActiveTurn(u64),
+    /// Only cancel the exact prompt attempt currently holding the prompt lock
+    /// before it registers an active turn.
+    PrepAttempt(u64),
+}
+
 pub async fn cancel_prompt_for_session(
     sink: Option<Arc<dyn EventSink>>,
     db: Option<&Db>,
     acp_manager: &AcpSessionManager,
     session_id: String,
+) -> Result<(), String> {
+    cancel_prompt_for_session_scoped(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        CancelScope::Any,
+    )
+    .await
+}
+
+async fn cancel_prompt_for_session_scoped(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Option<&Db>,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    scope: CancelScope,
 ) -> Result<(), String> {
     // Clear any buffered Captain autonomous wakeup events (both in-memory and persisted
     // in SQLite) before the queued-cancel early return so a pending debounce timer,
@@ -13010,11 +13092,34 @@ pub async fn cancel_prompt_for_session(
         return Ok(());
     }
 
-    let target_turn_id: Option<u64> = acp_manager
-        .active_turns
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&session_id).map(|e| e.turn_id));
+    let target_turn_id: Option<u64> = match scope {
+        CancelScope::Any => current_active_turn_id(acp_manager, &session_id),
+        CancelScope::ActiveTurn(expected) => {
+            if current_active_turn_id(acp_manager, &session_id) != Some(expected) {
+                return Ok(());
+            }
+            Some(expected)
+        }
+        CancelScope::PrepAttempt(expected) => {
+            if current_active_turn_id(acp_manager, &session_id).is_some()
+                || current_prompt_attempt_id(acp_manager, &session_id) != Some(expected)
+            {
+                return Ok(());
+            }
+            if let Ok(mut targets) = acp_manager.pre_prompt_cancel_targets.lock() {
+                targets.insert(session_id.clone(), expected);
+            }
+            emit_console(
+                sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
+                &session_id,
+                "info",
+                None,
+                "Cancelling turn before prompt dispatch",
+            );
+            return Ok(());
+        }
+    };
 
     let prompt_lock_held = {
         let lock = {
@@ -13029,6 +13134,11 @@ pub async fn cancel_prompt_for_session(
         map.get(&session_id).cloned()
     };
     if let Some(entry) = cached {
+        if let CancelScope::ActiveTurn(expected) = scope {
+            if current_active_turn_id(acp_manager, &session_id) != Some(expected) {
+                return Ok(());
+            }
+        }
         emit_console(
             sink.as_ref(),
             Some(&acp_manager.session_console_logs),
@@ -16649,7 +16759,7 @@ impl Drop for PendingDispatchGuard {
     }
 }
 
-fn emit_pending_messages_updated(
+pub(crate) fn emit_pending_messages_updated(
     sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
     state: crate::pending_messages::PendingQueueState,
@@ -16668,7 +16778,7 @@ fn emit_pending_messages_updated(
     );
 }
 
-async fn is_session_busy(acp_manager: &AcpSessionManager, session_id: &str) -> bool {
+pub(crate) async fn is_session_busy(acp_manager: &AcpSessionManager, session_id: &str) -> bool {
     if acp_manager.pending_messages.is_dispatching(session_id) {
         return true;
     }
@@ -16720,7 +16830,7 @@ fn spawn_pending_message_drain_loop(
             };
 
             let is_internal_prompt = msg.internal;
-            if !is_internal_prompt {
+            if !is_internal_prompt && !msg.already_persisted {
                 if let Err(err) = create_message_with_store(
                     &db,
                     &acp_manager,
@@ -16989,6 +17099,15 @@ pub async fn send_pending_message_now(
         }
     }
 
+    // Capture the target before awaiting cancel: if this turn finishes in the
+    // meantime, a newly promoted pending turn must not be canceled instead.
+    let target_active_turn_id = current_active_turn_id(acp_manager, &session_id);
+    let target_prompt_attempt_id = if target_active_turn_id.is_none() {
+        current_prompt_attempt_id(acp_manager, &session_id)
+    } else {
+        None
+    };
+
     let (ok, state_with_priority) = acp_manager
         .pending_messages
         .set_priority(&session_id, Some(&message_id));
@@ -17003,9 +17122,52 @@ pub async fn send_pending_message_now(
         None,
     );
 
-    if let Err(err) =
+    let has_remote_cancel = {
+        acp_manager
+            .remote_session_cancels
+            .lock()
+            .await
+            .contains_key(&session_id)
+    };
+    let is_remote_bound = if has_remote_cancel {
+        true
+    } else {
+        fetch_session(db, &session_id)
+            .await
+            .ok()
+            .and_then(|session| session.worker_node_id)
+            .map(|node_id| !node_id.trim().is_empty())
+            .unwrap_or(false)
+    };
+    let cancel_result = if is_remote_bound {
         cancel_prompt_for_session(sink.clone(), Some(db), acp_manager, session_id.clone()).await
-    {
+    } else if let Some(turn_id) = target_active_turn_id {
+        // Scope the cancel to the exact turn captured before waiting so a turn that
+        // ends mid-cancel cannot promote and then cancel a newer pending turn.
+        cancel_prompt_for_session_scoped(
+            sink.clone(),
+            Some(db),
+            acp_manager,
+            session_id.clone(),
+            CancelScope::ActiveTurn(turn_id),
+        )
+        .await
+    } else if let Some(attempt_id) = target_prompt_attempt_id {
+        cancel_prompt_for_session_scoped(
+            sink.clone(),
+            Some(db),
+            acp_manager,
+            session_id.clone(),
+            CancelScope::PrepAttempt(attempt_id),
+        )
+        .await
+    } else {
+        // Busy only due to transient state (e.g. pending drain claiming); there is
+        // no specific local prompt to cancel. The watchdog below will claim the
+        // priority item once the session becomes idle.
+        Ok(())
+    };
+    if let Err(err) = cancel_result {
         let (_cleared, cleared_state) = acp_manager
             .pending_messages
             .clear_priority_if_matches(&session_id, &message_id);
@@ -17905,11 +18067,23 @@ async fn send_prompt_inner_impl(
             .clone()
     };
     let _prompt_guard = prompt_lock.lock().await;
+    let prompt_attempt_id = next_prompt_attempt_id();
+    if let Ok(mut attempts) = acp_manager.current_prompt_attempts.lock() {
+        attempts.insert(session_id.clone(), prompt_attempt_id);
+    }
+    let _prompt_attempt_guard = PromptAttemptGuard {
+        attempts: Arc::clone(&acp_manager.current_prompt_attempts),
+        session_id: session_id.clone(),
+        attempt_id: prompt_attempt_id,
+    };
     if let Ok(mut set) = acp_manager.force_cancelled_turns.lock() {
         set.remove(&session_id);
     }
     if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
         set.remove(&session_id);
+    }
+    if let Ok(mut targets) = acp_manager.pre_prompt_cancel_targets.lock() {
+        targets.retain(|sid, attempt_id| sid != &session_id || *attempt_id == prompt_attempt_id);
     }
 
     let mut session = fetch_session(db, &session_id).await?;
@@ -18631,12 +18805,23 @@ async fn send_prompt_inner_impl(
     let turn_compactions_cb = turn_compactions.clone();
     let turn_compacted = Arc::new(AtomicBool::new(false));
     let turn_compacted_cb = turn_compacted.clone();
-    if acp_manager
+    let pre_prompt_cancelled = acp_manager
         .pre_prompt_cancels
         .lock()
         .map(|mut set| set.remove(&session_id))
         .unwrap_or(false)
-    {
+        || acp_manager
+            .pre_prompt_cancel_targets
+            .lock()
+            .map(|mut targets| {
+                let matches = targets.get(&session_id).copied() == Some(prompt_attempt_id);
+                if matches {
+                    targets.remove(&session_id);
+                }
+                matches
+            })
+            .unwrap_or(false);
+    if pre_prompt_cancelled {
         record_session_completion(
             acp_manager,
             db,

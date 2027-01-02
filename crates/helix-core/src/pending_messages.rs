@@ -38,6 +38,10 @@ pub struct PendingMessage {
     /// the pending-message UI.
     #[serde(default, skip_serializing_if = "serde_is_false")]
     pub internal: bool,
+    /// The visible user message was already persisted before enqueueing (e.g. the
+    /// app_send_prompt interrupt path). The drain loop skips duplicate persistence.
+    #[serde(default, skip_serializing_if = "serde_is_false")]
+    pub already_persisted: bool,
     pub created_at: i64,
 }
 
@@ -74,6 +78,8 @@ pub struct PendingMessageInput {
     pub diff_comments: Vec<Value>,
     #[serde(default)]
     pub internal: bool,
+    #[serde(default)]
+    pub already_persisted: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -263,6 +269,7 @@ impl PendingMessageStore {
             browser_comments: input.browser_comments,
             diff_comments: input.diff_comments,
             internal: input.internal,
+            already_persisted: input.already_persisted,
             created_at: now_ms,
         };
         let mut guard = self.inner.lock().expect("pending_messages mutex poisoned");

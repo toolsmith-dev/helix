@@ -2556,13 +2556,95 @@ pub async fn handle_send_prompt(
     let prompt = opt_str(args, "prompt")
         .ok_or_else(|| AppControlError::invalid_params("Missing required non-empty 'prompt'."))?;
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
+    let interrupt = opt_bool_val(args, "interrupt").unwrap_or(false);
 
     let session = resolve_session(ctx.db, session_query, project_name).await?;
     if is_self_session(ctx, &session.id) {
         return Err(AppControlError::self_target_forbidden("app_send_prompt"));
     }
 
-    dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+    if interrupt {
+        if let Some(node_id) = session
+            .worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Err(AppControlError::invalid_params(format!(
+                "'interrupt: true' is not supported for session '{}' bound to remote worker '{}' yet. Omit 'interrupt' (or set interrupt: false) to queue the prompt behind the running turn.",
+                session.title, node_id
+            )));
+        }
+    }
+
+    let mut queued = false;
+    let mut interrupted = false;
+    let mut pending_message_id: Option<String> = None;
+
+    if interrupt {
+        let busy = service::is_session_busy(&ctx.acp_manager, &session.id).await;
+        if busy {
+            service::create_agent_prompt_message(ctx.db, &session.id, prompt)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let input = crate::pending_messages::PendingMessageInput {
+                text: prompt.to_string(),
+                persisted_user_content: Some(prompt.to_string()),
+                prompt_text: Some(prompt.to_string()),
+                already_persisted: true,
+                ..Default::default()
+            };
+            let (msg, _state) = ctx.acp_manager.pending_messages.enqueue(&session.id, input);
+            pending_message_id = Some(msg.id.clone());
+            match service::send_pending_message_now(
+                ctx.sink.cloned(),
+                ctx.db,
+                &ctx.acp_manager,
+                session.id.clone(),
+                msg.id.clone(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    interrupted = true;
+                }
+                Err(err) => {
+                    // Keep the already persisted prompt queue-prioritized so it still
+                    // drains once the active turn settles, and report the fallback.
+                    let (rearmed, state) = ctx
+                        .acp_manager
+                        .pending_messages
+                        .set_priority(&session.id, Some(&msg.id));
+                    if rearmed {
+                        service::emit_pending_messages_updated(
+                            ctx.sink,
+                            &session.id,
+                            state,
+                            false,
+                            None,
+                        );
+                    }
+                    queued = true;
+                    emit_console(
+                        ctx.sink,
+                        Some(&ctx.acp_manager.session_console_logs),
+                        &session.id,
+                        "stderr",
+                        None,
+                        format!(
+                            "Interrupt request failed for session '{}'; prompt remains queued: {}",
+                            session.id, err
+                        ),
+                    );
+                }
+            }
+        } else {
+            dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+        }
+    } else {
+        queued = service::is_session_busy(&ctx.acp_manager, &session.id).await;
+        dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+    }
     emit_app_control_changed(ctx.sink, "sessions");
 
     let focused = if focus {
@@ -2571,12 +2653,20 @@ pub async fn handle_send_prompt(
         false
     };
 
-    Ok(json!({
+    let mut payload = json!({
         "sessionId": session.id,
         "title": session.title,
         "dispatched": true,
+        "queued": queued,
+        "interrupted": interrupted,
         "focused": focused,
-    }))
+    });
+    if let Some(message_id) = pending_message_id {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("pendingMessageId".to_string(), json!(message_id));
+        }
+    }
+    Ok(payload)
 }
 
 pub async fn handle_answer_question(

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1310,6 +1310,10 @@ async fn sessions_crud_filtering_self_target_and_inline_approvals() {
         (
             "app_send_prompt",
             json!({ "sessionId": caller.id, "prompt": "hi" }),
+        ),
+        (
+            "app_send_prompt",
+            json!({ "sessionId": caller.id, "prompt": "hi", "interrupt": true }),
         ),
         (
             "app_answer_question",
@@ -5652,4 +5656,578 @@ fn session_control_tool_param_validation() {
         .code,
         "INVALID_PARAMS"
     );
+}
+
+#[test]
+fn app_send_prompt_interrupt_schema_and_validation() {
+    let defs = app_control_workspace_tool_definitions();
+    let send_prompt = defs
+        .as_array()
+        .expect("workspace tool definitions array")
+        .iter()
+        .find(|tool| tool["name"] == "app_send_prompt")
+        .expect("app_send_prompt schema");
+    let interrupt = &send_prompt["inputSchema"]["properties"]["interrupt"];
+    assert_eq!(interrupt["type"], json!("boolean"));
+    let interrupt_desc = interrupt["description"].as_str().unwrap_or_default();
+    assert!(interrupt_desc.contains("false"));
+    assert!(interrupt_desc.contains("cancel"));
+    assert!(interrupt_desc.contains("remote"));
+
+    let base = json!({ "sessionId": "s1", "prompt": "hello" });
+    assert!(validate_tool_params("app_send_prompt", &base).is_ok());
+    assert!(validate_tool_params(
+        "app_send_prompt",
+        &json!({ "sessionId": "s1", "prompt": "hello", "interrupt": true })
+    )
+    .is_ok());
+    assert!(validate_tool_params(
+        "app_send_prompt",
+        &json!({ "sessionId": "s1", "prompt": "hello", "interrupt": false })
+    )
+    .is_ok());
+    let err = validate_tool_params(
+        "app_send_prompt",
+        &json!({ "sessionId": "s1", "prompt": "hello", "interrupt": "yes" }),
+    )
+    .expect_err("non-boolean interrupt must be rejected");
+    assert_eq!(err.code, "INVALID_PARAMS");
+    assert!(err.message.contains("interrupt"));
+    assert!(err.message.contains("boolean"));
+    assert!(validate_tool_params(
+        "app_send_prompt",
+        &json!({ "sessionId": "s1", "prompt": "hello", "interrupt": true, "bogus": 1 })
+    )
+    .is_err());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterruptFirstTurnMode {
+    Immediate,
+    WaitForCancel,
+    WaitForRelease,
+}
+
+struct InterruptMockTransport {
+    prompts: Arc<Mutex<Vec<String>>>,
+    cancel_count: AtomicUsize,
+    prompt_count: AtomicUsize,
+    first_started: Arc<Notify>,
+    release_first: Arc<Notify>,
+    cancel_received: Arc<Notify>,
+    first_turn_mode: InterruptFirstTurnMode,
+}
+
+impl InterruptMockTransport {
+    fn new(first_turn_mode: InterruptFirstTurnMode) -> Arc<Self> {
+        Arc::new(Self {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            cancel_count: AtomicUsize::new(0),
+            prompt_count: AtomicUsize::new(0),
+            first_started: Arc::new(Notify::new()),
+            release_first: Arc::new(Notify::new()),
+            cancel_received: Arc::new(Notify::new()),
+            first_turn_mode,
+        })
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().unwrap().clone()
+    }
+
+    fn cancel_count(&self) -> usize {
+        self.cancel_count.load(Ordering::SeqCst)
+    }
+
+    fn extract_prompt_text(request: &str) -> String {
+        let v: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        v.get("params")
+            .and_then(|p| p.get("prompt"))
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|block| block.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn extract_id(request: &str) -> u64 {
+        serde_json::from_str::<Value>(request)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
+            .unwrap_or(1)
+    }
+}
+
+#[async_trait]
+impl Transport for InterruptMockTransport {
+    async fn send(&self, message: String) -> TransportResult<()> {
+        if let Ok(v) = serde_json::from_str::<Value>(&message) {
+            if v.get("method").and_then(|m| m.as_str()) == Some("session/cancel") {
+                self.cancel_count.fetch_add(1, Ordering::SeqCst);
+                self.cancel_received.notify_one();
+            }
+        }
+        Ok(())
+    }
+
+    async fn recv(&self) -> TransportResult<Option<String>> {
+        Ok(None)
+    }
+
+    async fn request_response(&self, request: String) -> TransportResult<String> {
+        self.request_response_with_handlers(request, Box::new(|_| {}), None, None)
+            .await
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> TransportResult<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        _on_traffic: Option<TrafficLogger>,
+    ) -> TransportResult<String> {
+        let parsed: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
+        let req_id = Self::extract_id(&request);
+        let method = parsed
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if method != "session/prompt" {
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {}
+            })
+            .to_string());
+        }
+
+        let prompt_text = Self::extract_prompt_text(&request);
+        if let Ok(mut guard) = self.prompts.lock() {
+            guard.push(prompt_text.clone());
+        }
+        let turn = self.prompt_count.fetch_add(1, Ordering::SeqCst);
+        let mut stop_reason = "end_turn";
+        if turn == 0 {
+            self.first_started.notify_one();
+            match self.first_turn_mode {
+                InterruptFirstTurnMode::Immediate => {}
+                InterruptFirstTurnMode::WaitForCancel => {
+                    self.cancel_received.notified().await;
+                    stop_reason = "cancelled";
+                }
+                InterruptFirstTurnMode::WaitForRelease => {
+                    self.release_first.notified().await;
+                }
+            }
+        }
+
+        if stop_reason != "cancelled" {
+            let notification = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-mock-session",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": format!("reply:{}", prompt_text) }
+                    }
+                }
+            })
+            .to_string();
+            on_notification(notification);
+        }
+
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "stopReason": stop_reason }
+        })
+        .to_string())
+    }
+
+    async fn close(&self) -> TransportResult<()> {
+        Ok(())
+    }
+}
+
+async fn insert_interrupt_cached_session(
+    h: &WorkspaceHarness,
+    agent_id: &str,
+    session_id: &str,
+    transport: Arc<dyn Transport>,
+) {
+    let client = Arc::new(AcpClient::from_transport(transport));
+    h._acp.sessions.lock().await.insert(
+        session_id.to_string(),
+        CachedAcpSession {
+            agent_id: agent_id.to_string(),
+            client,
+            acp_session_id: "acp-mock-session".to_string(),
+            config_options: Vec::new(),
+            context_sent: true,
+            needs_context_reinjection: false,
+            supports_images: false,
+            supports_audio: false,
+            supports_embedded_context: false,
+            supports_session_list: false,
+            supports_session_load: false,
+            supports_session_resume: false,
+            supports_session_fork: false,
+            working_dir: std::env::temp_dir()
+                .join(format!("helix-app-control-interrupt-{}", session_id))
+                .to_string_lossy()
+                .to_string(),
+            last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
+        },
+    );
+}
+
+async fn seed_interrupt_test(
+    transport: Arc<dyn Transport>,
+) -> (
+    WorkspaceHarness,
+    helix_core::models::AgentConnection,
+    helix_core::models::Session,
+    helix_core::models::Session,
+) {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Interrupt Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let caller = service::create_session(
+        &h.db,
+        None,
+        "Captain Interrupt Caller".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let target = service::create_session(
+        &h.db,
+        None,
+        "Interrupt Target".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    insert_interrupt_cached_session(&h, &agent.id, &target.id, transport).await;
+    (h, agent, caller, target)
+}
+
+#[tokio::test]
+async fn app_send_prompt_interrupt_busy_cancels_active_turn_and_delivers_prompt_once() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::WaitForCancel);
+    let transport_dyn: Arc<dyn Transport> = transport.clone();
+    let (h, _agent, caller, target) = seed_interrupt_test(transport_dyn).await;
+
+    let started = transport.first_started.notified();
+    let first = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "long running first turn"
+            }),
+        )
+        .await;
+    assert!(
+        first["result"].get("isError").is_none(),
+        "first app_send_prompt should succeed: {}",
+        first
+    );
+    let first_data = parse_tool_text(&first)["data"].clone();
+    assert_eq!(first_data["dispatched"], json!(true));
+    assert_eq!(first_data["queued"], json!(false));
+    assert_eq!(first_data["interrupted"], json!(false));
+    assert!(first_data.get("pendingMessageId").is_none());
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .expect("first turn should reach the transport");
+
+    let second = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "**urgent steer** for the busy child",
+                "interrupt": true
+            }),
+        )
+        .await;
+    assert!(
+        second["result"].get("isError").is_none(),
+        "interrupt app_send_prompt should succeed: {}",
+        second
+    );
+    let second_data = parse_tool_text(&second)["data"].clone();
+    assert_eq!(second_data["sessionId"], json!(target.id));
+    assert_eq!(second_data["title"], json!("Interrupt Target"));
+    assert_eq!(second_data["dispatched"], json!(true));
+    assert_eq!(second_data["interrupted"], json!(true));
+    assert_eq!(second_data["queued"], json!(false));
+    assert!(
+        second_data["pendingMessageId"].as_str().is_some(),
+        "busy interrupt response should expose pendingMessageId: {}",
+        second_data
+    );
+
+    wait_until(
+        || {
+            transport.prompts().len() >= 2
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "interrupted prompt delivery",
+    )
+    .await;
+
+    assert_eq!(transport.cancel_count(), 1);
+    let prompts = transport.prompts();
+    assert!(
+        prompts[1].contains("urgent steer"),
+        "expected interrupted prompt to be delivered after cancel, got: {:?}",
+        prompts
+    );
+    let pending = service::get_pending_messages(&h._acp, target.id.clone());
+    assert!(pending.items.is_empty());
+    assert!(pending.priority_id.is_none());
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let urgent_rows: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == "user" && m.content.contains("urgent steer"))
+        .collect();
+    assert_eq!(
+        urgent_rows.len(),
+        1,
+        "interrupt prompt must be persisted once, got messages: {:?}",
+        messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(urgent_rows[0].visibility, "visible");
+    let meta: Value =
+        serde_json::from_str(urgent_rows[0].metadata_json.as_deref().expect("metadata_json"))
+            .unwrap();
+    assert_eq!(meta["renderMarkdown"], json!(true));
+}
+
+#[tokio::test]
+async fn app_send_prompt_default_and_false_queue_without_cancelling() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::WaitForRelease);
+    let transport_dyn: Arc<dyn Transport> = transport.clone();
+    let (h, _agent, caller, target) = seed_interrupt_test(transport_dyn).await;
+
+    let started = transport.first_started.notified();
+    let first = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "busy turn"
+            }),
+        )
+        .await;
+    assert!(first["result"].get("isError").is_none());
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .expect("first turn should reach the transport");
+
+    let default_queued = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "queued by default"
+            }),
+        )
+        .await;
+    assert!(
+        default_queued["result"].get("isError").is_none(),
+        "default app_send_prompt should succeed: {}",
+        default_queued
+    );
+    let default_data = parse_tool_text(&default_queued)["data"].clone();
+    assert_eq!(default_data["dispatched"], json!(true));
+    assert_eq!(default_data["queued"], json!(true));
+    assert_eq!(default_data["interrupted"], json!(false));
+    assert!(default_data.get("pendingMessageId").is_none());
+
+    let false_queued = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "queued with explicit false",
+                "interrupt": false
+            }),
+        )
+        .await;
+    assert!(
+        false_queued["result"].get("isError").is_none(),
+        "interrupt=false app_send_prompt should succeed: {}",
+        false_queued
+    );
+    let false_data = parse_tool_text(&false_queued)["data"].clone();
+    assert_eq!(false_data["queued"], json!(true));
+    assert_eq!(false_data["interrupted"], json!(false));
+    assert!(false_data.get("pendingMessageId").is_none());
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        transport.prompts(),
+        vec!["busy turn"],
+        "queued prompts must not start while the active turn holds the session prompt lock"
+    );
+    assert_eq!(
+        transport.cancel_count(),
+        0,
+        "default/false send must not cancel the active turn"
+    );
+
+    transport.release_first.notify_waiters();
+    wait_until(
+        || {
+            transport.prompts().len() >= 3
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "queued prompts draining after active turn completes",
+    )
+    .await;
+    assert_eq!(transport.cancel_count(), 0);
+    let prompts = transport.prompts();
+    assert!(prompts.iter().any(|p| p.contains("queued by default")));
+    assert!(prompts.iter().any(|p| p.contains("queued with explicit false")));
+}
+
+#[tokio::test]
+async fn app_send_prompt_interrupt_idle_dispatches_normally() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::Immediate);
+    let transport_dyn: Arc<dyn Transport> = transport.clone();
+    let (h, _agent, caller, target) = seed_interrupt_test(transport_dyn).await;
+
+    let idle = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "idle interrupt prompt",
+                "interrupt": true
+            }),
+        )
+        .await;
+    assert!(
+        idle["result"].get("isError").is_none(),
+        "idle interrupt app_send_prompt should succeed: {}",
+        idle
+    );
+    let idle_data = parse_tool_text(&idle)["data"].clone();
+    assert_eq!(idle_data["dispatched"], json!(true));
+    assert_eq!(idle_data["interrupted"], json!(false));
+    assert_eq!(idle_data["queued"], json!(false));
+    assert!(idle_data.get("pendingMessageId").is_none());
+
+    wait_until(
+        || {
+            transport.prompts().len() >= 1
+                && !h._acp.pending_messages.is_dispatching(&target.id)
+                && !h._acp.active_turns.lock().unwrap().contains_key(&target.id)
+        },
+        "idle interrupt prompt completion",
+    )
+    .await;
+    assert_eq!(transport.prompts(), vec!["idle interrupt prompt"]);
+    assert_eq!(transport.cancel_count(), 0);
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let row = messages
+        .iter()
+        .find(|m| m.role == "user" && m.content.contains("idle interrupt prompt"))
+        .expect("persisted idle interrupt prompt");
+    assert_eq!(row.visibility, "visible");
+    let meta: Value =
+        serde_json::from_str(row.metadata_json.as_deref().expect("metadata_json")).unwrap();
+    assert_eq!(meta["renderMarkdown"], json!(true));
+}
+
+#[tokio::test]
+async fn app_send_prompt_interrupt_rejects_remote_worker_bound_session() {
+    let transport = InterruptMockTransport::new(InterruptFirstTurnMode::Immediate);
+    let transport_dyn: Arc<dyn Transport> = transport.clone();
+    let (h, _agent, caller, target) = seed_interrupt_test(transport_dyn).await;
+    let worker = create_worker_node(
+        &h.db,
+        &h._acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Remote Interrupt Worker".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: "http://127.0.0.1:1".to_string(),
+            auth_token: Some("tok-remote-interrupt".to_string()),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET worker_node_id = ? WHERE id = ?")
+        .bind(&worker.id)
+        .bind(&target.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+
+    let resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "do not persist on remote reject",
+                "interrupt": true
+            }),
+        )
+        .await;
+    assert_eq!(resp["result"]["isError"], json!(true));
+    let err = parse_tool_text(&resp)["error"].clone();
+    assert_eq!(err["code"], json!("INVALID_PARAMS"));
+    let message = err["message"].as_str().unwrap_or_default();
+    assert!(message.contains("remote worker"), "error: {}", message);
+    assert!(message.contains("Omit 'interrupt'"), "error: {}", message);
+
+    let messages = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        messages.is_empty(),
+        "remote interrupt rejection must not persist a user row: {:?}",
+        messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>()
+    );
+    assert_eq!(transport.prompts().len(), 0);
 }

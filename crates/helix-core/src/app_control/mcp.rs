@@ -538,7 +538,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_send_prompt",
-            "description": "Send a prompt asynchronously to another Helix session (cannot target the calling session itself).",
+            "description": "Send a prompt asynchronously to another Helix session (cannot target the calling session itself). By default the prompt waits behind any running turn. Set interrupt=true to cancel the active turn and deliver the prompt immediately.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -547,7 +547,11 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "projectName": { "type": "string" },
                     "prompt": { "type": "string" },
-                    "focus": { "type": "boolean" }
+                    "focus": { "type": "boolean" },
+                    "interrupt": {
+                        "type": "boolean",
+                        "description": "Default false: queue the prompt behind any running turn. true: cancel the active turn and send the prompt immediately (not supported for remote-worker-bound sessions)."
+                    }
                 },
                 "required": ["prompt"]
             }
@@ -3070,7 +3074,15 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
         "app_send_prompt" => {
             reject_unknown_keys(
                 obj,
-                &["sessionId", "query", "title", "projectName", "prompt", "focus"],
+                &[
+                    "sessionId",
+                    "query",
+                    "title",
+                    "projectName",
+                    "prompt",
+                    "focus",
+                    "interrupt",
+                ],
             )?;
             let sid = opt_non_empty_str(obj, "sessionId")?;
             let q = opt_non_empty_str(obj, "query")?;
@@ -3084,6 +3096,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "prompt")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'prompt'."))?;
             let _ = opt_bool(obj, "focus")?;
+            let _ = opt_bool(obj, "interrupt")?;
             Ok(Value::Object(obj.clone()))
         }
         "app_answer_question" => {

@@ -866,3 +866,153 @@ async fn captain_system_prompt_prohibits_schedule_polling_and_prioritizes_user_m
         "Captain system prompt should state that direct user messages preempt autonomous monitoring"
     );
 }
+
+#[tokio::test]
+async fn send_now_without_active_turn_does_not_arm_stale_pre_prompt_cancel() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(
+        AcpSessionManager::default().with_cancel_grace_timeout(Duration::from_millis(200)),
+    );
+    let sink = RecordingEventSink::new();
+    let transport = MockPreemptionTransport::new(FirstTurnBehavior::WaitForRelease);
+
+    let agent = create_agent_connection(
+        &db,
+        "PrePromptRaceAgent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = create_session(
+        &db,
+        None,
+        "PrePrompt Cancel Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    insert_cached_session(&acp_manager, &session.id, &agent.id, transport.clone()).await;
+
+    // Simulate a turn that is between active-turn registration and prompt release
+    // while holding the session prompt lock, with no active turn id registered.
+    let prompt_lock = {
+        let mut locks = acp_manager.session_prompt_locks.lock().await;
+        locks
+            .entry(session.id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let prompt_guard = prompt_lock.lock().await;
+
+    let queued = enqueue_pending_message(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        PendingMessageInput {
+            text: "promoted-after-idle-cancel-window".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let msg_id = queued.items[0].id.clone();
+
+    let db_w = db.clone();
+    let mgr_w = Arc::clone(&acp_manager);
+    let sink_w: Option<Arc<dyn EventSink>> = Some(sink.clone());
+    let sid_w = session.id.clone();
+    let msg_w = msg_id.clone();
+    let send_now_task = tokio::spawn(async move {
+        send_pending_message_now(sink_w, &db_w, &mgr_w, sid_w, msg_w).await
+    });
+
+    wait_until(Duration::from_secs(3), || {
+        get_pending_messages(&acp_manager, session.id.clone())
+            .priority_id
+            .as_deref()
+            == Some(msg_id.as_str())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    assert!(
+        acp_manager.pre_prompt_cancels.lock().unwrap().is_empty(),
+        "send_now must not arm a session-wide pre-prompt cancel when no active turn was captured"
+    );
+    assert!(
+        acp_manager
+            .pre_prompt_cancel_targets
+            .lock()
+            .unwrap()
+            .is_empty(),
+        "send_now must not target a prompt attempt when the prompt lock is held outside a tracked turn"
+    );
+    assert_eq!(
+        transport.cancel_count.load(Ordering::SeqCst),
+        0,
+        "send_now must not send session/cancel without an active turn"
+    );
+
+    // Release the simulated prompt lock so the watchdog can claim and dispatch the priority item.
+    drop(prompt_guard);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if transport
+            .prompts()
+            .iter()
+            .any(|p| p.contains("promoted-after-idle-cancel-window"))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for promoted pending prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    transport.release_first.notify_one();
+
+    let state = tokio::time::timeout(Duration::from_secs(3), send_now_task)
+        .await
+        .expect("send_pending_message_now should complete")
+        .unwrap()
+        .expect("send_pending_message_now should succeed");
+    assert_eq!(state.priority_id.as_deref(), Some(msg_id.as_str()));
+
+    wait_until(Duration::from_secs(3), || {
+        !acp_manager.pending_messages.is_dispatching(&session.id)
+            && get_pending_messages(&acp_manager, session.id.clone())
+                .items
+                .is_empty()
+    })
+    .await;
+
+    assert_eq!(transport.cancel_count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        transport.prompts(),
+        vec!["promoted-after-idle-cancel-window"]
+    );
+    let final_state = get_pending_messages(&acp_manager, session.id.clone());
+    assert!(final_state.items.is_empty());
+    assert!(final_state.priority_id.is_none());
+    assert!(!final_state.paused);
+
+    let messages = list_messages_for_session(&db, session.id.clone())
+        .await
+        .unwrap();
+    let user_rows: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == "user" && m.content == "promoted-after-idle-cancel-window")
+        .collect();
+    assert_eq!(
+        user_rows.len(),
+        1,
+        "promoted pending message should be persisted once and delivered"
+    );
+}
