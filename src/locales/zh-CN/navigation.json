@@ -276,6 +276,8 @@
     "mobileWorkspaceViews": "移动端工作区视图",
     "workspaceCaptain": "工作区 Captain",
     "captainThreads": "Captain 会话",
+    "renameCaptain": "重命名 Captain",
+    "renameFailed": "无法重命名 Captain。",
     "noCaptainThreads": "暂无 Captain 会话。",
     "needsAttention": "需要关注",
     "openInbox": "打开收件箱",

@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import SimpleModeBar, {
-  SimpleModeBottomNav,
-  formatCompactRelativeTime,
-} from "./SimpleModeBar";
+import SimpleModeBar, { SimpleModeBottomNav } from "./SimpleModeBar";
+import { formatCompactRelativeTime } from "./CaptainSwitcher";
 import type { Project, Session } from "../types";
 
 const projects: Project[] = [
@@ -80,6 +78,10 @@ describe("SimpleModeBar", () => {
 
     expect(screen.getByTestId("simple-captain-switcher")).toHaveTextContent(
       "Workspace Captain",
+    );
+    expect(screen.getByTestId("simple-captain-switcher")).toHaveAttribute(
+      "data-captain-variant",
+      "bar",
     );
     expect(screen.getByTestId("simple-needs-attention-btn")).toHaveTextContent(
       "Needs Attention",
@@ -723,5 +725,45 @@ describe("SimpleModeBar", () => {
     } finally {
       window.removeEventListener("keydown", parentKeydownSpy);
     }
+  });
+
+  it("threads the active Captain rename handler through the bar variant switcher menu", async () => {
+    const user = userEvent.setup();
+    const onRenameCaptainSession = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-2"
+        projects={projects}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onRenameCaptainSession={onRenameCaptainSession}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("simple-captain-switcher"));
+    await user.click(screen.getByTestId("simple-captain-rename-btn"));
+    const input = screen.getByTestId(
+      "simple-captain-rename-input",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("helix-acp Captain");
+
+    await user.clear(input);
+    await user.type(input, "Renamed Captain");
+    await user.click(screen.getByTestId("simple-captain-rename-save"));
+
+    await waitFor(() => {
+      expect(onRenameCaptainSession).toHaveBeenCalledWith(
+        captainSessions[1],
+        "Renamed Captain",
+      );
+    });
+    expect(
+      screen.queryByTestId("simple-captain-switcher-menu"),
+    ).not.toBeInTheDocument();
   });
 });

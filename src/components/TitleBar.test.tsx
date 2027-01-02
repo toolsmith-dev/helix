@@ -14,6 +14,8 @@ import {
 } from "../hooks/useBrowserNavigationHistory";
 import TitleBar from "./TitleBar";
 import AppTooltipLayer from "./AppTooltipLayer";
+import CaptainSwitcher from "./CaptainSwitcher";
+import type { Session } from "../types";
 
 const snapListeners: Record<string, () => void> = {};
 
@@ -1033,5 +1035,87 @@ describe("TitleBar", () => {
       expect(hint?.className).toContain("hidden");
       expect(hint?.className).toContain("md:inline");
     }
+  });
+
+  it("renders a Simple Mode Captain switcher slot inside the title bar without removing the command palette trigger", () => {
+    const onOpenCommandPalette = vi.fn();
+    render(
+      <TitleBar
+        uiMode="simple"
+        onOpenCommandPalette={onOpenCommandPalette}
+        simpleCaptainSwitcher={
+          <button type="button" data-testid="captain-slot-trigger">
+            Workspace Captain
+          </button>
+        }
+      />,
+    );
+
+    const titleBar = screen.getByTestId("title-bar");
+    const slot = screen.getByTestId("titlebar-simple-captain");
+    expect(titleBar.contains(slot)).toBe(true);
+    expect(within(slot).getByTestId("captain-slot-trigger")).toHaveTextContent(
+      "Workspace Captain",
+    );
+    expect(
+      screen.getByRole("button", { name: "Command palette" }),
+    ).toBeInTheDocument();
+  });
+
+  it("omits the title bar Captain slot when no switcher is provided", () => {
+    render(<TitleBar uiMode="simple" onOpenCommandPalette={vi.fn()} />);
+    expect(screen.queryByTestId("titlebar-simple-captain")).toBeNull();
+  });
+
+  it("shows the unread status dot for the top variant Captain switcher in the title bar slot", () => {
+    const captains: Session[] = [
+      {
+        id: "cap-a",
+        project_id: null,
+        title: "Workspace Captain",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "captain",
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T13:45:00Z",
+      },
+      {
+        id: "cap-b",
+        project_id: null,
+        title: "Workspace Captain 2",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "captain",
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T10:00:00Z",
+      },
+    ];
+
+    render(
+      <TitleBar
+        uiMode="simple"
+        onOpenCommandPalette={vi.fn()}
+        simpleCaptainSwitcher={
+          <CaptainSwitcher
+            variant="top"
+            captainSessions={captains}
+            activeCaptainSessionId="cap-a"
+            projects={[]}
+            unreadCaptainSessions={{ "cap-b": "milestone" }}
+            onSelectCaptainSession={vi.fn()}
+            onNewCaptainSession={vi.fn()}
+          />
+        }
+      />,
+    );
+
+    const slot = screen.getByTestId("titlebar-simple-captain");
+    const trigger = within(slot).getByTestId("simple-captain-switcher");
+    expect(trigger).toHaveAttribute("data-captain-variant", "top");
+    const dot = within(trigger).getByTestId(
+      "simple-captain-switcher-unread-dot",
+    );
+    expect(dot).toHaveAttribute("data-unread-kind", "milestone");
+    expect(dot.className).toContain("bg-emerald-500");
   });
 });

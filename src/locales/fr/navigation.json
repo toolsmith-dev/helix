@@ -276,6 +276,8 @@
     "mobileWorkspaceViews": "Vues mobiles de l'espace de travail",
     "workspaceCaptain": "Captain de l'espace de travail",
     "captainThreads": "Fils Captain",
+    "renameCaptain": "Renommer le Captain",
+    "renameFailed": "Impossible de renommer le Captain.",
     "noCaptainThreads": "Aucun fil Captain pour le moment.",
     "needsAttention": "Attention requise",
     "openInbox": "Ouvrir la boîte de réception",

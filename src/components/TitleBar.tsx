@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -79,6 +79,7 @@ interface TitleBarProps {
   needsAttentionCount?: number;
   needsAttentionDrawerOpen?: boolean;
   onToggleNeedsAttentionDrawer?: () => void;
+  simpleCaptainSwitcher?: ReactNode;
 }
 
 function SidebarToggleIcon({ open }: { open: boolean }) {
@@ -144,6 +145,7 @@ export default function TitleBar({
   needsAttentionCount = 0,
   needsAttentionDrawerOpen = false,
   onToggleNeedsAttentionDrawer,
+  simpleCaptainSwitcher,
 }: TitleBarProps) {
   const { t } = useTranslation(["navigation", "common"]);
   const isTauri = isTauriEnv();
@@ -661,6 +663,14 @@ export default function TitleBar({
       </div>
 
       <div className="flex-1 self-stretch flex items-center justify-end md:justify-center gap-1 min-w-0 md:flex-none md:justify-self-center">
+        {simpleCaptainSwitcher && (
+          <div
+            data-testid="titlebar-simple-captain"
+            className="flex-1 min-w-0 md:flex-none md:w-[180px] lg:w-[220px] xl:w-[240px]"
+          >
+            {simpleCaptainSwitcher}
+          </div>
+        )}
         {showWorkspaceControls &&
           uiMode !== "simple" &&
           onOpenMobileTabSwitcher &&

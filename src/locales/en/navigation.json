@@ -276,6 +276,8 @@
     "mobileWorkspaceViews": "Mobile workspace views",
     "workspaceCaptain": "Workspace Captain",
     "captainThreads": "Captain Threads",
+    "renameCaptain": "Rename Captain",
+    "renameFailed": "Could not rename Captain.",
     "noCaptainThreads": "No Captain threads yet.",
     "needsAttention": "Needs Attention",
     "openInbox": "Open Inbox",

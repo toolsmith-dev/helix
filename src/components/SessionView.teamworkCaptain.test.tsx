@@ -1928,7 +1928,10 @@ describe("SessionView (teamwork & captain)", () => {
         />,
       );
 
-      await screen.findByTestId("session-captain-badge");
+      await screen.findByTestId("captain-workstreams-toggle");
+      expect(
+        screen.queryByTestId("session-captain-badge"),
+      ).not.toBeInTheDocument();
 
       // Teamwork toggle is rendered in Captain composer even in Simple Mode, defaulting to Off
       const toggle = screen.getByRole("switch", {

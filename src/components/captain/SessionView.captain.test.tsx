@@ -3330,6 +3330,173 @@ describe("SessionView Captain Mode integration", () => {
     }
   });
 
+  it("hides the static Captain header badge and inline rename pencil in Simple Mode on mobile and desktop while keeping them in Advanced Mode", async () => {
+    const originalMatchMedia = window.matchMedia;
+    const installMatchMedia = (mobile: boolean) => {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: mobile && query === "(max-width: 767px)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    };
+    listMessagesMock.mockResolvedValue([]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+
+    try {
+      installMatchMedia(true);
+      const mobileSimple = render(
+        <SessionView
+          session={captainSession}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      await waitFor(() => {
+        expect(document.querySelector('[data-pane-header="true"]')).not.toBeNull();
+      });
+      expect(
+        screen.getByTestId("captain-workstreams-toggle"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("session-captain-badge"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Rename chat" }),
+      ).not.toBeInTheDocument();
+      mobileSimple.unmount();
+
+      installMatchMedia(false);
+      const desktopSimple = render(
+        <SessionView
+          session={captainSession}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      await waitFor(() => {
+        expect(document.querySelector('[data-pane-header="true"]')).not.toBeNull();
+      });
+      expect(
+        screen.getByTestId("captain-workstreams-toggle"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("session-captain-badge"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Rename chat" }),
+      ).not.toBeInTheDocument();
+      desktopSimple.unmount();
+
+      render(
+        <SessionView
+          session={captainSession}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      expect(
+        await screen.findByTestId("session-captain-badge"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Rename chat" }),
+      ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("right-aligns the mobile Captain header action pills when the static badge is hidden in Simple Mode", async () => {
+    const originalMatchMedia = window.matchMedia;
+    const installMatchMedia = (mobile: boolean) => {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: mobile && query === "(max-width: 767px)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    };
+    const workspaceCaptain: Session = {
+      id: "cap-ws-mobile-row",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    listMessagesMock.mockResolvedValue([]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+
+    try {
+      installMatchMedia(true);
+      const mobileView = render(
+        <SessionView
+          session={workspaceCaptain}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      const mobileActions = await screen.findByTestId("session-header-actions");
+      expect(mobileActions.className).toContain("flex-1");
+      expect(mobileActions.className).toContain("gap-1");
+      expect(mobileActions.className).toContain("justify-end");
+      expect(mobileActions.className).not.toContain("justify-between");
+      expect(
+        screen.queryByTestId("session-captain-badge"),
+      ).not.toBeInTheDocument();
+      mobileView.unmount();
+
+      installMatchMedia(false);
+      render(
+        <SessionView
+          session={workspaceCaptain}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      const desktopActions = await screen.findByTestId("session-header-actions");
+      expect(desktopActions.className).not.toContain("justify-between");
+      expect(desktopActions.className).not.toContain("justify-end");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("keeps the inline rename pencil for non-Captain sessions in Simple Mode", async () => {
+    const standardSession: Session = {
+      ...captainSession,
+      id: "standard-simple-mode",
+      title: "Regular chat",
+      session_kind: "standard",
+    };
+    listMessagesMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={standardSession}
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Rename chat" }),
+    ).toBeInTheDocument();
+  });
+
   it("automatically opens CaptainPlanDrawer pre-filled when planPrefill prop is passed", async () => {
     const onConsumePlanPrefill = vi.fn();
     render(

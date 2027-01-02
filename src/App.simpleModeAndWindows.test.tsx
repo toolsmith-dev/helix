@@ -1362,6 +1362,172 @@ describe("App (simple mode, preferences & windows)", () => {
     ).toBeInTheDocument();
   });
 
+  it("uses the TitleBar Captain switcher and hides the SimpleModeBar row and static header badge on mobile in Simple Mode", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const workspaceCaptain: Session = {
+        id: "cap-hybrid-mobile",
+        project_id: null,
+        title: "Workspace Captain",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "captain",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:05:00Z",
+      };
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          ...DEFAULT_SETTINGS,
+          onboardingCompleted: true,
+          uiMode: "simple",
+        }),
+      );
+      vi.mocked(api.listProjects).mockResolvedValue([]);
+      vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+        workspaceCaptain,
+      ]);
+
+      render(<App />);
+
+      const titleBar = await screen.findByTestId("title-bar");
+      const slot = await screen.findByTestId("titlebar-simple-captain");
+      const trigger = within(slot).getByTestId("simple-captain-switcher");
+      expect(trigger).toHaveAttribute("data-captain-variant", "top");
+      expect(trigger).toHaveTextContent("Workspace Captain");
+      expect(titleBar.contains(slot)).toBe(true);
+      expect(screen.queryByTestId("simple-mode-bar")).not.toBeInTheDocument();
+
+      await screen.findByTestId("captain-workstreams-toggle");
+      const header = document.querySelector('[data-pane-header="true"]');
+      expect(header).not.toBeNull();
+      expect(
+        screen.queryByTestId("session-captain-badge"),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("keeps the Captain switcher in SimpleModeBar and hides the static header badge on desktop in Simple Mode", async () => {
+    const workspaceCaptain: Session = {
+      id: "cap-hybrid-desktop",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        onboardingCompleted: true,
+        uiMode: "simple",
+      }),
+    );
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      workspaceCaptain,
+    ]);
+
+    render(<App />);
+
+    const simpleBar = await screen.findByTestId("simple-mode-bar");
+    const trigger = within(simpleBar).getByTestId("simple-captain-switcher");
+    expect(trigger).toHaveAttribute("data-captain-variant", "bar");
+    expect(trigger).toHaveTextContent("Workspace Captain");
+    expect(screen.queryByTestId("titlebar-simple-captain")).not.toBeInTheDocument();
+    await screen.findByTestId("captain-workstreams-toggle");
+    const header = document.querySelector('[data-pane-header="true"]');
+    expect(header).not.toBeNull();
+    expect(
+      screen.queryByTestId("session-captain-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(header as HTMLElement).queryByRole("button", {
+        name: "Rename chat",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renames the active Captain from the Simple Mode Captain switcher menu", async () => {
+    const user = userEvent.setup();
+    const workspaceCaptain: Session = {
+      id: "cap-hybrid-rename",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    const renamedCaptain: Session = {
+      ...workspaceCaptain,
+      title: "Renamed Captain",
+      updated_at: "2026-01-01T00:06:00Z",
+    };
+    vi.mocked(api.updateSessionTitle).mockResolvedValue(renamedCaptain);
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        onboardingCompleted: true,
+        uiMode: "simple",
+      }),
+    );
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      workspaceCaptain,
+    ]);
+
+    render(<App />);
+
+    await screen.findByTestId("captain-workstreams-toggle");
+    const simpleBar = await screen.findByTestId("simple-mode-bar");
+    const trigger = within(simpleBar).getByTestId("simple-captain-switcher");
+    await user.click(trigger);
+    const menu = await screen.findByTestId("simple-captain-switcher-menu");
+    await user.click(within(menu).getByTestId("simple-captain-rename-btn"));
+    const input = within(menu).getByTestId(
+      "simple-captain-rename-input",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("Workspace Captain");
+
+    await user.clear(input);
+    await user.type(input, "Renamed Captain");
+    await user.click(within(menu).getByTestId("simple-captain-rename-save"));
+
+    await waitFor(() => {
+      expect(api.updateSessionTitle).toHaveBeenCalledWith(
+        "cap-hybrid-rename",
+        "Renamed Captain",
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("simple-captain-switcher-menu"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(simpleBar).getByTestId("simple-captain-switcher"),
+    ).toHaveTextContent("Renamed Captain");
+  });
+
   it("auto-launches FirstRunWizardModal when onboardingCompleted is false and persists skip", async () => {
     const user = userEvent.setup();
     localStorage.removeItem(SETTINGS_STORAGE_KEY);
@@ -1680,14 +1846,18 @@ describe("App (simple mode, preferences & windows)", () => {
       ).toBeInTheDocument();
       await user.keyboard("{Escape}");
 
-      // Switching to Simple Mode hides AdvancedModeBottomNav
+      // Switching to Simple Mode hides AdvancedModeBottomNav and moves the Captain switcher into TitleBar
       await user.click(screen.getByTestId("ui-mode-toggle-mobile"));
       await waitFor(() => {
         expect(
           screen.queryByTestId("advanced-mode-bottom-nav"),
         ).not.toBeInTheDocument();
       });
-      expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
+      expect(screen.queryByTestId("simple-mode-bar")).not.toBeInTheDocument();
+      const mobileSlot = await screen.findByTestId("titlebar-simple-captain");
+      expect(
+        within(mobileSlot).getByTestId("simple-captain-switcher"),
+      ).toHaveAttribute("data-captain-variant", "top");
     } finally {
       window.matchMedia = originalMatchMedia;
     }

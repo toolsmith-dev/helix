@@ -13196,6 +13196,23 @@ export default function SessionView({
     };
   }, [showHeaderOverflowMenu]);
 
+  const captainHeaderDisplay = isCaptainSession
+    ? getCaptainHeaderDisplay(title, session.project_id, projectName)
+    : null;
+  const hideCaptainInlineRename = isSimpleMode && isCaptainSession;
+  const captainHeaderLeftHasContent = Boolean(
+    !isCaptainSession ||
+      isEditingTitle ||
+      captainHeaderDisplay?.showTitle ||
+      !isSimpleMode ||
+      projectName ||
+      onBack ||
+      compact ||
+      onTileHeaderPointerDown,
+  );
+  const compactSimpleCaptainHeaderRow =
+    isMobileViewport && !captainHeaderLeftHasContent;
+
   return (
     <div
       ref={paneRootRef}
@@ -13240,7 +13257,12 @@ export default function SessionView({
           onTileHeaderPointerDown && "cursor-grab active:cursor-grabbing select-none",
         )}
       >
-        <div className="flex items-center gap-1 md:gap-1.5 min-w-0 flex-1 overflow-hidden">
+        <div
+          className={cn(
+            "flex items-center gap-1 md:gap-1.5 min-w-0 overflow-hidden",
+            compactSimpleCaptainHeaderRow ? "hidden" : "flex-1",
+          )}
+        >
           {onTileHeaderPointerDown && (
             <GripVertical
               className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0"
@@ -13303,45 +13325,43 @@ export default function SessionView({
                 );
                 return (
                   <>
-                    <span
-                      data-testid="session-captain-badge"
-                      onDoubleClick={
-                        !isReadOnlyChildSession && !captainHeader.showTitle
-                          ? () => setIsEditingTitle(true)
-                          : undefined
-                      }
-                      title={(() => {
-                        const scopeLabel = session.project_id
-                          ? t("captain:header.projectScopedCaptain")
-                          : t("captain:header.workspaceWideCaptain");
-                        return !isReadOnlyChildSession && !captainHeader.showTitle
-                          ? t("captain:header.doubleClickToRename", {
-                              label: scopeLabel,
-                            })
-                          : scopeLabel;
-                      })()}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold min-w-0 max-w-full overflow-hidden md:shrink-0",
-                        captainHeader.badgeLabel
-                          ? isSimpleMode
-                            ? "p-1 md:px-2 md:py-0.5 mr-0.5 md:mr-1"
-                            : "px-2 py-0.5 mr-0.5 md:mr-1"
-                          : "p-1 mr-0.5",
-                        !isReadOnlyChildSession && !captainHeader.showTitle && "cursor-pointer",
-                      )}
-                    >
-                      <Compass className="h-3 w-3 shrink-0" />
-                      {captainHeader.badgeLabel && (
-                        <span
-                          className={cn(
-                            "truncate",
-                            isSimpleMode && "hidden md:inline",
-                          )}
-                        >
-                          {captainHeader.badgeLabel}
-                        </span>
-                      )}
-                    </span>
+                    {!isSimpleMode && (
+                      <span
+                        data-testid="session-captain-badge"
+                        onDoubleClick={
+                          !isReadOnlyChildSession && !captainHeader.showTitle
+                            ? () => setIsEditingTitle(true)
+                            : undefined
+                        }
+                        title={(() => {
+                          const scopeLabel = session.project_id
+                            ? t("captain:header.projectScopedCaptain")
+                            : t("captain:header.workspaceWideCaptain");
+                          return !isReadOnlyChildSession &&
+                            !captainHeader.showTitle
+                            ? t("captain:header.doubleClickToRename", {
+                                label: scopeLabel,
+                              })
+                            : scopeLabel;
+                        })()}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold min-w-0 max-w-full overflow-hidden md:shrink-0",
+                          captainHeader.badgeLabel
+                            ? "px-2 py-0.5 mr-0.5 md:mr-1"
+                            : "p-1 mr-0.5",
+                          !isReadOnlyChildSession &&
+                            !captainHeader.showTitle &&
+                            "cursor-pointer",
+                        )}
+                      >
+                        <Compass className="h-3 w-3 shrink-0" />
+                        {captainHeader.badgeLabel && (
+                          <span className="truncate">
+                            {captainHeader.badgeLabel}
+                          </span>
+                        )}
+                      </span>
+                    )}
                     {captainHeader.showTitle && (
                       <h2
                         onDoubleClick={
@@ -13384,7 +13404,7 @@ export default function SessionView({
                   {title}
                 </h2>
               )}
-              {!isReadOnlyChildSession && (
+              {!isReadOnlyChildSession && !hideCaptainInlineRename && (
                 <button
                   type="button"
                   aria-label="Rename chat"
@@ -13403,7 +13423,13 @@ export default function SessionView({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div
+          data-testid="session-header-actions"
+          className={cn(
+            "flex items-center gap-1 shrink-0",
+            compactSimpleCaptainHeaderRow && "flex-1 min-w-0 justify-end",
+          )}
+        >
           {isCaptainSession && (
             <>
               <CaptainWakeupsPill

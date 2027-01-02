@@ -269,9 +269,11 @@ import WorkspaceBootstrapState from "./components/WorkspaceBootstrapState";
 import { useRemoteConnectionStatus } from "./hooks/useRemoteConnectionStatus";
 import SimpleModeBar, {
   SimpleModeBottomNav,
-  type CaptainUnreadKind,
   type SimpleModeNavView,
 } from "./components/SimpleModeBar";
+import CaptainSwitcher, {
+  type CaptainUnreadKind,
+} from "./components/CaptainSwitcher";
 import NeedsAttentionDrawer from "./components/NeedsAttentionDrawer";
 import { usePendingActions } from "./hooks/usePendingActions";
 import {
@@ -6963,6 +6965,67 @@ function App() {
     />
   );
 
+  const simpleCaptainSessions = isSimpleMode
+    ? Array.from(
+        new Map(
+          [...allSessions, ...openSessions]
+            .filter((s) => s.session_kind === "captain")
+            .map((s) => [s.id, s] as const),
+        ).values(),
+      ).sort((a, b) =>
+        (b.updated_at || "").localeCompare(a.updated_at || ""),
+      )
+    : [];
+  const simpleCaptainRunningSessionIds = isSimpleMode
+    ? new Set(
+        Object.entries(sessionActivity)
+          .filter(([, a]) => a.isLoading)
+          .map(([id]) => id),
+      )
+    : undefined;
+  const handleSelectSimpleCaptainSession = (sess: Session) => {
+    setSimpleShowInbox(false);
+    setSimpleOverlayStack([]);
+    setShowMissionControl(false);
+    setShowInbox(false);
+    setShowWorkflows(false);
+    setFocusedProjectTabId(null);
+    setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
+    openSession(sess, "focus");
+  };
+  const handleNewSimpleCaptainSession = (projectId: string | null) => {
+    setSimpleShowInbox(false);
+    setSimpleOverlayStack([]);
+    setShowMissionControl(false);
+    setShowInbox(false);
+    setShowWorkflows(false);
+    setFocusedProjectTabId(null);
+    setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
+    void handleCreateCaptainSession(projectId);
+  };
+  const handleRenameSimpleCaptainSession = async (
+    sess: Session,
+    newTitle: string,
+  ) => {
+    const trimmed = newTitle.trim();
+    if (!trimmed) return;
+    const updated = await updateSessionTitle(sess.id, trimmed);
+    handleSessionUpdated(updated);
+  };
+  const simpleCaptainSwitcherProps = {
+    captainSessions: simpleCaptainSessions,
+    activeCaptainSessionId: focusedSessionId,
+    projects,
+    runningSessionIds: simpleCaptainRunningSessionIds,
+    unreadCaptainSessions,
+    isCreatingSession,
+    onSelectCaptainSession: handleSelectSimpleCaptainSession,
+    onNewCaptainSession: handleNewSimpleCaptainSession,
+    onRenameCaptainSession: handleRenameSimpleCaptainSession,
+  };
+
   return (
     <BrowserHistoryProvider value={browserHistoryController}>
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background helix-glass-canvas text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
@@ -6972,6 +7035,11 @@ function App() {
         onChangeUiMode={handleChangeUiMode}
         layoutMode={layoutMode}
         onChangeLayoutMode={handleChangeLayoutMode}
+        simpleCaptainSwitcher={
+          isSimpleMode && isMobile ? (
+            <CaptainSwitcher variant="top" {...simpleCaptainSwitcherProps} />
+          ) : undefined
+        }
         sidebarOpen={sidebarOpen}
         toggleSidebarShortcut={settings.workspaceShortcuts.toggleSidebar}
         needsAttentionCount={globalPendingActions.allItems.length}
@@ -7267,26 +7335,12 @@ function App() {
           ))}
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden relative">
-        {isSimpleMode && (
+        {isSimpleMode && !isMobile && (
           <SimpleModeBar
-            captainSessions={Array.from(
-              new Map(
-                [...allSessions, ...openSessions]
-                  .filter((s) => s.session_kind === "captain")
-                  .map((s) => [s.id, s] as const),
-              ).values(),
-            ).sort((a, b) =>
-              (b.updated_at || "").localeCompare(a.updated_at || ""),
-            )}
+            captainSessions={simpleCaptainSessions}
             activeCaptainSessionId={focusedSessionId}
             projects={projects}
-            runningSessionIds={
-              new Set(
-                Object.entries(sessionActivity)
-                  .filter(([, a]) => a.isLoading)
-                  .map(([id]) => id),
-              )
-            }
+            runningSessionIds={simpleCaptainRunningSessionIds}
             unreadCaptainSessions={unreadCaptainSessions}
             inboxBadgeCount={inboxBadgeCount}
             needsAttentionCount={globalPendingActions.allItems.length}
@@ -7364,28 +7418,9 @@ function App() {
                 void handleCreateCaptainSession(null);
               }
             }}
-            onSelectCaptainSession={(sess) => {
-              setSimpleShowInbox(false);
-              setSimpleOverlayStack([]);
-              setShowMissionControl(false);
-              setShowInbox(false);
-              setShowWorkflows(false);
-              setFocusedProjectTabId(null);
-              setFocusedPrTabId(null);
-              setFocusedIssueTabId(null);
-              openSession(sess, "focus");
-            }}
-            onNewCaptainSession={(projectId) => {
-              setSimpleShowInbox(false);
-              setSimpleOverlayStack([]);
-              setShowMissionControl(false);
-              setShowInbox(false);
-              setShowWorkflows(false);
-              setFocusedProjectTabId(null);
-              setFocusedPrTabId(null);
-              setFocusedIssueTabId(null);
-              void handleCreateCaptainSession(projectId);
-            }}
+            onSelectCaptainSession={handleSelectSimpleCaptainSession}
+            onNewCaptainSession={handleNewSimpleCaptainSession}
+            onRenameCaptainSession={handleRenameSimpleCaptainSession}
             onToggleInbox={() => {
               setSimpleOverlayStack([]);
               setShowWorkflows(false);

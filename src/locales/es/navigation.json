@@ -276,6 +276,8 @@
     "mobileWorkspaceViews": "Vistas móviles del espacio de trabajo",
     "workspaceCaptain": "Captain del espacio de trabajo",
     "captainThreads": "Hilos de Captain",
+    "renameCaptain": "Renombrar Captain",
+    "renameFailed": "No se pudo renombrar el Captain.",
     "noCaptainThreads": "Aún no hay hilos de Captain.",
     "needsAttention": "Requiere atención",
     "openInbox": "Abrir bandeja de entrada",

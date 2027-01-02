@@ -276,6 +276,8 @@
     "mobileWorkspaceViews": "Mobile Arbeitsbereich-Ansichten",
     "workspaceCaptain": "Workspace-Captain",
     "captainThreads": "Captain-Threads",
+    "renameCaptain": "Captain umbenennen",
+    "renameFailed": "Captain konnte nicht umbenannt werden.",
     "noCaptainThreads": "Noch keine Captain-Threads.",
     "needsAttention": "Aufmerksamkeit erforderlich",
     "openInbox": "Posteingang öffnen",
