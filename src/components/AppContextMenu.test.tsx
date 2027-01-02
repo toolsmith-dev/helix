@@ -1,9 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
 import { isLocalBackend } from "../backend";
-import AppContextMenu from "./AppContextMenu";
+import AppContextMenu, {
+  computeTouchMenuPosition,
+  isCoarsePointerDevice,
+} from "./AppContextMenu";
 import MarkdownMessage from "./MarkdownMessage";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -17,6 +26,69 @@ vi.mock("../api", () => ({
 vi.mock("../backend", () => ({
   isLocalBackend: vi.fn(() => false),
 }));
+
+const originalMatchMedia =
+  typeof window.matchMedia === "function" ? window.matchMedia : undefined;
+
+const selectionSpies: Array<{ mockRestore: () => void }> = [];
+const selectionContainers: HTMLElement[] = [];
+
+function mockCoarsePointer(coarse: boolean) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches:
+      coarse &&
+      (query === "(pointer: coarse)" || query === "(hover: none)"),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+}
+
+function mockTextSelection(
+  text: string,
+  rect: { left: number; top: number; right: number; bottom: number },
+) {
+  const container = document.createElement("p");
+  container.textContent = text;
+  document.body.appendChild(container);
+  selectionContainers.push(container);
+  const range = document.createRange();
+  range.selectNodeContents(container);
+  Object.defineProperty(range, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({
+      ...rect,
+      x: rect.left,
+      y: rect.top,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top,
+      toJSON: () => ({}),
+    }),
+  });
+  const selection = {
+    toString: () => text,
+    rangeCount: 1,
+    getRangeAt: () => range,
+  } as unknown as Selection;
+  const spy = vi.spyOn(window, "getSelection").mockReturnValue(selection);
+  selectionSpies.push(spy);
+  return { selection, range, spy };
+}
+
+afterEach(() => {
+  selectionSpies.splice(0).forEach((spy) => spy.mockRestore());
+  selectionContainers.splice(0).forEach((container) => container.remove());
+  vi.useRealTimers();
+  if (originalMatchMedia === undefined) {
+    Reflect.deleteProperty(window, "matchMedia");
+  } else {
+    window.matchMedia = originalMatchMedia;
+  }
+});
 
 describe("AppContextMenu", () => {
   beforeEach(() => {
@@ -513,6 +585,256 @@ describe("AppContextMenu", () => {
     sel.removeAllRanges();
   });
 
+  it("defers a coarse-pointer touch context menu until touch ends and anchors it to the selection rect", () => {
+    vi.useFakeTimers();
+    mockCoarsePointer(true);
+    mockTextSelection("Some assistant message", {
+      left: 300,
+      top: 200,
+      right: 500,
+      bottom: 240,
+    });
+
+    render(
+      <div>
+        <p>Assistant reply</p>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const target = screen.getByText("Assistant reply");
+    fireEvent.touchStart(target);
+    const ctxEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 600,
+    });
+    fireEvent(target, ctxEvt);
+    expect(ctxEvt.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    fireEvent.touchEnd(target);
+    act(() => {
+      vi.advanceTimersByTime(349);
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+
+    const menu = screen.getByRole("menu", { name: "Edit actions" });
+    // Plain selection menu is 180px wide; centered on the selection center
+    // (400) gives x=310. Below selection bottom (240) + 8px gap gives y=248.
+    // The original touch coordinates (40, 600) are intentionally ignored.
+    expect(parseFloat(menu.style.left)).toBe(310);
+    expect(parseFloat(menu.style.top)).toBe(248);
+  });
+
+  it("anchors a coarse-pointer link menu to the anchor rect when there is no selection", () => {
+    vi.useFakeTimers();
+    mockCoarsePointer(true);
+    const selectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+    selectionSpies.push(selectionSpy);
+
+    render(
+      <div>
+        <a href="https://example.com">Example</a>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const link = screen.getByRole("link", { name: "Example" });
+    Object.defineProperty(link, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 400,
+        top: 500,
+        right: 600,
+        bottom: 540,
+        x: 400,
+        y: 500,
+        width: 200,
+        height: 40,
+        toJSON: () => ({}),
+      }),
+    });
+
+    fireEvent.touchStart(link);
+    fireEvent.contextMenu(link, { clientX: 12, clientY: 34 });
+    fireEvent.touchEnd(link);
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+
+    const menu = screen.getByRole("menu", { name: "Link actions" });
+    // Link menu is 196px wide; centered on the link center (500) gives x=402.
+    // Below link bottom (540) + 8px gap gives y=548.
+    expect(parseFloat(menu.style.left)).toBe(402);
+    expect(parseFloat(menu.style.top)).toBe(548);
+  });
+
+  it("cancels a pending coarse-pointer menu when a new touch starts before settle", () => {
+    vi.useFakeTimers();
+    mockCoarsePointer(true);
+    mockTextSelection("Selected", {
+      left: 100,
+      top: 100,
+      right: 200,
+      bottom: 130,
+    });
+
+    render(
+      <div>
+        <p>Chat text</p>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const target = screen.getByText("Chat text");
+    fireEvent.touchStart(target);
+    fireEvent.contextMenu(target, { clientX: 50, clientY: 50 });
+    fireEvent.touchEnd(target);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    fireEvent.touchStart(target);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("restarts the coarse-pointer settle timer when selectionchange fires before it settles", () => {
+    vi.useFakeTimers();
+    mockCoarsePointer(true);
+    mockTextSelection("Selected", {
+      left: 100,
+      top: 100,
+      right: 200,
+      bottom: 130,
+    });
+
+    render(
+      <div>
+        <p>Chat text</p>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const target = screen.getByText("Chat text");
+    fireEvent.touchStart(target);
+    fireEvent.contextMenu(target, { clientX: 50, clientY: 50 });
+    fireEvent.touchEnd(target);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    document.dispatchEvent(new Event("selectionchange"));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(
+      screen.getByRole("menu", { name: "Edit actions" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens immediately at the pointer position on fine pointer devices", () => {
+    mockCoarsePointer(false);
+    const selectionSpy = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "" } as Selection);
+    selectionSpies.push(selectionSpy);
+
+    render(
+      <div>
+        <a href="https://example.com">Example</a>
+        <AppContextMenu />
+      </div>,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Example" }), {
+      clientX: 123,
+      clientY: 234,
+    });
+    const menu = screen.getByRole("menu", { name: "Link actions" });
+    expect(parseFloat(menu.style.left)).toBe(123);
+    expect(parseFloat(menu.style.top)).toBe(234);
+  });
+
+  it("dismisses an open coarse-pointer touch menu when a new touch starts outside it", () => {
+    vi.useFakeTimers();
+    mockCoarsePointer(true);
+    mockTextSelection("Selected", {
+      left: 100,
+      top: 100,
+      right: 200,
+      bottom: 130,
+    });
+
+    render(
+      <div>
+        <p>Chat text</p>
+        <div data-testid="outside">Outside</div>
+        <AppContextMenu />
+      </div>,
+    );
+
+    const target = screen.getByText("Chat text");
+    fireEvent.touchStart(target);
+    fireEvent.contextMenu(target, { clientX: 50, clientY: 50 });
+    fireEvent.touchEnd(target);
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(
+      screen.getByRole("menu", { name: "Edit actions" }),
+    ).toBeInTheDocument();
+
+    fireEvent.touchStart(screen.getByTestId("outside"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("keeps the native context menu on coarse-pointer touch for inputs and textareas", () => {
+    mockCoarsePointer(true);
+
+    render(
+      <div>
+        <input aria-label="Touch input" defaultValue="hello" />
+        <textarea aria-label="Touch textarea" defaultValue="world" />
+        <AppContextMenu />
+      </div>,
+    );
+
+    for (const label of ["Touch input", "Touch textarea"]) {
+      const field = screen.getByLabelText(label);
+      fireEvent.touchStart(field);
+      const evt = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 30,
+        clientY: 40,
+      });
+      fireEvent(field, evt);
+      expect(evt.defaultPrevented).toBe(false);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      fireEvent.touchEnd(field);
+    }
+  });
+
   it("shows Copy as Markdown alongside link actions when right-clicking a link inside a Markdown selection", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -559,5 +881,74 @@ describe("AppContextMenu", () => {
     );
 
     sel.removeAllRanges();
+  });
+});
+
+describe("AppContextMenu touch helpers", () => {
+  it("detects coarse pointer media queries and tolerates missing matchMedia", () => {
+    mockCoarsePointer(true);
+    expect(isCoarsePointerDevice()).toBe(true);
+
+    mockCoarsePointer(false);
+    expect(isCoarsePointerDevice()).toBe(false);
+
+    Reflect.deleteProperty(window, "matchMedia");
+    expect(isCoarsePointerDevice()).toBe(false);
+  });
+
+  it("places touch menus below the anchor rect when they fit and centers horizontally", () => {
+    expect(
+      computeTouchMenuPosition(
+        { left: 400, top: 300, right: 600, bottom: 340 },
+        180,
+        60,
+        1000,
+        800,
+      ),
+    ).toEqual({ x: 410, y: 348 });
+  });
+
+  it("flips touch menus above the anchor rect when there is not enough room below", () => {
+    expect(
+      computeTouchMenuPosition(
+        { left: 400, top: 700, right: 600, bottom: 740 },
+        180,
+        60,
+        1000,
+        800,
+      ),
+    ).toEqual({ x: 410, y: 632 });
+  });
+
+  it("clamps touch menus within the viewport margin horizontally and vertically", () => {
+    expect(
+      computeTouchMenuPosition(
+        { left: 0, top: 100, right: 40, bottom: 130 },
+        196,
+        96,
+        1000,
+        800,
+      ),
+    ).toEqual({ x: 8, y: 138 });
+
+    expect(
+      computeTouchMenuPosition(
+        { left: 960, top: 100, right: 1000, bottom: 130 },
+        196,
+        96,
+        1000,
+        800,
+      ),
+    ).toEqual({ x: 796, y: 138 });
+
+    expect(
+      computeTouchMenuPosition(
+        { left: 300, top: 120, right: 500, bottom: 150 },
+        180,
+        184,
+        1000,
+        200,
+      ),
+    ).toEqual({ x: 310, y: 8 });
   });
 });

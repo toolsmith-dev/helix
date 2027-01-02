@@ -24,6 +24,55 @@ interface ContextMenuState {
   link: ResolvedLinkTarget | null;
 }
 
+interface PendingTouchCandidate {
+  target: Element | null;
+}
+
+export interface AnchorRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+const TOUCH_SETTLE_MS = 350;
+
+export function isCoarsePointerDevice(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  const matches = (query: string): boolean => {
+    try {
+      return Boolean(window.matchMedia(query)?.matches);
+    } catch {
+      return false;
+    }
+  };
+  return matches("(pointer: coarse)") || matches("(hover: none)");
+}
+
+export function computeTouchMenuPosition(
+  rect: AnchorRect,
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  gap = 8,
+  margin = 8,
+): { x: number; y: number } {
+  const centerX = (rect.left + rect.right) / 2;
+  const maxX = Math.max(margin, viewportWidth - menuWidth - margin);
+  const x = Math.max(margin, Math.min(centerX - menuWidth / 2, maxX));
+
+  const belowY = rect.bottom + gap;
+  const aboveY = rect.top - gap - menuHeight;
+  const maxY = Math.max(margin, viewportHeight - menuHeight - margin);
+  const fitsBelow = belowY + menuHeight <= viewportHeight - margin;
+  const y = Math.max(margin, Math.min(fitsBelow ? belowY : aboveY, maxY));
+
+  return { x, y };
+}
+
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
   return /mac|iphone|ipad|ipod/i.test(
@@ -136,6 +185,134 @@ function clampMenuPosition(
   };
 }
 
+interface SelectionLinkMenuContent {
+  kind: "selection" | "link";
+  selectedText: string;
+  selectedMarkdown: string | null;
+  link: ResolvedLinkTarget | null;
+}
+
+function selectionRangeRect(selection: Selection | null): AnchorRect | null {
+  if (
+    !selection ||
+    typeof selection.rangeCount !== "number" ||
+    selection.rangeCount === 0 ||
+    typeof selection.getRangeAt !== "function"
+  ) {
+    return null;
+  }
+  try {
+    const range = selection.getRangeAt(0);
+    if (!range || typeof range.getBoundingClientRect !== "function") {
+      return null;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect) return null;
+    const anchor = {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    };
+    const hasBounds =
+      anchor.left !== 0 ||
+      anchor.top !== 0 ||
+      anchor.right !== 0 ||
+      anchor.bottom !== 0;
+    return hasBounds ? anchor : null;
+  } catch {
+    return null;
+  }
+}
+
+function elementAnchorRect(element: Element | null): AnchorRect | null {
+  if (!element || typeof element.getBoundingClientRect !== "function") {
+    return null;
+  }
+  const rect = element.getBoundingClientRect();
+  if (!rect) return null;
+  return {
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+  };
+}
+
+function resolveSelectionLinkMenu(
+  selection: Selection | null,
+  target: Element | null,
+): SelectionLinkMenuContent | null {
+  const selectedText = selection?.toString() ?? "";
+  const hasSelectedText = selectedText.trim().length > 0;
+  const capturedMarkdown = hasSelectedText
+    ? selectionToMarkdown(selection, target)
+    : null;
+  const selectedMarkdown = capturedMarkdown?.isRichOrMarkdown
+    ? capturedMarkdown.markdown
+    : null;
+
+  const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+  const resolvedLink = anchor ? resolveAnchorLink(anchor) : null;
+  if (resolvedLink) {
+    return {
+      kind: "link",
+      selectedText: hasSelectedText ? selectedText : "",
+      selectedMarkdown: hasSelectedText ? selectedMarkdown : null,
+      link: resolvedLink,
+    };
+  }
+  if (hasSelectedText) {
+    return {
+      kind: "selection",
+      selectedText,
+      selectedMarkdown,
+      link: null,
+    };
+  }
+  return null;
+}
+
+function contextMenuSize(
+  kind: ContextMenuState["kind"],
+  hasSelection: boolean,
+  hasMarkdown: boolean,
+): { width: number; height: number } {
+  switch (kind) {
+    case "editable":
+      return { width: 196, height: 170 };
+    case "link":
+      if (!hasSelection) return { width: 196, height: 96 };
+      return hasMarkdown
+        ? { width: 196, height: 184 }
+        : { width: 196, height: 148 };
+    case "selection":
+      return hasMarkdown
+        ? { width: 196, height: 96 }
+        : { width: 180, height: 60 };
+  }
+}
+
+function resolveTouchAnchorRect(
+  selection: Selection | null,
+  hasSelectedText: boolean,
+  kind: SelectionLinkMenuContent["kind"],
+  anchor: HTMLAnchorElement | null,
+  target: Element | null,
+): AnchorRect | null {
+  if (hasSelectedText) {
+    return (
+      selectionRangeRect(selection) ??
+      elementAnchorRect(anchor) ??
+      elementAnchorRect(target)
+    );
+  }
+  if (kind === "link") {
+    return elementAnchorRect(anchor) ?? elementAnchorRect(target);
+  }
+  return null;
+}
+
 function setReactInputValue(
   el: HTMLInputElement | HTMLTextAreaElement,
   nextValue: string,
@@ -163,10 +340,108 @@ function setReactInputValue(
 export default function AppContextMenu() {
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const touchActiveRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
+  const pendingTouchCandidateRef = useRef<PendingTouchCandidate | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const clearSettleTimer = () => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+    };
+
+    const cancelPendingTouchShow = () => {
+      clearSettleTimer();
+      pendingTouchCandidateRef.current = null;
+    };
+
+    const showSettledTouchMenu = () => {
+      const candidate = pendingTouchCandidateRef.current;
+      if (!candidate) return;
+      pendingTouchCandidateRef.current = null;
+
+      const target =
+        candidate.target && candidate.target.isConnected
+          ? candidate.target
+          : null;
+      const selection = window.getSelection();
+      const content = resolveSelectionLinkMenu(selection, target);
+      if (!content) return;
+
+      const hasSelection = content.selectedText.length > 0;
+      const size = contextMenuSize(
+        content.kind,
+        hasSelection,
+        content.selectedMarkdown !== null,
+      );
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      const rect =
+        resolveTouchAnchorRect(
+          selection,
+          hasSelection,
+          content.kind,
+          anchor,
+          target,
+        ) ?? { left: 0, top: 0, right: 0, bottom: 0 };
+      const pos = computeTouchMenuPosition(
+        rect,
+        size.width,
+        size.height,
+        window.innerWidth,
+        window.innerHeight,
+      );
+      setMenu({
+        x: pos.x,
+        y: pos.y,
+        kind: content.kind,
+        editableEl: null,
+        selStart: 0,
+        selEnd: 0,
+        selectedText: content.selectedText,
+        selectedMarkdown: content.selectedMarkdown,
+        link: content.link,
+      });
+    };
+
+    const scheduleSettledTouchShow = () => {
+      clearSettleTimer();
+      if (!pendingTouchCandidateRef.current) return;
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null;
+        if (!pendingTouchCandidateRef.current) return;
+        if (touchActiveRef.current) return;
+        showSettledTouchMenu();
+      }, TOUCH_SETTLE_MS);
+    };
+
+    const onTouchStart = () => {
+      touchActiveRef.current = true;
+      lastTouchTimeRef.current = Date.now();
+      cancelPendingTouchShow();
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      lastTouchTimeRef.current = Date.now();
+      const touches = e.touches;
+      touchActiveRef.current = Boolean(
+        touches && typeof touches.length === "number" && touches.length > 0,
+      );
+      if (pendingTouchCandidateRef.current) {
+        scheduleSettledTouchShow();
+      }
+    };
+
+    const onSelectionChange = () => {
+      if (!pendingTouchCandidateRef.current) return;
+      scheduleSettledTouchShow();
+    };
+
     const onContextMenu = (e: MouseEvent) => {
       if (e.defaultPrevented) {
+        cancelPendingTouchShow();
         setMenu(null);
         return;
       }
@@ -178,6 +453,7 @@ export default function AppContextMenu() {
             ? rawTarget.parentElement
             : null;
       if (target?.closest?.('[data-allow-native-context-menu="true"]')) {
+        cancelPendingTouchShow();
         setMenu(null);
         return;
       }
@@ -204,12 +480,25 @@ export default function AppContextMenu() {
           ].includes((editable.type || "text").toLowerCase())
         );
 
+      const coarsePointer = isCoarsePointerDevice();
+
       if (isTextInput && editable) {
+        if (coarsePointer) {
+          cancelPendingTouchShow();
+          setMenu(null);
+          return;
+        }
         e.preventDefault();
         const start = editable.selectionStart ?? 0;
         const end = editable.selectionEnd ?? start;
         const selectedText = editable.value.slice(start, end);
-        const pos = clampMenuPosition(e.clientX, e.clientY, 196, 170);
+        const size = contextMenuSize("editable", selectedText.length > 0, false);
+        const pos = clampMenuPosition(
+          e.clientX,
+          e.clientY,
+          size.width,
+          size.height,
+        );
         setMenu({
           x: pos.x,
           y: pos.y,
@@ -224,59 +513,40 @@ export default function AppContextMenu() {
         return;
       }
 
-      const selection = window.getSelection();
-      const selectedText = selection?.toString() ?? "";
-      const hasSelectedText = selectedText.trim().length > 0;
-      const capturedMarkdown = hasSelectedText
-        ? selectionToMarkdown(selection, target)
-        : null;
-      const selectedMarkdown = capturedMarkdown?.isRichOrMarkdown
-        ? capturedMarkdown.markdown
-        : null;
-
-      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
-      const resolvedLink = anchor ? resolveAnchorLink(anchor) : null;
-      if (resolvedLink) {
+      if (coarsePointer) {
         e.preventDefault();
-        const menuHeight = hasSelectedText
-          ? selectedMarkdown !== null
-            ? 184
-            : 148
-          : 96;
-        const pos = clampMenuPosition(e.clientX, e.clientY, 196, menuHeight);
-        setMenu({
-          x: pos.x,
-          y: pos.y,
-          kind: "link",
-          editableEl: null,
-          selStart: 0,
-          selEnd: 0,
-          selectedText: hasSelectedText ? selectedText : "",
-          selectedMarkdown: hasSelectedText ? selectedMarkdown : null,
-          link: resolvedLink,
-        });
+        clearSettleTimer();
+        pendingTouchCandidateRef.current = { target };
+        setMenu(null);
+        scheduleSettledTouchShow();
         return;
       }
 
-      if (hasSelectedText) {
+      const selection = window.getSelection();
+      const content = resolveSelectionLinkMenu(selection, target);
+      if (content) {
         e.preventDefault();
-        const hasMarkdown = selectedMarkdown !== null;
+        const size = contextMenuSize(
+          content.kind,
+          content.selectedText.length > 0,
+          content.selectedMarkdown !== null,
+        );
         const pos = clampMenuPosition(
           e.clientX,
           e.clientY,
-          hasMarkdown ? 196 : 180,
-          hasMarkdown ? 96 : 60,
+          size.width,
+          size.height,
         );
         setMenu({
           x: pos.x,
           y: pos.y,
-          kind: "selection",
+          kind: content.kind,
           editableEl: null,
           selStart: 0,
           selEnd: 0,
-          selectedText,
-          selectedMarkdown,
-          link: null,
+          selectedText: content.selectedText,
+          selectedMarkdown: content.selectedMarkdown,
+          link: content.link,
         });
         return;
       }
@@ -287,12 +557,31 @@ export default function AppContextMenu() {
     };
 
     window.addEventListener("contextmenu", onContextMenu);
-    return () => window.removeEventListener("contextmenu", onContextMenu);
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchend", onTouchEndOrCancel, { passive: true });
+    window.addEventListener("touchcancel", onTouchEndOrCancel, {
+      passive: true,
+    });
+    window.addEventListener("selectionchange", onSelectionChange, true);
+    return () => {
+      cancelPendingTouchShow();
+      touchActiveRef.current = false;
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchend", onTouchEndOrCancel);
+      window.removeEventListener("touchcancel", onTouchEndOrCancel);
+      window.removeEventListener("selectionchange", onSelectionChange, true);
+    };
   }, []);
 
   useEffect(() => {
     if (!menu) return;
     const handleMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenu(null);
+      }
+    };
+    const handleTouchStart = (e: TouchEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenu(null);
       }
@@ -303,11 +592,13 @@ export default function AppContextMenu() {
     const handleDismiss = () => setMenu(null);
 
     window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("touchstart", handleTouchStart, { passive: true });
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("blur", handleDismiss);
     return () => {
       window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("touchstart", handleTouchStart);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("blur", handleDismiss);
