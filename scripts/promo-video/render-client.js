@@ -84,7 +84,13 @@
 
     const card = el("div", "shot-card", root);
     const img = el("img", "shot", card);
-    img.src = scene.screenshotDataUri;
+    const isLive = Array.isArray(scene.liveFrames) && scene.liveFrames.length > 0;
+    img.loading = "eager";
+    if (isLive) {
+      img.src = scene.liveFrames[0];
+    } else {
+      img.src = scene.screenshotDataUri;
+    }
     img.alt = scene.view;
 
     const captionWrap = el("div", "caption-wrap", root);
@@ -104,8 +110,40 @@
       end: scene.endSeconds,
       duration: scene.durationSeconds,
       zoom: scene.zoom,
+      liveFrames: isLive ? scene.liveFrames : null,
+      liveFrameIndex: isLive ? 0 : -1,
+      liveFrameReady: false,
     });
   });
+
+  function setLiveFrame(scene, frameIndex) {
+    const url = scene.liveFrames[frameIndex];
+    if (!url) return Promise.resolve();
+    return new Promise((resolve) => {
+      const img = scene.img;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        img.onload = null;
+        img.onerror = null;
+        resolve();
+      };
+      scene.liveFrameIndex = frameIndex;
+      img.onload = finish;
+      img.onerror = finish;
+      img.src = url;
+      if (typeof img.decode === "function") {
+        img.decode().then(finish).catch(() => {});
+      }
+      if (img.complete && img.naturalWidth > 0) finish();
+    }).then(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => resolve());
+        }),
+    );
+  }
 
   // -- Outro ----------------------------------------------------------------
 
@@ -166,6 +204,7 @@
     introRule.style.opacity = smoothstep(0.22, 0.45, introP).toFixed(4);
 
     // Demo scenes: Ken Burns zoom + caption slide-in.
+    let liveFrameChain = Promise.resolve();
     for (let i = 0; i < sceneEls.length; i++) {
       const scene = sceneEls[i];
       const local = clamp(t - scene.start, 0, scene.duration);
@@ -174,6 +213,19 @@
       scene.img.style.transform = "scale(" + zoom.toFixed(4) + ")";
       scene.img.style.transformOrigin =
         (scene.zoom.originX * 100).toFixed(1) + "% " + (scene.zoom.originY * 100).toFixed(1) + "%";
+
+      if (scene.liveFrames) {
+        const fps = DATA.fps || 30;
+        const maxIndex = scene.liveFrames.length - 1;
+        const frameIndex = clamp(Math.floor(local * fps + 1e-6), 0, maxIndex);
+        if (frameIndex !== scene.liveFrameIndex || !scene.liveFrameReady) {
+          liveFrameChain = liveFrameChain.then(() =>
+            setLiveFrame(scene, frameIndex).then(() => {
+              scene.liveFrameReady = true;
+            }),
+          );
+        }
+      }
 
       const captionIn = local > 0 ? smoothstep(0.2, 0.75, local) : 0;
       scene.captionPill.style.opacity = captionIn.toFixed(4);
@@ -201,6 +253,8 @@
       (1 - smoothstep(total - 0.9, total - 0.25, t));
     PROGRESS.style.opacity = progressOpacity.toFixed(4);
     PROGRESS_FILL.style.width = (clamp(t / total, 0, 1) * 100).toFixed(3) + "%";
+
+    return liveFrameChain;
   }
 
   window.__renderAt = renderAt;
@@ -221,8 +275,6 @@
   const fontsReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
   window.__ready = ready
     .then(() => fontsReady)
-    .then(() => {
-      renderAt(0);
-      return true;
-    });
+    .then(() => renderAt(0))
+    .then(() => true);
 })();

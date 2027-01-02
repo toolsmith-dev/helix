@@ -1,7 +1,7 @@
 apiVersion: helix.workflow/v1
 id: feature-promo-video
 name: Feature Promo Video
-description: Capture screenshots of the requested views/features -> review the images and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, demo scenes, outro logo + closing phrase) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none. Optional Edge TTS voiceover (voiceover=edge) narrates the intro, scenes, and outro, fits the timeline to actual TTS durations, and ducks music under speech.
+description: Resolve the requested views/features to scripted live UI flows -> capture genuine live screen recordings (CDP Page.startScreencast, live-clip.mp4 clips, manifests, still frames, contact sheets) -> review the clips and manifests and write the video transcript/storyline, shot list, storyboard, and music direction -> deterministic Chrome + ffmpeg render (intro logo + title, live clip demo scenes, outro logo + closing phrase; all demo scenes must be live clips) -> bounded review / fix loop until the video is "looking good" -> report. Music defaults to a synthesized tech-forward promo soundtrack (scripts/promo-video/generate-promo-music.mjs), or pass a custom track path / none. Optional Edge TTS voiceover (voiceover=edge) narrates the intro, scenes, and outro, fits the timeline to actual TTS durations, and ducks music under speech.
 version: 1
 category: media
 mode: strict
@@ -9,7 +9,7 @@ mode: strict
 # -- Configure your agent/model here -------------------------------------------
 # Defaults target the Helix homelab stack: Oh My Pi (OMP) + homelab/auto +
 # thinking: auto for capture, optimization, and reporting; GitHub Copilot CLI +
-# gemini-4-neon for the screenshot-driven planner; GitHub Copilot CLI +
+# gemini-4-neon for the live-clip-driven planner; GitHub Copilot CLI +
 # gemini-4-hydrogen for the video reviewer. To use another stack, change
 # team.defaultAgentKind / team.defaultModel (and the video_engineer `thinking`
 # option), and point roles.video_planner and roles.video_reviewer at the
@@ -45,7 +45,7 @@ inputs:
     type: text
     label: Views / Features to Showcase
     placeholder: "Workflow Library, Mission Control, Inbox, Settings"
-    description: Comma-separated list of app views or features to demonstrate in the promo video. Each one is captured as a clean screenshot and showcased in the demo section.
+    description: Comma-separated list of app views or features to demonstrate in the promo video. Each one is resolved through the live capture flow registry (scripts/promo-video/live-demo-flows.mjs), recorded as a genuine live UI clip through headless Chrome/Edge CDP, and showcased as a clip scene in the demo section. Live flows start in Simple mode (the default Helix experience) and only switch to Advanced mode when a specific feature genuinely requires it.
     required: true
     primary: true
   title:
@@ -70,7 +70,7 @@ inputs:
     type: enum
     label: Video Theme
     placeholder: "dark (default) | light"
-    description: "Visual theme for the intro, demo frames, and outro: dark (default) or light. The captured app screenshots use the same app theme."
+    description: "Visual theme for the intro, live clip captures, and outro: dark (default) or light. The captured app UI recordings use the same app theme."
     default: dark
     values: [dark, light]
   music:
@@ -96,7 +96,7 @@ inputs:
 stages:
   - id: prepare
     name: Prepare Build and Media Tools
-    description: Build the frontend for seeded screenshots and verify the local media toolchain (ffmpeg/ffprobe) required by the renderer.
+    description: Build the frontend for live UI capture and verify the local media toolchain (ffmpeg/ffprobe) required by the renderer.
     steps:
       - id: check_repo_root
         kind: check
@@ -153,73 +153,99 @@ stages:
           action: fail
 
   - id: capture
-    name: Capture Showcase Screenshots
-    description: Runs the built app in QA mode, exercises the requested views/features, and captures clean 1440x900 showcase screenshots plus a manifest for the storyboard step.
+    name: Capture Live UI Demo Clips
+    description: Resolves the requested views/features through the live flow registry, exercises them in the built app with headless Chrome/Edge over CDP, records every demo with Page.startScreencast, and writes live MP4 clips, per-flow and combined manifests, still frames, and contact sheets for planner review.
     steps:
-      - id: capture_screenshots
+      - id: capture_live_clips
         kind: agent
-        title: Exercise Views and Capture Showcase Screenshots
+        title: Record Live UI Demo Clips
         role: video_engineer
         useWorktree: false
         prompt: |
-          Capture clean showcase screenshots of the Helix app for these views / features to display in a promo video:
+          Capture genuine live screen recordings of the Helix app for these views / features to showcase in a promo video:
           ${{ inputs.views }}
 
           Video theme: `${{ inputs.theme }}` (`dark` or `light`).
 
+          Mode rule: every live capture MUST start in Simple mode, the default Helix experience. The capture
+          engine deterministically seeds and verifies Simple mode (`helix_settings` uiMode simple, mock
+          scenario uiMode simple, `entryMode: "simple"` in manifests) before recording. Keep every flow in
+          Simple mode unless the specific feature being demonstrated genuinely requires an Advanced-only
+          interaction; never switch to Advanced mode for features that work in Simple mode. Simple mode
+          exposes the view switcher (Chat, Mission Control, Workflows, Inbox, PRs, Issues), Captain threads
+          and the workstreams drawer, Settings from the Helix app menu, the `/browse` command for the
+          integrated browser, and the Simple session toolbar expand toggle (`simple-expand-controls-toggle`)
+          for terminal controls. If a flow genuinely requires Advanced mode, it must declare
+          `requiresAdvanced` with `advancedReason` in the flow
+          registry, switch explicitly with `driver.withAdvancedMode(...)`, and return to Simple mode
+          afterwards where sensible (`returnsToSimple`, default true).
+
           The frontend build and node_modules are already prepared in this worktree.
 
-          1. Start the seeded QA backend that serves the built app in the background:
-             `node scripts/qa-mock-server.mjs --port 0`
-             (it prints `QA_SERVER_READY http://127.0.0.1:<port>`; `pnpm run qa:serve -- --port 0` is equivalent).
-             If a requested feature needs real backend data that the mock server cannot seed, start
-             `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` instead and report that.
-          2. Launch headless Chrome or Edge through the Chrome DevTools Protocol. `scripts/qa-screenshot.mjs`
-             shows a working zero-dependency launch + CDP pattern (`--headless=new --remote-debugging-port=0
-             --user-data-dir=<temp>`, theme injected via localStorage `helix_theme` before load). Do not require
-             Playwright. Open the printed URL at 1440x900.
-          3. For each view / feature in `${{ inputs.views }}`:
-             - navigate the real app UI to that view (sidebar/top tabs: Chat, Mission Control, Workflows, Inbox,
-               PRs, Issues, Settings, or the referenced panel/dialog)
-             - exercise its primary functionality using seeded/safe data so the screenshot shows the feature
-               working (for example launch/select/run/filter/approve, open the relevant panel or result state)
-             - capture 1-3 showcase-ready states per view: the default/hero state plus meaningful interaction or
-               result states (menus/popovers/dialogs only when they are the feature being shown)
-             - use the app theme matching the video theme `${{ inputs.theme }}` (inject `helix_theme` before load)
-             - wait ~500ms for animations/layout to settle, keep the capture clean: no browser chrome, no
-               half-open menus covering the main content, no scratch overlays or debug banners
-             Save each PNG as
-             `${{ run.artifactsDir }}/promo-screenshots/<view-slug>/<NN>-<state-slug>.png`
-             at 1440x900.
-          4. Write a manifest to `${{ run.artifactsDir }}/promo-screenshots/manifest.json` recording:
-             - `theme`: the captured app theme (`${{ inputs.theme }}`)
-             - `views`: for each requested view its `view` name, `slug`, navigation path/URL, and every captured
-               state with `name`, `description`, and absolute `screenshot` path
-             - any requested view or functionality that could not be captured, with the reason
-          5. Stop the server and browser and remove temporary browser profiles. Do not modify tracked files and
-             never commit screenshots or scratch scripts.
-          6. Return `screenshot_dir`, `manifest_path`, and `screenshots` (every PNG captured).
+          1. Run the deterministic live capture engine from the repo root:
+             `node scripts/promo-video/capture-live-demo.mjs --out "${{ run.artifactsDir }}/promo-video/live-clips" --views "${{ inputs.views }}" --theme "${{ inputs.theme }}" --fps 30 --pace 0.9`
+             It resolves each requested view/feature to a scripted live flow through the flow registry
+             (`scripts/promo-video/live-demo-flows.mjs`), starts a fresh seeded QA mock server for each flow
+             when needed (`scripts/qa-mock-server.mjs --port 0 --scenario <scenario>`), drives real UI
+             interactions with headless Chrome/Edge over CDP (`Page.startScreencast`,
+             Input.dispatchMouseEvent, Input.insertText, Input.dispatchKeyEvent) plus a synthetic cursor and
+             click-ripple overlay, records frames at a 1440x900 CSS viewport with 1920x1080 output, encodes
+             `<slug>/live-clip.mp4` at 30fps, extracts still frames and a contact sheet, and writes
+             `<slug>/capture-manifest.json` plus the combined `manifest.json`.
+             Run `node scripts/promo-video/capture-live-demo.mjs --list-flows` first if you need the available
+             flow ids and aliases.
+          2. Inspect the capture output. If the command reports unknown views or a requested feature has no
+             matching flow, map each unmatched view to the closest registered flow using its aliases (or
+             rerun with explicit `--flow` ids). If a requested feature truly has no runnable live flow, record
+             it under `unsupported_views` in the manifest with the reason; never substitute a static
+             screenshot or fabricated UI state for a requested demo scene.
+          3. Verify the combined manifest at `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`:
+             - `entryMode` equals `simple`, and `theme` equals `${{ inputs.theme }}`
+             - every clip exists at its absolute `clip` path with `clipDurationSeconds` > 0
+             - each clip entry records `flow`, `view`, `slug`, `scenario`, `entryMode`, `finalMode`,
+               `modePolicy`, `trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `milestones`,
+               `stills`, `contactSheet`, and `probe`
+             - every clip starts in Simple mode (`entryMode: "simple"`); `finalMode` is `simple` unless the
+               flow manifest explicitly documents `requiresAdvanced: true` with an `advancedReason`
+             - every requested view/feature is covered by a live clip (or is listed in `unsupported_views`
+               with a clear reason)
+          4. Stop any mock server or browser you started, remove temporary browser profiles, and do not modify
+             tracked files or commit clips, stills, or scratch files.
+          5. Return `clip_dir`, `manifest_path`, `clips` (every live-clip.mp4), `stills` (available still frame
+             paths), `contact_sheets` (available contact sheet paths), and `unsupported_views`.
         outputs:
-          screenshot_dir:
+          clip_dir:
             type: file_path
             required: true
-            description: Directory holding the showcase screenshots
+            description: Directory holding per-flow live clips, manifests, stills, and contact sheets
           manifest_path:
             type: file_path
             required: true
-            description: JSON manifest mapping views and states to screenshot files
-          screenshots:
+            description: Combined JSON manifest mapping requested views to live clips, trims, milestones, and stills
+          clips:
             type: file_path_array
             required: true
-            description: Every PNG screenshot captured
+            description: Every captured live-clip.mp4
+          stills:
+            type: file_path_array
+            required: false
+            description: Still frames extracted from the live clips for planner review
+          contact_sheets:
+            type: file_path_array
+            required: false
+            description: Per-clip contact sheets built from the still frames
+          unsupported_views:
+            type: string_array
+            required: false
+            description: Requested views/features that could not be represented by a live flow, with reasons
 
   - id: storyboard
     name: Write Transcript, Shot List, Storyboard, and Music Direction
-    description: Reviews every captured screenshot and authors the video transcript/storyline, shot list, storyboard.json for the renderer, and music direction.
+    description: Reviews the captured live clips, manifests, and still frames and authors the video transcript/storyline, shot list, storyboard.json for the renderer, and music direction. Every demo scene must be a live clip scene.
     steps:
       - id: write_storyboard
         kind: agent
-        title: Review Screenshots and Write Storyboard
+        title: Review Live Clips and Write Storyboard
         role: video_planner
         useWorktree: false
         prompt: |
@@ -235,6 +261,11 @@ stages:
           - Voiceover: `${{ inputs.voiceover }}` (`none` = no narration, `edge` = Edge TTS narration)
           - Narration voice: `${{ inputs.narration_voice }}` (used when voiceover is `edge`)
 
+          Capture mode: every live clip starts in Simple mode, the default Helix experience, and overview
+          flows stay in Simple mode unless the capture manifest records `requiresAdvanced: true` with an
+          `advancedReason`. Write captions and narration for the Simple mode experience shown in the clips;
+          do not describe Advanced mode for flows that run in Simple mode.
+
           Output video filename (`video_filename`): derive it deterministically from the video title
           `${{ inputs.title }}`; it must stay identical across loop iterations:
           - lowercase, stripping accents/diacritics if easy (ASCII fallback is fine)
@@ -246,18 +277,22 @@ stages:
           Example: title "Helix Workflows: Visual DAGs, Portable YAML, Bounded Loops" ->
           `helix-workflows-visual-dags-portable-yaml-bounded-loops.mp4`.
 
-          Screenshot directory: `${{ steps.capture_screenshots.outputs.screenshot_dir }}`
-          Manifest: `${{ steps.capture_screenshots.outputs.manifest_path }}`
+          Live clips directory: `${{ steps.capture_live_clips.outputs.clip_dir }}`
+          Capture manifest: `${{ steps.capture_live_clips.outputs.manifest_path }}`
+          Still frames (optional review): `${{ steps.capture_live_clips.outputs.stills }}`
+          Contact sheets (optional review): `${{ steps.capture_live_clips.outputs.contact_sheets }}`
 
-          Read the manifest, then open and visually inspect every captured screenshot with your image-reading
-          tool. Build a story that showcases what the Helix app actually does in the screenshots; do not invent
-          functionality that is not visible.
+          Read the capture manifest first. For every clip entry, read its per-flow `captureManifest`, inspect
+          its still frames and contact sheet with your image-reading tool, and extract a few frames with
+          ffmpeg (for example `ffmpeg -ss <t> -i <clip> -frames:v 1 -update 1 <out.png>`) when you need to
+          understand the exact interaction order and result state. Build a story that showcases what the Helix
+          app actually does in the live clips; do not invent functionality that is not visible.
 
           Write the full creative brief to `${{ run.artifactsDir }}/promo-video/story-script.md` covering:
           - Video transcript / storyline (intro hook, demo narration per scene, outro call to action)
-          - Shot list (scene-by-scene: view, screenshot path, on-screen caption, narration, duration, zoom/focus)
+          - Shot list (scene-by-scene: view, flow id, clip path, trim start/end, on-screen caption, narration, duration, zoom/focus)
           - Music direction (style, mood, tempo BPM, energy arc, instrumentation, transition cues)
-          - Why each screenshot and scene order was chosen, and how the requested views/features are covered
+          - Why each clip, trim window, and scene order was chosen, and how the requested views/features are covered
 
           Write the machine-readable storyboard to `${{ run.artifactsDir }}/promo-video/storyboard.json` using
           exactly this schema (the renderer validates it):
@@ -276,9 +311,11 @@ stages:
                 "view": "View / feature name shown in the header",
                 "caption": "One-sentence on-screen caption (max ~95 characters, plain text, no markdown)",
                 "narration": "Spoken narration for this scene (required when voiceover is edge)",
-                "screenshot": "/absolute/path/to/captured-screenshot.png",
-                "durationSeconds": 5.5,
-                "zoom": { "from": 1.0, "to": 1.05, "originX": 0.5, "originY": 0.5 }
+                "clip": "/absolute/path/to/live-clips/<slug>/live-clip.mp4",
+                "trimStartSeconds": 0,
+                "trimEndSeconds": 7.5,
+                "durationSeconds": 7.5,
+                "zoom": { "from": 1.0, "to": 1.0, "originX": 0.5, "originY": 0.5 }
               }
             ],
             "outro": {
@@ -296,10 +333,12 @@ stages:
           }
 
           Storyboard rules:
+          - Hard rule: Every demo scene MUST be a live clip scene with a non-empty `clip` path from the capture manifest. Do not use `screenshot` scenes for requested demos: the renderer is invoked with `--require-clips` and rejects any storyboard containing a static screenshot scene.
           - Hard rule: Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens.
           - When an input title or closing phrase contains an em-dash, replace it with a plain hyphen in `title` / `closingPhrase` so the storyboard contains none.
-          - Use only screenshot paths that exist in the manifest (absolute paths).
-          - Voiceover `none` (default): 1-12 scenes; each scene 3-10 seconds; intro 3-4 seconds; outro
+          - Use only clip paths that exist in the capture manifest (absolute paths). Do not fabricate clips or fall back to screenshots.
+          - Choose `trimStartSeconds` and `trimEndSeconds` inside each clip using the manifest `suggestedTrim` / `trimStartSeconds` / `trimEndSeconds` as the starting point; start on the first meaningful interaction and end on the visible result. Set `durationSeconds` so it fits inside the trim window (`durationSeconds` must not exceed `trimEndSeconds` minus `trimStartSeconds`). Keep each demo clip concise, roughly 4-12 seconds where possible. Prefer identity zoom (from 1.0, to 1.0) or a subtle zoom (1.0 to 1.05) so the live UI stays crisp.
+          - Voiceover `none` (default): 1-20 scenes; each scene 3-12 seconds (prefer 4-12 seconds for live clips); intro 3-4 seconds; outro
             3-4 seconds; total duration (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}`
             seconds. `narration` fields are optional/ignored.
           - Voiceover `edge` (narrated mode): provide a spoken `narration` for `intro`, every scene, and
@@ -313,16 +352,20 @@ stages:
             Write narration for the ear: natural, spoken-friendly sentences; avoid ambiguous initialisms
             like "DAG" or "OMP" (spell them out or phrase them naturally). The on-screen caption and spoken
             narration must complement each other, not duplicate word-for-word.
-          - Cover every requested view / feature at least once and make sure all requested beats are covered
-            by both captions and (when voiceover is `edge`) narration; if a view has multiple strong states,
-            use separate scenes for them. Order scenes so the storyline flows logically and ends on the
-            strongest feature.
+          - Cover every requested view / feature at least once with its own live clip scene and make sure all
+            requested beats are covered by both captions and (when voiceover is `edge`) narration; if the
+            manifest has multiple clips for a view or a clip has distinct beats, use separate scenes for them.
+            If the manifest lists `unsupported_views`, state that gap explicitly in `story-script.md` and your
+            summary; do not silently fall back to a screenshot or drop a requested feature. Order scenes so the
+            storyline flows logically and ends on the strongest feature.
           - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no em-dashes,
             no quotation marks around the caption.
           - `zoom` is optional (defaults: from 1.0, to 1.05, origin center); keep from/to between 0.9 and 1.3.
           - Use the exact title, closing phrase, and theme inputs, except replace any em-dash (U+2014) with a plain hyphen in the storyboard text.
-          - The renderer assembles the video as: Intro (centered Helix logo + title) -> Demo scenes (screenshots
-            + captions + subtle zoom) -> Outro (centered Helix logo + closing phrase). Music defaults to the
+          - The renderer assembles the video as: Intro (centered Helix logo + title) -> Demo scenes (live
+            clips + captions + subtle zoom) -> Outro (centered Helix logo + closing phrase). `metadata.json`
+            records each scene's `clip`, `clipStartSeconds`, `clipEndSeconds`, and a `sceneSummary` with the
+            live clip count. Music defaults to the
             built-in synthesized tech-forward promo soundtrack (`scripts/promo-video/generate-promo-music.mjs`):
             a 118 BPM melodic synthwave groove driven by your `music` block (tempoBpm, energyArc, style,
             instruments, notes), with the rhythmic drop at the intro/demo cut and a warm major-family pad
@@ -368,7 +411,7 @@ stages:
 
   - id: render
     name: Render Promo Video
-    description: Deterministically render the storyboard to MP4 with headless Chrome/Edge (CDP) + ffmpeg and produce review artifacts (metadata, frames, contact sheet).
+    description: Deterministically render the storyboard (intro + live clip demo scenes + outro) to MP4 with headless Chrome/Edge (CDP) + ffmpeg, enforcing live clips for every demo scene, and produce review artifacts (metadata, frames, contact sheet).
     steps:
       - id: render_promo_video
         kind: check
@@ -376,7 +419,7 @@ stages:
         dependsOn:
           - write_storyboard
           - check_storyboard_text
-        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
+        command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}" --require-clips
         expect: exit_0
         timeoutSeconds: 3600
         onFail:
@@ -404,8 +447,8 @@ stages:
 
             Required structure and content:
             - Intro: Helix logo centered + video title `${{ inputs.title }}`
-            - Demo: shows the requested views / features using the captured screenshots with clear, readable captions
-              and a coherent storyline/pacing
+            - Demo: shows the requested views / features using genuine live UI recordings (moving clip scenes, not static
+              screenshots) with clear, readable captions and a coherent storyline/pacing
             - Outro: Helix logo + closing phrase `${{ inputs.closing_phrase }}`
             - Video theme: `${{ inputs.theme }}`; target duration: `${{ inputs.duration_seconds }}` seconds;
               music input mode: `${{ inputs.music }}` (`auto` = synthesized tech-forward promo soundtrack
@@ -417,6 +460,8 @@ stages:
             Iteration ${{ loop.iteration }} of ${{ loop.maxIterations }}.
             Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
             Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
+            Live clips directory: `${{ run.artifactsDir }}/promo-video/live-clips/`
+            Live capture manifest: `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`
             Rendered video (canonical output): `${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}`
             Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
             Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
@@ -427,23 +472,50 @@ stages:
             Previous findings to keep resolved: ${{ loop.previousFindings }}
             Last post-fix check stderr: ${{ loop.lastCheckStderr }}
 
-            Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings, and the
-            `voiceover` block when present: voice, per-segment transcript/hash, authored vs effective
-            durations, TTS durations, start/end timestamps, truncation flags, total narrated duration,
-            audio stream/loudness/peak details) and the storyboard/script, then visually inspect
-            `contact-sheet.png` and every extracted frame in `frames/`
-            with your image-reading tool. Extract extra frames from the rendered video with ffmpeg (for example
+            Read `metadata.json` (duration, fps, resolution, codecs, audio presence, segment timings,
+            `sceneSummary.liveClipCount` / `sceneSummary.screenshotCount`, per-segment `clip` /
+            `clipStartSeconds` / `clipEndSeconds`, and the `voiceover` block when present: voice,
+            per-segment transcript/hash, authored vs effective durations, TTS durations, start/end
+            timestamps, truncation flags, total narrated duration, audio stream/loudness/peak details),
+            the live capture manifest at `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`,
+            and the storyboard/script, then visually inspect `contact-sheet.png` and every extracted frame
+            in `frames/` with your image-reading tool. Extract extra frames from the rendered video with
+            ffmpeg (for example
             `ffmpeg -ss <t> -i "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
             -frames:v 1 -update 1 <out.png>`) when you need to check transitions, captions, logo/title
-            layout, or closing-phrase legibility between the sampled timestamps.
+            layout, or closing-phrase legibility between the sampled timestamps, and extract multiple frames
+            inside a demo scene (for example at scene start + 1s, midpoint, and scene end - 1s) to verify
+            that each live clip actually moves and shows the interaction.
 
             Review against this bar:
             - Structure is exactly intro (centered Helix logo + title) -> demo (requested views/features) ->
               outro (centered Helix logo + closing phrase), nothing missing or cropped or truncated.
-            - Every requested view / feature is actually showcased and recognizable; screenshots are sharp,
-              uncropped, undistorted, and large enough to read.
-            - Captions are legible (contrast, size, not clipped/overflowing), accurately match the screenshot,
-              and the sequence tells the planned storyline without awkward gaps or rushed timing.
+            - Live clip integrity: every demo scene is a live recording, never a static screenshot fallback.
+              `metadata.json` must show `sceneSummary.liveClipCount` equal to the number of demo scenes,
+              `sceneSummary.screenshotCount` equal to 0, and a non-null `clip` (with
+              `clipStartSeconds`/`clipEndSeconds`) on every demo segment. The render stage runs with
+              `--require-clips`, so a screenshot scene or missing clip metadata is a defect.
+            - Simple mode default: every capture manifest and clip entry records `entryMode: "simple"`.
+              Clips must visibly show the Simple mode shell (`simple-mode-bar` / Simple view switcher,
+              Captain chat, workstreams drawer, Settings from the Helix app menu, the `/browse` browser
+              command, or expanded Simple session tools) for features that work in Simple mode. Advanced
+              mode is allowed only where the flow manifest explicitly records `requiresAdvanced: true` with
+              an `advancedReason`; such clips must
+              return to Simple mode (`finalMode: "simple"`) where `returnsToSimple` is true. Flag any clip
+              that silently starts or drifts into Advanced mode.
+            - Genuine motion: compare the extracted review frames plus extra frames extracted inside each
+              demo scene. Each clip must show real UI movement and change over time (cursor movement,
+              clicks, typing, panels opening, live results or theme changes), not a frozen or nearly static
+              image, and must visibly demonstrate the requested feature or interaction.
+            - Every requested view / feature is actually showcased and demonstrated in its live clip and is
+              recognizable; UI content is sharp, uncropped, undistorted, and large enough to read. If any
+              requested feature is missing, only shown as a static image, or the capture manifest lists it
+              under `unsupported_views`, set verdict `needs work` and name the gap.
+            - Captions are legible (contrast, size, not clipped/overflowing), accurately match what the live
+              clip shows, and the sequence tells the planned storyline without awkward gaps or rushed timing.
+            - Clip trimming is coherent: scenes start on the intended interaction and end on the visible
+              result without long dead lead-ins or tails, `clipStartSeconds`/`clipEndSeconds` match the
+              storyboard trims, and each clip duration fits within its trim window.
             - Every on-screen title, caption, closing phrase, and narration line is free of em-dashes
               (U+2014); any em-dash in the storyboard, script, or rendered text is a defect.
             - Intro/outro typography is centered, balanced, and readable; logo and text are not overlapping.
@@ -508,23 +580,31 @@ stages:
 
             Apply every improvement above. You may:
             - Edit the storyboard at `${{ steps.write_storyboard.outputs.storyboard_path }}` (scene order, scene
-              durations, captions, zoom/focus, music direction metadata, and, when voiceover is `edge`,
-              narration text). Keep `title` = `${{ inputs.title }}`,
+              durations, clip trims `trimStartSeconds` / `trimEndSeconds`, captions, zoom/focus, music direction
+              metadata, and, when voiceover is `edge`, narration text). Keep `title` = `${{ inputs.title }}`,
               `closingPhrase` = `${{ inputs.closing_phrase }}`, `theme` = `${{ inputs.theme }}`, except replace
-              any em-dash (U+2014) with a plain hyphen, and keep only
-              screenshots captured in the manifest. When voiceover is `edge`, keep a spoken-friendly
+              any em-dash (U+2014) with a plain hyphen, and keep only live clips captured in the capture manifest
+              at `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`. Every demo scene must stay a
+              `clip` scene; never replace a clip with a `screenshot` scene, and keep `durationSeconds` within
+              each clip's trim range. When voiceover is `edge`, keep a spoken-friendly
               `narration` on `intro`, every scene, and `outro` (avoid ambiguous initialisms like "DAG" or
               "OMP"); you may rewrite narration lines and captions to fix coverage, wording, or timing. If you
-              need a screenshot that was not captured, do not fabricate one; note it in your summary so the
-              reviewer knows.
+              need a clip or interaction that was not captured, do not fabricate one; note it in your summary so
+              the reviewer knows.
             - Hard rule: Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens.
             - If the issue is in the renderer's visual layout, typography, logo/title/closing-pose, transitions,
               or audio behavior (including narration timing/ducking/loudness), edit
               `scripts/promo-video/render-promo-video.mjs` and/or `scripts/promo-video/render-client.js` in
               this worktree. Keep the renderer deterministic, zero-dependency (Node builtins + Chrome/Edge CDP +
               ffmpeg + optional Python edge-tts), and Windows-compatible.
-            - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, or the
-              captured screenshots. Do not commit rendered videos, screenshots, or scratch files.
+            - Live clip rule: every demo scene must keep a non-empty `clip` path from the capture manifest and
+              its `trimStartSeconds` / `trimEndSeconds` / `durationSeconds` must fit inside the clip. Do not
+              add `screenshot` scenes, static images, or fabricated clips; the render command uses
+              `--require-clips`. If a needed interaction or clip was not captured, do not fabricate it; note
+              the gap in your summary so the reviewer knows.
+            - Do not modify application source under `src/`, `crates/`, or `src-tauri/`, the workflow YAML, the
+              captured live clips, or the capture manifest. Do not commit rendered videos, clips, stills, or
+              scratch files.
 
             The workflow engine runs the `postFixCheck` render after your turn ends and
             owns the final verification run. Do NOT run the full promo render yourself,
@@ -557,7 +637,7 @@ stages:
         postFixCheck:
           kind: check
           title: Re-render Video After Fix
-          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
+          command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}" --require-clips
           expect: exit_0
           timeoutSeconds: 3600
 
@@ -587,19 +667,43 @@ stages:
           - Storyboard: `${{ steps.write_storyboard.outputs.storyboard_path }}`
           - Transcript / storyline / shot list / music direction: `${{ steps.write_storyboard.outputs.script_path }}`
           - Music direction summary: ${{ steps.write_storyboard.outputs.music_direction }}
+          - Live clips directory: `${{ run.artifactsDir }}/promo-video/live-clips/`
+          - Live capture manifest: `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`
+          - Per-flow capture manifests: `${{ run.artifactsDir }}/promo-video/live-clips/<slug>/capture-manifest.json`
           - Review metadata: `${{ run.artifactsDir }}/promo-video/review/metadata.json`
           - Contact sheet: `${{ run.artifactsDir }}/promo-video/review/contact-sheet.png`
           - Review frames: `${{ run.artifactsDir }}/promo-video/review/frames/`
           - Narration clip cache (when voiceover is `edge`): `${{ run.artifactsDir }}/promo-video/review/narration-cache/`
           - Iteration archive: `${{ run.artifactsDir }}/promo-video/iterations/`
 
-          Read `metadata.json` (including the `voiceover` block when present), the loop history if available,
-          and the storyboard/script, then write a concise report to
+          Read `metadata.json` (including `sceneSummary`, per-segment clip fields, and the `voiceover` block when
+          present), the live capture manifest at `${{ run.artifactsDir }}/promo-video/live-clips/manifest.json`,
+          the loop history if available, and the storyboard/script, then write a concise report to
           `${{ run.artifactsDir }}/promo-video/promo-report.md` covering:
           - Final verdict and iterations used, with per-iteration changes and files touched (loop history)
           - Video summary: title, intro/outro, views/features showcased, scene order and captions, duration,
             resolution, fps, video/audio codecs, generated video filename
             (`${{ steps.write_storyboard.outputs.video_filename }}`), and final MP4 path
+          - Live clip details: for each demo scene report the storyboard scene id, flow id, view, absolute
+            clip path, `trimStartSeconds` / `trimEndSeconds` / `durationSeconds`, source
+            `clipDurationSeconds`, suggested trim, key captured milestones (names and timestamps), raw frame
+            count, and still frame / contact sheet paths from the capture manifest. Also report the mode
+            fields: `entryMode` (must be `simple` for every clip), `finalMode`, and `modePolicy`
+            (`requiresAdvanced`, `advancedReason`, `returnsToSimple`); note that all live flows start in
+            Simple mode and only use Advanced mode when a flow explicitly documents why. Confirm
+            `metadata.json` `sceneSummary.liveClipCount` equals the number of demo scenes and
+            `sceneSummary.screenshotCount` is 0 (no static screenshot fallback), and list any
+            `unsupported_views` from the capture manifest with their reasons. Note the available flow registry
+            (`scripts/promo-video/live-demo-flows.mjs`, discoverable with
+            `node scripts/promo-video/capture-live-demo.mjs --list-flows`).
+          - Rerun instructions: give the exact commands to recapture the requested views and re-render from the
+            storyboard:
+            `node scripts/promo-video/capture-live-demo.mjs --out "${{ run.artifactsDir }}/promo-video/live-clips" --views "${{ inputs.views }}" --theme "${{ inputs.theme }}" --fps 30 --pace 0.9`
+            and
+            `node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}" --require-clips`
+            plus a note that `--flow <id>` can target individual flows, `--list-flows` prints aliases and
+            mode policy, and recapture starts in Simple mode by default (seeded and verified by the capture
+            engine).
           - Narration: voiceover mode and voice; when voiceover is `edge`, include the full narration
             transcript, per-segment timings (authored vs effective durations, TTS duration, start/end,
             truncation flags), total narrated duration, audio stream/loudness/peak metadata, and where the
@@ -612,9 +716,14 @@ stages:
             when voiceover is `edge`, note that music is ducked under narration with sidechain compression
           - Toolchain assumptions: Node.js 22+, `ffmpeg`/`ffprobe` in PATH, Chrome/Edge discovered via CDP,
             Python + `edge-tts` via `scripts/promo-video/generate-promo-narration.mjs` when voiceover is
-            `edge`, storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs`
-          - Paths to the final video (with its generated filename), storyboard, script, contact sheet, metadata,
-            narration cache, and review frames
+            `edge`, live capture via `scripts/promo-video/capture-live-demo.mjs` and the flow registry
+            `scripts/promo-video/live-demo-flows.mjs` (seeded QA mock scenarios in `scripts/qa-mock-server.mjs`;
+            every live flow starts in Simple mode by default and only switches to Advanced mode when a flow
+            explicitly requires it),
+            storyboard-driven deterministic render via `scripts/promo-video/render-promo-video.mjs` with
+            `--require-clips`
+          - Paths to the final video (with its generated filename), storyboard, script, live clips directory,
+            live capture manifest, contact sheet, metadata, narration cache, and review frames
           - Any remaining polish ideas that did not block the `looking good` verdict or anything that could
             not be captured/verified
 

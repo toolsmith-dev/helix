@@ -78,6 +78,14 @@ describe("render-promo-video parseArgs", () => {
     expect(opts.voice).toBe("en-US-AndrewNeural");
     expect(opts.narrationRetries).toBe(4);
     expect(opts.reviewDir).toBeNull();
+    expect(opts.requireClips).toBe(false);
+  });
+
+  it("parses --require-clips for live-only storyboards", () => {
+    expect(parseArgs(["--storyboard", "story.json"]).requireClips).toBe(false);
+    expect(
+      parseArgs(["--storyboard", "story.json", "--require-clips"]).requireClips,
+    ).toBe(true);
   });
 
   it("parses --narration-retries and validates it as a non-negative integer", () => {
@@ -373,6 +381,237 @@ describe("normalizeStoryboard", () => {
         storyPath,
       ),
     ).toThrow(/PNG, JPEG, or WebP/);
+  });
+});
+
+describe("live clip scenes", () => {
+  it("normalizes clip scenes with optional trim and keeps screenshot scenes unchanged", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "shots/static.png");
+    const clip = path.join(dir, "live", "demo.mp4");
+    fs.mkdirSync(path.dirname(clip), { recursive: true });
+    fs.writeFileSync(clip, Buffer.from("fake-mp4"));
+
+    const storyboard = normalizeStoryboard(
+      {
+        title: "Helix Live: Switch Models, Keep the Context",
+        closingPhrase: "Switch models without losing the thread.",
+        intro: { durationSeconds: 4 },
+        outro: { durationSeconds: 4 },
+        scenes: [
+          {
+            id: "live-demo",
+            view: "Live Context Switch",
+            caption: "Watch a live model switch with context handoff.",
+            clip: "live/demo.mp4",
+            trimStartSeconds: 1.25,
+            trimEndSeconds: 12.25,
+            durationSeconds: 10,
+            zoom: { from: 1, to: 1 },
+          },
+          {
+            id: "static",
+            view: "Static Shot",
+            caption: "Existing screenshot scenes keep working.",
+            screenshot: shot,
+            durationSeconds: 3,
+          },
+        ],
+      },
+      path.join(dir, "storyboard.json"),
+    );
+
+    expect(storyboard.scenes[0]).toMatchObject({
+      id: "live-demo",
+      screenshot: null,
+      clip: path.resolve(clip),
+      clipStartSeconds: 1.25,
+      clipEndSeconds: 12.25,
+      durationSeconds: 10,
+    });
+    expect(storyboard.scenes[1]).toMatchObject({
+      id: "static",
+      screenshot: shot,
+      clip: null,
+      clipStartSeconds: null,
+      clipEndSeconds: null,
+    });
+
+    const timeline = buildTimeline(storyboard);
+    expect(timeline.segments[1]).toMatchObject({
+      clip: path.resolve(clip),
+      clipStartSeconds: 1.25,
+      clipEndSeconds: 12.25,
+      screenshot: null,
+    });
+    expect(timeline.segments[2]).toMatchObject({
+      screenshot: shot,
+      clip: null,
+    });
+
+    const html = buildRenderHtml({
+      storyboard,
+      timeline,
+      logoDataUri: "data:image/svg+xml;base64,AA==",
+      screenshotDataUris: [null, "data:image/png;base64,AA=="],
+      liveFrameUrls: [
+        ["live-scene-0/frame-000001.jpg", "live-scene-0/frame-000002.jpg"],
+        null,
+      ],
+      palette: {},
+      fps: 30,
+      clientScript: "",
+    });
+    expect(html).toContain('"fps":30');
+    expect(html).toContain('"liveFrames":["live-scene-0/frame-000001.jpg","live-scene-0/frame-000002.jpg"]');
+    expect(html).toContain("data:image/png;base64,AA==");
+  });
+
+  it("enforces live clips when requireClips is enabled but keeps legacy screenshot validation by default", () => {
+    const dir = makeTempDir();
+    const shot = writeFakeScreenshot(dir, "shots/static.png");
+    const clip = path.join(dir, "live", "demo.mp4");
+    fs.mkdirSync(path.dirname(clip), { recursive: true });
+    fs.writeFileSync(clip, Buffer.from("fake-mp4"));
+    const storyPath = path.join(dir, "storyboard.json");
+
+    expect(() =>
+      normalizeStoryboard(
+        {
+          title: "T",
+          closingPhrase: "C",
+          scenes: [
+            {
+              id: "static",
+              view: "Static",
+              caption: "C",
+              screenshot: shot,
+              durationSeconds: 4,
+            },
+          ],
+        },
+        storyPath,
+        { requireClips: true },
+      ),
+    ).toThrow(/must use a live 'clip'/);
+
+    expect(() =>
+      normalizeStoryboard(
+        {
+          title: "T",
+          closingPhrase: "C",
+          scenes: [
+            {
+              id: "live",
+              view: "Live",
+              caption: "C",
+              clip,
+              durationSeconds: 4,
+            },
+            {
+              id: "static",
+              view: "Static",
+              caption: "C",
+              screenshot: shot,
+              durationSeconds: 4,
+            },
+          ],
+        },
+        storyPath,
+        { requireClips: true },
+      ),
+    ).toThrow(/must use a live 'clip'/);
+
+    const liveOnly = normalizeStoryboard(
+      {
+        title: "T",
+        closingPhrase: "C",
+        scenes: [
+          {
+            id: "live",
+            view: "Live",
+            caption: "C",
+            clip,
+            durationSeconds: 4,
+          },
+        ],
+      },
+      storyPath,
+      { requireClips: true },
+    );
+    expect(liveOnly.scenes[0].clip).toBe(path.resolve(clip));
+    expect(liveOnly.scenes[0].screenshot).toBeNull();
+
+    const thirteenClipScenes = Array.from({ length: 13 }, (_, index) => ({
+      id: `live-${index + 1}`,
+      view: `Live ${index + 1}`,
+      caption: "Live clip scene",
+      clip,
+      durationSeconds: 2,
+    }));
+    const normalized = normalizeStoryboard(
+      {
+        title: "Overview",
+        closingPhrase: "C",
+        intro: { durationSeconds: 2 },
+        outro: { durationSeconds: 2 },
+        scenes: thirteenClipScenes,
+      },
+      storyPath,
+      { requireClips: true },
+    );
+    expect(normalized.scenes).toHaveLength(13);
+  });
+
+  it("rejects missing clips, unsupported clip extensions, and invalid trim ranges", () => {
+    const dir = makeTempDir();
+    const storyPath = path.join(dir, "storyboard.json");
+    const baseScene = { view: "Live", caption: "C", durationSeconds: 5 };
+
+    expect(() =>
+      normalizeStoryboard(
+        { title: "T", closingPhrase: "C", scenes: [{ ...baseScene, clip: "missing.mp4" }] },
+        storyPath,
+      ),
+    ).toThrow(/Clip not found/);
+
+    const txt = path.join(dir, "clip.txt");
+    fs.writeFileSync(txt, "not a video");
+    expect(() =>
+      normalizeStoryboard(
+        { title: "T", closingPhrase: "C", scenes: [{ ...baseScene, clip: txt }] },
+        storyPath,
+      ),
+    ).toThrow(/MP4, MOV, M4V, or WebM/);
+
+    const clip = path.join(dir, "clip.mp4");
+    fs.writeFileSync(clip, "fake");
+    expect(() =>
+      normalizeStoryboard(
+        {
+          title: "T",
+          closingPhrase: "C",
+          scenes: [{ ...baseScene, clip, trimStartSeconds: 3, trimEndSeconds: 2 }],
+        },
+        storyPath,
+      ),
+    ).toThrow(/trimEndSeconds/);
+    expect(() =>
+      normalizeStoryboard(
+        {
+          title: "T",
+          closingPhrase: "C",
+          scenes: [{ ...baseScene, clip, trimStartSeconds: 0, trimEndSeconds: 4 }],
+        },
+        storyPath,
+      ),
+    ).toThrow(/must fit within the clip trim range/);
+    expect(() =>
+      normalizeStoryboard(
+        { title: "T", closingPhrase: "C", scenes: [baseScene] },
+        storyPath,
+      ),
+    ).toThrow(/'screenshot' or 'clip'/);
   });
 });
 

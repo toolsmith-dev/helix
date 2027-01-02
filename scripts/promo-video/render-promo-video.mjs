@@ -21,7 +21,7 @@
  *   node scripts/promo-video/render-promo-video.mjs \
  *     --storyboard <storyboard.json> --out <video.mp4> \
  *     [--music auto|none|<path>] [--review-dir <dir>] [--fps 30] \
- *     [--width 1920] [--height 1080] [--browser <path>] [--keep-temp]
+ *     [--width 1920] [--height 1080] [--browser <path>] [--require-clips] [--keep-temp]
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -59,9 +59,10 @@ export const DEFAULT_OUTRO_SECONDS = 3.5;
 export const DEFAULT_VOICEOVER = "none";
 export const DEFAULT_VOICE = DEFAULT_NARRATION_VOICE;
 export const DEFAULT_NARRATION_RETRIES = 4;
-const MAX_SCENES = 12;
+const MAX_SCENES = 20;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const ALLOWED_CLIP_EXTENSIONS = new Set([".mp4", ".mov", ".m4v", ".webm"]);
 
 export const PALETTES = {
   dark: {
@@ -124,6 +125,8 @@ Options:
   --height <n>              Output height in pixels (default: ${DEFAULT_HEIGHT})
   --browser <path>          Chrome/Edge/Chromium executable (default: auto-discover
                             or HELIX_BROWSER_PATH / CHROME_PATH)
+  --require-clips           Require every demo scene to use a live 'clip'; reject
+                            storyboards containing static screenshot scenes
   --keep-temp               Keep the temporary render HTML/music/frames directory
   -h, --help                Show this help message
 `);
@@ -142,6 +145,7 @@ export function parseArgs(argv) {
     width: DEFAULT_WIDTH,
     height: DEFAULT_HEIGHT,
     browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
+    requireClips: false,
     keepTemp: false,
     help: false,
   };
@@ -226,6 +230,9 @@ export function parseArgs(argv) {
         break;
       case "--browser":
         opts.browser = nextVal();
+        break;
+      case "--require-clips":
+        opts.requireClips = true;
         break;
       case "--keep-temp":
         opts.keepTemp = true;
@@ -322,6 +329,28 @@ function resolveScreenshotPath(rawPath, storyboardDir, repoRoot) {
   );
 }
 
+function resolveClipPath(rawPath, storyboardDir, repoRoot) {
+  const candidates = path.isAbsolute(rawPath)
+    ? [rawPath]
+    : [path.resolve(storyboardDir, rawPath), path.resolve(repoRoot, rawPath)];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return path.resolve(candidate);
+    }
+  }
+  throw new Error(
+    `Clip not found: "${rawPath}" (looked in ${candidates.join(", ")})`,
+  );
+}
+
+function readOptionalNonNegativeNumber(value, label, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative number`);
+  }
+  return value;
+}
+
 function readOptionalNarration(container, label) {
   if (!container || typeof container !== "object" || Array.isArray(container)) return null;
   const raw = container.narration ?? container.narrationText ?? container.narration_text;
@@ -340,7 +369,11 @@ function readOptionalNarration(container, label) {
  * camelCase and snake_case keys so small LLM formatting variations do not fail
  * the render. Returns absolute screenshot paths and clamped safe ranges.
  */
-export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT } = {}) {
+export function normalizeStoryboard(
+  raw,
+  storyboardPath,
+  { repoRoot = REPO_ROOT, requireClips = false } = {},
+) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Storyboard must be a JSON object");
   }
@@ -393,15 +426,61 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
     }
     const rawScreenshot =
       scene.screenshot ?? scene.screenshotPath ?? scene.screenshot_path ?? scene.image ?? scene.file;
-    if (typeof rawScreenshot !== "string" || rawScreenshot.trim() === "") {
-      throw new Error(`${label} must include a 'screenshot' path`);
-    }
-    const screenshot = resolveScreenshotPath(rawScreenshot.trim(), storyboardDir, repoRoot);
-    const ext = path.extname(screenshot).toLowerCase();
-    if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
-      throw new Error(
-        `${label} screenshot "${screenshot}" must be a PNG, JPEG, or WebP image (got "${ext || "no extension"}")`,
+    const rawClip =
+      scene.clip ??
+      scene.clipPath ??
+      scene.clip_path ??
+      scene.video ??
+      scene.videoPath ??
+      scene.video_path;
+    let screenshot = null;
+    let clip = null;
+    let clipStartSeconds = null;
+    let clipEndSeconds = null;
+    if (typeof rawClip === "string" && rawClip.trim() !== "") {
+      clip = resolveClipPath(rawClip.trim(), storyboardDir, repoRoot);
+      const clipExt = path.extname(clip).toLowerCase();
+      if (!ALLOWED_CLIP_EXTENSIONS.has(clipExt)) {
+        throw new Error(
+          `${label} clip "${clip}" must be an MP4, MOV, M4V, or WebM video (got "${clipExt || "no extension"}")`,
+        );
+      }
+      clipStartSeconds = readOptionalNonNegativeNumber(
+        scene.trimStartSeconds ??
+          scene.trimStart ??
+          scene.trim_start_seconds ??
+          scene.clipStartSeconds ??
+          scene.clip_start_seconds,
+        `${label} trimStartSeconds`,
+        0,
       );
+      const rawTrimEnd =
+        scene.trimEndSeconds ??
+        scene.trimEnd ??
+        scene.trim_end_seconds ??
+        scene.clipEndSeconds ??
+        scene.clip_end_seconds;
+      if (rawTrimEnd !== undefined && rawTrimEnd !== null) {
+        clipEndSeconds = readOptionalNonNegativeNumber(
+          rawTrimEnd,
+          `${label} trimEndSeconds`,
+          null,
+        );
+        if (!(clipEndSeconds > clipStartSeconds)) {
+          throw new Error(`${label} trimEndSeconds must be greater than trimStartSeconds`);
+        }
+      }
+    } else {
+      if (typeof rawScreenshot !== "string" || rawScreenshot.trim() === "") {
+        throw new Error(`${label} must include a 'screenshot' or 'clip' path`);
+      }
+      screenshot = resolveScreenshotPath(rawScreenshot.trim(), storyboardDir, repoRoot);
+      const ext = path.extname(screenshot).toLowerCase();
+      if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+        throw new Error(
+          `${label} screenshot "${screenshot}" must be a PNG, JPEG, or WebP image (got "${ext || "no extension"}")`,
+        );
+      }
     }
 
     const view = sanitizePromoText(
@@ -420,6 +499,21 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
     const durationSeconds = readSegmentDuration(scene, `${label} duration`);
     if (durationSeconds < 1 || durationSeconds > 60) {
       throw new Error(`${label} duration must be between 1 and 60 seconds (got ${durationSeconds})`);
+    }
+    if (requireClips && !clip) {
+      throw new Error(
+        `${label} must use a live 'clip' recording; static screenshot scenes are not allowed when --require-clips is set`,
+      );
+    }
+    if (
+      clip &&
+      clipEndSeconds !== null &&
+      durationSeconds > clipEndSeconds - clipStartSeconds + 1e-6
+    ) {
+      throw new Error(
+        `${label} duration ${durationSeconds}s must fit within the clip trim range ` +
+          `${clipStartSeconds}s-${clipEndSeconds}s`,
+      );
     }
 
     const rawZoom = scene.zoom && typeof scene.zoom === "object" ? scene.zoom : {};
@@ -463,7 +557,18 @@ export function normalizeStoryboard(raw, storyboardPath, { repoRoot = REPO_ROOT 
     }
     usedIds.add(id);
 
-    return { id, view, caption, narration, screenshot, durationSeconds, zoom };
+    return {
+      id,
+      view,
+      caption,
+      narration,
+      screenshot,
+      clip,
+      clipStartSeconds,
+      clipEndSeconds,
+      durationSeconds,
+      zoom,
+    };
   });
 
   const totalDurationSeconds =
@@ -510,6 +615,9 @@ export function buildTimeline(storyboard) {
       view: scene.view,
       caption: scene.caption,
       screenshot: scene.screenshot,
+      clip: scene.clip ?? null,
+      clipStartSeconds: scene.clipStartSeconds ?? null,
+      clipEndSeconds: scene.clipEndSeconds ?? null,
       startSeconds: cursor,
       endSeconds: cursor + scene.durationSeconds,
       durationSeconds: scene.durationSeconds,
@@ -975,10 +1083,12 @@ export function buildRenderHtml({
   storyboard,
   timeline,
   logoDataUri,
-  screenshotDataUris,
+  screenshotDataUris = [],
   palette,
   width = DEFAULT_WIDTH,
   height = DEFAULT_HEIGHT,
+  fps = DEFAULT_FPS,
+  liveFrameUrls = [],
   clientScript = null,
 }) {
   const scale = Math.min(width / 1920, height / 1080);
@@ -990,6 +1100,7 @@ export function buildRenderHtml({
     closingPhrase,
     palette,
     logoDataUri,
+    fps,
     totalDurationSeconds: timeline.totalDurationSeconds,
     scenes: storyboard.scenes.map((scene, index) => ({
       view: sanitizePromoText(scene.view),
@@ -998,7 +1109,8 @@ export function buildRenderHtml({
       endSeconds: timeline.segments[index + 1].endSeconds,
       durationSeconds: scene.durationSeconds,
       zoom: scene.zoom,
-      screenshotDataUri: screenshotDataUris[index],
+      screenshotDataUri: screenshotDataUris?.[index] ?? null,
+      liveFrames: Array.isArray(liveFrameUrls?.[index]) ? liveFrameUrls[index] : null,
     })),
     segments: timeline.segments.map((segment) => ({
       kind: segment.kind,
@@ -1081,6 +1193,50 @@ function extractFrame(videoPath, timeSec, outPath) {
   if (res.status !== 0 || !fs.existsSync(outPath)) {
     throw new Error(`Failed to extract review frame at ${timeSec}s from ${videoPath}: ${res.stderr}`);
   }
+}
+
+function extractLiveSceneFrames(scene, sceneIndex, fps, tempDir) {
+  const dirName = `live-scene-${sceneIndex}`;
+  const outDir = path.join(tempDir, dirName);
+  fs.mkdirSync(outDir, { recursive: true });
+  const pattern = path.join(outDir, "frame-%06d.jpg");
+  const res = spawnSync(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-ss",
+      String(scene.clipStartSeconds ?? 0),
+      "-i",
+      scene.clip,
+      "-t",
+      String(scene.durationSeconds),
+      "-an",
+      "-vf",
+      `fps=${fps}`,
+      "-q:v",
+      "2",
+      "-start_number",
+      "1",
+      pattern,
+    ],
+    { encoding: "utf-8" },
+  );
+  if (res.status !== 0) {
+    throw new Error(
+      `Failed to extract live frames from ${scene.clip}: ${res.stderr || res.stdout}`,
+    );
+  }
+  const files = fs
+    .readdirSync(outDir)
+    .filter((name) => /^frame-\d+\.jpg$/.test(name))
+    .sort();
+  if (files.length === 0) {
+    throw new Error(`No frames were extracted from live clip ${scene.clip}`);
+  }
+  return files.map((name) => `${dirName}/${name}`);
 }
 
 function buildContactSheetHtml(frames) {
@@ -1509,6 +1665,11 @@ async function buildReviewArtifacts({
       theme: storyboard.theme,
       musicDirection: storyboard.musicDirection,
     },
+    sceneSummary: {
+      sceneCount: storyboard.scenes.length,
+      liveClipCount: storyboard.scenes.filter((scene) => Boolean(scene.clip)).length,
+      screenshotCount: storyboard.scenes.filter((scene) => Boolean(scene.screenshot)).length,
+    },
     segments: timeline.segments.map((segment) => {
       const base = {
         kind: segment.kind,
@@ -1516,6 +1677,9 @@ async function buildReviewArtifacts({
         view: segment.view ?? null,
         caption: segment.caption ?? null,
         screenshot: segment.screenshot ?? null,
+        clip: segment.clip ?? null,
+        clipStartSeconds: segment.clipStartSeconds ?? null,
+        clipEndSeconds: segment.clipEndSeconds ?? null,
         startSeconds: Number(segment.startSeconds.toFixed(3)),
         endSeconds: Number(segment.endSeconds.toFixed(3)),
         durationSeconds: segment.durationSeconds,
@@ -1565,7 +1729,9 @@ async function main(argv) {
     throw new Error(`Invalid storyboard JSON at ${storyboardPath}: ${err.message}`);
   }
 
-  let storyboard = normalizeStoryboard(rawStoryboard, storyboardPath);
+  let storyboard = normalizeStoryboard(rawStoryboard, storyboardPath, {
+    requireClips: opts.requireClips,
+  });
   let timeline = buildTimeline(storyboard);
   const outPath = path.resolve(
     opts.outPath ??
@@ -1613,6 +1779,7 @@ async function main(argv) {
 
   const logoDataUri = `data:image/svg+xml;base64,${fs.readFileSync(LOGO_SVG_PATH).toString("base64")}`;
   const screenshotDataUris = storyboard.scenes.map((scene) => {
+    if (!scene.screenshot) return null;
     const ext = path.extname(scene.screenshot).toLowerCase();
     return `data:${mimeForImage(ext)};base64,${fs.readFileSync(scene.screenshot).toString("base64")}`;
   });
@@ -1659,6 +1826,13 @@ async function main(argv) {
       });
     }
 
+    const liveFrameUrls = storyboard.scenes.map((scene, index) => {
+      if (!scene.clip) return null;
+      const frames = extractLiveSceneFrames(scene, index, fps, tempDir);
+      console.log(`PROMO_VIDEO_LIVE_SCENE ${scene.id} frames=${frames.length}`);
+      return frames;
+    });
+
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     const htmlPath = path.join(tempDir, "render.html");
     fs.writeFileSync(
@@ -1671,6 +1845,8 @@ async function main(argv) {
         palette,
         width,
         height,
+        fps,
+        liveFrameUrls,
       }),
       "utf-8",
     );
@@ -1729,6 +1905,7 @@ async function main(argv) {
       const t = frame / fps;
       const evalRes = await cdp.send("Runtime.evaluate", {
         expression: `window.__renderAt(${t})`,
+        awaitPromise: true,
         returnByValue: true,
       });
       if (evalRes.exceptionDetails) {

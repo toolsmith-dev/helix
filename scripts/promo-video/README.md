@@ -5,7 +5,7 @@ Deterministic storyboard-to-MP4 renderer used by the `feature-promo-video` workf
 Every rendered video uses the required three-part structure:
 
 1. **Intro** — the Helix logo centered with the video title.
-2. **Demo** — one scene per showcase view/feature: captured screenshot in a framed card with subtle Ken Burns zoom and an animated caption pill.
+2. **Demo**: one scene per showcase view/feature. The `feature-promo-video` workflow records genuine live UI clips with `capture-live-demo.mjs` and renders each demo scene from a `clip` recording inside the framed scene card with an animated caption pill (the renderer extracts the clip frames at the output fps and swaps them per frame). Legacy screenshot storyboards still render without `--require-clips`; the workflow passes `--require-clips` so screenshot scenes are rejected.
 3. **Outro** — the Helix logo centered with the closing phrase (default: `Come try the workflows now`).
 
 Frames are rendered in headless Chrome/Edge over the Chrome DevTools Protocol (no Playwright or npm dependencies) and piped as JPEG frames into `ffmpeg`. Every visual state is a pure function of time, so renders are deterministic.
@@ -29,7 +29,7 @@ node scripts/promo-video/render-promo-video.mjs \
   [--voiceover none|edge] [--voice en-US-AndrewNeural] [--narration-retries 4] \
   [--review-dir <dir>] \
   [--fps 30] [--width 1920] [--height 1080] \
-  [--browser <path>] [--keep-temp]
+  [--browser <path>] [--require-clips] [--keep-temp]
 ```
 
 | Flag | Default | Description |
@@ -43,8 +43,9 @@ node scripts/promo-video/render-promo-video.mjs \
 | `--review-dir <dir>` | none | Writes `metadata.json` (ffprobe summary + segments + music direction, plus a `voiceover` block when enabled), extracted `frames/*.png` (intro/demo/outro midpoints on the effective narrated timeline), a labeled `contact-sheet.png`, and the `narration-cache/` clip cache when `voiceover edge`. |
 | `--fps <n>` | `30` | Frames per second (10-60). |
 | `--width` / `--height` | `1920` / `1080` | Output dimensions (even integers; 16:9 is rendered at native stage scale, other sizes letterbox the 1920x1080 stage). |
-| `--browser <path>` | auto | Explicit Chrome/Edge/Chromium executable. |
-| `--keep-temp` | off | Keep the temporary render HTML/music directory for debugging. |
+ | `--browser <path>` | auto | Explicit Chrome/Edge/Chromium executable. |
+ | `--require-clips` | off | Require every demo scene to use a live `clip`; storyboards containing static `screenshot` scenes are rejected. The `feature-promo-video` workflow passes this flag in both render and post-fix checks. |
+ | `--keep-temp` | off | Keep the temporary render HTML/music directory for debugging. |
 
 ### Music
 
@@ -80,6 +81,104 @@ node scripts/promo-video/generate-promo-narration.mjs \
 ```
 The standalone synthesis helper uses the same retry/backoff logic and defaults to 1 retry (2 attempts) when called directly; `render-promo-video.mjs` passes `--narration-retries` (default 4).
 
+## Live capture system
+
+`scripts/promo-video/capture-live-demo.mjs` records genuine live UI demos of the built app through headless Chrome/Edge CDP (zero Playwright, zero npm dependencies). A flow registry, `scripts/promo-video/live-demo-flows.mjs`, maps requested promo views/features to deterministic scripted flows; each flow gets a fresh seeded QA mock scenario, a fresh headless browser profile, real CDP input events (`Input.dispatchMouseEvent`, `Input.insertText`, `Input.dispatchKeyEvent`), a synthetic cursor plus click-ripple overlay, and `Page.startScreencast` frame capture.
+
+### Simple mode default rule
+
+Every live demo flow starts and stays in **Simple mode** by default: the default Helix experience for an overview video. Capture seeds `uiMode: "simple"` deterministically in both the browser (`localStorage.helix_settings` via `buildBrowserSeedScript`) and the QA mock scenarios (`live-overview`, `live-context-switch`), and verifies the Simple mode bar is present before `Page.startScreencast` begins (switching via `ui-mode-simple` only as a fallback for external `--url` backends; failing loudly if Simple mode cannot be reached).
+
+Only switch to Advanced mode when the specific feature being demonstrated genuinely requires an Advanced-only interaction. Do not leave Simple mode for features that already work there: Simple mode has the view switcher for Chat, Mission Control, Workflows, Inbox, PRs, and Issues; the Captain threads switcher and workstreams drawer; Settings from the Helix app menu; the `/browse` command for the integrated browser; and the Simple session toolbar expand toggle (`simple-expand-controls-toggle`) for terminal and other session tools. Browser and terminal flows stay in Simple mode: the browser flow runs `/browse` from the Simple Captain composer, and the terminal flow expands the Simple session toolbar instead of changing app modes. No current registered flow sets `requiresAdvanced`; a future flow that truly needs Advanced mode must set `requiresAdvanced: true` plus `advancedReason`, call `driver.withAdvancedMode(async () => { ... })` for only the Advanced-only steps, and return to Simple mode afterwards when sensible (`returnsToSimple`, default `true`).
+
+### Usage
+
+```bash
+# Capture flows for an overview from a comma-separated views list
+node scripts/promo-video/capture-live-demo.mjs \
+  --out <capture-dir> --views "Unified Chat, Captain, Mission Control, Workflows, Inbox, PRs/Issues, Automations, Skills/Macros, Memory, Browser, Terminal/Worktrees, Remote Workers, Agent connections, Appearance & Theme Generator" \
+  --theme dark --fps 30 --pace 0.9
+
+# Capture one or more flows by id or alias
+node scripts/promo-video/capture-live-demo.mjs --out <capture-dir> --flow context-switch
+
+# Discover available flows and aliases
+node scripts/promo-video/capture-live-demo.mjs --list-flows
+
+# Capture every registered flow (QA sweep)
+node scripts/promo-video/capture-live-demo.mjs --out <capture-dir> --all
+```
+
+Flags: `--out <dir>`, `--views <list>`, `--flow <id[,id...]>`, `--all`, `--list-flows`, `--theme <dark|light>` (default `dark`), `--fps <n>` (default `30`), `--pace <n>` (default `1`, scales pauses and cursor movement), `--viewport <WxH>` (default `1440x900`), `--device-scale-factor <n>` (default `1.2`), `--no-stills`, `--scenario <name>` (override the scenario for all flows), `--url <existing-app-url>` (skip spawning the mock server), `--browser <path>`.
+
+`--views` splits on commas/newlines/semicolons, resolves each entry against flow ids, slugs, views, and aliases (case-insensitive, punctuation-normalized), supports combined phrases that map to multiple flows (for example `Appearance & Theme Generator` resolves to `appearance` and `theme-generator`, and `Terminal/Worktrees` resolves to `terminal` and `worktrees`), deduplicates repeated flows while preserving order, and fails loudly with the unmatched entry names when nothing matches. `--flow` accepts flow ids or exact aliases.
+
+### Flow registry
+
+Defined in `scripts/promo-video/live-demo-flows.mjs`; runners live under `scripts/promo-video/live-flows/`.
+
+| Flow id | View | Scenario | Mode | Default clip | Aliases (examples) |
+| --- | --- | --- | --- | --- | --- |
+| `context-switch` | Live Context Switch | `live-context-switch` | Simple | 16s | model handoff, switch models |
+| `chat` | Unified Chat & Workspace Sessions | `live-overview` | Simple | 8s | chat, workspace sessions |
+| `captain` | Captain & Workspace Captain | `live-overview` | Simple | 7s | workspace captain, active workstreams |
+| `mission-control` | Mission Control | `live-overview` | Simple | 7s | mission control board |
+| `workflows` | Workflows: Library, Editor & Run | `live-overview` | Simple | 10s | workflow library, workflow editor |
+| `inbox` | Inbox & Needs Attention | `live-overview` | Simple | 7s | needs attention, approvals |
+| `source-control` | Pull Requests & Issues | `live-overview` | Simple | 8s | PRs/Issues, issues and work items |
+| `automations` | Automations & Webhooks | `live-overview` | Simple | 7s | scheduled tasks, webhooks |
+| `skills-macros` | Skills & Chat Macros | `live-overview` | Simple | 8s | agent skills, chat macros |
+| `memory` | Memory Explorer | `live-overview` | Simple | 8s | memory explorer |
+| `browser` | Integrated Browser | `live-overview` | Simple (`/browse` command) | 8s | browser panel |
+| `terminal` | Terminal | `live-overview` | Simple (expanded session tools) | 6s | terminals, pty |
+| `worktrees` | Worktrees | `live-overview` | Simple | 7s | worktree storage |
+| `remote-workers` | Remote Workers | `live-overview` | Simple (Settings) | 6s | worker nodes |
+| `agent-connections` | Agent Connections | `live-overview` | Simple (Settings) | 6s | acp agents, agents |
+| `appearance` | Appearance Settings | `live-overview` | Simple (Settings) | 7s | theme presets, color mode, accent color |
+| `theme-generator` | Theme Generator | `live-overview` | Simple (Settings) | 10s | ai theme designer, custom themes |
+
+Scenarios come from `scripts/qa-mock-server.mjs`:
+
+- `live-context-switch` seeds Simple mode, a Workspace Captain (`cap-switch`), the model handoff chat (`switch-demo`) exposed through the Captain workstreams drawer, and handoff RPC routes for the context-switch flow.
+- `live-overview` seeds Simple mode, reuses the default seeded QA workspace data, exposes the seeded follow-up chat (`overview-chat`) through the Workspace Captain workstreams drawer, and adds focused mock data and routes needed for deterministic overview interactions: open pull requests and issues (list, detail, diffs), scheduled and webhook automations (list, toggle, runs, trigger), chat macros, agent skills, memory config/context/list/retain, `generate_custom_theme` for the AI Theme Designer, a rendered mock browser viewport screenshot and cursor state for `browser_open`/`browser_get_state`, and simulated PowerShell PTY sessions (`pty_create`, `pty_get_scrollback`, `pty_list`, `pty_close`). Product UI code is unchanged.
+
+### Outputs and manifest
+
+For each flow, the capture engine cleans and recreates `<out>/<slug>/`:
+
+- `live-clip.mp4`: constant-fps 1920x1080 H.264 clip (no audio) encoded from the real screencast frames.
+- `capture-manifest.json`: flow/view/slug, scenario, theme, `entryMode` (`simple`), `finalMode`, `modePolicy` (`requiresAdvanced`, `advancedReason`, `returnsToSimple`), capture settings (viewportCss, deviceScaleFactor, fps, pace), raw and output frame counts, clip probe, interaction `milestones`, suggested trim (`trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `suggestedTrim`), `stills`, and `contactSheet`.
+- `raw-frames/`: the original variable-cadence screencast JPEGs.
+- `stills/still-01.jpg` ... `still-04.jpg` plus `contact-sheet.jpg`: representative frames sampled across the suggested trim for planner/reviewer inspection (`--no-stills` skips these).
+
+The combined `<out>/manifest.json` records `entryMode: "simple"`, `theme`, viewport/fps/pace settings, and a `clips` array (one entry per flow) with `flow`, `view`, `slug`, `scenario`, `entryMode`, `finalMode`, `modePolicy`, `clip` (absolute path), `relativeClipPath`, `captureManifest`, `clipDurationSeconds`, `trimStartSeconds`, `trimEndSeconds`, `durationSeconds`, `suggestedTrim`, `probe`, `milestones`, `stills`, and `contactSheet`, plus `unsupported_views`.
+
+Suggested trim calculation (`computeSuggestedTrim`): start at the first milestone minus 1.4s lead-in, end at the last milestone plus 0.5s tail, clamped to the clip and widened to at least 1s if needed; flows with no milestones keep the full clip. Trim windows are suggestions: the planner can choose any `trimStartSeconds` / `trimEndSeconds` inside the clip as long as `durationSeconds` fits inside the trim range.
+
+### Adding a flow
+
+1. Create `scripts/promo-video/live-flows/<name>.mjs` exporting an async `run({ driver, cdp, theme, flow })` function. Use the driver helpers (`clickSelector`, `clickText`, `clickAriaLabel`, `typeInto`, `typeText`, `waitForSelector`, `waitForText`, `waitForExpression`, `waitForGone`, `ensureVisible`, `scrollSelectorIntoView`, `hold`, `mark`, `pressKey`). Mark the first meaningful state and the final result with `driver.hold(ms, "milestone-name")` so trim suggestions and reviewer inspection line up with actual interactions.
+2. Start the flow in Simple mode. Prefer Simple mode surfaces: the Simple view switcher (`simple-view-*`), Captain threads switcher and workstreams drawer, Helix app menu > Settings, the `/browse` command for the integrated browser, and the Simple session toolbar expand toggle (`simple-expand-controls-toggle`) for terminal controls. Do not switch to Advanced mode just to reach a sidebar. If (and only if) a specific interaction is genuinely unavailable in Simple mode, set `requiresAdvanced: true` with an `advancedReason`, wrap only those steps with `await driver.withAdvancedMode(async () => { ... })`, and return to Simple mode afterwards unless `returnsToSimple: false` is justified.
+3. Register the flow in `scripts/promo-video/live-demo-flows.mjs` with a unique `id`, `slug`, `view`, `scenario`, `description`, `aliases`, `defaultDurationSeconds` (4-12s), and `run`. Add aliases for the view names users are likely to pass through `--views`. The registry stamps every flow with `entryMode: "simple"`.
+4. If the flow needs seeded data or mock RPCs, add minimal seed data/routes to a scenario in `scripts/qa-mock-server.mjs` (prefer extending `live-overview` for overview flows) and keep scenario `uiSettings.uiMode` at `"simple"` for live scenarios. Do not fake UI state with static images or product-code changes; drive real UI interactions against seeded mock responses.
+5. Add focused tests (registry coverage/alias resolution/mode policy in `live-demo-flows.test.mjs`, argument/plan logic and Simple-mode seed script in `capture-live-demo.test.mjs`).
+6. Smoke-capture the flow with `node scripts/promo-video/capture-live-demo.mjs --out <tmp> --flow <id> --no-stills` and inspect `capture-manifest.json` (confirm `entryMode: "simple"`, `finalMode`, and milestone timings).
+
+### Rerun capture and render
+
+```bash
+# Recapture after changing a flow or mock seed
+node scripts/promo-video/capture-live-demo.mjs \
+  --out <run-artifacts>/promo-video/live-clips --views "<views>" --theme dark --fps 30 --pace 0.9
+
+# Re-render a storyboard with live clip enforcement
+node scripts/promo-video/render-promo-video.mjs \
+  --storyboard <run-artifacts>/promo-video/storyboard.json \
+  --out <run-artifacts>/promo-video/<video_filename> \
+  --review-dir <run-artifacts>/promo-video/review \
+  --music auto --voiceover edge --voice en-US-AndrewNeural --require-clips
+```
+
 ## Storyboard schema
 
 ```json
@@ -90,13 +189,26 @@ The standalone synthesis helper uses the same retry/backoff logic and defaults t
   "intro": { "durationSeconds": 3.5, "narration": "Meet Helix Workflows." },
   "scenes": [
     {
-      "id": "workflow-library",
-      "view": "Workflow Library",
-      "caption": "Browse, launch, and monitor every repo workflow in one place.",
-      "narration": "Open the library to browse, launch, and monitor every workflow.",
-      "screenshot": "/abs/path/to/workflow-library.png",
-      "durationSeconds": 6.0,
-      "zoom": { "from": 1.0, "to": 1.05, "originX": 0.5, "originY": 0.5 }
+      "id": "chat",
+      "view": "Unified Chat & Workspace Sessions",
+      "caption": "Send a prompt and watch the assistant reply in the same workspace thread.",
+      "narration": "Open a workspace session, send a follow-up prompt, and watch the live reply arrive.",
+      "clip": "/abs/path/to/live-clips/chat/live-clip.mp4",
+      "trimStartSeconds": 0.9,
+      "trimEndSeconds": 7.4,
+      "durationSeconds": 6.5,
+      "zoom": { "from": 1.0, "to": 1.0, "originX": 0.5, "originY": 0.5 }
+    },
+    {
+      "id": "theme-generator",
+      "view": "Theme Generator",
+      "caption": "Describe a palette, preview it live, and save a custom theme.",
+      "narration": "Type a prompt in the AI Theme Designer, generate a palette with live preview, then save and apply it.",
+      "clip": "/abs/path/to/live-clips/theme-generator/live-clip.mp4",
+      "trimStartSeconds": 1.1,
+      "trimEndSeconds": 9.8,
+      "durationSeconds": 8.7,
+      "zoom": { "from": 1.0, "to": 1.0, "originX": 0.5, "originY": 0.5 }
     }
   ],
   "outro": { "durationSeconds": 3.5, "narration": "Come try the workflows now." },
@@ -114,11 +226,15 @@ The standalone synthesis helper uses the same retry/backoff logic and defaults t
 Rules enforced by the renderer:
 
 - `title` and `closingPhrase` are required non-empty strings; `theme` is `dark` or `light` (default `dark`).
-- `scenes` is 1-12 entries; each needs a non-empty `view`, non-empty `caption`, an existing PNG/JPEG/WebP `screenshot` (absolute or relative to the storyboard/repo root), and a `durationSeconds` between 1 and 60.
+- `scenes` is 1-20 entries; each needs a non-empty `view`, non-empty `caption`, either a live `clip` (MP4/MOV/M4V/WebM, absolute or relative to the storyboard/repo root) or, for legacy storyboards, an existing PNG/JPEG/WebP `screenshot`, and a `durationSeconds` between 1 and 60.
+- The `feature-promo-video` workflow passes `--require-clips` to the renderer: every demo scene must be a `clip` scene, and any `screenshot` scene fails validation. `--require-clips` is optional on the CLI so old screenshot storyboards continue to render locally.
+- Live clip scenes accept optional `trimStartSeconds` (default 0) and `trimEndSeconds`; if `trimEndSeconds` is set, `durationSeconds` must fit inside the trim range. The renderer extracts `durationSeconds` of clip frames at the output fps and swaps them inside the scene card. For overview runs, keep demo clips concise (roughly 4-12 seconds).
+- Clip metadata: `metadata.json` segments record `clip`, `clipStartSeconds`, and `clipEndSeconds` alongside `screenshot`, and `metadata.json` includes `sceneSummary` (`sceneCount`, `liveClipCount`, `screenshotCount`) so reviewers can verify that every demo scene is a live clip.
 - `intro` and `outro` durations are 1-20 seconds (default 3.5 each); total duration is capped at 240 seconds (effective narrated duration is also checked against this cap).
 - `zoom.from` / `zoom.to` are clamped to 0.9-1.3; `originX` / `originY` to 0-1.
 - snake_case aliases (`closing_phrase`, `duration_seconds`, `screenshot_path`, `label`, `image`, ...) are accepted.
 - `narration` (aliases `narrationText`, `narration_text`) is optional on `intro`, each scene, and `outro`; it is required for every timed segment when `--voiceover edge`. Planner guidance for narrated runs: scenes 4-20 seconds, intro/outro 3-15 seconds, total rendered duration within 15% of the requested `duration_seconds` (150-180s for a 165s run), independent caption ≤95 chars, and spoken-friendly wording without ambiguous initialisms.
+- Live clip scenes are trimmed with `trimStartSeconds` / `trimEndSeconds` and played at the output fps inside the existing scene card.
 - Em-dashes (U+2014) are forbidden in storyboard text, narration, captions, titles, closing text, and reports. `scripts/promo-video/promo-text.mjs` sanitizes any stray U+2014 (and U+2013) before rendering or TTS synthesis, and the workflow runs `scripts/promo-video/check-storyboard-text.mjs --storyboard <storyboard.json>` after `write_storyboard` to fail fast listing offending fields.
 
 ## Output
@@ -138,19 +254,19 @@ PROMO_VIDEO_CONTACT_SHEET <contact-sheet.png path> (when --review-dir is set)
 PROMO_VIDEO_REVIEW_FRAMES <comma-separated frame paths>
 ```
 
-With `voiceover none` the output lines and metadata are identical to the legacy renderer (no new fields).
+With `voiceover none` no narration fields are added to the output or metadata; clip fields and `sceneSummary` are still recorded for live clip scenes.
 
 ## Deliverables / review artifacts
 
 - Final MP4 (`<title-slug>.mp4`)
-- `review/metadata.json` — render + probe, segments, music metadata, and optional `voiceover` details
-- `review/frames/*.png` + `review/contact-sheet.png` — sampled on the effective timeline
+- `review/metadata.json`: render + probe, segments (including `clip` / `clipStartSeconds` / `clipEndSeconds`), `sceneSummary`, music metadata, and optional `voiceover` details
+- `review/frames/*.png` + `review/contact-sheet.png`: sampled on the effective timeline (use the capture manifest stills/contact sheets for pre-render clip review)
 - `review/narration-cache/*.mp3` + `*.48k.wav` — deterministic narration clip cache (voiceover `edge`, ephemeral OS temp cache when no review dir)
 
 ## Tests
 
 ```powershell
-pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs
+pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/capture-live-demo.test.mjs scripts/promo-video/live-demo-flows.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs
 ```
 
 Rendered MP4s, WAVs, and review artifacts are outputs; do not commit them.

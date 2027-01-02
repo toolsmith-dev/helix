@@ -2256,7 +2256,7 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_narration_tools must depend on check_repo_root"
                 );
 
-                let capture = find_step("capture_screenshots");
+                let capture = find_step("capture_live_clips");
                 assert_eq!(capture.kind, WorkflowStepKind::Agent);
                 assert_eq!(capture.role.as_deref(), Some("video_engineer"));
                 assert_eq!(capture.use_worktree, Some(false));
@@ -2270,24 +2270,78 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "capture prompt must reference inputs.theme"
                 );
                 assert!(
-                    capture_prompt.contains("manifest.json"),
-                    "capture prompt must write a screenshot manifest"
+                    capture_prompt.contains("scripts/promo-video/capture-live-demo.mjs"),
+                    "capture prompt must run the live capture engine"
                 );
-                assert!(capture.outputs.contains_key("screenshot_dir"));
+                assert!(
+                    capture_prompt.contains("--views \"${{ inputs.views }}\""),
+                    "capture prompt must pass requested views to the live capture engine"
+                );
+                assert!(
+                    capture_prompt.contains("--theme \"${{ inputs.theme }}\""),
+                    "capture prompt must pass the video theme to the live capture engine"
+                );
+                assert!(
+                    capture_prompt.contains("Page.startScreencast"),
+                    "capture prompt must require real CDP screencast recording"
+                );
+                assert!(
+                    capture_prompt.contains("Mode rule") && capture_prompt.contains("Simple mode"),
+                    "capture prompt must document the Simple mode default rule"
+                );
+                assert!(
+                    capture_prompt.contains("entryMode") && capture_prompt.contains("requiresAdvanced"),
+                    "capture prompt must verify capture mode metadata"
+                );
+                assert!(
+                    capture_prompt.contains("--list-flows"),
+                    "capture prompt must document flow discovery"
+                );
+                assert!(
+                    capture_prompt.contains("manifest.json"),
+                    "capture prompt must read and verify the combined clip manifest"
+                );
+                assert!(
+                    capture_prompt.contains("never substitute a static"),
+                    "capture prompt must forbid static screenshot fallback"
+                );
+                assert!(capture.outputs.contains_key("clip_dir"));
                 let capture_manifest = capture
                     .outputs
                     .get("manifest_path")
                     .expect("capture step must emit manifest_path");
                 assert_eq!(capture_manifest.output_type, WorkflowOutputType::FilePath);
                 assert!(capture_manifest.required);
-                let capture_screenshots = capture
+                let capture_clips = capture
                     .outputs
-                    .get("screenshots")
-                    .expect("capture step must emit screenshots");
+                    .get("clips")
+                    .expect("capture step must emit live clips");
+                assert_eq!(capture_clips.output_type, WorkflowOutputType::FilePathArray);
+                assert!(capture_clips.required);
+                let capture_stills = capture
+                    .outputs
+                    .get("stills")
+                    .expect("capture step must emit stills");
+                assert_eq!(capture_stills.output_type, WorkflowOutputType::FilePathArray);
+                assert!(!capture_stills.required);
+                let capture_contact_sheets = capture
+                    .outputs
+                    .get("contact_sheets")
+                    .expect("capture step must emit contact sheets");
                 assert_eq!(
-                    capture_screenshots.output_type,
+                    capture_contact_sheets.output_type,
                     WorkflowOutputType::FilePathArray
                 );
+                assert!(!capture_contact_sheets.required);
+                let capture_unsupported = capture
+                    .outputs
+                    .get("unsupported_views")
+                    .expect("capture step must emit unsupported_views");
+                assert_eq!(
+                    capture_unsupported.output_type,
+                    WorkflowOutputType::StringArray
+                );
+                assert!(!capture_unsupported.required);
 
                 let storyboard_step = find_step("write_storyboard");
                 assert_eq!(storyboard_step.kind, WorkflowStepKind::Agent);
@@ -2297,7 +2351,33 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(storyboard_prompt.contains("${{ inputs.title }}"));
                 assert!(storyboard_prompt.contains("${{ inputs.closing_phrase }}"));
                 assert!(storyboard_prompt.contains("${{ inputs.views }}"));
-                assert!(storyboard_prompt.contains("steps.capture_screenshots.outputs.manifest_path"));
+                assert!(storyboard_prompt.contains("steps.capture_live_clips.outputs.clip_dir"));
+                assert!(storyboard_prompt.contains("steps.capture_live_clips.outputs.manifest_path"));
+                assert!(
+                    storyboard_prompt.contains("Every demo scene MUST be a live clip scene"),
+                    "storyboard prompt must require live clip scenes"
+                );
+                assert!(
+                    storyboard_prompt.contains("Capture mode") && storyboard_prompt.contains("Simple mode"),
+                    "storyboard prompt must direct captions and narration to the Simple mode default"
+                );
+                assert!(
+                    storyboard_prompt.contains("--require-clips"),
+                    "storyboard prompt must mention the renderer clip enforcement flag"
+                );
+                assert!(
+                    storyboard_prompt.contains("trimStartSeconds")
+                        && storyboard_prompt.contains("trimEndSeconds"),
+                    "storyboard prompt must require clip trim fields"
+                );
+                assert!(
+                    storyboard_prompt.contains("roughly 4-12 seconds"),
+                    "storyboard prompt must keep overview clips concise"
+                );
+                assert!(
+                    storyboard_prompt.contains("do not silently fall back to a screenshot"),
+                    "storyboard prompt must forbid silent screenshot fallback"
+                );
                 assert!(storyboard_prompt.contains("storyboard.json"));
                 assert!(storyboard_prompt.contains("story-script.md"));
                 assert!(storyboard_prompt.contains("music"));
@@ -2420,6 +2500,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "render command must pass the narration voice flag"
                 );
                 assert!(
+                    render_command.contains("--require-clips"),
+                    "render command must require live clip scenes"
+                );
+                assert!(
                     render_command.contains(
                         "--out \"${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}\""
                     ),
@@ -2464,6 +2548,33 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(evaluator_prompt.contains("steps.write_storyboard.outputs.script_path"));
                 assert!(evaluator_prompt.contains("metadata.json"));
                 assert!(evaluator_prompt.contains("contact-sheet.png"));
+                assert!(
+                    evaluator_prompt.contains("${{ run.artifactsDir }}/promo-video/live-clips/manifest.json"),
+                    "evaluator prompt must review the live capture manifest"
+                );
+                assert!(
+                    evaluator_prompt.contains("sceneSummary.liveClipCount")
+                        && evaluator_prompt.contains("sceneSummary.screenshotCount"),
+                    "evaluator prompt must verify metadata live clip counts"
+                );
+                assert!(
+                    evaluator_prompt.contains("--require-clips"),
+                    "evaluator prompt must mention clip enforcement"
+                );
+                assert!(
+                    evaluator_prompt.contains("Genuine motion"),
+                    "evaluator prompt must verify clips are moving UI recordings"
+                );
+                assert!(
+                    evaluator_prompt.contains("Simple mode default")
+                        && evaluator_prompt.contains("entryMode")
+                        && evaluator_prompt.contains("requiresAdvanced"),
+                    "evaluator prompt must verify Simple mode default and Advanced exceptions"
+                );
+                assert!(
+                    evaluator_prompt.contains("Clip trimming"),
+                    "evaluator prompt must review clip trims"
+                );
                 assert!(
                     evaluator_prompt.contains(
                         "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}"
@@ -2573,6 +2684,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         && post_fix.command.contains("--voice \"${{ inputs.narration_voice }}\""),
                     "postFixCheck render command must pass voiceover/voice flags"
                 );
+                assert!(
+                    post_fix.command.contains("--require-clips"),
+                    "postFixCheck render command must require live clip scenes"
+                );
                 assert_eq!(post_fix.expect, Some(CheckExpectation::Exit0));
 
                 let report = find_step("promo_report");
@@ -2618,6 +2733,32 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(
                     report_prompt.contains("loop history"),
                     "report prompt must include loop history"
+                );
+                assert!(
+                    report_prompt.contains(
+                        "${{ run.artifactsDir }}/promo-video/live-clips/manifest.json"
+                    ),
+                    "report prompt must reference the live capture manifest"
+                );
+                assert!(
+                    report_prompt.contains("Live clip details"),
+                    "report prompt must include live clip details"
+                );
+                assert!(
+                    report_prompt.contains("modePolicy") && report_prompt.contains("Simple mode"),
+                    "report prompt must include mode policy details"
+                );
+                assert!(
+                    report_prompt.contains("Rerun instructions"),
+                    "report prompt must include rerun instructions"
+                );
+                assert!(
+                    report_prompt.contains("capture-live-demo.mjs") && report_prompt.contains("--list-flows"),
+                    "report prompt must document live capture rerun commands and flow discovery"
+                );
+                assert!(
+                    report_prompt.contains("--require-clips"),
+                    "report prompt rerun render command must require live clips"
                 );
                 assert!(
                     report_prompt.contains(
@@ -2686,8 +2827,8 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_ffmpeg"));
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_narration_tools"));
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_node_deps"));
-                assert!(stage_idx("check_build") < stage_idx("capture_screenshots"));
-                assert!(stage_idx("capture_screenshots") < stage_idx("write_storyboard"));
+                assert!(stage_idx("check_build") < stage_idx("capture_live_clips"));
+                assert!(stage_idx("capture_live_clips") < stage_idx("write_storyboard"));
                 assert!(stage_idx("write_storyboard") < stage_idx("render_promo_video"));
                 assert!(stage_idx("render_promo_video") < stage_idx("video_review_loop"));
                 assert!(stage_idx("video_review_loop") < stage_idx("promo_report"));

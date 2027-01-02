@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 function parseRequestedPort() {
@@ -47,6 +48,8 @@ function parseRequestedScenario() {
 const SCENARIO = parseRequestedScenario();
 const IS_CAPTAIN_WORKFLOW = SCENARIO === "captain-workflow";
 const IS_INTERRUPTED_RECOVERY = SCENARIO === "interrupted-recovery";
+const IS_LIVE_CONTEXT_SWITCH = SCENARIO === "live-context-switch";
+const IS_LIVE_OVERVIEW = SCENARIO === "live-overview";
 let boundPort = REQUESTED_PORT;
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
@@ -3716,6 +3719,1067 @@ if (IS_CAPTAIN_WORKFLOW) {
   };
 }
 
+const LIVE_CONTEXT_SWITCH_MODELS = [
+  {
+    value: "claude-sonnet-4-5",
+    name: "Claude Sonnet 4.5",
+    description: "Balanced speed and depth for day to day work",
+  },
+  {
+    value: "claude-opus-4-1",
+    name: "Claude Opus 4.1",
+    description: "Deepest reasoning for complex debugging",
+  },
+  {
+    value: "gemini-2-5-pro",
+    name: "Gemini 2.5 Pro",
+    description: "Long context analysis and review",
+  },
+  {
+    value: "gpt-5-codex",
+    name: "GPT-5 Codex",
+    description: "Focused code generation",
+  },
+];
+
+function buildLiveContextSwitchConfigOptions(currentValue = "claude-sonnet-4-5") {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: LIVE_CONTEXT_SWITCH_MODELS,
+    },
+  ];
+}
+
+if (IS_LIVE_CONTEXT_SWITCH) {
+  uiSettings = {
+    ...uiSettings,
+    uiMode: "simple",
+    onboardingCompleted: true,
+    contextTransferDefault: "ask",
+  };
+
+  projects = [
+    {
+      id: "proj-1",
+      name: "helix-acp",
+      description: "Helix ACP desktop & web harness",
+      instructions: "",
+      working_dir: "C:\\dev\\helix-acp",
+      default_agent_connection_id: "agent-claude",
+      default_config_options: "{}",
+      permission_policy: "ask",
+      lifecycle_status: "active",
+      accent_color: "#6366f1",
+      pinned: true,
+      sort_order: 0,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  sessions = [
+    {
+      id: "switch-demo",
+      project_id: "proj-1",
+      title: "Stabilize webhook retries",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-switch-demo",
+      session_kind: "standard",
+      parent_session_id: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "cap-switch",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-cap-switch",
+      session_kind: "captain",
+      parent_session_id: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  messagesBySession = {
+    "cap-switch": [
+      {
+        id: "cs-m1",
+        session_id: "cap-switch",
+        role: "assistant",
+        content:
+          "Webhook retry workstream is ready. Open it from the Workstreams drawer to continue the conversation and hand it to a stronger model.",
+        created_at: nowIso,
+      },
+    ],
+    "switch-demo": [
+      {
+        id: "sd-m1",
+        session_id: "switch-demo",
+        role: "user",
+        content:
+          "Webhook retries are firing twice whenever Stripe times out. Can you trace the retry path?",
+        created_at: nowIso,
+      },
+      {
+        id: "sd-m2",
+        session_id: "switch-demo",
+        role: "assistant",
+        content:
+          "I traced the duplicate deliveries to `src/webhooks/retryWorker.ts`. The worker queues a retry before the first attempt settles, so a slow Stripe response leaves two jobs in flight. Next I will add a delivery idempotency key and keep the existing exponential backoff.",
+        created_at: nowIso,
+      },
+      {
+        id: "sd-m3",
+        session_id: "switch-demo",
+        role: "user",
+        content:
+          "Cap it at five attempts and drop duplicate events. Also add a little jitter so retries do not bunch up.",
+        created_at: nowIso,
+      },
+      {
+        id: "sd-m4",
+        session_id: "switch-demo",
+        role: "assistant",
+        content:
+          "Here is the plan:\n\n1. Persist a delivery key in `webhook_deliveries` and skip duplicate keys in the worker.\n2. Keep exponential backoff capped at five attempts.\n3. Add 0 to 250 ms jitter per attempt.\n4. Cover timeout, duplicate event, and jitter cases with worker tests.",
+        created_at: nowIso,
+      },
+      {
+        id: "sd-m5",
+        session_id: "switch-demo",
+        role: "user",
+        content:
+          "Good. Update the retry worker and make sure the tests cover the timeout path.",
+        created_at: nowIso,
+      },
+      {
+        id: "sd-m6",
+        session_id: "switch-demo",
+        role: "assistant",
+        content:
+          "Updated `src/webhooks/retryWorker.ts` with the delivery key guard and jittered backoff. Remaining work: finish the timeout retry test and run the webhook test suite.",
+        created_at: nowIso,
+      },
+    ],
+  };
+
+  workstreamsByCaptain = {
+    "cap-switch": [
+      {
+        sessionId: "switch-demo",
+        title: "Stabilize webhook retries",
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        projectAccentColor: "#6366f1",
+        parentSessionId: "cap-switch",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\helix-acp\\.worktrees\\webhook-retries",
+        worktreeBranch: "fix/webhook-retries",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "idle",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview:
+          "Updated retryWorker.ts with the delivery key guard and jittered backoff.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+  };
+  pendingPermissions = [];
+  notifications = [];
+  mockWorkflowGates = [];
+}
+
+// -- Live overview promo scenario -----------------------------------------
+let mockPullRequestDetails = {};
+let mockIssueEntries = [];
+let mockIssueDetails = {};
+let mockAutomations = [];
+let mockAutomationRuns = {};
+let mockChatMacros = [];
+let mockAgentSkills = [];
+let mockMemoryConfig = null;
+let mockMemories = [];
+let mockPtys = new Map();
+let mockPtyCounter = 0;
+let mockBrowserState = null;
+
+function liveOverviewPngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, "ascii");
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(liveOverviewCrc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function liveOverviewCrc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i];
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildLiveOverviewBrowserScreenshotBase64() {
+  const width = 960;
+  const height = 600;
+  const stride = width * 3 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * stride;
+    raw[row] = 0;
+    const t = y / height;
+    const r = Math.round(8 + t * 12);
+    const g = Math.round(14 + t * 18);
+    const b = Math.round(28 + t * 30);
+    for (let x = 0; x < width; x += 1) {
+      const idx = row + 1 + x * 3;
+      raw[idx] = r;
+      raw[idx + 1] = g;
+      raw[idx + 2] = b;
+    }
+  }
+  const fill = (x0, y0, w, h, color) => {
+    const xs = Math.max(0, x0);
+    const xe = Math.min(width, x0 + w);
+    const ys = Math.max(0, y0);
+    const ye = Math.min(height, y0 + h);
+    for (let y = ys; y < ye; y += 1) {
+      const row = y * stride + 1;
+      for (let x = xs; x < xe; x += 1) {
+        const idx = row + x * 3;
+        raw[idx] = color[0];
+        raw[idx + 1] = color[1];
+        raw[idx + 2] = color[2];
+      }
+    }
+  };
+  fill(0, 0, width, 56, [16, 22, 40]);
+  fill(24, 18, 120, 20, [56, 189, 248]);
+  fill(640, 18, 120, 20, [51, 65, 85]);
+  fill(772, 18, 160, 20, [99, 102, 241]);
+  fill(0, 56, 220, height - 56, [11, 17, 32]);
+  fill(24, 90, 172, 34, [30, 41, 72]);
+  fill(24, 144, 172, 30, [20, 30, 54]);
+  fill(24, 190, 172, 30, [20, 30, 54]);
+  fill(24, 236, 172, 30, [20, 30, 54]);
+  fill(24, 282, 140, 30, [20, 30, 54]);
+  fill(24, 372, 172, 1, [40, 52, 78]);
+  fill(24, 396, 120, 14, [148, 163, 184]);
+  fill(24, 430, 172, 72, [24, 34, 58]);
+  fill(260, 92, 660, 170, [26, 34, 62]);
+  fill(286, 118, 360, 26, [226, 232, 240]);
+  fill(286, 158, 460, 16, [100, 116, 139]);
+  fill(286, 184, 390, 16, [100, 116, 139]);
+  fill(286, 216, 150, 30, [139, 92, 246]);
+  fill(452, 216, 120, 30, [34, 211, 238]);
+  fill(260, 288, 200, 210, [20, 29, 52]);
+  fill(484, 288, 200, 210, [20, 29, 52]);
+  fill(708, 288, 212, 210, [20, 29, 52]);
+  fill(280, 310, 100, 12, [148, 163, 184]);
+  fill(280, 336, 160, 18, [226, 232, 240]);
+  fill(280, 370, 140, 10, [100, 116, 139]);
+  fill(280, 440, 150, 28, [16, 185, 129]);
+  fill(504, 310, 100, 12, [148, 163, 184]);
+  fill(504, 336, 160, 18, [226, 232, 240]);
+  fill(504, 370, 140, 10, [100, 116, 139]);
+  fill(504, 440, 150, 28, [56, 189, 248]);
+  fill(728, 310, 100, 12, [148, 163, 184]);
+  fill(728, 336, 172, 18, [226, 232, 240]);
+  fill(728, 370, 136, 10, [100, 116, 139]);
+  fill(728, 440, 150, 28, [245, 158, 11]);
+  fill(260, 528, 660, 40, [13, 19, 36]);
+  fill(286, 542, 220, 12, [100, 116, 139]);
+  fill(760, 542, 130, 12, [56, 189, 248]);
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    liveOverviewPngChunk("IHDR", ihdr),
+    liveOverviewPngChunk("IDAT", zlib.deflateSync(raw)),
+    liveOverviewPngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return png.toString("base64");
+}
+
+function buildLiveOverviewBrowserState(url, opts = {}) {
+  const target = String(url || "https://docs.helix.dev/");
+  return {
+    sessionId: "overview-chat",
+    url: target,
+    title: opts.title || "Helix Docs: Live Promo Overview",
+    screenshotBase64: buildLiveOverviewBrowserScreenshotBase64(),
+    elements: [],
+    logs: [
+      {
+        timestamp: new Date().toISOString(),
+        action: "navigate",
+        detail: target,
+      },
+    ],
+    cursor: opts.cursor ?? null,
+    isOpen: true,
+    open: true,
+    headless: true,
+    visible: true,
+  };
+}
+
+function liveOverviewIssueCapabilities() {
+  return {
+    create: true,
+    comment: true,
+    setState: true,
+    labels: true,
+    workItemTypes: true,
+    linkedPullRequests: true,
+  };
+}
+
+function buildLiveOverviewPullRequestPage() {
+  return {
+    items: mockPullRequests.map((pr) => {
+      const cloud = pr.number === 104;
+      return {
+        projectId: cloud ? "proj-2" : "proj-1",
+        projectName: cloud ? "cloud-workers" : "helix-acp",
+        repoPath: "toolsmith-dev/helix",
+        host: "github.com",
+        pr,
+        linkedSessionCount: 1,
+      };
+    }),
+    errors: [],
+    configuredProjectCount: 2,
+    linkedProjects: [
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        provider: "github",
+        host: "github.com",
+        repoPath: "toolsmith-dev/helix",
+        defaultBranch: "main",
+        prCount: mockPullRequests.filter((pr) => pr.number !== 104).length,
+        hasMore: false,
+        nextCursor: null,
+        totalCount: mockPullRequests.length,
+      },
+      {
+        projectId: "proj-2",
+        projectName: "cloud-workers",
+        provider: "github",
+        host: "github.com",
+        repoPath: "toolsmith-dev/helix",
+        defaultBranch: "main",
+        prCount: mockPullRequests.filter((pr) => pr.number === 104).length,
+        hasMore: false,
+        nextCursor: null,
+        totalCount: 1,
+      },
+    ],
+    unlinkedProjects: [],
+  };
+}
+
+function buildLiveOverviewIssuePage() {
+  return {
+    items: mockIssueEntries,
+    errors: [],
+    configuredProjectCount: 2,
+    page: 1,
+    hasMore: false,
+    linkedProjects: [
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        provider: "github",
+        host: "github.com",
+        repoPath: "toolsmith-dev/helix",
+        issueScope: "repo",
+        issueCount: mockIssueEntries.filter((entry) => entry.projectId === "proj-1").length,
+        hasMore: false,
+        capabilities: liveOverviewIssueCapabilities(),
+      },
+      {
+        projectId: "proj-2",
+        projectName: "cloud-workers",
+        provider: "github",
+        host: "github.com",
+        repoPath: "toolsmith-dev/helix",
+        issueScope: "repo",
+        issueCount: mockIssueEntries.filter((entry) => entry.projectId === "proj-2").length,
+        hasMore: false,
+        capabilities: liveOverviewIssueCapabilities(),
+      },
+    ],
+    unlinkedProjects: [],
+  };
+}
+
+function findLiveOverviewPty(args) {
+  const id = args?.ptyId ?? args?.id ?? null;
+  if (id && mockPtys.has(id)) return mockPtys.get(id);
+  return null;
+}
+
+if (IS_LIVE_OVERVIEW) {
+  uiSettings = {
+    ...uiSettings,
+    uiMode: "simple",
+    onboardingCompleted: true,
+    contextTransferDefault: "ask",
+  };
+
+  sessions = [
+    {
+      id: "overview-chat",
+      project_id: "proj-1",
+      title: "Contrast polish follow-up",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-overview-chat",
+      session_kind: "chat",
+      parent_session_id: null,
+      worktree_branch: "fix/pr-59-review",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    ...sessions,
+  ];
+
+  messagesBySession = {
+    ...messagesBySession,
+    "overview-chat": [
+      {
+        id: "oc-m1",
+        session_id: "overview-chat",
+        role: "user",
+        content: "Review PR #59 and check the sidebar contrast regressions.",
+        created_at: nowIso,
+      },
+      {
+        id: "oc-m2",
+        session_id: "overview-chat",
+        role: "assistant",
+        content:
+          "I reviewed **PR #59** on `fix/pr-59-review`. The dark mode contrast fixes pass across the sidebar, badges, and headers. One gap remains: the unread badge needs a light theme contrast check.",
+        created_at: nowIso,
+      },
+      {
+        id: "oc-m3",
+        session_id: "overview-chat",
+        role: "user",
+        content: "Nice, keep the token changes minimal.",
+        created_at: nowIso,
+      },
+    ],
+  };
+
+  mockPullRequests = [
+    {
+      provider: "github",
+      number: 59,
+      title: "Dark mode contrast polish for sidebar badges",
+      url: "https://github.com/toolsmith-dev/helix/pull/59",
+      state: "open",
+      isDraft: false,
+      headBranch: "fix/pr-59-review",
+      baseBranch: "main",
+      author: { login: "maya", displayName: "Maya Chen" },
+      labels: [
+        { name: "ready-to-merge", color: "10b981" },
+        { name: "ui", color: "6366f1" },
+      ],
+      checksState: "passing",
+      reviewDecision: "approved",
+      requestedReviewers: [],
+      isAuthoredByViewer: false,
+      isReviewRequested: true,
+      commentCount: 3,
+      changedFiles: 5,
+      additions: 142,
+      deletions: 28,
+      mergeable: true,
+      mergeStateStatus: "clean",
+      createdAt: twoHoursAgoIso,
+      updatedAt: nowIso,
+    },
+    {
+      provider: "github",
+      number: 104,
+      title: "OpenTelemetry exporter for remote workers",
+      url: "https://github.com/toolsmith-dev/helix/pull/104",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/otel-export",
+      baseBranch: "main",
+      author: { login: "helix-captain", displayName: "Helix Captain" },
+      labels: [{ name: "observability", color: "0ea5e9" }],
+      checksState: "pending",
+      reviewDecision: "pending",
+      requestedReviewers: [{ login: "maya", displayName: "Maya Chen" }],
+      isAuthoredByViewer: true,
+      isReviewRequested: false,
+      commentCount: 1,
+      changedFiles: 7,
+      additions: 322,
+      deletions: 44,
+      mergeable: true,
+      mergeStateStatus: "clean",
+      createdAt: threeDaysAgoIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  mockPullRequestDetails = {
+    59: {
+      body: "Polishes sidebar badge contrast in dark and light themes.\n\n- Raises unread badge foreground to WCAG AA\n- Aligns active tab and channel header tokens\n- Adds contrast regression coverage\n\nReady to squash and merge into `main`.",
+      mergeable: true,
+      mergeStateStatus: "clean",
+      unresolvedThreadCount: 0,
+      headSha: "b081573f4a2c9d1e",
+      reviewers: [
+        {
+          actor: { login: "reviewer-bot", displayName: "Review Bot" },
+          status: "approved",
+        },
+      ],
+      checks: [
+        { name: "vitest / ui-theme", status: "passing", detail: "42/42 passed in 3.4s" },
+        { name: "typecheck & build", status: "passing", detail: "0 errors" },
+        { name: "cargo nextest", status: "passing", detail: "All checks green" },
+      ],
+      comments: [],
+    },
+    104: {
+      body: "Adds an OpenTelemetry exporter to remote worker nodes.\n\n- OTLP trace batching with configurable endpoint\n- Span attributes for workflow stages and checks\n- Worker telemetry tests",
+      mergeable: true,
+      mergeStateStatus: "clean",
+      unresolvedThreadCount: 1,
+      headSha: "d4e5f6a7b8c9d0e1",
+      reviewers: [
+        {
+          actor: { login: "maya", displayName: "Maya Chen" },
+          status: "pending",
+        },
+      ],
+      checks: [
+        { name: "vitest / workers", status: "passing", detail: "18/18 passed in 2.2s" },
+        { name: "cargo nextest", status: "pending", detail: "Running workspace tests" },
+      ],
+      comments: [],
+    },
+  };
+
+  mockPullRequestDiffs = {
+    59: [
+      {
+        path: "src/components/ProjectSidebar.tsx",
+        status: "modified",
+        added: 32,
+        removed: 18,
+        diff: "@@ -1730,7 +1730,7 @@\n-        className=\"text-amber-500 bg-amber-500/20\"\n+        className=\"text-warning bg-warning/15\"",
+      },
+      {
+        path: "src/index.css",
+        status: "modified",
+        added: 12,
+        removed: 4,
+        diff: "@@ -88,6 +88,10 @@\n+  --warning: 38 92% 55%;\n+  --warning-foreground: 222 47% 8%;",
+      },
+    ],
+    104: [
+      {
+        path: "crates/helix-core/src/workers/otel.rs",
+        status: "added",
+        added: 184,
+        removed: 0,
+        diff: "@@ -0,0 +1,6 @@\n+pub struct OtelExporter {\n+    endpoint: String,\n+    batch_size: usize,\n+}",
+      },
+    ],
+  };
+
+  const issue142 = {
+    provider: "github",
+    key: "142",
+    displayKey: "#142",
+    title: "Flaky webhook retry test on slow CI runners",
+    url: "https://github.com/toolsmith-dev/helix/issues/142",
+    state: "open",
+    stateCategory: "open",
+    workItemType: "issue",
+    author: { login: "maya", displayName: "Maya Chen" },
+    assignees: [{ login: "helix-captain", displayName: "Helix Captain" }],
+    labels: [
+      { name: "bug", color: "ef4444" },
+      { name: "tests", color: "6366f1" },
+    ],
+    commentCount: 4,
+    createdAt: twoHoursAgoIso,
+    updatedAt: nowIso,
+    isAssignedToViewer: true,
+    isAuthoredByViewer: false,
+    linkedSessionCount: 1,
+  };
+  const issue77 = {
+    provider: "github",
+    key: "77",
+    displayKey: "#77",
+    title: "Worker node heartbeat stalls after network blip",
+    url: "https://github.com/toolsmith-dev/helix/issues/77",
+    state: "open",
+    stateCategory: "in_progress",
+    workItemType: "issue",
+    author: { login: "devon", displayName: "Devon Park" },
+    assignees: [{ login: "maya", displayName: "Maya Chen" }],
+    labels: [{ name: "remote-workers", color: "0ea5e9" }],
+    commentCount: 2,
+    createdAt: threeDaysAgoIso,
+    updatedAt: nowIso,
+    isAssignedToViewer: false,
+    isAuthoredByViewer: false,
+    linkedSessionCount: 1,
+  };
+  const issue153 = {
+    provider: "github",
+    key: "153",
+    displayKey: "#153",
+    title: "Add live clip scenes to the promo video pipeline",
+    url: "https://github.com/toolsmith-dev/helix/issues/153",
+    state: "open",
+    stateCategory: "open",
+    workItemType: "issue",
+    author: { login: "helix-captain", displayName: "Helix Captain" },
+    assignees: [{ login: "helix-captain", displayName: "Helix Captain" }],
+    labels: [
+      { name: "promo", color: "8b5cf6" },
+      { name: "media", color: "f59e0b" },
+    ],
+    commentCount: 1,
+    createdAt: oneMinAgoIso,
+    updatedAt: nowIso,
+    isAssignedToViewer: true,
+    isAuthoredByViewer: true,
+    linkedSessionCount: 0,
+  };
+
+  mockIssueEntries = [
+    {
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      repoPath: "toolsmith-dev/helix",
+      issueScope: "repo",
+      host: "github.com",
+      issue: issue142,
+      linkedSessionCount: 1,
+    },
+    {
+      projectId: "proj-2",
+      projectName: "cloud-workers",
+      repoPath: "toolsmith-dev/helix",
+      issueScope: "repo",
+      host: "github.com",
+      issue: issue77,
+      linkedSessionCount: 1,
+    },
+    {
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      repoPath: "toolsmith-dev/helix",
+      issueScope: "repo",
+      host: "github.com",
+      issue: issue153,
+      linkedSessionCount: 0,
+    },
+  ];
+
+  mockIssueDetails = {
+    "proj-1:142": {
+      body: "The webhook retry test times out on slow CI runners because the retry worker advances before the first attempt settles.\n\nRepro: run `pnpm exec vitest run src/webhooks/retryWorker.test.ts` under CPU throttling.\n\nExpected: retries stop at five attempts with jitter and no duplicate deliveries.",
+      states: [
+        { name: "Open", category: "open" },
+        { name: "In Progress", category: "in_progress" },
+        { name: "Closed", category: "closed" },
+      ],
+      comments: [
+        {
+          id: "issue142-c1",
+          author: { login: "maya", displayName: "Maya Chen" },
+          body: "Captured a trace showing two jobs in flight for one Stripe timeout.",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ],
+      linkedPullRequests: [
+        {
+          number: 59,
+          title: "Dark mode contrast polish for sidebar badges",
+          url: "https://github.com/toolsmith-dev/helix/pull/59",
+          state: "open",
+        },
+      ],
+      capabilities: liveOverviewIssueCapabilities(),
+    },
+    "proj-2:77": {
+      body: "Heartbeat frames stop arriving after a short network interruption and the coordinator marks the node offline.",
+      states: [
+        { name: "Open", category: "open" },
+        { name: "In Progress", category: "in_progress" },
+        { name: "Closed", category: "closed" },
+      ],
+      comments: [],
+      linkedPullRequests: [],
+      capabilities: liveOverviewIssueCapabilities(),
+    },
+    "proj-1:153": {
+      body: "Promo videos should showcase genuine recorded UI interactions for every requested view instead of static screenshots.",
+      states: [
+        { name: "Open", category: "open" },
+        { name: "In Progress", category: "in_progress" },
+        { name: "Closed", category: "closed" },
+      ],
+      comments: [],
+      linkedPullRequests: [],
+      capabilities: liveOverviewIssueCapabilities(),
+    },
+  };
+
+  mockAutomations = [
+    {
+      id: "auto-nightly-qa",
+      name: "Nightly QA Sweep",
+      description: "Run the release QA workflow against main every night at 02:00 UTC.",
+      projectId: "proj-1",
+      workingDir: "C:\\dev\\helix-acp",
+      executionMode: "prompt",
+      agentConnectionId: "agent-claude",
+      configOptionsJson: "{}",
+      teamPresetId: null,
+      promptTemplate: "Run the release QA workflow, summarize failures, and open follow-up tasks.",
+      cronExpression: "0 2 * * *",
+      timezone: "UTC",
+      enabled: true,
+      targetNodeId: null,
+      useWorktree: false,
+      permissionPolicy: "ask",
+      notifyOnCompletion: true,
+      notifyOnFailure: true,
+      triggerType: "schedule",
+      webhookTriggerId: null,
+      webhookProvider: null,
+      hasWebhookSecret: false,
+      webhookSecretPreview: null,
+      eventFilterJson: null,
+      rateLimitPerMinute: null,
+      lastRunAt: sixMinsAgoIso,
+      nextRunAt: new Date(nowMs + 6 * 60 * 60 * 1000).toISOString(),
+      lastStatus: "success",
+      createdAt: fourteenDaysAgoIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "auto-pr-triage",
+      name: "PR Review Triage",
+      description: "Start a review workstream whenever a labeled pull request opens.",
+      projectId: "proj-1",
+      workingDir: "C:\\dev\\helix-acp",
+      executionMode: "teamwork",
+      agentConnectionId: "agent-claude",
+      configOptionsJson: "{}",
+      teamPresetId: "preset-fullstack",
+      promptTemplate: "Review PR ${{ pr.number }} for regressions and missing tests.",
+      cronExpression: "",
+      timezone: "UTC",
+      enabled: true,
+      targetNodeId: null,
+      useWorktree: true,
+      permissionPolicy: "ask",
+      notifyOnCompletion: true,
+      notifyOnFailure: true,
+      triggerType: "webhook",
+      webhookTriggerId: "whk_pr_triage_8f2a",
+      webhookProvider: "github",
+      hasWebhookSecret: true,
+      webhookSecretPreview: "whsec_8f2a",
+      eventFilterJson: JSON.stringify({ events: ["pull_request"], actions: ["opened", "labeled"] }),
+      rateLimitPerMinute: 30,
+      lastRunAt: fourMinsAgoIso,
+      nextRunAt: null,
+      lastStatus: "running",
+      createdAt: fourteenDaysAgoIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "auto-morning-digest",
+      name: "Morning Digest",
+      description: "Summarize overnight workstreams for the workspace Captain.",
+      projectId: null,
+      workingDir: "C:\\dev\\helix-acp",
+      executionMode: "prompt",
+      agentConnectionId: "agent-claude",
+      configOptionsJson: "{}",
+      teamPresetId: null,
+      promptTemplate: "Summarize completed and blocked workstreams since yesterday.",
+      cronExpression: "0 9 * * 1-5",
+      timezone: "America/New_York",
+      enabled: false,
+      targetNodeId: null,
+      useWorktree: false,
+      permissionPolicy: "ask",
+      notifyOnCompletion: true,
+      notifyOnFailure: true,
+      triggerType: "schedule",
+      webhookTriggerId: null,
+      webhookProvider: null,
+      hasWebhookSecret: false,
+      webhookSecretPreview: null,
+      eventFilterJson: null,
+      rateLimitPerMinute: null,
+      lastRunAt: twoHoursAgoIso,
+      nextRunAt: null,
+      lastStatus: "success",
+      createdAt: fourteenDaysAgoIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  mockAutomationRuns = {
+    "auto-nightly-qa": [
+      {
+        id: "auto-run-nightly-1",
+        automationId: "auto-nightly-qa",
+        trigger: "schedule",
+        status: "success",
+        sessionId: "ws-1",
+        resolvedPrompt: "Run the release QA workflow, summarize failures, and open follow-up tasks.",
+        outputSummary: "QA sweep passed with 2 minor flaky tests rerun.",
+        startedAt: sixMinsAgoIso,
+        finishedAt: fiveMinsAgoIso,
+        createdAt: sixMinsAgoIso,
+      },
+    ],
+    "auto-pr-triage": [
+      {
+        id: "auto-run-pr-1",
+        automationId: "auto-pr-triage",
+        trigger: "webhook",
+        status: "running",
+        sessionId: "ws-2",
+        resolvedPrompt: "Review PR #59 for regressions and missing tests.",
+        outputSummary: null,
+        startedAt: fourMinsAgoIso,
+        finishedAt: null,
+        createdAt: fourMinsAgoIso,
+      },
+    ],
+    "auto-morning-digest": [],
+  };
+
+  mockChatMacros = [
+    {
+      id: "macro-review",
+      trigger: "review",
+      description: "Review the current diff",
+      template: "Review the current diff for bugs, regressions, and missing tests. Report findings by severity.",
+      created_at: fourteenDaysAgoIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "macro-ship",
+      trigger: "ship",
+      description: "Prepare the branch for merge",
+      template: "Run the focused checks, summarize the diff, and prepare a concise PR description with a test plan.",
+      created_at: fourteenDaysAgoIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "macro-standup",
+      trigger: "standup",
+      description: "Summarize workstream status",
+      template: "Summarize completed, running, and blocked workstreams since yesterday with the next action for each.",
+      created_at: fourteenDaysAgoIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  mockAgentSkills = [
+    {
+      skillKey: "agents:release-notes",
+      name: "release-notes",
+      description: "Draft release notes from merged pull requests and commit history.",
+      scope: "global",
+      source: "agents",
+      isWritable: true,
+      enabled: true,
+      shadowedBy: null,
+      filePath: "C:\\Users\\qa\\.agents\\skills\\release-notes\\SKILL.md",
+      baseDir: "C:\\Users\\qa\\.agents\\skills\\release-notes",
+      license: null,
+      compatibility: null,
+      allowedTools: null,
+      paths: [],
+      metadata: {},
+      disableModelInvocation: false,
+      resources: { scripts: [], references: [], assets: [] },
+      warnings: [],
+      body: "# Release Notes\n\nGroup merged PRs by feature, fix, and maintenance.",
+    },
+    {
+      skillKey: "agents:frontend-audit",
+      name: "frontend-audit",
+      description: "Audit React surfaces for contrast, focus states, overflow, and theme token compliance.",
+      scope: "global",
+      source: "agents",
+      isWritable: true,
+      enabled: true,
+      shadowedBy: null,
+      filePath: "C:\\Users\\qa\\.agents\\skills\\frontend-audit\\SKILL.md",
+      baseDir: "C:\\Users\\qa\\.agents\\skills\\frontend-audit",
+      license: null,
+      compatibility: null,
+      allowedTools: null,
+      paths: [],
+      metadata: {},
+      disableModelInvocation: false,
+      resources: { scripts: [], references: ["checklist.md"], assets: [] },
+      warnings: [],
+      body: "# Frontend Audit\n\nCheck dark, light, and custom themes before shipping.",
+    },
+    {
+      skillKey: "agents:rust-tests",
+      name: "rust-tests",
+      description: "Add focused Rust integration tests under tests/integration without inline test modules.",
+      scope: "global",
+      source: "agents",
+      isWritable: true,
+      enabled: false,
+      shadowedBy: null,
+      filePath: "C:\\Users\\qa\\.agents\\skills\\rust-tests\\SKILL.md",
+      baseDir: "C:\\Users\\qa\\.agents\\skills\\rust-tests",
+      license: null,
+      compatibility: null,
+      allowedTools: null,
+      paths: [],
+      metadata: {},
+      disableModelInvocation: false,
+      resources: { scripts: [], references: [], assets: [] },
+      warnings: [],
+      body: "# Rust Tests\n\nRegister new test modules in tests/integration/main.rs.",
+    },
+  ];
+
+  mockMemoryConfig = {
+    provider: "local",
+    retrievalMode: "auto_recall",
+    autoRetain: true,
+    autoRetainEveryNTurns: 3,
+    maxRecallItems: 12,
+    hindsightBaseUrl: "",
+    hindsightApiKey: "",
+    hindsightDefaultBank: "helix",
+    hindsightScoping: "tagged",
+    hindsightRecallBudget: "mid",
+    hindsightRecallMaxTokens: 2000,
+    hindsightTimeouts: {
+      requestSecs: 10,
+      recallSecs: 10,
+      retainSecs: 10,
+      reflectSecs: 20,
+    },
+  };
+
+  mockMemories = [
+    {
+      id: "mem-overview-1",
+      scope: "global",
+      projectId: null,
+      content: "Prefer SearchableConfigSelect over native select elements in all settings panels.",
+      tags: ["ui", "conventions"],
+      source: "manual",
+      pinned: true,
+      createdAt: fourteenDaysAgoIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "mem-overview-2",
+      scope: "global",
+      projectId: null,
+      content: "Run focused Vitest files during iteration, then the full suite once before finishing.",
+      tags: ["testing", "workflow"],
+      source: "manual",
+      pinned: false,
+      createdAt: threeDaysAgoIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "mem-overview-3",
+      scope: "global",
+      projectId: null,
+      content: "Promo videos render deterministically from storyboards through headless Chrome CDP and ffmpeg.",
+      tags: ["promo", "media"],
+      source: "manual",
+      pinned: false,
+      createdAt: twoHoursAgoIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  mockBrowserState = null;
+  mockPtys = new Map();
+  mockPtyCounter = 0;
+
+  // Expose the seeded follow-up chat through the Workspace Captain workstreams
+  // drawer so Simple mode can open it as an editable session drawer. The chat
+  // session itself keeps parent_session_id null so its composer stays active.
+  workstreamsByCaptain = {
+    ...workstreamsByCaptain,
+    "cap-ws-active": [
+      {
+        sessionId: "overview-chat",
+        title: "Contrast polish follow-up",
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        projectAccentColor: "#6366f1",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\helix-acp\\.worktrees\\contrast",
+        worktreeBranch: "fix/pr-59-review",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview:
+          "Reviewed PR #59 and flagged the unread badge light theme contrast check.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      ...(workstreamsByCaptain["cap-ws-active"] ?? []),
+    ],
+  };
+}
+
 function buildActionNeededItems() {
   const items = [];
   for (const g of mockWorkflowGates) {
@@ -3950,6 +5014,86 @@ function handleRpc(cmd, args) {
     case "set_ui_preferences":
       uiSettings = { ...uiSettings, ...(args?.settings ?? args?.preferences ?? args ?? {}) };
       return uiSettings;
+    case "update_ui_appearance":
+      return args?.appearance ?? null;
+    case "get_custom_themes":
+      return [];
+    case "save_custom_themes":
+      return Array.isArray(args?.themes) ? args.themes : [];
+    case "export_custom_themes":
+      return [];
+    case "export_single_custom_theme":
+      return { savedPath: "C:\\Users\\qa\\Downloads\\helix-custom-themes.json" };
+    case "generate_custom_theme": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const input = args?.input ?? {};
+      const polarity = input?.preferredPolarity === "light" ? "light" : "dark";
+      const darkTokens = {
+        background: "225 48% 6%",
+        foreground: "210 40% 97%",
+        card: "226 42% 10%",
+        "card-foreground": "210 40% 97%",
+        popover: "226 40% 11%",
+        "popover-foreground": "210 40% 97%",
+        primary: "265 85% 68%",
+        "primary-foreground": "0 0% 100%",
+        secondary: "225 32% 17%",
+        "secondary-foreground": "210 40% 96%",
+        muted: "225 30% 15%",
+        "muted-foreground": "215 22% 72%",
+        accent: "190 88% 56%",
+        "accent-foreground": "225 48% 8%",
+        destructive: "0 72% 58%",
+        "destructive-foreground": "0 0% 100%",
+        border: "225 28% 24%",
+        input: "225 28% 27%",
+        ring: "265 85% 68%",
+        "code-bg": "226 50% 7%",
+        "code-border": "225 28% 22%",
+      };
+      const lightTokens = {
+        background: "250 40% 98%",
+        foreground: "228 30% 12%",
+        card: "0 0% 100%",
+        "card-foreground": "228 30% 12%",
+        popover: "0 0% 100%",
+        "popover-foreground": "228 30% 12%",
+        primary: "265 75% 54%",
+        "primary-foreground": "0 0% 100%",
+        secondary: "250 28% 93%",
+        "secondary-foreground": "228 30% 16%",
+        muted: "250 25% 94%",
+        "muted-foreground": "228 16% 40%",
+        accent: "190 80% 42%",
+        "accent-foreground": "0 0% 100%",
+        destructive: "0 72% 46%",
+        "destructive-foreground": "0 0% 100%",
+        border: "250 22% 84%",
+        input: "250 22% 80%",
+        ring: "265 75% 54%",
+        "code-bg": "250 28% 96%",
+        "code-border": "250 22% 84%",
+      };
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          resolve({
+            name: "Aurora Glass",
+            polarity,
+            tokens: polarity === "light" ? lightTokens : darkTokens,
+            glass: {
+              enabled: true,
+              surfaceOpacity: 0.82,
+              popoverOpacity: 0.9,
+              blurPx: 18,
+              borderOpacity: 0.35,
+              ambientGlow: 0.4,
+            },
+            warnings: [],
+            agentId: input?.agentConnectionId ?? "agent-claude",
+          });
+        }, 900);
+      });
+    }
     case "list_projects":
       return projects;
     case "get_project":
@@ -4141,6 +5285,9 @@ function handleRpc(cmd, args) {
       return msg;
     }
     case "connect_acp_session":
+      if (IS_LIVE_CONTEXT_SWITCH) {
+        return buildLiveContextSwitchConfigOptions("claude-sonnet-4-5");
+      }
       return [
         {
           id: "model",
@@ -4154,6 +5301,82 @@ function handleRpc(cmd, args) {
           ],
         },
       ];
+    case "set_session_config_option": {
+      if (!IS_LIVE_CONTEXT_SWITCH) return null;
+      return buildLiveContextSwitchConfigOptions(args?.value || "claude-sonnet-4-5");
+    }
+    case "update_session_agent": {
+      if (!IS_LIVE_CONTEXT_SWITCH) return null;
+      const session = sessions.find((s) => s.id === args?.sessionId);
+      if (!session) return null;
+      if (args?.agentConnectionId) session.agent_connection_id = args.agentConnectionId;
+      session.updated_at = new Date().toISOString();
+      return { ...session };
+    }
+    case "generate_session_handoff_summary":
+      if (!IS_LIVE_CONTEXT_SWITCH) return null;
+      return "Handoff brief: duplicate webhook deliveries traced to retryWorker.ts. Keep exponential backoff capped at five attempts, add 0 to 250 ms jitter, persist delivery keys in webhook_deliveries, and finish the timeout retry test.";
+    case "switch_session_context": {
+      if (!IS_LIVE_CONTEXT_SWITCH) return null;
+      const session = sessions.find((s) => s.id === args?.sessionId);
+      if (!session) throw new Error(`Unknown session: ${args?.sessionId}`);
+      const mode = String(args?.mode || "recent");
+      const beforeMessages = messagesBySession[session.id] ?? [];
+      const configOptions = buildLiveContextSwitchConfigOptions();
+      const modelOpt = configOptions[0];
+      const fromModelName =
+        modelOpt.options.find((o) => o.value === modelOpt.currentValue)?.name ||
+        modelOpt.currentValue;
+      const targetValue = args?.targetModelValue || modelOpt.currentValue;
+      const toModelName =
+        modelOpt.options.find((o) => o.value === targetValue)?.name ||
+        targetValue;
+      if (args?.targetAgentConnectionId) {
+        session.agent_connection_id = args.targetAgentConnectionId;
+      }
+      session.pending_context_mode = mode;
+      session.updated_at = new Date().toISOString();
+      const estimatedTokens = Math.max(
+        1,
+        Math.round(
+          beforeMessages.reduce(
+            (sum, msg) => sum + String(msg.content || "").length,
+            0,
+          ) / 4,
+        ),
+      );
+      const handoffId = `handoff-${Date.now()}`;
+      const handoffMessage = {
+        id: handoffId,
+        session_id: session.id,
+        role: "handoff",
+        content: JSON.stringify({
+          handoffId,
+          fromAgentName: "Claude Code",
+          toAgentName: "Claude Code",
+          fromModel: fromModelName,
+          toModel: toModelName,
+          mode,
+          messageCount: beforeMessages.filter((m) => m.role !== "handoff").length,
+          estimatedTokens,
+          ...(mode === "compacted"
+            ? {
+                summary:
+                  args?.summaryOverride ||
+                  "Compacted handoff brief covering the webhook retry plan and remaining tests.",
+              }
+            : {}),
+        }),
+        created_at: new Date().toISOString(),
+      };
+      messagesBySession[session.id] = [...beforeMessages, handoffMessage];
+      return {
+        session: { ...session },
+        configOptions: buildLiveContextSwitchConfigOptions(targetValue),
+        handoffMessage,
+        usedNativeCompact: false,
+      };
+    }
     case "list_action_needed_items":
       return buildActionNeededItems();
     case "get_project_activity_rollup":
@@ -4448,9 +5671,66 @@ function handleRpc(cmd, args) {
       return null;
     }
     case "browser_get_state":
+      if (IS_LIVE_OVERVIEW) {
+        return mockBrowserState ?? { open: false, visible: false, url: null };
+      }
       return { open: false, visible: false, url: null };
+    case "browser_open": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      mockBrowserState = buildLiveOverviewBrowserState(args?.url);
+      return mockBrowserState;
+    }
+    case "browser_back":
+    case "browser_forward":
+    case "browser_reload":
+    case "browser_screenshot":
+    case "browser_scroll":
+    case "browser_send_key":
+      if (!IS_LIVE_OVERVIEW) return null;
+      return mockBrowserState ?? buildLiveOverviewBrowserState("https://docs.helix.dev/");
+    case "browser_click_at": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const xRatio = Math.min(1, Math.max(0, Number(args?.xRatio) || 0.5));
+      const yRatio = Math.min(1, Math.max(0, Number(args?.yRatio) || 0.5));
+      const base =
+        mockBrowserState ?? buildLiveOverviewBrowserState("https://docs.helix.dev/");
+      mockBrowserState = {
+        ...base,
+        isOpen: true,
+        open: true,
+        cursor: {
+          x: Math.round(xRatio * 960),
+          y: Math.round(yRatio * 600),
+          viewportWidth: 960,
+          viewportHeight: 600,
+          label: "Clicking",
+        },
+      };
+      return mockBrowserState;
+    }
+    case "browser_close": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      mockBrowserState = {
+        sessionId: "ws-1",
+        url: "",
+        title: "",
+        screenshotBase64: null,
+        elements: [],
+        logs: [],
+        cursor: null,
+        isOpen: false,
+        open: false,
+        headless: true,
+        visible: false,
+      };
+      return mockBrowserState;
+    }
+    case "browser_manual_login":
+      return IS_LIVE_OVERVIEW
+        ? "Manual sign in is skipped in the QA mock server."
+        : null;
     case "check_session_agent_auth":
-      if (IS_CAPTAIN_WORKFLOW) return false;
+      if (IS_CAPTAIN_WORKFLOW || IS_LIVE_CONTEXT_SWITCH) return false;
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
@@ -4587,7 +5867,121 @@ function handleRpc(cmd, args) {
       return sess;
     }
     case "forget_memory":
+      if (IS_LIVE_OVERVIEW) {
+        const id = args?.id ?? null;
+        mockMemories = mockMemories.filter((item) => item.id !== id);
+        return null;
+      }
       return null;
+    case "get_memory_config":
+      return mockMemoryConfig;
+    case "update_memory_config":
+      if (IS_LIVE_OVERVIEW) {
+        mockMemoryConfig = {
+          ...(mockMemoryConfig ?? {}),
+          ...(args?.config ?? {}),
+        };
+      }
+      return mockMemoryConfig;
+    case "get_memory_context":
+      if (!IS_LIVE_OVERVIEW) return null;
+      return {
+        provider: "local",
+        providerName: "Local SQLite",
+        enabled: true,
+        scope: args?.scope?.scope ?? "global",
+        projectId: args?.scope?.projectId ?? null,
+        bankId: null,
+        tags: [],
+        tagsMatch: null,
+        scoping: "tagged",
+        retrievalMode: mockMemoryConfig?.retrievalMode ?? "auto_recall",
+        capabilities: {
+          supportsReflect: true,
+          supportsGraph: false,
+          supportsList: true,
+          supportsForget: true,
+          supportsClear: false,
+          supportsPin: true,
+        },
+      };
+    case "list_memories": {
+      if (!IS_LIVE_OVERVIEW) return [];
+      const query = String(args?.query ?? "").trim().toLowerCase();
+      const scope = args?.scope?.scope ?? "global";
+      return mockMemories.filter((item) => {
+        if (scope === "global" && item.scope !== "global") return false;
+        if (
+          scope === "project" &&
+          item.scope === "project" &&
+          item.projectId !== args?.scope?.projectId
+        ) {
+          return false;
+        }
+        if (!query) return true;
+        return (
+          item.content.toLowerCase().includes(query) ||
+          item.tags.some((tag) => tag.toLowerCase().includes(query))
+        );
+      });
+    }
+    case "retain_memory": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const now = new Date().toISOString();
+      const item = {
+        id: `mem-${Date.now()}`,
+        scope: args?.scope?.scope ?? "global",
+        projectId: args?.scope?.projectId ?? null,
+        content: String(args?.content ?? ""),
+        tags: Array.isArray(args?.tags) ? args.tags : [],
+        source: args?.source ?? "manual",
+        pinned: Boolean(args?.pinned),
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockMemories.unshift(item);
+      return item;
+    }
+    case "set_memory_pinned": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const item = mockMemories.find((entry) => entry.id === args?.id);
+      if (!item) return null;
+      item.pinned = Boolean(args?.pinned);
+      item.updatedAt = new Date().toISOString();
+      return item;
+    }
+    case "reflect_memories": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const query = String(args?.query ?? "").trim();
+      return {
+        text: query
+          ? `Helix remembers that ${query.replace(/[?.!]+$/, "")} is guided by stored conventions: focused tests during iteration, deterministic promo renders, and SearchableConfigSelect for dropdowns.`
+          : "No query provided.",
+        basedOn: mockMemories.slice(0, 2).map((item) => item.content),
+      };
+    }
+    case "clear_memories":
+      return 0;
+    case "test_memory_connection":
+      return IS_LIVE_OVERVIEW
+        ? {
+            ok: true,
+            provider: "local",
+            message: "Local memory store is ready.",
+          }
+        : null;
+    case "get_agent_memory_status":
+      return IS_LIVE_OVERVIEW
+        ? {
+            agentId: args?.agentId ?? "agent-claude",
+            agentKind: "claude-code",
+            configuredOwner: "auto",
+            effectiveOwner: "helix",
+            nativeMemoryDetected: false,
+            nativeMemoryReason: null,
+            helixMemoryActive: true,
+          }
+        : null;
     case "rollover_captain_session": {
       const fromSess = sessions.find((s) => s.id === args?.fromSessionId);
       const newId = `cap-rollover-${Date.now()}`;
@@ -4941,7 +6335,70 @@ function handleRpc(cmd, args) {
         ],
       };
     case "list_skills_for_project":
+      return [];
     case "list_agent_skills":
+      return IS_LIVE_OVERVIEW ? mockAgentSkills : [];
+    case "get_agent_skill":
+      return IS_LIVE_OVERVIEW
+        ? mockAgentSkills.find((skill) => skill.skillKey === args?.skillKey) ?? null
+        : null;
+    case "save_agent_skill": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const input = args?.input ?? {};
+      const name = String(input.name ?? "").trim() || "untitled-skill";
+      const key = `${input.scope === "project" ? `project:${input.projectId ?? "proj-1"}` : "agents"}:${name}`;
+      const existing = mockAgentSkills.find((skill) => skill.skillKey === key);
+      const now = new Date().toISOString();
+      const skill = {
+        skillKey: key,
+        name,
+        description: String(input.description ?? ""),
+        scope: input.scope === "project" ? "project" : "global",
+        source: "agents",
+        isWritable: true,
+        enabled: existing?.enabled ?? true,
+        shadowedBy: null,
+        filePath:
+          input.scope === "project"
+            ? `C:\\dev\\helix-acp\\.agents\\skills\\${name}\\SKILL.md`
+            : `C:\\Users\\qa\\.agents\\skills\\${name}\\SKILL.md`,
+        baseDir:
+          input.scope === "project"
+            ? `C:\\dev\\helix-acp\\.agents\\skills\\${name}`
+            : `C:\\Users\\qa\\.agents\\skills\\${name}`,
+        license: input.license ?? null,
+        compatibility: input.compatibility ?? null,
+        allowedTools: input.allowedTools ?? null,
+        paths: Array.isArray(input.paths) ? input.paths : [],
+        metadata: input.metadata ?? {},
+        disableModelInvocation: Boolean(input.disableModelInvocation),
+        resources: { scripts: [], references: [], assets: [] },
+        warnings: [],
+        body: String(input.body ?? ""),
+      };
+      if (existing) {
+        Object.assign(existing, skill);
+        return existing;
+      }
+      mockAgentSkills.push(skill);
+      return skill;
+    }
+    case "delete_agent_skill": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const name = String(args?.name ?? "");
+      mockAgentSkills = mockAgentSkills.filter((skill) => skill.name !== name);
+      return null;
+    }
+    case "set_agent_skill_enabled": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const skill = mockAgentSkills.find(
+        (entry) => entry.skillKey === args?.skillKey,
+      );
+      if (skill) skill.enabled = Boolean(args?.enabled);
+      return null;
+    }
+    case "set_agent_skills_catalog_injection_enabled":
+      return null;
     case "list_mcp_servers":
     case "list_secrets":
     case "list_permission_rules":
@@ -5254,7 +6711,6 @@ function handleRpc(cmd, args) {
     case "list_session_worktrees":
     case "get_session_git_diff":
     case "list_git_branches":
-    case "list_pull_requests":
       if (IS_CAPTAIN_WORKFLOW) {
         return {
           items: mockPullRequests,
@@ -5273,7 +6729,29 @@ function handleRpc(cmd, args) {
         };
       }
       return [];
+    case "list_pull_requests":
+      if (IS_CAPTAIN_WORKFLOW || IS_LIVE_OVERVIEW) {
+        return {
+          items: mockPullRequests,
+          hasMore: false,
+          nextCursor: null,
+          totalCount: mockPullRequests.length,
+          capabilities: {
+            create: true,
+            comment: true,
+            review: true,
+            merge: true,
+            diff: true,
+            checks: true,
+            draft: true,
+          },
+        };
+      }
+      return [];
     case "list_all_pull_requests":
+      if (IS_LIVE_OVERVIEW) {
+        return buildLiveOverviewPullRequestPage();
+      }
       if (IS_CAPTAIN_WORKFLOW) {
         return {
           items: mockPullRequests.map((pr) => ({
@@ -5299,6 +6777,33 @@ function handleRpc(cmd, args) {
       }
       return { items: [], errors: [], configuredProjectCount: 0 };
     case "get_pull_request":
+      if (IS_LIVE_OVERVIEW) {
+        const pr =
+          mockPullRequests.find((p) => p.number === Number(args?.number)) ??
+          mockPullRequests[0];
+        if (!pr) return null;
+        const detail = mockPullRequestDetails[pr.number] ?? {};
+        return {
+          summary: pr,
+          body: detail.body ?? "",
+          mergeable: detail.mergeable ?? pr.mergeable ?? true,
+          mergeStateStatus: detail.mergeStateStatus ?? pr.mergeStateStatus ?? "clean",
+          unresolvedThreadCount: detail.unresolvedThreadCount ?? 0,
+          headSha: detail.headSha ?? "b412e8f9a1c3d5e7",
+          reviewers: detail.reviewers ?? [],
+          checks: detail.checks ?? [],
+          comments: detail.comments ?? [],
+          capabilities: {
+            create: true,
+            comment: true,
+            review: true,
+            merge: true,
+            diff: true,
+            checks: true,
+            draft: true,
+          },
+        };
+      }
       if (IS_CAPTAIN_WORKFLOW) {
         const pr =
           mockPullRequests.find((p) => p.number === Number(args?.number)) ??
@@ -5336,6 +6841,9 @@ function handleRpc(cmd, args) {
       }
       return null;
     case "get_pull_request_diff":
+      if (IS_LIVE_OVERVIEW) {
+        return mockPullRequestDiffs[Number(args?.number)] ?? [];
+      }
       if (IS_CAPTAIN_WORKFLOW) {
         return mockPullRequestDiffs[Number(args?.number) || 412] ?? [];
       }
@@ -5359,6 +6867,65 @@ function handleRpc(cmd, args) {
       return null;
     }
     case "send_prompt": {
+      if (IS_LIVE_CONTEXT_SWITCH) {
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            const sessionId = args?.sessionId;
+            const session = sessions.find((s) => s.id === sessionId);
+            const pendingMode = session?.pending_context_mode ?? null;
+            const hasCarriedContext = Boolean(pendingMode && pendingMode !== "fresh");
+            const reply = {
+              id: `assistant-${Date.now()}`,
+              session_id: sessionId,
+              role: "assistant",
+              content: hasCarriedContext
+                ? "Picking up the recent context from Claude Sonnet 4.5. I kept the delivery key guard, the five attempt cap, and the jitter notes from the handoff. Next I will finish the timeout retry test in `retryWorker.test.ts` and run the webhook test suite."
+                : "Got it. I will continue from here.",
+              created_at: new Date().toISOString(),
+            };
+            if (session) {
+              session.pending_context_mode = null;
+              session.updated_at = new Date().toISOString();
+            }
+            if (sessionId) {
+              messagesBySession[sessionId] = [
+                ...(messagesBySession[sessionId] ?? []),
+                reply,
+              ];
+            }
+            resolve({ ok: true });
+          }, 1400);
+        });
+      }
+      if (IS_LIVE_OVERVIEW) {
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            const sessionId = args?.sessionId;
+            const promptText = String(args?.content ?? "");
+            const lower = promptText.toLowerCase();
+            const replyContent =
+              lower.includes("light mode") ||
+              lower.includes("contrast") ||
+              lower.includes("regression")
+                ? "Added a light mode regression test for the unread badge. The contrast assertions cover both dark and light presets and pass in 2.1s."
+                : "Done. I updated the workspace, ran the focused checks, and left the branch ready for review.";
+            const reply = {
+              id: `assistant-${Date.now()}`,
+              session_id: sessionId,
+              role: "assistant",
+              content: replyContent,
+              created_at: new Date().toISOString(),
+            };
+            if (sessionId) {
+              messagesBySession[sessionId] = [
+                ...(messagesBySession[sessionId] ?? []),
+                reply,
+              ];
+            }
+            resolve({ ok: true });
+          }, 1100);
+        });
+      }
       if (IS_CAPTAIN_WORKFLOW) {
         return { ok: true };
       }
@@ -5375,18 +6942,319 @@ function handleRpc(cmd, args) {
       }
       return null;
     }
-    case "list_issues":
+    case "list_issues": {
+      if (IS_LIVE_OVERVIEW) {
+        const projectId = args?.projectId;
+        const items = mockIssueEntries
+          .filter((entry) => !projectId || entry.projectId === projectId)
+          .map((entry) => entry.issue);
+        return {
+          items,
+          hasMore: false,
+          nextCursor: null,
+          totalCount: items.length,
+          capabilities: liveOverviewIssueCapabilities(),
+        };
+      }
+      return [];
+    }
+    case "list_all_issues":
+      if (IS_LIVE_OVERVIEW) return buildLiveOverviewIssuePage();
+      return [];
+    case "get_issue": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const key = String(args?.key ?? "");
+      const entry =
+        mockIssueEntries.find(
+          (item) =>
+            item.issue.key === key &&
+            (!args?.projectId || item.projectId === args.projectId),
+        ) ?? mockIssueEntries[0];
+      if (!entry) return null;
+      const detail =
+        mockIssueDetails[`${entry.projectId}:${entry.issue.key}`] ?? {};
+      return {
+        summary: entry.issue,
+        body: detail.body ?? "",
+        states: detail.states ?? [
+          { name: "Open", category: "open" },
+          { name: "Closed", category: "closed" },
+        ],
+        comments: detail.comments ?? [],
+        linkedPullRequests: detail.linkedPullRequests ?? [],
+        capabilities: detail.capabilities ?? liveOverviewIssueCapabilities(),
+      };
+    }
     case "list_scheduled_tasks":
     case "list_custom_themes":
     case "list_provider_quotas":
       return [];
+    case "list_automations": {
+      if (!IS_LIVE_OVERVIEW) return [];
+      const projectId = args?.projectId ?? null;
+      return mockAutomations.filter(
+        (auto) => !projectId || !auto.projectId || auto.projectId === projectId,
+      );
+    }
+    case "get_automation":
+      return IS_LIVE_OVERVIEW
+        ? mockAutomations.find((auto) => auto.id === args?.id) ?? null
+        : null;
+    case "create_automation": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const input = args?.input ?? {};
+      const now = new Date().toISOString();
+      const created = {
+        id: `auto-${Date.now()}`,
+        name: input.name || "New automation",
+        description: input.description || "",
+        projectId: input.projectId ?? null,
+        workingDir: input.workingDir ?? null,
+        executionMode: input.executionMode || "prompt",
+        agentConnectionId: input.agentConnectionId ?? "agent-claude",
+        configOptionsJson: input.configOptionsJson || "{}",
+        teamPresetId: input.teamPresetId ?? null,
+        promptTemplate: input.promptTemplate || "",
+        cronExpression: input.cronExpression || "",
+        timezone: input.timezone || "UTC",
+        enabled: input.enabled !== false,
+        targetNodeId: input.targetNodeId ?? null,
+        useWorktree: Boolean(input.useWorktree),
+        permissionPolicy: input.permissionPolicy || "ask",
+        notifyOnCompletion: input.notifyOnCompletion !== false,
+        notifyOnFailure: input.notifyOnFailure !== false,
+        triggerType: input.triggerType || "schedule",
+        webhookTriggerId: null,
+        webhookProvider: input.webhookProvider ?? null,
+        hasWebhookSecret: Boolean(input.webhookSecret),
+        webhookSecretPreview: input.webhookSecret ? "configured" : null,
+        eventFilterJson: input.eventFilterJson ?? null,
+        rateLimitPerMinute: input.rateLimitPerMinute ?? null,
+        lastRunAt: null,
+        nextRunAt: now,
+        lastStatus: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockAutomations.unshift(created);
+      return created;
+    }
+    case "update_automation": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const auto = mockAutomations.find((item) => item.id === args?.id);
+      if (!auto) return null;
+      Object.assign(auto, args?.input ?? {}, {
+        updatedAt: new Date().toISOString(),
+      });
+      return auto;
+    }
+    case "toggle_automation_enabled": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const auto = mockAutomations.find((item) => item.id === args?.id);
+      if (!auto) return null;
+      auto.enabled = Boolean(args?.enabled);
+      auto.updatedAt = new Date().toISOString();
+      return auto;
+    }
+    case "delete_automation":
+      if (IS_LIVE_OVERVIEW) {
+        mockAutomations = mockAutomations.filter((auto) => auto.id !== args?.id);
+      }
+      return null;
+    case "list_automation_runs": {
+      if (!IS_LIVE_OVERVIEW) return [];
+      return mockAutomationRuns[args?.automationId] ?? [];
+    }
+    case "trigger_automation_now": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const auto = mockAutomations.find((item) => item.id === args?.automationId);
+      if (!auto) return null;
+      const now = new Date().toISOString();
+      const run = {
+        id: `auto-run-${Date.now()}`,
+        automationId: auto.id,
+        trigger: "manual",
+        status: "running",
+        sessionId: "ws-1",
+        resolvedPrompt: auto.promptTemplate || auto.name,
+        outputSummary: null,
+        startedAt: now,
+        finishedAt: null,
+        createdAt: now,
+      };
+      mockAutomationRuns[auto.id] = [run, ...(mockAutomationRuns[auto.id] ?? [])];
+      auto.lastRunAt = now;
+      auto.lastStatus = "running";
+      auto.updatedAt = now;
+      return run;
+    }
+    case "preview_cron_schedule": {
+      if (!IS_LIVE_OVERVIEW) {
+        return {
+          valid: false,
+          description: "",
+          nextRuns: [],
+          error: "Unsupported in QA mock",
+        };
+      }
+      const now = Date.now();
+      return {
+        valid: true,
+        description: "Runs on the configured schedule",
+        nextRuns: [1, 2, 3].map((offset) =>
+          new Date(now + offset * 3600 * 1000).toISOString(),
+        ),
+        error: null,
+      };
+    }
+    case "list_webhook_deliveries":
+      return [];
+    case "get_embedded_server_status":
+      return {
+        enabled: true,
+        running: true,
+        host: "127.0.0.1",
+        port: boundPort,
+        localUrl: `http://127.0.0.1:${boundPort}`,
+        lanUrl: null,
+        error: null,
+      };
+    case "list_chat_macros":
+      return IS_LIVE_OVERVIEW ? mockChatMacros : [];
+    case "create_chat_macro": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const now = new Date().toISOString();
+      const macro = {
+        id: `macro-${Date.now()}`,
+        trigger: String(args?.trigger ?? "").replace(/^!/, ""),
+        description: args?.description ?? "",
+        template: args?.template ?? "",
+        created_at: now,
+        updated_at: now,
+      };
+      mockChatMacros.unshift(macro);
+      return macro;
+    }
+    case "update_chat_macro": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const macro = mockChatMacros.find((item) => item.id === args?.id);
+      if (!macro) return null;
+      macro.trigger = String(args?.trigger ?? macro.trigger).replace(/^!/, "");
+      macro.description = args?.description ?? macro.description;
+      macro.template = args?.template ?? macro.template;
+      macro.updated_at = new Date().toISOString();
+      return macro;
+    }
+    case "delete_chat_macro":
+      if (IS_LIVE_OVERVIEW) {
+        mockChatMacros = mockChatMacros.filter((macro) => macro.id !== args?.id);
+      }
+      return null;
+    case "list_available_shells":
+      return IS_LIVE_OVERVIEW
+        ? [{ id: "powershell", name: "PowerShell", executable: "pwsh.exe" }]
+        : [];
+    case "pty_list": {
+      if (!IS_LIVE_OVERVIEW) return [];
+      const sessionId = args?.sessionId ?? null;
+      return Array.from(mockPtys.values())
+        .filter((pty) => !sessionId || pty.sessionId === sessionId)
+        .map(({ scrollback: _scrollback, seq: _seq, ...pty }) => pty);
+    }
+    case "pty_create": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      mockPtyCounter += 1;
+      const id = `pty-${mockPtyCounter}`;
+      const sessionId = args?.sessionId ?? "ws-1";
+      const cwd = args?.cwd || "C:\\dev\\helix-acp";
+      const title =
+        mockPtyCounter === 1 ? "PowerShell" : `PowerShell ${mockPtyCounter}`;
+      const scrollback = [
+        "\x1b[1;36mhelix-acp\x1b[0m \x1b[2m-\x1b[0m \x1b[35mfeat/live-promo-pipeline\x1b[0m",
+        `\x1b[2m${cwd}\x1b[0m`,
+        "",
+        "$ git status --short",
+        " M scripts/qa-mock-server.mjs",
+        "?? scripts/promo-video/live-demo-flows.mjs",
+        "$ pnpm exec vitest run scripts/promo-video",
+        "\x1b[32mPASS\x1b[0m scripts/promo-video/render-promo-video.test.mjs",
+        "\x1b[32mPASS\x1b[0m scripts/promo-video/capture-live-demo.test.mjs",
+        "",
+        "$ ",
+      ].join("\r\n");
+      const pty = {
+        id,
+        sessionId,
+        title,
+        shell: args?.shell || "powershell",
+        cwd,
+        cols: args?.cols ?? 80,
+        rows: args?.rows ?? 24,
+        running: true,
+        exitCode: null,
+        createdAt: new Date().toISOString(),
+        scrollback,
+        seq: 1,
+      };
+      mockPtys.set(id, pty);
+      const { scrollback: _scrollback, seq: _seq, ...info } = pty;
+      return info;
+    }
+    case "pty_get_scrollback": {
+      const pty = findLiveOverviewPty(args);
+      if (!pty) {
+        return {
+          ptyId: args?.ptyId ?? "",
+          data: "",
+          seq: 0,
+          truncated: false,
+          running: false,
+          exitCode: null,
+        };
+      }
+      return {
+        ptyId: pty.id,
+        data: pty.scrollback,
+        seq: pty.seq,
+        truncated: false,
+        running: pty.running,
+        exitCode: pty.exitCode,
+      };
+    }
+    case "pty_write": {
+      if (!IS_LIVE_OVERVIEW) return null;
+      const pty = findLiveOverviewPty(args);
+      if (!pty) return null;
+      const data = String(args?.data ?? "");
+      if (data) {
+        pty.seq += 1;
+        pty.scrollback += data;
+        broadcastWsEvent("pty-output", {
+          ptyId: pty.id,
+          sessionId: pty.sessionId,
+          data,
+          seq: pty.seq,
+        });
+      }
+      return null;
+    }
+    case "pty_resize":
+      return null;
+    case "pty_close": {
+      const pty = findLiveOverviewPty(args);
+      if (pty) {
+        pty.running = false;
+        mockPtys.delete(pty.id);
+      }
+      return null;
+    }
     case "get_git_status":
       return { branch: "main", dirty: false, ahead: 0, behind: 0, changedFiles: 0 };
     case "get_app_info":
     case "get_host_info":
       return { os: process.platform === "win32" ? "windows" : process.platform, version: "0.1.104", homeDir: os.homedir() };
     case "get_agent_skills_catalog_injection_enabled":
-      return false;
+      return IS_LIVE_OVERVIEW;
     case "voice_get_status":
     case "voice_prewarm":
       return {
@@ -6512,7 +8380,7 @@ function buildBootstrapScript(port) {
     if (!localStorage.getItem("helix_active_backend")) {
       var backend = {
         id: "qa-local-mock",
-        name: "QA Mock Server",
+        name: ${IS_LIVE_CONTEXT_SWITCH ? '"Local Server"' : '"QA Mock Server"'},
         url: "http://127.0.0.1:${port}",
         token: "qa-token",
         os: "windows",
@@ -6609,14 +8477,16 @@ const server = http.createServer((req, res) => {
       try {
         args = body ? JSON.parse(body) : {};
       } catch {}
-      try {
-        const result = handleRpc(cmd, args);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(result === undefined ? null : result));
-      } catch (e) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: String(e?.message || e) }));
-      }
+      Promise.resolve()
+        .then(() => handleRpc(cmd, args))
+        .then((result) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result === undefined ? null : result));
+        })
+        .catch((e) => {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: String(e?.message || e) }));
+        });
     });
     return;
   }
