@@ -473,3 +473,96 @@ async fn build_captain_live_workspace_state_reflects_teamwork_statuses_and_worke
         state
     );
 }
+
+#[tokio::test]
+async fn list_captain_workstreams_exposes_latest_teamwork_workflow_slug() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+
+    let project = service::create_project(
+        &db,
+        "WorkflowLabelProj".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "/tmp/workflow-label".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let ws_plain = create_child_session(&db, &project.id, &captain.id, "Plain Teamwork").await;
+    insert_teamwork_run(&db, "run-plain", &ws_plain.id, "running").await;
+
+    let ws_workflow = create_child_session(&db, &project.id, &captain.id, "Workflow Run").await;
+    insert_teamwork_run(&db, "run-workflow", &ws_workflow.id, "running").await;
+    sqlx::query("UPDATE teamwork_runs SET workflow_id = ?, workflow_slug = ? WHERE id = ?")
+        .bind("wf-uuid-1")
+        .bind("feature-ship")
+        .bind("run-workflow")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let ws_workflow_id_only =
+        create_child_session(&db, &project.id, &captain.id, "Workflow ID Only").await;
+    insert_teamwork_run(&db, "run-workflow-id", &ws_workflow_id_only.id, "running").await;
+    sqlx::query("UPDATE teamwork_runs SET workflow_id = ? WHERE id = ?")
+        .bind("wf-uuid-2")
+        .bind("run-workflow-id")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let workstreams = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+    let by_id: HashMap<String, _> = workstreams
+        .into_iter()
+        .map(|w| (w.session_id.clone(), w))
+        .collect();
+
+    assert_eq!(by_id[&ws_plain.id].teamwork_workflow_slug, None);
+    assert_eq!(
+        by_id[&ws_workflow.id].teamwork_workflow_slug.as_deref(),
+        Some("feature-ship")
+    );
+    assert_eq!(
+        by_id[&ws_workflow_id_only.id]
+            .teamwork_workflow_slug
+            .as_deref(),
+        Some("wf-uuid-2")
+    );
+
+    let plain_json = serde_json::to_value(&by_id[&ws_plain.id]).unwrap();
+    assert!(
+        !plain_json
+            .as_object()
+            .unwrap()
+            .contains_key("teamworkWorkflowSlug")
+    );
+
+    let workflow_json = serde_json::to_value(&by_id[&ws_workflow.id]).unwrap();
+    assert_eq!(workflow_json["teamworkWorkflowSlug"], "feature-ship");
+
+    let mut legacy_json = workflow_json;
+    legacy_json
+        .as_object_mut()
+        .unwrap()
+        .remove("teamworkWorkflowSlug");
+    let decoded: helix_core::captain::CaptainWorkstreamSummary =
+        serde_json::from_value(legacy_json).expect("deserializes without teamworkWorkflowSlug");
+    assert_eq!(decoded.teamwork_workflow_slug, None);
+}

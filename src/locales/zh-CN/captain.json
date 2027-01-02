@@ -123,6 +123,22 @@
       "tooltipWithCounts": "团队协作（{{status}}）— 已完成 {{completed}}/{{total}} 项任务",
       "tooltip": "团队协作（{{status}}）"
     },
+    "workflow": {
+      "progress": "工作流 {{progress}}",
+      "planning": "工作流规划中",
+      "running": "工作流运行中",
+      "synthesizing": "工作流汇总中",
+      "awaitingApproval": "工作流待审批",
+      "awaitingGate": "等待人工审批",
+      "failed": "工作流失败",
+      "blocked": "工作流受阻",
+      "paused": "工作流已暂停",
+      "completed": "工作流已完成",
+      "cancelled": "工作流已取消",
+      "other": "工作流 {{status}}",
+      "tooltipWithCounts": "工作流（{{status}}）· 已完成 {{completed}}/{{total}} 项任务",
+      "tooltip": "工作流（{{status}}）"
+    },
     "nested": {
       "activeOfTotal": "{{active}} 活跃 / 共 {{total}} 个工作流",
       "active_one": "{{count}} 个活跃工作流",

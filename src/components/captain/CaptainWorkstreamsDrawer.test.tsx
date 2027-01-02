@@ -391,3 +391,73 @@ describe("CaptainWorkstreamsDrawer watching / armed wakeup indicator", () => {
     ).toBeNull();
   });
 });
+
+describe("CaptainWorkstreamsDrawer teamwork and workflow labels", () => {
+  it("labels workflow runs as Workflow and keeps plain Teamwork runs labeled Teamwork", () => {
+    const workflowRunning = makeWorkstream({
+      sessionId: "ws-workflow-running",
+      title: "Workflow running",
+      state: "running",
+      workstreamStatus: null,
+      isRunning: true,
+      completedAt: null,
+      teamworkStatus: "running",
+      teamworkCompletedTasks: 4,
+      teamworkTotalTasks: 6,
+      teamworkWorkflowSlug: "feature-ship",
+    });
+    const workflowPlanning = makeWorkstream({
+      sessionId: "ws-workflow-planning",
+      title: "Workflow planning",
+      state: "running",
+      workstreamStatus: null,
+      isRunning: true,
+      completedAt: null,
+      teamworkStatus: "planning",
+      teamworkWorkflowSlug: "loop-roundtrip",
+    });
+    const teamworkRunning = makeWorkstream({
+      sessionId: "ws-teamwork-running",
+      title: "Teamwork running",
+      state: "running",
+      workstreamStatus: null,
+      isRunning: true,
+      completedAt: null,
+      teamworkStatus: "running",
+      teamworkCompletedTasks: 4,
+      teamworkTotalTasks: 6,
+      teamworkWorkflowSlug: null,
+    });
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[workflowRunning, workflowPlanning, teamworkRunning]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const workflowBadge = screen.getByTestId(
+      "captain-workstream-teamwork-ws-workflow-running",
+    );
+    expect(workflowBadge).toHaveTextContent("Workflow 4/6");
+    expect(workflowBadge.getAttribute("title")).toBe(
+      "Workflow (running) · 4/6 tasks completed",
+    );
+
+    const workflowPlanningBadge = screen.getByTestId(
+      "captain-workstream-teamwork-ws-workflow-planning",
+    );
+    expect(workflowPlanningBadge).toHaveTextContent("Workflow planning");
+    expect(workflowPlanningBadge.getAttribute("title")).toBe(
+      "Workflow (planning)",
+    );
+
+    const teamworkBadge = screen.getByTestId(
+      "captain-workstream-teamwork-ws-teamwork-running",
+    );
+    expect(teamworkBadge).toHaveTextContent("Teamwork 4/6");
+    expect(teamworkBadge.getAttribute("title")).toContain(
+      "Teamwork (running)",
+    );
+  });
+});

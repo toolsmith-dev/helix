@@ -123,6 +123,22 @@
       "tooltipWithCounts": "Teamwork ({{status}}) — {{completed}}/{{total}} tasks completed",
       "tooltip": "Teamwork ({{status}})"
     },
+    "workflow": {
+      "progress": "Workflow {{progress}}",
+      "planning": "Workflow planning",
+      "running": "Workflow running",
+      "synthesizing": "Workflow synthesizing",
+      "awaitingApproval": "Workflow awaiting approval",
+      "awaitingGate": "Waiting at human gate",
+      "failed": "Workflow failed",
+      "blocked": "Workflow blocked",
+      "paused": "Workflow paused",
+      "completed": "Workflow done",
+      "cancelled": "Workflow cancelled",
+      "other": "Workflow {{status}}",
+      "tooltipWithCounts": "Workflow ({{status}}) · {{completed}}/{{total}} tasks completed",
+      "tooltip": "Workflow ({{status}})"
+    },
     "nested": {
       "activeOfTotal": "{{active}} active / {{total}} workstreams",
       "active_one": "{{count}} active workstream",
