@@ -954,4 +954,12 @@ async fn captain_system_prompt_includes_lean_mcp_and_jargon_free_user_copy_rules
         "Captain prompt must warn against exposing internal wakeup/tool jargon in user-facing copy:\n{}",
         prompt
     );
+
+    // Clickable link guidance
+    assert!(
+        prompt.contains("file:///")
+            && prompt.contains("Clickable links for everything shareable"),
+        "Captain prompt must require clickable local file and GitHub links:\n{}",
+        prompt
+    );
 }
