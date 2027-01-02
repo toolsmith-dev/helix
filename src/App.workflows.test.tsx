@@ -557,7 +557,7 @@ describe("App — Workflow Library, Editor, Composer & Save-as-Workflow integrat
       expect(api.listWorkflows).toHaveBeenCalledWith("p1", { allProjects: false });
     });
     expect(
-      screen.getByRole("heading", { name: "Workflow Library · helix-acp" }),
+      screen.getByRole("heading", { name: "Workflow Library" }),
     ).toBeInTheDocument();
   });
 

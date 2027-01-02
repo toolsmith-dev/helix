@@ -228,15 +228,19 @@
   },
   "library": {
     "title": "Workflow Library",
-    "titleWithProject": "Workflow Library · {{project}}",
     "projectFilter": {
-      "all": "All projects"
+      "all": "All projects",
+      "optionName": "Project",
+      "ariaLabel": "Filter by project"
     },
     "subtitle": "Versioned team pipelines discovered from .helix/workflows/, personal workspace, and built-in blueprints.",
     "actions": {
       "generateWithAi": "Generate with AI",
+      "generateWithAiShort": "AI",
       "importYaml": "Import YAML",
+      "importYamlShort": "Import",
       "newWorkflow": "New Workflow",
+      "newShort": "New",
       "editWorkflow": "Edit workflow",
       "openInEditor": "Open in editor",
       "copyYaml": "Copy YAML",
@@ -261,13 +265,17 @@
     "tabs": {
       "ariaLabel": "Filter workflows by source",
       "all": "All Workflows",
+      "allShort": "All",
       "repo": "Repo Workflows",
-      "repoPath": ".helix/workflows/",
+      "repoShort": "Repo",
       "workspace": "Workspace",
-      "blueprints": "Blueprints"
+      "workspaceShort": "Workspace",
+      "blueprints": "Blueprints",
+      "blueprintsShort": "Blueprints"
     },
     "categories": {
       "ariaLabel": "Filter workflows by category",
+      "label": "Category",
       "all": "All",
       "shipping": "Shipping",
       "review": "PR & Review",
@@ -291,7 +299,6 @@
       "uncommitted": "Modified",
       "invalid": "Invalid",
       "readOnly": "Read-only",
-      "strictMode": "Strict DAG",
       "guidedMode": "Guided DAG",
       "bindingPolicyStrict": "Strict bindings",
       "bindingPolicyFallback": "Fallback bindings",
@@ -315,13 +322,17 @@
       "workspaceShared": "Workspace · Shared across local projects",
       "builtinReadOnly": "Helix Official Blueprint · Read-only template"
     },
+    "filtered": {
+      "showing": "Showing {{shown}} of {{total}}"
+    },
     "empty": {
       "noWorkflowsTitle": "No workflows available yet",
       "noWorkflowsDescription": "Create a workflow or add YAML files under .helix/workflows/ to share repeatable pipelines with your team.",
       "noMatchesTitle": "No matching workflows",
       "noMatchesDescription": "Try adjusting your source tab, category, or search query.",
       "clearFilters": "Clear filters",
-      "createFirst": "Create Workflow"
+      "errorTitle": "Couldn't load workflows",
+      "errorDescription": "Something went wrong while loading the workflow library. Check your connection and try again."
     },
     "importModal": {
       "title": "Import Workflow YAML",

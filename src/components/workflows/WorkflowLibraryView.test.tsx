@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -344,7 +345,7 @@ describe("WorkflowLibraryView", () => {
 
   function expectAccessibleCardStructure(
     card: HTMLElement,
-    opener: HTMLElement,
+    editButton: HTMLElement,
     expectedLabel: string,
     visibleTitle: string,
   ) {
@@ -357,12 +358,15 @@ describe("WorkflowLibraryView", () => {
       within(card).getByRole("heading", { name: visibleTitle }),
     ).toBeInTheDocument();
 
-    // The dedicated overlay opener is a real button with a focus ring.
-    expect(opener.tagName).toBe("BUTTON");
-    expect(opener).toHaveAttribute("type", "button");
-    expect(opener).toHaveAttribute("aria-label", expectedLabel);
-    expect(opener.className).toContain("focus-visible:ring-2");
-    expect(opener.querySelector("button")).toBeNull();
+    // Each card exposes exactly one focusable edit target: the visible footer button.
+    expect(
+      card.querySelector('[data-testid^="workflow-card-open-"]'),
+    ).toBeNull();
+    expect(editButton.tagName).toBe("BUTTON");
+    expect(editButton).toHaveAttribute("type", "button");
+    expect(editButton).toHaveAttribute("aria-label", expectedLabel);
+    expect(editButton.className).toContain("focus-visible:ring-2");
+    expect(editButton.querySelector("button")).toBeNull();
 
     // No interactive widget ancestor may contain another interactive control.
     const nestedRoleWidgets = card.querySelectorAll(
@@ -398,6 +402,31 @@ describe("WorkflowLibraryView", () => {
     return screen.getByTestId(`workflow-card-menu-${slug}`);
   }
 
+  function mockNarrowViewport(matches: boolean): () => void {
+    const original = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === "(max-width: 639px)" ? matches : false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    return () => {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    };
+  }
+
   it("uses placeholder counts while loading and suppresses native title tooltips on card menu triggers", () => {
     const { props, rerender } = renderControlled({
       workflows: [],
@@ -408,7 +437,12 @@ describe("WorkflowLibraryView", () => {
       expect(
         screen.getByTestId(`workflow-tab-count-${key}`),
       ).toHaveTextContent("–");
+      expect(screen.getByTestId(`workflow-tab-${key}`)).toBeDisabled();
     }
+    // Filter controls are disabled while the initial list is loading.
+    expect(screen.getByTestId("workflow-library-search")).toBeDisabled();
+    expect(screen.getByTestId("workflow-category-all")).toBeDisabled();
+    expect(screen.getByTestId("workflow-library-category-select")).toBeDisabled();
 
     rerender(
       <WorkflowLibraryView
@@ -417,6 +451,8 @@ describe("WorkflowLibraryView", () => {
         loading={false}
       />,
     );
+    expect(screen.getByTestId("workflow-library-search")).not.toBeDisabled();
+    expect(screen.getByTestId("workflow-category-all")).not.toBeDisabled();
     const trigger = screen.getByTestId("workflow-card-menu-btn-feature-ship");
     expect(trigger).not.toHaveAttribute("title");
     expect(trigger).toHaveAttribute(
@@ -428,7 +464,7 @@ describe("WorkflowLibraryView", () => {
   it("renders header, source tabs with live counts, category pills, cards, provenance badges, and mini-pipeline strips", () => {
     const { container } = renderControlled();
 
-    expect(screen.getByText("Workflow Library · helix-acp")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Workflow Library" })).toBeInTheDocument();
     expect(screen.getByTestId("workflow-library-project-badge")).toHaveTextContent(
       "helix-acp",
     );
@@ -471,14 +507,11 @@ describe("WorkflowLibraryView", () => {
       within(ciCard).getByTestId("workflow-path-ci-auto-healer"),
     ).toHaveTextContent("Workspace · Shared across local projects");
 
-    // Workflow cards expose a non-interactive article with a dedicated, focusable
-    // overlay opener button — no widget-role container nesting inner controls.
-    const featureOpener = within(featureCard).getByTestId(
-      "workflow-card-open-feature-ship",
-    );
+    // Workflow cards expose a non-interactive article with a single visible,
+    // focusable edit button — no widget-role container nesting inner controls.
     expectAccessibleCardStructure(
       featureCard,
-      featureOpener,
+      within(featureCard).getByTestId("workflow-edit-btn-feature-ship"),
       "Edit workflow Feature Ship Pipeline",
       "Feature Ship Pipeline",
     );
@@ -493,12 +526,9 @@ describe("WorkflowLibraryView", () => {
     expect(
       within(blueprintCard).getByTestId("workflow-source-badge-design-mockup-build"),
     ).toHaveTextContent("Blueprint");
-    const blueprintOpener = within(blueprintCard).getByTestId(
-      "workflow-card-open-design-mockup-build",
-    );
     expectAccessibleCardStructure(
       blueprintCard,
-      blueprintOpener,
+      within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
       "Open Design Mockup → Approval → Build in editor",
       "Design Mockup → Approval → Build",
     );
@@ -634,6 +664,167 @@ describe("WorkflowLibraryView", () => {
     expect(screen.getByTestId("workflow-card-design-mockup-build")).toBeInTheDocument();
   });
 
+  it("shows a filtered result indicator when category or search narrows the list and clears it", () => {
+    renderControlled();
+    expect(
+      screen.queryByTestId("workflow-library-filtered-indicator"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("workflow-category-review"));
+    expect(
+      screen.getByTestId("workflow-library-filtered-indicator"),
+    ).toHaveTextContent("Showing 1 of 5");
+
+    fireEvent.click(screen.getByTestId("workflow-category-all"));
+    const search = screen.getByTestId("workflow-library-search");
+    fireEvent.change(search, { target: { value: "worktrees" } });
+    expect(
+      screen.getByTestId("workflow-library-filtered-indicator"),
+    ).toHaveTextContent("Showing 1 of 5");
+
+    fireEvent.click(
+      within(screen.getByTestId("workflow-library-filtered-indicator")).getByRole(
+        "button",
+      ),
+    );
+    expect(
+      screen.queryByTestId("workflow-library-filtered-indicator"),
+    ).not.toBeInTheDocument();
+    expect(search).toHaveValue("");
+  });
+
+  it("keeps the mobile category dropdown in sync with the desktop chips", () => {
+    renderControlled();
+    const mobileSelect = screen.getByTestId("workflow-library-category-select");
+    fireEvent.click(mobileSelect);
+    const listbox = document.querySelector(
+      '[data-searchable-select-popover="true"] [role="listbox"]',
+    ) as HTMLElement | null;
+    expect(listbox).not.toBeNull();
+    fireEvent.click(within(listbox!).getByText("PR & Review"));
+    expect(screen.getByTestId("workflow-category-review")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("workflow-card-pr-review-fix")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-library-filtered-indicator"),
+    ).toHaveTextContent("Showing 1 of 5");
+  });
+
+  it("renders the project selector without a redundant popover heading or title suffix", () => {
+    renderControlled({ projects: sampleProjects, onSelectProject: vi.fn() });
+    expect(
+      screen.getByRole("heading", { name: "Workflow Library" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /helix-acp/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-library-project-select"),
+    ).toHaveTextContent("helix-acp");
+
+    fireEvent.click(screen.getByTestId("workflow-library-project-select"));
+    const popover = document.querySelector(
+      '[data-searchable-select-popover="true"]',
+    ) as HTMLElement | null;
+    expect(popover).not.toBeNull();
+    expect(popover).not.toHaveTextContent("Workflow Library");
+    expect(popover).not.toHaveTextContent("Project");
+    expect(within(popover!).getByText("All projects")).toBeInTheDocument();
+  });
+
+  it("rebalances the mobile header: title + New on row 1, project selector + labeled AI/Import actions on row 2", () => {
+    const restoreMatchMedia = mockNarrowViewport(true);
+    try {
+      const onNewWorkflow = vi.fn();
+      const onGenerateWithAi = vi.fn();
+      renderControlled({
+        projects: sampleProjects,
+        onSelectProject: vi.fn(),
+        onNewWorkflow,
+        onGenerateWithAi,
+      });
+
+      const header = screen.getByTestId("workflow-library-header");
+      const title = within(header).getByRole("heading", {
+        name: "Workflow Library",
+      });
+      const newBtn = screen.getByTestId("workflow-library-new-btn");
+      const aiBtn = screen.getByTestId("workflow-library-generate-ai-btn");
+      const importBtn = screen.getByTestId("workflow-library-import-btn");
+      const projectSelect = screen.getByTestId(
+        "workflow-library-project-select",
+      );
+
+      const row1 = title.parentElement as HTMLElement;
+      const row2 = projectSelect.parentElement?.parentElement as HTMLElement;
+      expect(row1).toContainElement(newBtn);
+      expect(row1).not.toContainElement(projectSelect);
+      expect(row1).not.toContainElement(aiBtn);
+      expect(row2).toContainElement(projectSelect);
+      expect(row2).toContainElement(aiBtn);
+      expect(row2).toContainElement(importBtn);
+      expect(row2).not.toContainElement(title);
+      expect(row2).not.toContainElement(newBtn);
+
+      // Mobile actions keep compact but human-readable labels.
+      expect(aiBtn).toHaveTextContent(/^AI$/);
+      expect(aiBtn).toHaveAttribute("aria-label", "Generate with AI");
+      expect(importBtn).toHaveTextContent(/^Import$/);
+      expect(importBtn).toHaveAttribute("aria-label", "Import YAML");
+      expect(newBtn).toHaveTextContent(/^New$/);
+
+      fireEvent.click(aiBtn);
+      expect(onGenerateWithAi).toHaveBeenCalledTimes(1);
+      fireEvent.click(importBtn);
+      expect(screen.getByTestId("workflow-import-modal")).toBeInTheDocument();
+      fireEvent.click(newBtn);
+      expect(onNewWorkflow).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreMatchMedia();
+    }
+  });
+
+  it("keeps guided DAG metadata but drops the redundant Strict DAG chip", () => {
+    renderControlled();
+    const featureCard = screen.getByTestId("workflow-card-feature-ship");
+    expect(within(featureCard).queryByText("Strict DAG")).not.toBeInTheDocument();
+    const guidedCard = screen.getByTestId("workflow-card-ci-auto-healer");
+    expect(within(guidedCard).getByText("Guided DAG")).toBeInTheDocument();
+  });
+
+  it("floats success feedback and auto-dismisses it after four seconds", async () => {
+    mockApi.getWorkflow.mockResolvedValue({
+      summary: sampleWorkflows[0],
+      rawContent: "apiVersion: helix.workflow/v1\nid: feature-ship\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+    renderControlled();
+    vi.useFakeTimers();
+    try {
+      openCardMenu("feature-ship");
+      fireEvent.click(screen.getByTestId("workflow-copy-btn-feature-ship"));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const banner = screen.getByTestId("workflow-library-feedback");
+      expect(banner).toHaveTextContent(/Copied YAML/);
+      expect(banner.className).toContain("fixed");
+      expect(banner.className).not.toContain("shrink-0");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(
+        screen.queryByTestId("workflow-library-feedback"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("wires + New Workflow, Edit workflow / Open in editor, and Run callbacks", () => {
     const { props } = renderControlled();
 
@@ -650,18 +841,18 @@ describe("WorkflowLibraryView", () => {
     expect(props.onRunWorkflow).toHaveBeenCalledWith(sampleWorkflows[0]);
   });
 
-  it("opens the editor from the whole card surface and via its dedicated focusable opener (click + Enter/Space)", async () => {
+  it("opens the editor from the card surface and the single visible Edit workflow button (click + Enter/Space)", async () => {
     const user = userEvent.setup();
     const onEditWorkflow = vi.fn();
     renderControlled({ onEditWorkflow });
 
     const featureCard = screen.getByTestId("workflow-card-feature-ship");
-    const opener = within(featureCard).getByTestId(
-      "workflow-card-open-feature-ship",
+    const editButton = within(featureCard).getByTestId(
+      "workflow-edit-btn-feature-ship",
     );
     expectAccessibleCardStructure(
       featureCard,
-      opener,
+      editButton,
       "Edit workflow Feature Ship Pipeline",
       "Feature Ship Pipeline",
     );
@@ -673,16 +864,16 @@ describe("WorkflowLibraryView", () => {
     expect(onEditWorkflow).toHaveBeenCalledTimes(1);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
 
-    // Clicking the card surface / overlay opener opens once (no double-fire).
+    // Clicking the card surface opens once; clicking the visible edit button does not double-fire.
     fireEvent.click(featureCard);
     expect(onEditWorkflow).toHaveBeenCalledTimes(2);
-    fireEvent.click(opener);
+    fireEvent.click(editButton);
     expect(onEditWorkflow).toHaveBeenCalledTimes(3);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[0]);
 
-    // Keyboard Enter/Space on the focused dedicated opener opens the editor.
-    opener.focus();
-    expect(opener).toHaveFocus();
+    // Keyboard Enter/Space on the visible edit button opens the editor.
+    editButton.focus();
+    expect(editButton).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(onEditWorkflow).toHaveBeenCalledTimes(4);
     await user.keyboard(" ");
@@ -691,24 +882,22 @@ describe("WorkflowLibraryView", () => {
 
     // Read-only blueprint card keeps renamed label and remains openable from its surface.
     const blueprintCard = screen.getByTestId("workflow-card-design-mockup-build");
-    const blueprintOpener = within(blueprintCard).getByTestId(
-      "workflow-card-open-design-mockup-build",
+    const blueprintEditButton = within(blueprintCard).getByTestId(
+      "workflow-edit-btn-design-mockup-build",
     );
     expectAccessibleCardStructure(
       blueprintCard,
-      blueprintOpener,
+      blueprintEditButton,
       "Open Design Mockup → Approval → Build in editor",
       "Design Mockup → Approval → Build",
     );
-    expect(
-      within(blueprintCard).getByTestId("workflow-edit-btn-design-mockup-build"),
-    ).toHaveTextContent("Open in editor");
+    expect(blueprintEditButton).toHaveTextContent("Open in editor");
     fireEvent.click(
       within(blueprintCard).getByText("Design Mockup → Approval → Build"),
     );
     expect(onEditWorkflow).toHaveBeenCalledTimes(6);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
-    blueprintOpener.focus();
+    blueprintEditButton.focus();
     await user.keyboard("{Enter}");
     expect(onEditWorkflow).toHaveBeenCalledTimes(7);
     expect(onEditWorkflow).toHaveBeenLastCalledWith(sampleWorkflows[3]);
@@ -734,7 +923,7 @@ describe("WorkflowLibraryView", () => {
     const featureCard = screen.getByTestId("workflow-card-feature-ship");
     expectAccessibleCardStructure(
       featureCard,
-      within(featureCard).getByTestId("workflow-card-open-feature-ship"),
+      within(featureCard).getByTestId("workflow-edit-btn-feature-ship"),
       "Edit workflow Feature Ship Pipeline",
       "Feature Ship Pipeline",
     );
@@ -928,6 +1117,61 @@ describe("WorkflowLibraryView", () => {
     });
   });
 
+  it("adds a source suffix to a Blueprint forked into Repo so the copy and source stay distinguishable", async () => {
+    const blueprint = sampleWorkflows[3];
+    const forkedSummary: WorkflowSummary = {
+      ...blueprint,
+      workflowId: "repo:design-mockup-build",
+      sourceKind: "repo",
+      isReadOnly: false,
+      projectId: "proj-1",
+      relativePath: ".helix/workflows/design-mockup-build.yaml",
+    };
+    mockApi.listWorkflows
+      .mockResolvedValueOnce([blueprint])
+      .mockResolvedValueOnce([forkedSummary, blueprint]);
+    mockApi.forkWorkflow.mockResolvedValue({
+      summary: forkedSummary,
+      rawContent: "apiVersion: helix.workflow/v1\nid: design-mockup-build\n",
+      definition: null,
+    } satisfies WorkflowRecord);
+
+    render(
+      <WorkflowLibraryView
+        projectId="proj-1"
+        projectName="helix-acp"
+        hasGitProject={true}
+        onNewWorkflow={vi.fn()}
+        onEditWorkflow={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onImportYaml={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("workflow-card-design-mockup-build");
+    expect(
+      screen.getByRole("heading", { name: "Design Mockup → Approval → Build" }),
+    ).toBeInTheDocument();
+
+    openCardMenu("design-mockup-build");
+    fireEvent.click(
+      screen.getByTestId("workflow-fork-primary-btn-design-mockup-build"),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          name: "Design Mockup → Approval → Build (Repo)",
+        }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("heading", {
+        name: "Design Mockup → Approval → Build (Blueprint)",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("falls back to Fork to Workspace as primary fork button when no git project is active", () => {
     renderControlled({ hasGitProject: false, projectId: null, projectName: null });
 
@@ -972,6 +1216,49 @@ describe("WorkflowLibraryView", () => {
 
     expect(screen.getByTestId("workflow-library-feedback")).toHaveTextContent(
       "Deleted workflow PR Review & Fix Loop",
+    );
+  });
+
+  it("disambiguates same-named workflows across sources and keeps the source suffix in delete feedback", async () => {
+    mockApi.deleteWorkflow.mockResolvedValue(undefined);
+    const workspaceCopy: WorkflowSummary = {
+      ...sampleWorkflows[0],
+      workflowId: "workspace:feature-ship",
+      slug: "feature-ship-workspace",
+      sourceKind: "workspace",
+      projectId: null,
+      relativePath: null,
+    };
+    renderControlled({ workflows: [sampleWorkflows[0], workspaceCopy] });
+
+    expect(
+      screen.getByRole("heading", { name: "Feature Ship Pipeline (Repo)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Feature Ship Pipeline (Workspace)" }),
+    ).toBeInTheDocument();
+
+    openCardMenu("feature-ship-workspace");
+    fireEvent.click(
+      screen.getByTestId("workflow-delete-btn-feature-ship-workspace"),
+    );
+    expect(
+      screen.getByTestId("workflow-delete-confirm-feature-ship-workspace"),
+    ).toHaveTextContent(
+      'Delete "Feature Ship Pipeline (Workspace)"? This cannot be undone.',
+    );
+    fireEvent.click(
+      screen.getByTestId("workflow-delete-confirm-btn-feature-ship-workspace"),
+    );
+
+    await waitFor(() => {
+      expect(mockApi.deleteWorkflow).toHaveBeenCalledWith(
+        "workspace:feature-ship",
+        "proj-1",
+      );
+    });
+    expect(screen.getByTestId("workflow-library-feedback")).toHaveTextContent(
+      "Deleted workflow Feature Ship Pipeline (Workspace)",
     );
   });
 
@@ -1041,6 +1328,18 @@ describe("WorkflowLibraryView", () => {
         "RPC connection lost",
       );
     });
+    const errorPanel = screen.getByTestId("workflow-library-error");
+    expect(errorPanel).toBeInTheDocument();
+    expect(errorPanel).toHaveTextContent("Couldn't load workflows");
+    expect(
+      within(errorPanel).getByTestId("workflow-library-retry-btn"),
+    ).toBeInTheDocument();
+    // Error recovery panel replaces the blank canvas (not a lone top alert bar).
+    expect(
+      within(errorPanel).getByRole("heading", {
+        name: "Couldn't load workflows",
+      }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("workflow-library-retry-btn"));
 
@@ -1048,6 +1347,9 @@ describe("WorkflowLibraryView", () => {
       expect(mockApi.listWorkflows).toHaveBeenCalledTimes(2);
       expect(screen.getByTestId("workflow-library-empty")).toBeInTheDocument();
     });
+    expect(
+      screen.getByTestId("workflow-library-empty-new-btn"),
+    ).toHaveTextContent("New Workflow");
   });
 
   it("renders SearchableConfigSelect (no native select) when multiple projects are provided", () => {
@@ -1336,7 +1638,7 @@ describe("WorkflowLibraryView", () => {
     });
   });
 
-  it("renders Generate with AI CTA in header and empty state with zero nested buttons", () => {
+  it("renders Generate with AI CTA in header and a single New Workflow CTA in the empty state", () => {
     const onGenerateWithAi = vi.fn();
     const onNewWorkflow = vi.fn();
     const { container, rerender } = render(
@@ -1355,6 +1657,7 @@ describe("WorkflowLibraryView", () => {
 
     const headerAiBtn = screen.getByTestId("workflow-library-generate-ai-btn");
     expect(headerAiBtn).toHaveTextContent("Generate with AI");
+    expect(headerAiBtn).toHaveAttribute("aria-label", "Generate with AI");
     fireEvent.click(headerAiBtn);
     expect(onGenerateWithAi).toHaveBeenCalledTimes(1);
     expect(onNewWorkflow).not.toHaveBeenCalled();
@@ -1363,7 +1666,8 @@ describe("WorkflowLibraryView", () => {
     expect(container.querySelectorAll("select")).toHaveLength(0);
     expect(container.querySelectorAll("button button")).toHaveLength(0);
 
-    // Empty state also exposes Generate with AI CTA
+    // Empty state exposes only the primary New Workflow CTA and does not
+    // duplicate the full set of header actions.
     rerender(
       <WorkflowLibraryView
         projectId="proj-1"
@@ -1378,12 +1682,17 @@ describe("WorkflowLibraryView", () => {
       />,
     );
 
-    const emptyAiBtn = screen.getByTestId(
-      "workflow-library-empty-generate-ai-btn",
-    );
-    expect(emptyAiBtn).toHaveTextContent("Generate with AI");
-    fireEvent.click(emptyAiBtn);
-    expect(onGenerateWithAi).toHaveBeenCalledTimes(2);
+    const emptyNewBtn = screen.getByTestId("workflow-library-empty-new-btn");
+    expect(emptyNewBtn).toHaveTextContent("New Workflow");
+    expect(
+      screen.queryByTestId("workflow-library-empty-generate-ai-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-library-empty").querySelectorAll("button"),
+    ).toHaveLength(1);
+    fireEvent.click(emptyNewBtn);
+    expect(onNewWorkflow).toHaveBeenCalledTimes(1);
+    expect(onGenerateWithAi).toHaveBeenCalledTimes(1);
   });
 
   it("keeps every workflow card button inside the card right edge at 390px mobile width", () => {

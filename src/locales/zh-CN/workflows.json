@@ -228,15 +228,19 @@
   },
   "library": {
     "title": "工作流库",
-    "titleWithProject": "工作流库 · {{project}}",
     "projectFilter": {
-      "all": "全部项目"
+      "all": "全部项目",
+      "optionName": "项目",
+      "ariaLabel": "按项目筛选"
     },
     "subtitle": "从 .helix/workflows/、个人工作区与内置蓝图发现的版本化团队流水线。",
     "actions": {
       "generateWithAi": "AI 生成",
+      "generateWithAiShort": "AI",
       "importYaml": "导入 YAML",
+      "importYamlShort": "导入",
       "newWorkflow": "新建工作流",
+      "newShort": "新建",
       "editWorkflow": "编辑工作流",
       "openInEditor": "在编辑器中打开",
       "copyYaml": "复制 YAML",
@@ -261,13 +265,17 @@
     "tabs": {
       "ariaLabel": "按来源筛选工作流",
       "all": "全部工作流",
+      "allShort": "全部",
       "repo": "仓库工作流",
-      "repoPath": ".helix/workflows/",
+      "repoShort": "仓库",
       "workspace": "工作区",
-      "blueprints": "内置蓝图"
+      "workspaceShort": "工作区",
+      "blueprints": "内置蓝图",
+      "blueprintsShort": "蓝图"
     },
     "categories": {
       "ariaLabel": "按分类筛选工作流",
+      "label": "分类",
       "all": "全部",
       "shipping": "交付发布",
       "review": "PR 与审查",
@@ -291,7 +299,6 @@
       "uncommitted": "已修改",
       "invalid": "无效",
       "readOnly": "只读",
-      "strictMode": "严格 DAG",
       "guidedMode": "引导 DAG",
       "bindingPolicyStrict": "严格绑定",
       "bindingPolicyFallback": "回退绑定",
@@ -315,13 +322,17 @@
       "workspaceShared": "工作区 · 在本地项目间共享",
       "builtinReadOnly": "Helix 官方蓝图 · 只读模板"
     },
+    "filtered": {
+      "showing": "显示 {{shown}} / {{total}}"
+    },
     "empty": {
       "noWorkflowsTitle": "暂无可用工作流",
       "noWorkflowsDescription": "新建工作流或在 .helix/workflows/ 中添加 YAML 文件，与团队共享可复用流水线。",
       "noMatchesTitle": "没有匹配的工作流",
       "noMatchesDescription": "请尝试调整来源标签页、分类或搜索关键词。",
       "clearFilters": "清除筛选",
-      "createFirst": "创建工作流"
+      "errorTitle": "无法加载工作流",
+      "errorDescription": "加载工作流库时出错，请检查网络连接后重试。"
     },
     "importModal": {
       "title": "导入工作流 YAML",

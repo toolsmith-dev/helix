@@ -228,15 +228,19 @@
   },
   "library": {
     "title": "Workflow-Bibliothek",
-    "titleWithProject": "Workflow-Bibliothek · {{project}}",
     "projectFilter": {
-      "all": "Alle Projekte"
+      "all": "Alle Projekte",
+      "optionName": "Projekt",
+      "ariaLabel": "Nach Projekt filtern"
     },
     "subtitle": "Versionierte Team-Pipelines aus .helix/workflows/, persönlichem Workspace und integrierten Blaupausen.",
     "actions": {
       "generateWithAi": "Mit KI erstellen",
+      "generateWithAiShort": "KI",
       "importYaml": "YAML importieren",
+      "importYamlShort": "Import",
       "newWorkflow": "Neuer Workflow",
+      "newShort": "Neu",
       "editWorkflow": "Workflow bearbeiten",
       "openInEditor": "Im Editor öffnen",
       "copyYaml": "YAML kopieren",
@@ -261,13 +265,17 @@
     "tabs": {
       "ariaLabel": "Workflows nach Quelle filtern",
       "all": "Alle Workflows",
+      "allShort": "Alle",
       "repo": "Repo-Workflows",
-      "repoPath": ".helix/workflows/",
+      "repoShort": "Repo",
       "workspace": "Workspace",
-      "blueprints": "Blaupausen"
+      "workspaceShort": "Workspace",
+      "blueprints": "Blaupausen",
+      "blueprintsShort": "Blaupausen"
     },
     "categories": {
       "ariaLabel": "Workflows nach Kategorie filtern",
+      "label": "Kategorie",
       "all": "Alle",
       "shipping": "Auslieferung",
       "review": "PR & Review",
@@ -291,7 +299,6 @@
       "uncommitted": "Geändert",
       "invalid": "Ungültig",
       "readOnly": "Schreibgeschützt",
-      "strictMode": "Strikter DAG",
       "guidedMode": "Geführter DAG",
       "bindingPolicyStrict": "Strikte Bindungen",
       "bindingPolicyFallback": "Fallback-Bindungen",
@@ -315,13 +322,17 @@
       "workspaceShared": "Workspace · Projektübergreifend geteilt",
       "builtinReadOnly": "Offizielle Helix-Blaupause · Schreibgeschützte Vorlage"
     },
+    "filtered": {
+      "showing": "{{shown}} von {{total}} werden angezeigt"
+    },
     "empty": {
       "noWorkflowsTitle": "Noch keine Workflows vorhanden",
       "noWorkflowsDescription": "Erstelle einen Workflow oder lege YAML-Dateien unter .helix/workflows/ ab, um wiederholbare Pipelines im Team zu teilen.",
       "noMatchesTitle": "Keine passenden Workflows",
       "noMatchesDescription": "Passe den Quellen-Tab, die Kategorie oder den Suchbegriff an.",
       "clearFilters": "Filter zurücksetzen",
-      "createFirst": "Workflow erstellen"
+      "errorTitle": "Workflows konnten nicht geladen werden",
+      "errorDescription": "Beim Laden der Workflow-Bibliothek ist ein Fehler aufgetreten. Prüfe deine Verbindung und versuche es erneut."
     },
     "importModal": {
       "title": "Workflow-YAML importieren",

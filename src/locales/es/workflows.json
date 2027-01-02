@@ -228,15 +228,19 @@
   },
   "library": {
     "title": "Biblioteca de flujos",
-    "titleWithProject": "Biblioteca de flujos · {{project}}",
     "projectFilter": {
-      "all": "Todos los proyectos"
+      "all": "Todos los proyectos",
+      "optionName": "Proyecto",
+      "ariaLabel": "Filtrar por proyecto"
     },
     "subtitle": "Pipelines de equipo versionados descubiertos en .helix/workflows/, espacio de trabajo personal y plantillas integradas.",
     "actions": {
       "generateWithAi": "Generar con IA",
+      "generateWithAiShort": "IA",
       "importYaml": "Importar YAML",
+      "importYamlShort": "Importar",
       "newWorkflow": "Nuevo flujo",
+      "newShort": "Nuevo",
       "editWorkflow": "Editar flujo",
       "openInEditor": "Abrir en el editor",
       "copyYaml": "Copiar YAML",
@@ -261,13 +265,17 @@
     "tabs": {
       "ariaLabel": "Filtrar flujos por origen",
       "all": "Todos los flujos",
+      "allShort": "Todos",
       "repo": "Flujos del repo",
-      "repoPath": ".helix/workflows/",
+      "repoShort": "Repo",
       "workspace": "Espacio",
-      "blueprints": "Plantillas"
+      "workspaceShort": "Espacio",
+      "blueprints": "Plantillas",
+      "blueprintsShort": "Plantillas"
     },
     "categories": {
       "ariaLabel": "Filtrar flujos por categoría",
+      "label": "Categoría",
       "all": "Todos",
       "shipping": "Entrega",
       "review": "PR y revisión",
@@ -291,7 +299,6 @@
       "uncommitted": "Modificado",
       "invalid": "No válido",
       "readOnly": "Solo lectura",
-      "strictMode": "DAG estricto",
       "guidedMode": "DAG guiado",
       "bindingPolicyStrict": "Vínculos estrictos",
       "bindingPolicyFallback": "Vínculos de respaldo",
@@ -315,13 +322,17 @@
       "workspaceShared": "Espacio · Compartido entre proyectos locales",
       "builtinReadOnly": "Plantilla oficial de Helix · Solo lectura"
     },
+    "filtered": {
+      "showing": "Mostrando {{shown}} de {{total}}"
+    },
     "empty": {
       "noWorkflowsTitle": "Aún no hay flujos disponibles",
       "noWorkflowsDescription": "Crea un flujo o añade archivos YAML en .helix/workflows/ para compartir pipelines repetibles con tu equipo.",
       "noMatchesTitle": "Sin flujos coincidentes",
       "noMatchesDescription": "Prueba ajustando la pestaña de origen, la categoría o la búsqueda.",
       "clearFilters": "Limpiar filtros",
-      "createFirst": "Crear flujo"
+      "errorTitle": "No se pudieron cargar los flujos",
+      "errorDescription": "Algo salió mal al cargar la biblioteca de flujos. Comprueba tu conexión e inténtalo de nuevo."
     },
     "importModal": {
       "title": "Importar YAML de flujo",

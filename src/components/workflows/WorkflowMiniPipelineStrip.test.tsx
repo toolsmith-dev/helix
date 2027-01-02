@@ -46,6 +46,34 @@ describe("WorkflowMiniPipelineStrip", () => {
     expect(byTone("loop")?.className).toContain("bg-loop/12");
   });
 
+  it("pairs every separator arrow with the stage pill that follows it so wrapped lines never end with a dangling arrow", () => {
+    const stages: WorkflowStagePreview[] = [
+      { id: "changelog", name: "Changelog", stepCount: 1, stepKinds: ["agent"] },
+      { id: "build", name: "3-OS Build", stepCount: 1, stepKinds: ["agent"] },
+      { id: "gate", name: "Go/No-Go Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      { id: "tag", name: "Tag", stepCount: 1, stepKinds: ["agent"] },
+    ];
+
+    render(<WorkflowMiniPipelineStrip stages={stages} />);
+
+    const strip = screen.getByTestId("workflow-mini-pipeline-strip");
+    const items = Array.from(strip.children) as HTMLElement[];
+    expect(items).toHaveLength(4);
+
+    items.forEach((item, index) => {
+      const text = item.textContent ?? "";
+      if (index === 0) {
+        expect(text).toBe("Changelog");
+      } else {
+        // The arrow leads its stage pill inside the same nowrap flex item, so
+        // wrapping moves the arrow and pill to the next line together.
+        expect(text).toBe(`→${stages[index].name}`);
+        expect(item.querySelector("span")?.textContent).toBe("→");
+      }
+      expect(text.endsWith("→")).toBe(false);
+    });
+  });
+
   it("renders from a full WorkflowDefinition with inverted check and loop maxIterations", () => {
     const definition: WorkflowDefinition = {
       apiVersion: "helix.workflow/v1",

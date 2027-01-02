@@ -239,6 +239,19 @@ export function WorkflowMiniPipelineStrip({
           key={`${node.id}-${index}`}
           className="inline-flex items-center gap-1 min-w-0"
         >
+          {/* Pair each arrow with the stage pill that follows it so a wrapped
+              line never ends with a dangling arrow. */}
+          {index > 0 && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "text-muted-foreground/70 font-bold select-none shrink-0",
+                isSmall ? "text-[10px]" : "text-[11px]",
+              )}
+            >
+              →
+            </span>
+          )}
           <span
             data-pipeline-node-tone={node.tone}
             className={cn(
@@ -269,17 +282,6 @@ export function WorkflowMiniPipelineStrip({
             )}
             <span>{node.label}</span>
           </span>
-          {index < nodes.length - 1 && (
-            <span
-              aria-hidden="true"
-              className={cn(
-                "text-muted-foreground/70 font-bold select-none shrink-0",
-                isSmall ? "text-[10px]" : "text-[11px]",
-              )}
-            >
-              →
-            </span>
-          )}
         </span>
       ))}
     </div>

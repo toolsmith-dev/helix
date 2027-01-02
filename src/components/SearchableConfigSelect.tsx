@@ -32,6 +32,8 @@ export interface SearchableConfigSelectProps {
   emptyOptionLabel?: string;
   placeholder?: string;
   alwaysShowSearch?: boolean;
+  /** Hide the popover heading row for compact selects whose trigger already labels the field. */
+  hideOptionHeader?: boolean;
   stopPropagation?: boolean;
   variant?: "form" | "compact" | "pill";
   triggerClassName?: string;
@@ -71,6 +73,7 @@ export default function SearchableConfigSelect({
   emptyOptionLabel,
   placeholder,
   alwaysShowSearch = false,
+  hideOptionHeader = false,
   stopPropagation = false,
   variant = "form",
   triggerClassName,
@@ -285,9 +288,11 @@ export default function SearchableConfigSelect({
             }}
             className="z-[100] max-h-72 rounded-lg border border-border bg-card text-card-foreground shadow-2xl ring-1 ring-border/60 flex flex-col overflow-hidden"
           >
-            <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
-              {optionName}
-            </div>
+            {!hideOptionHeader && (
+              <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                {optionName}
+              </div>
+            )}
 
             {showSearch && (
               <div className="px-1.5 pb-1.5 border-b border-border/60 shrink-0">
