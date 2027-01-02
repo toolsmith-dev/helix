@@ -282,11 +282,13 @@ stages:
           Still frames (optional review): `${{ steps.capture_live_clips.outputs.stills }}`
           Contact sheets (optional review): `${{ steps.capture_live_clips.outputs.contact_sheets }}`
 
-          Read the capture manifest first. For every clip entry, read its per-flow `captureManifest`, inspect
-          its still frames and contact sheet with your image-reading tool, and extract a few frames with
-          ffmpeg (for example `ffmpeg -ss <t> -i <clip> -frames:v 1 -update 1 <out.png>`) when you need to
-          understand the exact interaction order and result state. Build a story that showcases what the Helix
-          app actually does in the live clips; do not invent functionality that is not visible.
+          Read the capture manifest and milestone metadata first. For every clip entry, read its per-flow
+          `captureManifest`, inspect its contact sheet (and still frames where available) with your
+          image-reading tool, and use the manifest `milestones` (names and `atSeconds` timestamps) to
+          understand the interaction order and result state. Only extract extra ffmpeg frames (for example
+          `ffmpeg -ss <t> -i <clip> -frames:v 1 -update 1 <out.png>`) for scenes that need splitting or trim
+          tuning; do not brute-force frame extraction across every clip. Build a story that showcases what the
+          Helix app actually does in the live clips; do not invent functionality that is not visible.
 
           Write the full creative brief to `${{ run.artifactsDir }}/promo-video/story-script.md` covering:
           - Video transcript / storyline (intro hook, demo narration per scene, outro call to action)
@@ -337,7 +339,7 @@ stages:
           - Hard rule: Never use em-dashes (U+2014) in narration, captions, on-screen text, titles, or the report; rewrite with commas, colons, periods, or plain hyphens.
           - When an input title or closing phrase contains an em-dash, replace it with a plain hyphen in `title` / `closingPhrase` so the storyboard contains none.
           - Use only clip paths that exist in the capture manifest (absolute paths). Do not fabricate clips or fall back to screenshots.
-          - Choose `trimStartSeconds` and `trimEndSeconds` inside each clip using the manifest `suggestedTrim` / `trimStartSeconds` / `trimEndSeconds` as the starting point; start on the first meaningful interaction and end on the visible result. Set `durationSeconds` so it fits inside the trim window (`durationSeconds` must not exceed `trimEndSeconds` minus `trimStartSeconds`). Keep each demo clip concise, roughly 4-12 seconds where possible. Prefer identity zoom (from 1.0, to 1.0) or a subtle zoom (1.0 to 1.05) so the live UI stays crisp.
+          - Anchor `trimStartSeconds` and `trimEndSeconds` to the capture manifest milestone timestamps: use the milestone names and `atSeconds` values from the manifest, start just before the first milestone that belongs to the scene beat, and end just after the last milestone or visible result for that beat. When a clip has multiple distinct milestones or beats, create one scene per distinct beat with its own trim window instead of splitting later or letting one scene span unrelated beats. Set `durationSeconds` so it fits inside the trim window (`durationSeconds` must not exceed `trimEndSeconds` minus `trimStartSeconds`). Keep each demo clip concise, roughly 4-12 seconds where possible. Prefer identity zoom (from 1.0, to 1.0) or a subtle zoom (1.0 to 1.05) so the live UI stays crisp. The deterministic `check_storyboard_plan` preflight validates trims against the manifest clip duration and rejects durations or narration estimates that exceed the trim window.
           - Voiceover `none` (default): 1-20 scenes; each scene 3-12 seconds (prefer 4-12 seconds for live clips); intro 3-4 seconds; outro
             3-4 seconds; total duration (intro + scenes + outro) within 15% of `${{ inputs.duration_seconds }}`
             seconds. `narration` fields are optional/ignored.
@@ -349,13 +351,18 @@ stages:
             (intro + scenes + outro) must stay within 15% of `${{ inputs.duration_seconds }}` seconds (for the
             165s narrated run, land in 150-180s). The planner sizes estimated durations; the renderer fits
             the timeline to actual Edge TTS durations, so leave headroom and do not rely on tight timings.
+            Hard narration budget per scene: keep spoken words at or below about 2 words per second of the
+            trim window (`trimEndSeconds` minus `trimStartSeconds`), leaving headroom; measure this budget
+            against the trim window, not against `durationSeconds` or the authored duration. The
+            `check_storyboard_plan` preflight rejects estimates that overrun the trim window.
             Write narration for the ear: natural, spoken-friendly sentences; avoid ambiguous initialisms
             like "DAG" or "OMP" (spell them out or phrase them naturally). The on-screen caption and spoken
             narration must complement each other, not duplicate word-for-word.
           - Cover every requested view / feature at least once with its own live clip scene and make sure all
-            requested beats are covered by both captions and (when voiceover is `edge`) narration; if the
-            manifest has multiple clips for a view or a clip has distinct beats, use separate scenes for them.
-            If the manifest lists `unsupported_views`, state that gap explicitly in `story-script.md` and your
+            requested beats are covered by both captions and (when voiceover is `edge`) narration; when the
+            manifest has multiple clips for a view, or a clip has multiple distinct milestones or beats,
+            create one scene per distinct beat using the milestone names and timestamps for its trim window
+            instead of splitting later. If the manifest lists `unsupported_views`, state that gap explicitly in `story-script.md` and your
             summary; do not silently fall back to a screenshot or drop a requested feature. Order scenes so the
             storyline flows logically and ends on the strongest feature.
           - Captions are short, confident, benefit-led on-screen text; no emoji, no markdown, no em-dashes,
@@ -409,6 +416,18 @@ stages:
         onFail:
           action: fail
 
+      - id: check_storyboard_plan
+        kind: check
+        title: Verify Storyboard Plan Against Capture Manifest
+        dependsOn:
+          - write_storyboard
+          - capture_live_clips
+        command: node scripts/promo-video/check-storyboard-plan.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --manifest "${{ steps.capture_live_clips.outputs.manifest_path }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}"
+        expect: exit_0
+        timeoutSeconds: 60
+        onFail:
+          action: fail
+
       - id: check_narration_cache
         kind: check
         title: Ensure Cached Narration Clips
@@ -433,6 +452,7 @@ stages:
         dependsOn:
           - write_storyboard
           - check_storyboard_text
+          - check_storyboard_plan
           - check_narration_cache
         command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}" --require-clips
         expect: exit_0

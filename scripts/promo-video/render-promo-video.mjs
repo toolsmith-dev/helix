@@ -21,7 +21,7 @@
  *   node scripts/promo-video/render-promo-video.mjs \
  *     --storyboard <storyboard.json> --out <video.mp4> \
  *     [--music auto|none|<path>] [--review-dir <dir>] [--fps 30] \
- *     [--width 1920] [--height 1080] [--browser <path>] [--require-clips] [--keep-temp]
+ *     [--width 1920] [--height 1080] [--workers 1] [--browser <path>] [--require-clips] [--keep-temp]
  */
 
 import { randomBytes } from "node:crypto";
@@ -47,6 +47,8 @@ import {
 } from "./generate-promo-narration.mjs";
 import { sanitizePromoText } from "./promo-text.mjs";
 
+export { DEFAULT_LEAD_IN_SECONDS, DEFAULT_TAIL_SECONDS };
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -61,6 +63,9 @@ export const DEFAULT_OUTRO_SECONDS = 3.5;
 export const DEFAULT_VOICEOVER = "none";
 export const DEFAULT_VOICE = DEFAULT_NARRATION_VOICE;
 export const DEFAULT_NARRATION_RETRIES = DEFAULT_RETRIES;
+export const DEFAULT_WORKERS = 1;
+export const NARRATION_WORDS_PER_SECOND = 2.4;
+const JPEG_FRAME_QUALITY = 85;
 const MAX_SCENES = 20;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -128,6 +133,8 @@ Options:
   --fps <n>                 Frames per second (default: ${DEFAULT_FPS})
   --width <n>               Output width in pixels (default: ${DEFAULT_WIDTH})
   --height <n>              Output height in pixels (default: ${DEFAULT_HEIGHT})
+  --workers <n>             Parallel frame-range workers, each with its own headless
+                            browser and ffmpeg segment encoder (default: ${DEFAULT_WORKERS})
   --browser <path>          Chrome/Edge/Chromium executable (default: auto-discover
                             or HELIX_BROWSER_PATH / CHROME_PATH)
   --require-clips           Require every demo scene to use a live 'clip'; reject
@@ -149,6 +156,7 @@ export function parseArgs(argv) {
     fps: DEFAULT_FPS,
     width: DEFAULT_WIDTH,
     height: DEFAULT_HEIGHT,
+    workers: DEFAULT_WORKERS,
     browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
     requireClips: false,
     keepTemp: false,
@@ -233,6 +241,9 @@ export function parseArgs(argv) {
           throw new Error(`Invalid --height "${opts.height}" (expected an even integer >= 240)`);
         }
         break;
+      case "--workers":
+        opts.workers = nextPositiveInt();
+        break;
       case "--browser":
         opts.browser = nextVal();
         break;
@@ -260,6 +271,87 @@ export function sanitizeSlug(value) {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   return slug || "scene";
+}
+
+export function planFrameChunks(totalFrames, workers) {
+  if (!Number.isInteger(totalFrames) || totalFrames < 1) {
+    throw new Error(`totalFrames must be a positive integer (got ${totalFrames})`);
+  }
+  if (!Number.isInteger(workers) || workers < 1) {
+    throw new Error(`workers must be a positive integer (got ${workers})`);
+  }
+  const chunkCount = Math.min(workers, totalFrames);
+  const base = Math.floor(totalFrames / chunkCount);
+  const remainder = totalFrames % chunkCount;
+  const chunks = [];
+  let startFrame = 0;
+  for (let index = 0; index < chunkCount; index += 1) {
+    const frameCount = base + (index < remainder ? 1 : 0);
+    chunks.push({
+      index,
+      startFrame,
+      endFrame: startFrame + frameCount,
+      frameCount,
+    });
+    startFrame += frameCount;
+  }
+  return chunks;
+}
+
+export function countNarrationWords(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+export function estimateTtsDurationSeconds(
+  text,
+  { wordsPerSecond = NARRATION_WORDS_PER_SECOND } = {},
+) {
+  if (!Number.isFinite(wordsPerSecond) || wordsPerSecond <= 0) {
+    throw new Error(`wordsPerSecond must be a positive number (got ${wordsPerSecond})`);
+  }
+  const words = countNarrationWords(text);
+  return words === 0 ? 0 : words / wordsPerSecond;
+}
+
+export function estimateNarratedDurationSeconds(
+  authoredDurationSeconds,
+  narration,
+  {
+    wordsPerSecond = NARRATION_WORDS_PER_SECOND,
+    leadInSeconds = DEFAULT_LEAD_IN_SECONDS,
+    tailSeconds = DEFAULT_TAIL_SECONDS,
+  } = {},
+) {
+  const wordCount = countNarrationWords(narration);
+  if (wordCount === 0) {
+    return {
+      wordCount: 0,
+      usesNarration: false,
+      estimatedTtsDurationSeconds: 0,
+      minDurationSeconds: authoredDurationSeconds,
+      estimatedDurationSeconds: authoredDurationSeconds,
+      leadInSeconds,
+      tailSeconds,
+      wordsPerSecond,
+    };
+  }
+  const estimatedTtsDurationSeconds = estimateTtsDurationSeconds(narration, { wordsPerSecond });
+  const calc = computeEffectiveDuration(authoredDurationSeconds, estimatedTtsDurationSeconds, {
+    leadInSeconds,
+    tailSeconds,
+  });
+  return {
+    wordCount,
+    usesNarration: true,
+    estimatedTtsDurationSeconds: Number(estimatedTtsDurationSeconds.toFixed(3)),
+    minDurationSeconds: calc.minDurationSeconds,
+    estimatedDurationSeconds: calc.effectiveDurationSeconds,
+    leadInSeconds,
+    tailSeconds,
+    wordsPerSecond,
+  };
 }
 
 const PROMO_FILENAME_MAX_SLUG_LENGTH = 60;
@@ -990,6 +1082,177 @@ export function buildFfmpegArgs({
   return args;
 }
 
+function escapeConcatListPath(filePath) {
+  return path.resolve(filePath).replace(/\\/g, "/").replace(/'/g, "\\'");
+}
+
+export function buildConcatListContent(segmentPaths) {
+  if (!Array.isArray(segmentPaths) || segmentPaths.length === 0) {
+    throw new Error("buildConcatListContent requires at least one segment path");
+  }
+  return segmentPaths.map((segmentPath) => `file '${escapeConcatListPath(segmentPath)}'`).join("\n") + "\n";
+}
+
+/**
+ * Video-only segment encoder for parallel workers. Every segment starts with
+ * its own IDR keyframe (closed GOP, open-gop=0) so the segments can be joined
+ * with `-c copy` without re-encoding.
+ */
+export function buildSegmentFfmpegArgs({ fps, outPath }) {
+  return [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-f",
+    "image2pipe",
+    "-vcodec",
+    "mjpeg",
+    "-framerate",
+    String(fps),
+    "-i",
+    "pipe:0",
+    ...VIDEO_FILTER_ARGS,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "medium",
+    "-crf",
+    "18",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    String(fps),
+    "-x264-params",
+    "open-gop=0",
+    "-force_key_frames",
+    "expr:eq(n,0)",
+    "-an",
+    outPath,
+  ];
+}
+
+/**
+ * Final pass for parallel workers: concat the video-only segments with stream
+ * copy and mux the same audio pipeline (music, ducking, loudness, AAC 48k) as
+ * the single-worker buildFfmpegArgs path.
+ */
+export function buildConcatFfmpegArgs({
+  outPath,
+  concatListPath,
+  musicMode,
+  musicWavPath = null,
+  customTrackPath = null,
+  totalDurationSeconds,
+  voiceoverMode = "none",
+  narrationWavPath = null,
+}) {
+  if (voiceoverMode !== "none" && voiceoverMode !== "edge") {
+    throw new Error(`Invalid voiceoverMode "${voiceoverMode}" (expected none or edge)`);
+  }
+  const args = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    concatListPath,
+  ];
+
+  if (musicMode === "auto") {
+    if (!musicWavPath) throw new Error("musicWavPath is required for auto music");
+    args.push("-i", musicWavPath);
+  } else if (musicMode === "custom") {
+    if (!customTrackPath) throw new Error("customTrackPath is required for custom music");
+    args.push("-stream_loop", "-1", "-i", customTrackPath);
+  }
+
+  if (voiceoverMode === "edge") {
+    if (!narrationWavPath) {
+      throw new Error("narrationWavPath is required for voiceover=edge");
+    }
+    args.push("-i", narrationWavPath);
+  }
+
+  if (voiceoverMode === "none") {
+    args.push("-map", "0:v:0");
+    if (musicMode !== "none") args.push("-map", "1:a:0");
+    args.push("-c:v", "copy", "-movflags", "+faststart");
+    if (musicMode === "auto") {
+      args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
+    } else if (musicMode === "custom") {
+      const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+      args.push(
+        "-af",
+        `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5`,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+      );
+    } else {
+      args.push("-an");
+    }
+    args.push(outPath);
+    return args;
+  }
+
+  const audioOutputArgs = [
+    "-ar",
+    "48000",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-shortest",
+    "-movflags",
+    "+faststart",
+  ];
+  if (musicMode === "none") {
+    args.push(
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      "-c:v",
+      "copy",
+      "-af",
+      "loudnorm=I=-16:TP=-1.5:LRA=11",
+      ...audioOutputArgs,
+    );
+  } else {
+    const fadeOutStart = Math.max(0, totalDurationSeconds - 1.6);
+    const customFade =
+      musicMode === "custom"
+        ? `afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=1.5,`
+        : "";
+    const filterComplex = [
+      `[1:a]aresample=48000,${customFade}volume=0.035[music]`,
+      "[2:a]aresample=48000,asplit=2[voice][sidechain]",
+      "[music][sidechain]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[ducked]",
+      "[ducked][voice]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
+    ].join(";");
+    args.push(
+      "-filter_complex",
+      filterComplex,
+      "-map",
+      "0:v:0",
+      "-map",
+      "[aout]",
+      "-c:v",
+      "copy",
+      ...audioOutputArgs,
+    );
+  }
+  args.push(outPath);
+  return args;
+}
+
 export function parseFpsFraction(rateStr) {
   if (!rateStr || typeof rateStr !== "string") return null;
   const parts = rateStr.split("/");
@@ -1112,6 +1375,72 @@ export function verifyVideoDecodes(filePath, { ffmpeg = "ffmpeg" } = {}) {
   if (res.status !== 0 || stderr) {
     throw new Error(
       `Rendered video failed H.264 decode verification (code ${res.status}): ${stderr || "unknown decode error"}`,
+    );
+  }
+}
+
+function runFfmpegCaptureAsync(args, { ffmpeg = "ffmpeg" } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf-8");
+      if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
+    });
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ status: code, stderr }));
+  });
+}
+
+/** Async variant of measureAudioLoudness so decode and loudness checks can run concurrently. */
+export async function measureAudioLoudnessAsync(filePath, { ffmpeg = "ffmpeg" } = {}) {
+  const { status, stderr } = await runFfmpegCaptureAsync(
+    [
+      "-hide_banner",
+      "-nostats",
+      "-i",
+      filePath,
+      "-map",
+      "0:a:0",
+      "-af",
+      "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+      "-f",
+      "null",
+      "-",
+    ],
+    { ffmpeg },
+  );
+  if (status !== 0) {
+    throw new Error(`ffmpeg loudness measurement failed (code ${status}): ${stderr}`);
+  }
+  return parseLoudnormJson(stderr);
+}
+
+/** Async variant of verifyVideoDecodes so decode and loudness checks can run concurrently. */
+export async function verifyVideoDecodesAsync(filePath, { ffmpeg = "ffmpeg" } = {}) {
+  const { status, stderr } = await runFfmpegCaptureAsync(
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-xerror",
+      "-i",
+      filePath,
+      "-map",
+      "0:v:0",
+      "-f",
+      "null",
+      "-",
+    ],
+    { ffmpeg },
+  );
+  const trimmed = String(stderr ?? "").trim();
+  if (status !== 0 || trimmed) {
+    throw new Error(
+      `Rendered video failed H.264 decode verification (code ${status}): ${trimmed || "unknown decode error"}`,
     );
   }
 }
@@ -1686,10 +2015,124 @@ export function buildMusicMetadata(music, musicDirection) {
   };
 }
 
+export function isReviewFrameFileName(name) {
+  return /^frame-.*\.png$/.test(String(name ?? ""));
+}
+
+export function selectStaleReviewFrameFiles(entries) {
+  return (Array.isArray(entries) ? entries : [])
+    .map((entry) => (typeof entry === "string" ? entry : entry?.name))
+    .filter((name) => typeof name === "string" && isReviewFrameFileName(name))
+    .sort();
+}
+
+export function reviewFrameFileName(index, label) {
+  return `frame-${String(index + 1).padStart(2, "0")}-${sanitizeSlug(label)}.png`;
+}
+
+export function cleanupStaleReviewFrames(framesDir, { fsImpl = fs } = {}) {
+  if (!fsImpl.existsSync(framesDir)) return [];
+  const removed = [];
+  for (const entry of fsImpl.readdirSync(framesDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !isReviewFrameFileName(entry.name)) continue;
+    fsImpl.rmSync(path.join(framesDir, entry.name), { force: true });
+    removed.push(entry.name);
+  }
+  return removed.sort();
+}
+
+export function iterationArchiveDirName(number) {
+  if (!Number.isInteger(number) || number < 1) {
+    throw new Error(`iteration archive number must be a positive integer (got ${number})`);
+  }
+  return `iteration-${number}`;
+}
+
+export function isIterationArchiveDirName(name) {
+  return /^iteration-/.test(String(name ?? ""));
+}
+
+export function selectIterationArchiveDirNames(entries) {
+  return (Array.isArray(entries) ? entries : [])
+    .map((entry) => (typeof entry === "string" ? entry : entry?.name))
+    .filter((name) => typeof name === "string" && isIterationArchiveDirName(name))
+    .sort();
+}
+
+export function planIterationArchive({
+  hasExistingMetadata = false,
+  existingMetadataIteration = null,
+  existingArchiveDirNames = [],
+} = {}) {
+  const archiveNumber = selectIterationArchiveDirNames(existingArchiveDirNames).length + 1;
+  const previousIteration =
+    Number.isInteger(existingMetadataIteration) && existingMetadataIteration > 0
+      ? existingMetadataIteration
+      : null;
+  const iterationNumber = hasExistingMetadata
+    ? previousIteration !== null
+      ? previousIteration + 1
+      : archiveNumber + 1
+    : 1;
+  return {
+    shouldArchive: Boolean(hasExistingMetadata),
+    archiveNumber,
+    archiveDirName: iterationArchiveDirName(archiveNumber),
+    iterationNumber,
+  };
+}
+
+export function archiveReviewIteration({
+  reviewDir,
+  storyboardPath = null,
+  archiveRoot = path.join(path.dirname(reviewDir), "iterations"),
+  fsImpl = fs,
+} = {}) {
+  const metadataPath = path.join(reviewDir, "metadata.json");
+  const hasExistingMetadata = fsImpl.existsSync(metadataPath);
+  let existingMetadata = null;
+  if (hasExistingMetadata) {
+    try {
+      existingMetadata = JSON.parse(fsImpl.readFileSync(metadataPath, "utf-8"));
+    } catch {
+      existingMetadata = null;
+    }
+  }
+  const existingArchiveDirNames = fsImpl.existsSync(archiveRoot)
+    ? fsImpl
+        .readdirSync(archiveRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+    : [];
+  const plan = planIterationArchive({
+    hasExistingMetadata,
+    existingMetadataIteration: Number.isInteger(existingMetadata?.iteration)
+      ? existingMetadata.iteration
+      : null,
+    existingArchiveDirNames,
+  });
+  let archiveDir = null;
+  if (plan.shouldArchive) {
+    archiveDir = path.join(archiveRoot, plan.archiveDirName);
+    fsImpl.mkdirSync(archiveDir, { recursive: true });
+    fsImpl.copyFileSync(metadataPath, path.join(archiveDir, "metadata.json"));
+    if (storyboardPath && fsImpl.existsSync(storyboardPath)) {
+      fsImpl.copyFileSync(storyboardPath, path.join(archiveDir, "storyboard.json"));
+    }
+  }
+  return {
+    ...plan,
+    archiveDir,
+    archiveRoot,
+    metadataPath,
+  };
+}
+
 async function buildReviewArtifacts({
   cdp,
   outPath,
   reviewDir,
+  storyboardPath = null,
   storyboard,
   timeline,
   probe,
@@ -1699,9 +2142,11 @@ async function buildReviewArtifacts({
   tempDir,
   voiceoverMetadata = null,
 }) {
+  const archiveInfo = archiveReviewIteration({ reviewDir, storyboardPath });
   fs.mkdirSync(reviewDir, { recursive: true });
   const framesDir = path.join(reviewDir, "frames");
   fs.mkdirSync(framesDir, { recursive: true });
+  cleanupStaleReviewFrames(framesDir);
 
   const lastSegment = timeline.segments[timeline.segments.length - 1];
   const frameSpecs = [
@@ -1729,7 +2174,7 @@ async function buildReviewArtifacts({
     const timestampSeconds = Number(
       Math.max(0, Math.min(spec.timestampSeconds, Math.max(0, videoDurationSeconds - 1 / fps))).toFixed(3),
     );
-    const fileName = `frame-${String(i + 1).padStart(2, "0")}-${sanitizeSlug(spec.label)}.png`;
+    const fileName = reviewFrameFileName(i, spec.label);
     const filePath = path.join(framesDir, fileName);
     extractFrame(outPath, timestampSeconds, filePath);
     reviewFrames.push({ ...spec, timestampSeconds, file: filePath });
@@ -1740,6 +2185,8 @@ async function buildReviewArtifacts({
 
   const metadata = {
     output: outPath,
+    iteration: archiveInfo.iterationNumber,
+    iterationsArchiveDir: archiveInfo.archiveRoot,
     render: {
       width: probe.video.width,
       height: probe.video.height,
@@ -1795,6 +2242,171 @@ async function buildReviewArtifacts({
   const metadataPath = path.join(reviewDir, "metadata.json");
   fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2), "utf-8");
   return { metadataPath, contactSheetPath, reviewFrames, metadata };
+}
+
+function closeBrowserSession(browser, cdp) {
+  if (cdp) {
+    try {
+      cdp.close();
+    } catch {}
+  }
+  if (browser) {
+    const userDataDir = browser.userDataDir;
+    killChild(browser.child);
+    setTimeout(() => {
+      try {
+        fs.rmSync(userDataDir, { recursive: true, force: true });
+      } catch {}
+    }, 250).unref();
+  }
+}
+
+async function initializeRenderPage(cdp, htmlPath, width, height) {
+  await cdp.send("Page.enable");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const loadPromise = cdp.waitForEvent("Page.loadEventFired", 30_000);
+  await cdp.send("Page.navigate", { url: pathToFileURL(htmlPath).href });
+  await loadPromise;
+  const readyRes = await cdp.send("Runtime.evaluate", {
+    expression: "window.__ready",
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (readyRes.exceptionDetails) {
+    throw new Error(`Render page failed to initialize: ${JSON.stringify(readyRes.exceptionDetails)}`);
+  }
+}
+
+function spawnFfmpegFramePipe(args) {
+  let stderr = "";
+  const child = spawn("ffmpeg", args, {
+    stdio: ["pipe", "ignore", "pipe"],
+    windowsHide: true,
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString("utf-8");
+    if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
+  });
+  child.stdin.on("error", () => {});
+  const exitPromise = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code));
+  });
+  return { child, exitPromise, getStderr: () => stderr };
+}
+
+async function streamFramesRange({
+  cdp,
+  stdin,
+  exitPromise,
+  getStderr,
+  range,
+  totalFrames,
+  fps,
+  workerIndex = 0,
+  workerCount = 1,
+  workerState = null,
+}) {
+  for (let frame = range.startFrame; frame < range.endFrame; frame += 1) {
+    if (workerState?.aborted) {
+      throw new Error("Render worker aborted");
+    }
+    const t = frame / fps;
+    const evalRes = await cdp.send("Runtime.evaluate", {
+      expression: `window.__renderAt(${t})`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (evalRes.exceptionDetails) {
+      throw new Error(`Frame ${frame} render failed: ${JSON.stringify(evalRes.exceptionDetails)}`);
+    }
+    const shot = await cdp.send("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: JPEG_FRAME_QUALITY,
+      optimizeForSpeed: true,
+      fromSurface: true,
+    });
+    const buf = Buffer.from(shot.data, "base64");
+    if (!stdin.write(buf)) {
+      await Promise.race([
+        once(stdin, "drain"),
+        exitPromise.then((code) => {
+          throw new Error(`ffmpeg exited early (code ${code}):\n${getStderr()}`);
+        }),
+      ]);
+    }
+    const localFrame = frame - range.startFrame;
+    if (localFrame % 90 === 0 || frame === range.endFrame - 1) {
+      const workerSuffix = workerCount > 1 ? ` worker=${workerIndex + 1}/${workerCount}` : "";
+      console.log(`PROMO_VIDEO_FRAME ${frame + 1}/${totalFrames} t=${t.toFixed(2)}s${workerSuffix}`);
+    }
+  }
+  stdin.end();
+}
+
+async function renderVideoSegment({
+  chunk,
+  workerCount,
+  totalFrames,
+  fps,
+  width,
+  height,
+  browserPath,
+  htmlPath,
+  outPath,
+  workerState,
+}) {
+  let browser = null;
+  let cdp = null;
+  let ffmpeg = null;
+  try {
+    browser = await launchHeadlessBrowser(browserPath, width, height);
+    const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
+    cdp = await CdpClient.connect(pageWsUrl);
+    await initializeRenderPage(cdp, htmlPath, width, height);
+
+    const segmentProcess = spawnFfmpegFramePipe(buildSegmentFfmpegArgs({ fps, outPath }));
+    ffmpeg = segmentProcess.child;
+    await streamFramesRange({
+      cdp,
+      stdin: ffmpeg.stdin,
+      exitPromise: segmentProcess.exitPromise,
+      getStderr: segmentProcess.getStderr,
+      range: chunk,
+      totalFrames,
+      fps,
+      workerIndex: chunk.index,
+      workerCount,
+      workerState,
+    });
+    const ffmpegCode = await segmentProcess.exitPromise;
+    ffmpeg = null;
+    if (ffmpegCode !== 0) {
+      throw new Error(
+        `ffmpeg segment ${chunk.index + 1} failed (code ${ffmpegCode}):\n${segmentProcess.getStderr()}`,
+      );
+    }
+    if (!fs.existsSync(outPath)) {
+      throw new Error(`ffmpeg did not produce segment file: ${outPath}`);
+    }
+    return outPath;
+  } catch (err) {
+    if (workerState) workerState.aborted = true;
+    throw err;
+  } finally {
+    if (ffmpeg) {
+      try {
+        ffmpeg.stdin.destroy();
+      } catch {}
+      killChild(ffmpeg);
+    }
+    closeBrowserSession(browser, cdp);
+  }
 }
 
 async function main(argv) {
@@ -1942,92 +2554,91 @@ async function main(argv) {
       "utf-8",
     );
 
+    const chunks = planFrameChunks(totalFrames, opts.workers);
     const browserPath = discoverBrowser(opts.browser);
-    browser = await launchHeadlessBrowser(browserPath, width, height);
-    const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
-    cdp = await CdpClient.connect(pageWsUrl);
+    if (chunks.length === 1) {
+      browser = await launchHeadlessBrowser(browserPath, width, height);
+      const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
+      cdp = await CdpClient.connect(pageWsUrl);
+      await initializeRenderPage(cdp, htmlPath, width, height);
 
-    await cdp.send("Page.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    const loadPromise = cdp.waitForEvent("Page.loadEventFired", 30_000);
-    await cdp.send("Page.navigate", { url: pathToFileURL(htmlPath).href });
-    await loadPromise;
-    const readyRes = await cdp.send("Runtime.evaluate", {
-      expression: "window.__ready",
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (readyRes.exceptionDetails) {
-      throw new Error(`Render page failed to initialize: ${JSON.stringify(readyRes.exceptionDetails)}`);
-    }
-
-    const ffmpegArgs = buildFfmpegArgs({
-      fps,
-      outPath: tempOutPath,
-      musicMode: music.mode,
-      musicWavPath,
-      customTrackPath: music.trackPath,
-      totalDurationSeconds: videoDurationSeconds,
-      voiceoverMode: opts.voiceover,
-      narrationWavPath,
-    });
-    let stderr = "";
-    ffmpeg = spawn("ffmpeg", ffmpegArgs, {
-      stdio: ["pipe", "ignore", "pipe"],
-      windowsHide: true,
-    });
-    ffmpeg.stderr.on("data", (chunk) => {
-      stderr += chunk.toString("utf-8");
-      if (stderr.length > 20_000) stderr = stderr.slice(-20_000);
-    });
-    ffmpeg.stdin.on("error", () => {});
-    const exitPromise = new Promise((resolve, reject) => {
-      ffmpeg.once("error", reject);
-      ffmpeg.once("close", (code) => resolve(code));
-    });
-
-    const stdin = ffmpeg.stdin;
-    for (let frame = 0; frame < totalFrames; frame += 1) {
-      const t = frame / fps;
-      const evalRes = await cdp.send("Runtime.evaluate", {
-        expression: `window.__renderAt(${t})`,
-        awaitPromise: true,
-        returnByValue: true,
+      const ffmpegArgs = buildFfmpegArgs({
+        fps,
+        outPath: tempOutPath,
+        musicMode: music.mode,
+        musicWavPath,
+        customTrackPath: music.trackPath,
+        totalDurationSeconds: videoDurationSeconds,
+        voiceoverMode: opts.voiceover,
+        narrationWavPath,
       });
-      if (evalRes.exceptionDetails) {
-        throw new Error(`Frame ${frame} render failed: ${JSON.stringify(evalRes.exceptionDetails)}`);
+      const ffmpegProcess = spawnFfmpegFramePipe(ffmpegArgs);
+      ffmpeg = ffmpegProcess.child;
+      await streamFramesRange({
+        cdp,
+        stdin: ffmpeg.stdin,
+        exitPromise: ffmpegProcess.exitPromise,
+        getStderr: ffmpegProcess.getStderr,
+        range: chunks[0],
+        totalFrames,
+        fps,
+      });
+      const ffmpegCode = await ffmpegProcess.exitPromise;
+      ffmpeg = null;
+      if (ffmpegCode !== 0) {
+        throw new Error(`ffmpeg failed (code ${ffmpegCode}):\n${ffmpegProcess.getStderr()}`);
       }
-      const shot = await cdp.send("Page.captureScreenshot", {
-        format: "jpeg",
-        quality: 95,
-        fromSurface: true,
-      });
-      const buf = Buffer.from(shot.data, "base64");
-      if (!stdin.write(buf)) {
-        await Promise.race([
-          once(stdin, "drain"),
-          exitPromise.then((code) => {
-            throw new Error(`ffmpeg exited early (code ${code}):\n${stderr}`);
+      if (!fs.existsSync(tempOutPath)) {
+        throw new Error(`ffmpeg did not produce the temp output file: ${tempOutPath}`);
+      }
+    } else {
+      console.log(`PROMO_VIDEO_WORKERS ${chunks.length}`);
+      const workerState = { aborted: false };
+      const segmentPaths = chunks.map((chunk) =>
+        path.join(tempDir, `segment-${String(chunk.index + 1).padStart(2, "0")}.mp4`),
+      );
+      const settled = await Promise.allSettled(
+        chunks.map((chunk, index) =>
+          renderVideoSegment({
+            chunk,
+            workerCount: chunks.length,
+            totalFrames,
+            fps,
+            width,
+            height,
+            browserPath,
+            htmlPath,
+            outPath: segmentPaths[index],
+            workerState,
           }),
-        ]);
+        ),
+      );
+      const failed = settled.find((entry) => entry.status === "rejected");
+      if (failed) {
+        throw failed.reason;
       }
-      if (frame % 90 === 0 || frame === totalFrames - 1) {
-        console.log(`PROMO_VIDEO_FRAME ${frame + 1}/${totalFrames} t=${t.toFixed(2)}s`);
+      const renderedSegments = settled.map((entry) => entry.value);
+      const concatListPath = path.join(tempDir, "concat.txt");
+      fs.writeFileSync(concatListPath, buildConcatListContent(renderedSegments), "utf-8");
+      const finalArgs = buildConcatFfmpegArgs({
+        outPath: tempOutPath,
+        concatListPath,
+        musicMode: music.mode,
+        musicWavPath,
+        customTrackPath: music.trackPath,
+        totalDurationSeconds: videoDurationSeconds,
+        voiceoverMode: opts.voiceover,
+        narrationWavPath,
+      });
+      const finalResult = await runFfmpegCaptureAsync(finalArgs);
+      if (finalResult.status !== 0) {
+        throw new Error(
+          `ffmpeg concat/mux failed (code ${finalResult.status}):\n${finalResult.stderr}`,
+        );
       }
-    }
-    stdin.end();
-    const ffmpegCode = await exitPromise;
-    ffmpeg = null;
-    if (ffmpegCode !== 0) {
-      throw new Error(`ffmpeg failed (code ${ffmpegCode}):\n${stderr}`);
-    }
-    if (!fs.existsSync(tempOutPath)) {
-      throw new Error(`ffmpeg did not produce the temp output file: ${tempOutPath}`);
+      if (!fs.existsSync(tempOutPath)) {
+        throw new Error(`ffmpeg did not produce the temp output file: ${tempOutPath}`);
+      }
     }
 
     const probe = probeVideo(tempOutPath);
@@ -2039,18 +2650,19 @@ async function main(argv) {
         `Rendered duration ${probe.durationSeconds}s does not match expected ${videoDurationSeconds}s`,
       );
     }
-    verifyVideoDecodes(tempOutPath);
+    const [, loudness] = await Promise.all([
+      verifyVideoDecodesAsync(tempOutPath),
+      opts.voiceover === "edge"
+        ? measureAudioLoudnessAsync(tempOutPath).catch((err) => ({
+            error: err instanceof Error ? err.message : String(err),
+          }))
+        : Promise.resolve(null),
+    ]);
     publishRenderedFile(tempOutPath, outPath);
     published = true;
 
     let voiceoverMetadata = null;
     if (opts.voiceover === "edge") {
-      let loudness = null;
-      try {
-        loudness = measureAudioLoudness(outPath);
-      } catch (err) {
-        loudness = { error: err instanceof Error ? err.message : String(err) };
-      }
       const timelineByKey = new Map(
         narrationTimeline.segments.map((placement) => [`${placement.kind}:${placement.id}`, placement]),
       );
@@ -2096,10 +2708,17 @@ async function main(argv) {
 
     let review = null;
     if (reviewDir) {
+      if (!cdp) {
+        browser = await launchHeadlessBrowser(browserPath, width, height);
+        const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
+        cdp = await CdpClient.connect(pageWsUrl);
+        await cdp.send("Page.enable");
+      }
       review = await buildReviewArtifacts({
         cdp,
         outPath,
         reviewDir,
+        storyboardPath,
         storyboard,
         timeline,
         probe,
@@ -2139,20 +2758,7 @@ async function main(argv) {
         fs.rmSync(tempOutPath, { force: true });
       } catch {}
     }
-    if (cdp) {
-      try {
-        cdp.close();
-      } catch {}
-    }
-    if (browser) {
-      const userDataDir = browser.userDataDir;
-      killChild(browser.child);
-      setTimeout(() => {
-        try {
-          fs.rmSync(userDataDir, { recursive: true, force: true });
-        } catch {}
-      }, 250).unref();
-    }
+    closeBrowserSession(browser, cdp);
     if (opts.keepTemp) {
       console.log(`PROMO_VIDEO_TEMP ${tempDir}`);
     } else {

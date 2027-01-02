@@ -28,7 +28,7 @@ node scripts/promo-video/render-promo-video.mjs \
   [--music auto|none|<path>] \
   [--voiceover none|edge] [--voice en-US-AndrewNeural] [--narration-retries 7] \
   [--review-dir <dir>] \
-  [--fps 30] [--width 1920] [--height 1080] \
+  [--fps 30] [--width 1920] [--height 1080] [--workers 1] \
   [--browser <path>] [--require-clips] [--keep-temp]
 ```
 
@@ -43,9 +43,12 @@ node scripts/promo-video/render-promo-video.mjs \
 | `--review-dir <dir>` | none | Writes `metadata.json` (ffprobe summary + segments + music direction, plus a `voiceover` block when enabled), extracted `frames/*.png` (intro/demo/outro midpoints on the effective narrated timeline), a labeled `contact-sheet.png`, and the `narration-cache/` clip cache when `voiceover edge`. |
 | `--fps <n>` | `30` | Frames per second (10-60). |
 | `--width` / `--height` | `1920` / `1080` | Output dimensions (even integers; 16:9 is rendered at native stage scale, other sizes letterbox the 1920x1080 stage). |
+| `--workers <n>` | `1` | Number of parallel frame-range workers (positive integer, clamped to the frame count). With more than one worker the renderer splits the frame timeline into balanced contiguous ranges; each worker launches its own headless Chrome/Edge against the same `render.html` and its own ffmpeg video-only segment encoder with closed GOPs; the final pass concatenates segments with `-c copy` and muxes the same music/narration/ducking/loudness pipeline (same H.264 yuv420p params, AAC 48 kHz, duration, and loudness). `--workers 1` keeps the original single-browser/single-ffmpeg path. |
  | `--browser <path>` | auto | Explicit Chrome/Edge/Chromium executable. |
  | `--require-clips` | off | Require every demo scene to use a live `clip`; storyboards containing static `screenshot` scenes are rejected. The `feature-promo-video` workflow passes this flag in both render and post-fix checks. |
  | `--keep-temp` | off | Keep the temporary render HTML/music directory for debugging. |
+
+**Review hygiene and iteration archive:** with `--review-dir`, each render first removes stale `frames/frame-*.png` files (only that filename pattern), then archives any existing `review/metadata.json` plus the storyboard as `iterations/iteration-<N>/metadata.json` and `iterations/iteration-<N>/storyboard.json` beside the review directory (N = count of existing `iteration-*` directories + 1); the MP4 is never copied into the archive. The new `metadata.json` records `iteration` and `iterationsArchiveDir`. The renderer also captures JPEG frames with `Page.captureScreenshot` `optimizeForSpeed: true` at quality 85 and runs decode verification plus loudness measurement concurrently while keeping temp-file output and atomic publish.
 
 ### Music
 
@@ -85,6 +88,23 @@ node scripts/promo-video/generate-promo-narration.mjs \
   --voice en-US-AndrewNeural --ensure-cache
 ```
 The standalone synthesis helper uses the same retry/backoff logic and defaults to 7 retries (8 attempts, 1.5 s base, 30 s cap) when called directly; `render-promo-video.mjs` passes `--narration-retries` (default 7). The `feature-promo-video` workflow runs `check_narration_cache` with `--ensure-cache` between `check_storyboard_text` and `render_promo_video` when `voiceover == edge`, so transient Edge TTS throttling retries the small cached preflight step instead of the full Chrome + ffmpeg render.
+
+## Storyboard plan preflight
+
+Run the deterministic preflight before rendering to catch storyboard plan problems in seconds instead of after a full Chrome + ffmpeg render:
+
+```bash
+node scripts/promo-video/check-storyboard-plan.mjs \
+  --storyboard <storyboard.json> \
+  --manifest <out-dir>/live-clips/manifest.json \
+  [--voiceover auto|none|edge] [--voice en-US-AndrewNeural] [--json]
+```
+
+It exits 0 when the plan is valid and non-zero otherwise. It validates:
+- every scene has a live `clip` listed in the live-clips manifest;
+- every scene has `trimStartSeconds < trimEndSeconds`, both inside the manifest `clipDurationSeconds`;
+- `durationSeconds` fits inside the trim window;
+- when narration is active (`--voiceover edge`, or `--voiceover auto` with narration text), the estimated TTS duration (word count at 2.4 words/sec plus the renderer 0.25s lead-in and 0.35s tail constants) and the effective scene midpoint fit inside the trim window. Failures name the scene id, authored duration, estimated duration, and trim window. Use `--json` for a machine-readable summary.
 
 ## Live capture system
 
@@ -239,7 +259,7 @@ Rules enforced by the renderer:
 - `zoom.from` / `zoom.to` are clamped to 0.9-1.3; `originX` / `originY` to 0-1.
 - snake_case aliases (`closing_phrase`, `duration_seconds`, `screenshot_path`, `label`, `image`, ...) are accepted.
 - `narration` (aliases `narrationText`, `narration_text`) is optional on `intro`, each scene, and `outro`; it is required for every timed segment when `--voiceover edge`. Planner guidance for narrated runs: scenes 4-20 seconds, intro/outro 3-15 seconds, total rendered duration within 15% of the requested `duration_seconds` (150-180s for a 165s run), independent caption ≤95 chars, and spoken-friendly wording without ambiguous initialisms.
-- Live clip scenes are trimmed with `trimStartSeconds` / `trimEndSeconds` and played at the output fps inside the existing scene card.
+- Live clip scenes are trimmed with `trimStartSeconds` / `trimEndSeconds` and played at the output fps inside the existing scene card. For live clips, both trim fields are required and must sit inside the manifest `clipDurationSeconds`; `scripts/promo-video/check-storyboard-plan.mjs` enforces this plus the narration word budget and midpoint checks before render.
 - Em-dashes (U+2014) are forbidden in storyboard text, narration, captions, titles, closing text, and reports. `scripts/promo-video/promo-text.mjs` sanitizes any stray U+2014 (and U+2013) before rendering or TTS synthesis, and the workflow runs `scripts/promo-video/check-storyboard-text.mjs --storyboard <storyboard.json>` after `write_storyboard` to fail fast listing offending fields.
 
 ## Output
@@ -250,6 +270,7 @@ The script prints machine-readable lines:
 PROMO_VIDEO_RENDERED <abs mp4 path>
 PROMO_VIDEO_DURATION_SECONDS <seconds>
 PROMO_VIDEO_FRAMES <count>
+PROMO_VIDEO_WORKERS <count>                         (parallel renders only; worker progress lines include worker=<n>/<m>)
 PROMO_VIDEO_MUSIC_MODE <auto|none|custom>
 PROMO_VIDEO_VOICEOVER_MODE edge                    (voiceover=edge only)
 PROMO_VIDEO_VOICEOVER_VOICE <voice id>             (voiceover=edge only)
@@ -267,11 +288,13 @@ With `voiceover none` no narration fields are added to the output or metadata; c
 - `review/metadata.json`: render + probe, segments (including `clip` / `clipStartSeconds` / `clipEndSeconds`), `sceneSummary`, music metadata, and optional `voiceover` details
 - `review/frames/*.png` + `review/contact-sheet.png`: sampled on the effective timeline (use the capture manifest stills/contact sheets for pre-render clip review)
 - `review/narration-cache/*.mp3` + `*.48k.wav` — deterministic narration clip cache (voiceover `edge`, ephemeral OS temp cache when no review dir)
+- `iterations/iteration-<N>/metadata.json` + `storyboard.json`: archived previous review iteration metadata and storyboard (never the MP4; created before the next render overwrites `review/`)
+- `metadata.json` includes `iteration` and `iterationsArchiveDir` on each review render; stale `review/frames/frame-*.png` files are removed before new frames are written
 
 ## Tests
 
 ```powershell
-pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/capture-live-demo.test.mjs scripts/promo-video/live-demo-flows.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs
+pnpm exec vitest run scripts/promo-video/render-promo-video.test.mjs scripts/promo-video/capture-live-demo.test.mjs scripts/promo-video/live-demo-flows.test.mjs scripts/promo-video/generate-promo-narration.test.mjs scripts/promo-video/generate-promo-music.test.mjs scripts/promo-video/promo-text.test.mjs scripts/promo-video/check-storyboard-text.test.mjs scripts/promo-video/check-storyboard-plan.test.mjs
 ```
 
 Rendered MP4s, WAVs, and review artifacts are outputs; do not commit them.

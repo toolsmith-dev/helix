@@ -3,20 +3,36 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  archiveReviewIteration,
+  buildConcatFfmpegArgs,
+  buildConcatListContent,
   buildFfmpegArgs,
   buildMusicMetadata,
   buildRenderHtml,
+  buildSegmentFfmpegArgs,
   buildTimeline,
   buildVoiceoverMetadata,
+  cleanupStaleReviewFrames,
   computeNarratedTimeline,
+  countNarrationWords,
+  estimateNarratedDurationSeconds,
+  estimateTtsDurationSeconds,
+  isIterationArchiveDirName,
+  isReviewFrameFileName,
+  iterationArchiveDirName,
   makeTempOutputPath,
   normalizeStoryboard,
   parseArgs,
   parseLoudnormJson,
+  planFrameChunks,
+  planIterationArchive,
   promoFilenameFromTitle,
   publishRenderedFile,
   resolveMusicMode,
   resolveNarrationCacheDir,
+  reviewFrameFileName,
+  selectIterationArchiveDirNames,
+  selectStaleReviewFrameFiles,
   summarizeFfprobe,
 } from "./render-promo-video.mjs";
 
@@ -80,7 +96,22 @@ describe("render-promo-video parseArgs", () => {
     expect(opts.voice).toBe("en-US-AndrewNeural");
     expect(opts.narrationRetries).toBe(7);
     expect(opts.reviewDir).toBeNull();
+    expect(opts.workers).toBe(1);
     expect(opts.requireClips).toBe(false);
+  });
+
+  it("parses --workers and validates it as a positive integer", () => {
+    expect(parseArgs(["--storyboard", "story.json", "--workers", "4"]).workers).toBe(4);
+    expect(parseArgs(["--storyboard", "story.json", "--workers=2"]).workers).toBe(2);
+    expect(() => parseArgs(["--storyboard", "story.json", "--workers", "0"])).toThrow(
+      /Invalid value for --workers/,
+    );
+    expect(() => parseArgs(["--storyboard", "story.json", "--workers", "1.5"])).toThrow(
+      /Invalid value for --workers/,
+    );
+    expect(() => parseArgs(["--storyboard", "story.json", "--workers"])).toThrow(
+      /Missing value for --workers/,
+    );
   });
 
   it("parses --require-clips for live-only storyboards", () => {
@@ -1148,5 +1179,359 @@ describe("summarizeFfprobe", () => {
       streams: [{ codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "30/1" }],
     });
     expect(summary.audio).toBeNull();
+  });
+});
+
+describe("planFrameChunks", () => {
+  it("splits frames into balanced contiguous ranges covering 0..totalFrames-1", () => {
+    const chunks = planFrameChunks(100, 3);
+    expect(chunks).toEqual([
+      { index: 0, startFrame: 0, endFrame: 34, frameCount: 34 },
+      { index: 1, startFrame: 34, endFrame: 67, frameCount: 33 },
+      { index: 2, startFrame: 67, endFrame: 100, frameCount: 33 },
+    ]);
+    const covered = chunks.flatMap((chunk) =>
+      Array.from({ length: chunk.frameCount }, (_, offset) => chunk.startFrame + offset),
+    );
+    expect(covered).toEqual(Array.from({ length: 100 }, (_, index) => index));
+  });
+
+  it("keeps a single frame range when workers=1", () => {
+    expect(planFrameChunks(4588, 1)).toEqual([
+      { index: 0, startFrame: 0, endFrame: 4588, frameCount: 4588 },
+    ]);
+  });
+
+  it("returns one-frame chunks when totalFrames is smaller than workers", () => {
+    expect(planFrameChunks(2, 5)).toEqual([
+      { index: 0, startFrame: 0, endFrame: 1, frameCount: 1 },
+      { index: 1, startFrame: 1, endFrame: 2, frameCount: 1 },
+    ]);
+    expect(planFrameChunks(1, 4)).toEqual([
+      { index: 0, startFrame: 0, endFrame: 1, frameCount: 1 },
+    ]);
+  });
+
+  it("rejects non-positive or non-integer inputs", () => {
+    expect(() => planFrameChunks(0, 2)).toThrow(/totalFrames/);
+    expect(() => planFrameChunks(10, 0)).toThrow(/workers/);
+    expect(() => planFrameChunks(10, 2.5)).toThrow(/workers/);
+  });
+});
+
+describe("narration duration estimation helpers", () => {
+  it("counts words and estimates TTS duration at the configured words per second", () => {
+    expect(countNarrationWords("  one two  three\n")).toBe(3);
+    expect(countNarrationWords("")).toBe(0);
+    expect(countNarrationWords(null)).toBe(0);
+    expect(estimateTtsDurationSeconds("one two three four")).toBeCloseTo(4 / 2.4, 6);
+    expect(estimateTtsDurationSeconds("")).toBe(0);
+  });
+
+  it("fits effective duration to the estimate plus lead-in and tail", () => {
+    const short = estimateNarratedDurationSeconds(4, "one two three four");
+    expect(short.usesNarration).toBe(true);
+    expect(short.wordCount).toBe(4);
+    expect(short.estimatedDurationSeconds).toBe(4);
+    const long = estimateNarratedDurationSeconds(
+      2,
+      "one two three four five six seven eight nine ten",
+    );
+    expect(long.wordCount).toBe(10);
+    expect(long.estimatedTtsDurationSeconds).toBeCloseTo(10 / 2.4, 3);
+    expect(long.minDurationSeconds).toBeCloseTo(4.767, 3);
+    expect(long.estimatedDurationSeconds).toBeCloseTo(4.767, 3);
+    const none = estimateNarratedDurationSeconds(3, "   ");
+    expect(none.usesNarration).toBe(false);
+    expect(none.estimatedDurationSeconds).toBe(3);
+  });
+});
+
+describe("parallel render ffmpeg helpers", () => {
+  it("builds video-only segment args with the same H.264 params and closed GOP markers", () => {
+    const args = buildSegmentFfmpegArgs({ fps: 30, outPath: "segment-01.mp4" });
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-framerate",
+        "30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        "30",
+        "-x264-params",
+        "open-gop=0",
+        "-force_key_frames",
+        "expr:eq(n,0)",
+        "-an",
+      ]),
+    );
+    const vfIndex = args.indexOf("-vf");
+    expect(args[vfIndex + 1]).toBe("scale=in_range=full:out_range=tv,format=yuv420p");
+    expect(args[args.length - 1]).toBe("segment-01.mp4");
+  });
+
+  it("writes concat list entries with forward-slash paths", () => {
+    const segment = path.join("tmp", "segments", "segment-01.mp4");
+    const content = buildConcatListContent([segment]);
+    expect(content).toBe(`file '${path.resolve(segment).replace(/\\/g, "/")}'\n`);
+    expect(() => buildConcatListContent([])).toThrow(/at least one segment/);
+  });
+
+  it("concats segments with stream copy and muxes auto music like the single-worker path", () => {
+    const args = buildConcatFfmpegArgs({
+      outPath: "out.mp4",
+      concatListPath: "concat.txt",
+      musicMode: "auto",
+      musicWavPath: "music.wav",
+      totalDurationSeconds: 20,
+    });
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        "concat.txt",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-movflags",
+        "+faststart",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+      ]),
+    );
+    expect(args).not.toContain("-vf");
+    expect(args[args.indexOf("-c:v") + 1]).toBe("copy");
+    expect(args[args.length - 1]).toBe("out.mp4");
+  });
+
+  it("keeps the edge narration ducking filter complex in the concat pass", () => {
+    const args = buildConcatFfmpegArgs({
+      outPath: "out.mp4",
+      concatListPath: "concat.txt",
+      musicMode: "auto",
+      musicWavPath: "music.wav",
+      totalDurationSeconds: 20,
+      voiceoverMode: "edge",
+      narrationWavPath: "narration.wav",
+    });
+    const inputs = args.flatMap((token, index) => (token === "-i" ? [args[index + 1]] : []));
+    expect(inputs).toEqual(["concat.txt", "music.wav", "narration.wav"]);
+    const filter = args[args.indexOf("-filter_complex") + 1];
+    expect(filter).toContain("[1:a]aresample=48000,volume=0.035[music]");
+    expect(filter).toContain("[2:a]aresample=48000,asplit=2[voice][sidechain]");
+    expect(filter).toContain(
+      "[music][sidechain]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[ducked]",
+    );
+    expect(filter).toContain("amix=inputs=2");
+    expect(filter).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "copy",
+        "-ar",
+        "48000",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+      ]),
+    );
+  });
+
+  it("supports silent and voice-only concat muxes", () => {
+    const silent = buildConcatFfmpegArgs({
+      outPath: "out.mp4",
+      concatListPath: "concat.txt",
+      musicMode: "none",
+      totalDurationSeconds: 20,
+    });
+    expect(silent).toEqual(expect.arrayContaining(["-c:v", "copy", "-an"]));
+    expect(silent).not.toContain("-c:a");
+
+    const voiceOnly = buildConcatFfmpegArgs({
+      outPath: "out.mp4",
+      concatListPath: "concat.txt",
+      musicMode: "none",
+      totalDurationSeconds: 20,
+      voiceoverMode: "edge",
+      narrationWavPath: "narration.wav",
+    });
+    expect(voiceOnly).toEqual(
+      expect.arrayContaining([
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-af",
+        "loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-ar",
+        "48000",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+      ]),
+    );
+  });
+});
+
+describe("review hygiene helpers", () => {
+  it("matches only frame-*.png review frame names and names frames deterministically", () => {
+    expect(isReviewFrameFileName("frame-01-intro.png")).toBe(true);
+    expect(isReviewFrameFileName("frame-01.png")).toBe(true);
+    expect(isReviewFrameFileName("contact-sheet.png")).toBe(false);
+    expect(isReviewFrameFileName("frame-01-intro.png.bak")).toBe(false);
+    expect(isReviewFrameFileName("my-frame-01.png")).toBe(false);
+    expect(
+      selectStaleReviewFrameFiles([
+        "frame-02-b.png",
+        "contact-sheet.png",
+        "frame-01-a.png",
+        "notes.txt",
+      ]),
+    ).toEqual(["frame-01-a.png", "frame-02-b.png"]);
+    expect(reviewFrameFileName(0, "Intro")).toBe("frame-01-intro.png");
+    expect(reviewFrameFileName(16, "Workflows: Library & Visual Editor")).toBe(
+      "frame-17-workflows-library-visual-editor.png",
+    );
+  });
+
+  it("removes only stale frame-*.png files from the frames directory", () => {
+    const dir = makeTempDir();
+    const framesDir = path.join(dir, "frames");
+    fs.mkdirSync(framesDir);
+    for (const name of [
+      "frame-01-old.png",
+      "frame-17-workflows-live-run.png",
+      "contact-sheet.png",
+      "keep.jpg",
+      "frame-old.png.txt",
+    ]) {
+      fs.writeFileSync(path.join(framesDir, name), "x");
+    }
+    fs.mkdirSync(path.join(framesDir, "frame-dir.png"));
+    expect(cleanupStaleReviewFrames(framesDir)).toEqual([
+      "frame-01-old.png",
+      "frame-17-workflows-live-run.png",
+    ]);
+    expect(fs.readdirSync(framesDir).sort()).toEqual([
+      "contact-sheet.png",
+      "frame-dir.png",
+      "frame-old.png.txt",
+      "keep.jpg",
+    ]);
+    expect(cleanupStaleReviewFrames(path.join(dir, "missing"))).toEqual([]);
+  });
+
+  it("names and orders iteration archive directories", () => {
+    expect(iterationArchiveDirName(1)).toBe("iteration-1");
+    expect(iterationArchiveDirName(12)).toBe("iteration-12");
+    expect(() => iterationArchiveDirName(0)).toThrow(/positive integer/);
+    expect(isIterationArchiveDirName("iteration-2")).toBe(true);
+    expect(isIterationArchiveDirName("archive-1")).toBe(false);
+    expect(
+      selectIterationArchiveDirNames(["iteration-2", "other", "iteration-1"]),
+    ).toEqual(["iteration-1", "iteration-2"]);
+  });
+
+  it("plans archive numbers and metadata iteration numbers", () => {
+    expect(planIterationArchive()).toEqual({
+      shouldArchive: false,
+      archiveNumber: 1,
+      archiveDirName: "iteration-1",
+      iterationNumber: 1,
+    });
+    expect(
+      planIterationArchive({
+        hasExistingMetadata: true,
+        existingMetadataIteration: 1,
+        existingArchiveDirNames: [],
+      }),
+    ).toEqual({
+      shouldArchive: true,
+      archiveNumber: 1,
+      archiveDirName: "iteration-1",
+      iterationNumber: 2,
+    });
+    expect(
+      planIterationArchive({
+        hasExistingMetadata: true,
+        existingMetadataIteration: 2,
+        existingArchiveDirNames: ["iteration-1"],
+      }),
+    ).toEqual({
+      shouldArchive: true,
+      archiveNumber: 2,
+      archiveDirName: "iteration-2",
+      iterationNumber: 3,
+    });
+  });
+
+  it("archives metadata.json plus storyboard.json and never copies the MP4", () => {
+    const dir = makeTempDir();
+    const reviewDir = path.join(dir, "review");
+    fs.mkdirSync(reviewDir);
+    const metadataPath = path.join(reviewDir, "metadata.json");
+    fs.writeFileSync(metadataPath, JSON.stringify({ iteration: 1, output: "video.mp4" }));
+    fs.writeFileSync(path.join(reviewDir, "video.mp4"), "mp4-bytes");
+    const storyboardPath = path.join(dir, "storyboard.json");
+    fs.writeFileSync(storyboardPath, JSON.stringify({ title: "T" }));
+
+    const first = archiveReviewIteration({ reviewDir, storyboardPath });
+    expect(first.shouldArchive).toBe(true);
+    expect(first.archiveDir).toBe(path.join(dir, "iterations", "iteration-1"));
+    expect(first.iterationNumber).toBe(2);
+    expect(fs.readdirSync(first.archiveDir).sort()).toEqual(["metadata.json", "storyboard.json"]);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(first.archiveDir, "metadata.json"), "utf-8")),
+    ).toEqual({ iteration: 1, output: "video.mp4" });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(first.archiveDir, "storyboard.json"), "utf-8")),
+    ).toEqual({ title: "T" });
+
+    fs.writeFileSync(metadataPath, JSON.stringify({ iteration: 2 }));
+    const second = archiveReviewIteration({ reviewDir, storyboardPath });
+    expect(second.archiveDirName).toBe("iteration-2");
+    expect(second.iterationNumber).toBe(3);
+    expect(fs.readdirSync(second.archiveDir).sort()).toEqual(["metadata.json", "storyboard.json"]);
+  });
+
+  it("skips archiving when no review metadata exists yet", () => {
+    const dir = makeTempDir();
+    const reviewDir = path.join(dir, "review");
+    const storyboardPath = path.join(dir, "storyboard.json");
+    fs.writeFileSync(storyboardPath, "{}");
+    const result = archiveReviewIteration({ reviewDir, storyboardPath });
+    expect(result.shouldArchive).toBe(false);
+    expect(result.archiveDir).toBeNull();
+    expect(result.iterationNumber).toBe(1);
+    expect(fs.existsSync(path.join(dir, "iterations"))).toBe(false);
   });
 });

@@ -2371,6 +2371,21 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "storyboard prompt must require clip trim fields"
                 );
                 assert!(
+                    storyboard_prompt.contains("milestone timestamps")
+                        && storyboard_prompt.contains("one scene per distinct beat"),
+                    "storyboard prompt must anchor trims to manifest milestones and split beats into scenes"
+                );
+                assert!(
+                    storyboard_prompt.contains("Hard narration budget per scene")
+                        && storyboard_prompt.contains("2 words per second"),
+                    "storyboard prompt must state the per-scene narration budget against the trim window"
+                );
+                assert!(
+                    storyboard_prompt.contains("contact sheet")
+                        && storyboard_prompt.contains("milestone metadata first"),
+                    "storyboard prompt must tell the planner to inspect contact sheets and milestones first"
+                );
+                assert!(
                     storyboard_prompt.contains("roughly 4-12 seconds"),
                     "storyboard prompt must keep overview clips concise"
                 );
@@ -2460,6 +2475,53 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .any(|dep| dep == "write_storyboard"),
                     "check_storyboard_text must depend on write_storyboard"
                 );
+
+                let plan_check = find_step("check_storyboard_plan");
+                assert_eq!(plan_check.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    plan_check.title,
+                    "Verify Storyboard Plan Against Capture Manifest"
+                );
+                assert_eq!(plan_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(plan_check.timeout_seconds, Some(60));
+                let plan_command = plan_check.command.as_deref().unwrap_or("");
+                assert!(
+                    plan_command.contains("node scripts/promo-video/check-storyboard-plan.mjs"),
+                    "check_storyboard_plan must run the deterministic storyboard plan preflight"
+                );
+                assert!(
+                    plan_command.contains("steps.write_storyboard.outputs.storyboard_path"),
+                    "check_storyboard_plan must inspect the storyboard path from write_storyboard"
+                );
+                assert!(
+                    plan_command.contains("steps.capture_live_clips.outputs.manifest_path"),
+                    "check_storyboard_plan must inspect the live-clips manifest from capture_live_clips"
+                );
+                assert!(
+                    plan_command.contains("--voiceover \"${{ inputs.voiceover }}\""),
+                    "check_storyboard_plan must pass the voiceover mode input"
+                );
+                assert!(
+                    plan_command.contains("--voice \"${{ inputs.narration_voice }}\""),
+                    "check_storyboard_plan must pass the narration voice input"
+                );
+                assert_eq!(
+                    plan_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail"),
+                    "check_storyboard_plan must fail closed"
+                );
+                for dep in ["write_storyboard", "capture_live_clips"] {
+                    assert!(
+                        plan_check
+                            .depends_on
+                            .iter()
+                            .any(|d| d == dep),
+                        "check_storyboard_plan must depend on {dep}"
+                    );
+                }
                 let storyboard_stage = def
                     .stages
                     .iter()
@@ -2539,6 +2601,10 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .iter()
                     .position(|id| *id == "check_storyboard_text")
                     .expect("storyboard stage must contain check_storyboard_text");
+                let check_plan_idx = storyboard_step_ids
+                    .iter()
+                    .position(|id| *id == "check_storyboard_plan")
+                    .expect("storyboard stage must contain check_storyboard_plan");
                 let check_narration_idx = storyboard_step_ids
                     .iter()
                     .position(|id| *id == "check_narration_cache")
@@ -2548,8 +2614,12 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     "check_storyboard_text must run after write_storyboard"
                 );
                 assert!(
-                    check_storyboard_idx < check_narration_idx,
-                    "check_narration_cache must run after check_storyboard_text"
+                    check_storyboard_idx < check_plan_idx,
+                    "check_storyboard_plan must run after check_storyboard_text"
+                );
+                assert!(
+                    check_plan_idx < check_narration_idx,
+                    "check_narration_cache must run after check_storyboard_plan"
                 );
 
                 let render_step = find_step("render_promo_video");
@@ -2595,6 +2665,13 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .iter()
                         .any(|dep| dep == "check_storyboard_text"),
                     "render_promo_video must depend on check_storyboard_text"
+                );
+                assert!(
+                    render_step
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "check_storyboard_plan"),
+                    "render_promo_video must depend on check_storyboard_plan"
                 );
                 assert!(
                     render_step
@@ -2903,9 +2980,16 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_ffmpeg"));
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_narration_tools"));
                 assert!(prepare_step_idx("check_repo_root") < prepare_step_idx("check_node_deps"));
+                let workflow_step_idx = |step_id: &str| {
+                    all_steps
+                        .iter()
+                        .position(|s| s.id == step_id)
+                        .unwrap_or_else(|| panic!("step '{}' not found in workflow", step_id))
+                };
                 assert!(stage_idx("check_build") < stage_idx("capture_live_clips"));
                 assert!(stage_idx("capture_live_clips") < stage_idx("write_storyboard"));
-                assert!(stage_idx("write_storyboard") < stage_idx("render_promo_video"));
+                assert!(workflow_step_idx("write_storyboard") < workflow_step_idx("check_storyboard_plan"));
+                assert!(workflow_step_idx("check_storyboard_plan") < workflow_step_idx("render_promo_video"));
                 assert!(stage_idx("render_promo_video") < stage_idx("video_review_loop"));
                 assert!(stage_idx("video_review_loop") < stage_idx("promo_report"));
 
