@@ -109,7 +109,7 @@ describe("TeamworkMissionCard", () => {
     );
 
     expect(screen.getByRole("button", { name: /close board/i })).toBeInTheDocument();
-    expect(screen.getByText(/13K tok/i)).toBeInTheDocument();
+    expect(screen.getByText(/12\.5K tok/i)).toBeInTheDocument();
     expect(screen.getByText(/5\.0s/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle(/click to watch live worker activity/i));

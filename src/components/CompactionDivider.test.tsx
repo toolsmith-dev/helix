@@ -33,7 +33,7 @@ describe("CompactionDivider", () => {
 
     expect(
       screen.getByRole("separator", {
-        name: /Context compacted 142K to 19K tokens/i,
+        name: /Context compacted 142K to 18\.5K tokens/i,
       }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Retained key design decisions.")).toBeNull();
