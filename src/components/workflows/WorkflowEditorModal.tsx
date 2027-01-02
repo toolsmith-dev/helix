@@ -2207,6 +2207,7 @@ export function WorkflowEditorModal({
                       <WorkflowAgentModelFields
                         idPrefix="workflow-meta-default"
                         actorKey="team-defaults"
+                        selectAffordance
                         resetKey={`${definition.id}:${definition.version}:team`}
                         agentConnections={agentConnections}
                         explicitAgentConnectionId={

@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   Bot,
   Check,
+  ChevronDown,
   Loader2,
   Plus,
   Search,
@@ -141,6 +142,8 @@ export interface UnifiedModelPickerProps {
   hideManageAgents?: boolean;
   /** Hide the empty/local-only entry in the left rail (e.g. when a specific Cloud ACP agent must be selected). */
   hideEmptyAgentOption?: boolean;
+  /** Render the trigger as a bordered select control with a chevron (matching SearchableConfigSelect) for form-style fields. */
+  selectAffordance?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -175,6 +178,7 @@ export default function UnifiedModelPicker({
   emptyModelLabel = null,
   hideManageAgents = false,
   hideEmptyAgentOption = false,
+  selectAffordance = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -1162,7 +1166,12 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 h-7 px-1.5 sm:px-2 rounded-lg hover:bg-accent/70 text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0"
+        className={cn(
+          "inline-flex items-center gap-1.5 px-1.5 sm:px-2 rounded-lg text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0",
+          selectAffordance
+            ? "h-8 border border-input bg-background hover:bg-accent"
+            : "h-7 hover:bg-accent/70",
+        )}
         data-testid="unified-model-picker-trigger"
         data-telemetry-tooltip={telemetryTooltip || undefined}
         title={(() => {
@@ -1230,6 +1239,12 @@ export default function UnifiedModelPicker({
           <span className="text-muted-foreground font-normal shrink-0 truncate max-w-[140px] sm:max-w-[200px]">
             · {triggerSummary}
           </span>
+        )}
+        {selectAffordance && (
+          <ChevronDown
+            className="h-3.5 w-3.5 opacity-80 shrink-0 ml-auto"
+            aria-hidden="true"
+          />
         )}
       </button>
 

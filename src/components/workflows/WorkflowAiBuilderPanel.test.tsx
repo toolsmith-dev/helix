@@ -217,6 +217,35 @@ describe("WorkflowAiBuilderPanel", () => {
     probeAgentConfigOptionsMock.mockResolvedValue(modelThinkingCatalog);
   });
 
+  it("renders all three starter examples with clamped 2-line previews in the empty state", () => {
+    renderPanel();
+
+    const emptyState = screen.getByTestId("workflow-ai-empty-state");
+    const starters = within(emptyState).getAllByTestId(/^workflow-ai-starter-/);
+    expect(starters.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "workflow-ai-starter-ci-gate",
+      "workflow-ai-starter-parallel-pr",
+      "workflow-ai-starter-bugfix-verify",
+    ]);
+    expect(starters[2]).toHaveTextContent("Bug repro -> fix -> verify");
+
+    // The prompt preview must be line-clamped to 2 lines: `.block` is emitted
+    // after `.line-clamp-2` in Tailwind's stylesheet, so combining both
+    // disables the clamp and inflates each card enough to push the third
+    // starter under the composer at the default desktop panel height.
+    for (const starter of starters) {
+      const preview = starter.querySelectorAll("span > span")[1] as HTMLElement;
+      expect(preview.className).toContain("line-clamp-2");
+      expect(preview.className.split(/\s+/)).not.toContain("block");
+    }
+
+    fireEvent.click(starters[2]);
+    const textarea = screen.getByTestId(
+      "workflow-ai-prompt-textarea",
+    ) as HTMLTextAreaElement;
+    expect(textarea.value).toContain("reproduces the bug with an inverted shell check");
+  });
+
   it("shows generating state, live repair progress events, and a structured result card", async () => {
     let resolveGenerate!: (value: GeneratedWorkflowResult) => void;
     generateWorkflowWithAiMock.mockImplementationOnce(

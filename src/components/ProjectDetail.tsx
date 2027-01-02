@@ -62,6 +62,7 @@ import {
   updateSkill,
 } from "../api";
 import { isLocalBackend } from "../backend";
+import { useHorizontalScrollFade } from "../hooks/useHorizontalScrollFade";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import PullRequestsPanel from "./sourceControl/PullRequestsPanel";
 import IssuesPanel from "./sourceControl/IssuesPanel";
@@ -188,6 +189,7 @@ export default function ProjectDetail({
   const [isCreatingLocalSession, setIsCreatingLocalSession] = useState(false);
   const isCreatingAnySession = externalIsCreatingSession || isCreatingLocalSession;
   const [activeTab, setActiveTab] = useState<ProjectTab>("sessions");
+  const [tabStripRef, tabStripOverflow] = useHorizontalScrollFade<HTMLDivElement>();
   const [sourceControl, setSourceControl] = useState<ProjectSourceControl | null>(null);
   const [scProvider, setScProvider] = useState("github");
   const [scHost, setScHost] = useState("github.com");
@@ -896,7 +898,12 @@ export default function ProjectDetail({
         <div
           role="tablist"
           aria-label="Project sections"
-          className="flex items-center gap-1 border-b border-border overflow-x-auto no-scrollbar"
+          data-testid="project-detail-tab-strip"
+          ref={tabStripRef}
+          className={cn(
+            "flex items-center gap-1 border-b border-border overflow-x-auto no-scrollbar",
+            tabStripOverflow && "helix-scroll-mask-fade-right",
+          )}
         >
           {[
             {

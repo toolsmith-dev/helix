@@ -604,8 +604,8 @@
       "modeRefine": "Aktuellen verfeinern",
       "agentDefault": "Standard-Agent",
       "promptAria": "Beschreibe den zu erstellenden oder zu verfeinernden Workflow",
-      "placeholderGenerate": "Beschreibe den gewünschten Workflow (z. B. Repo-Tests ausführen, Freigabe pausieren, parallel umsetzen, PR öffnen)…",
-      "placeholderRefine": "Beschreibe, wie dieser Workflow verfeinert werden soll (z. B. Shell-Prüfung vor PR hinzufügen oder Schleifen-Limit anpassen)…",
+      "placeholderGenerate": "Beschreibe den Workflow (z. B. Tests ausführen, PR öffnen)…",
+      "placeholderRefine": "Beschreibe die Verfeinerung (z. B. Shell-Prüfung hinzufügen)…",
       "keyboardHint": "Strg/Cmd + Enter zum Generieren · Esc zum Einklappen",
       "tryLabel": "Beispiele:",
       "starters": {

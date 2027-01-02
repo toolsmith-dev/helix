@@ -17171,7 +17171,7 @@ export default function SessionView({
                           onMouseEnter={() => setSelectedSlashIndex(idx)}
                           onClick={() => selectSlashWorkflow(wf)}
                           className={cn(
-                            "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                            "w-full flex flex-col items-stretch gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
                             isSelected
                               ? "bg-accent text-accent-foreground"
                               : "hover:bg-accent/60",
@@ -17523,9 +17523,12 @@ export default function SessionView({
             data-testid="readonly-child-session-footer"
             className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground min-w-0"
           >
-            <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-              <Users className="h-3.5 w-3.5 shrink-0 text-loop" />
-              <span className="truncate" title={readOnlyChildFooterTooltip}>
+            <span className="inline-flex items-start gap-1.5 min-w-0 max-w-full">
+              <Users
+                className="h-3.5 w-3.5 shrink-0 text-loop mt-0.5"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words" title={readOnlyChildFooterTooltip}>
                 Read-only subtask output — control this run from the{" "}
                 {onOpenSession && session.parent_session_id ? (
                   <button
@@ -17538,21 +17541,27 @@ export default function SessionView({
                 ) : (
                   "parent session"
                 )}
-                {readOnlyChildAgentName
-                  ? t("teamwork:readOnlyFooter.agent", {
+                {readOnlyChildAgentName ? (
+                  <span className="hidden sm:inline">
+                    {t("teamwork:readOnlyFooter.agent", {
                       name: readOnlyChildAgentName,
-                    })
-                  : null}
-                {readOnlyChildModel
-                  ? t("teamwork:readOnlyFooter.model", {
+                    })}
+                  </span>
+                ) : null}
+                {readOnlyChildModel ? (
+                  <span className="hidden sm:inline">
+                    {t("teamwork:readOnlyFooter.model", {
                       name: readOnlyChildModel,
-                    })
-                  : null}
-                {readOnlyChildThinking
-                  ? t("teamwork:readOnlyFooter.thinking", {
+                    })}
+                  </span>
+                ) : null}
+                {readOnlyChildThinking ? (
+                  <span className="hidden sm:inline">
+                    {t("teamwork:readOnlyFooter.thinking", {
                       level: readOnlyChildThinking,
-                    })
-                  : null}
+                    })}
+                  </span>
+                ) : null}
                 {!readOnlyChildAgentName &&
                 !readOnlyChildModel &&
                 !readOnlyChildThinking
@@ -20027,7 +20036,10 @@ export default function SessionView({
             {sidePanelTab === "files" ||
             sidePanelTab === "terminal" ||
             sidePanelTab === "screen" ||
-            sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
+            sidePanelTab === "launcher" ||
+            (sidePanelTab === "captain-log" && isCaptainSession)
+              ? null
+              : sidePanelTab === "console" ? (
               <AcpConsolePanel
                 entries={consoleEntries}
                 sessionId={session.id}

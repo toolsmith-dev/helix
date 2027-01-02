@@ -576,6 +576,46 @@ describe("SessionView (panels, browser & git)", () => {
     expect(within(sidePanel).getByText("README.md")).toBeVisible();
   });
 
+  it("does not mount the ACP log panel beneath the Captain Internal Log tab", async () => {
+    const user = userEvent.setup();
+    render(
+      <SessionView
+        session={{ ...baseSession, session_kind: "captain" }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Toggle side panel" }),
+    );
+    const sidePanel = await screen.findByRole("complementary");
+    await user.click(
+      within(
+        within(sidePanel).getByLabelText("Side panel launcher"),
+      ).getByRole("button", { name: /Captain Internal Log/i }),
+    );
+
+    expect(
+      within(sidePanel).getByTestId("captain-internal-log-panel"),
+    ).toBeInTheDocument();
+    expect(
+      within(sidePanel).queryByText("No ACP traffic yet."),
+    ).not.toBeInTheDocument();
+
+    // The ACP Log tab still renders AcpLogPanel on its own when selected.
+    await user.click(
+      within(sidePanel).getByRole("button", { name: "Add side panel tab" }),
+    );
+    await user.click(
+      within(
+        within(sidePanel).getByLabelText("Side panel launcher"),
+      ).getByRole("button", { name: /ACP Log/i }),
+    );
+    expect(
+      within(sidePanel).getByText("No ACP traffic yet."),
+    ).toBeInTheDocument();
+  });
+
   it("distinguishes the session close button tooltip from the side panel collapse button", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

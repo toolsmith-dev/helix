@@ -85,4 +85,40 @@ describe("ChatMacrosSettingsPanel", () => {
       expect(api.deleteChatMacro).toHaveBeenCalledWith("m1");
     });
   });
+
+  it("offers the Add Macro CTA in the section header and opens the dialog", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listChatMacros).mockResolvedValue([]);
+
+    render(<ChatMacrosSettingsPanel />);
+
+    expect(
+      await screen.findByRole("button", { name: /Add your first macro/i }),
+    ).toBeInTheDocument();
+    const headerButton = screen.getByTestId("macros-add-header-btn");
+    expect(headerButton).toHaveTextContent(/Add Macro/i);
+
+    await user.click(headerButton);
+    expect(screen.getByRole("dialog", { name: /Add macro/i })).toBeInTheDocument();
+  });
+
+  it("does not duplicate the Add Macro CTA when macros already exist", async () => {
+    vi.mocked(api.listChatMacros).mockResolvedValue([
+      {
+        id: "m1",
+        trigger: "ship",
+        description: "",
+        template: "ship it",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<ChatMacrosSettingsPanel />);
+
+    expect(await screen.findByText("!ship")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /^Add Macro$/i }),
+    ).toHaveLength(1);
+  });
 });

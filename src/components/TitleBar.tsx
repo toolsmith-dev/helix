@@ -466,7 +466,7 @@ export default function TitleBar({
                         <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground" />
                         <span>{t("navigation:titleBar.newQuickChat")}</span>
                       </span>
-                      <span className="text-[10px] font-mono text-muted-foreground">
+                      <span className="hidden md:inline text-[10px] font-mono text-muted-foreground">
                         {newChatShortcut}
                       </span>
                     </button>
@@ -501,7 +501,7 @@ export default function TitleBar({
                         <Settings className="h-3.5 w-3.5 text-muted-foreground" />
                         <span>{t("navigation:titleBar.settings")}</span>
                       </span>
-                      <span className="text-[10px] font-mono text-muted-foreground">
+                      <span className="hidden md:inline text-[10px] font-mono text-muted-foreground">
                         {settingsShortcut}
                       </span>
                     </button>

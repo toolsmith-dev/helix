@@ -604,8 +604,8 @@
       "modeRefine": "优化当前草稿",
       "agentDefault": "默认智能体",
       "promptAria": "描述要构建或优化的工作流",
-      "placeholderGenerate": "描述你想要的工作流（例如：运行仓库测试、暂停等待人工审批、并行实现并创建 PR）…",
-      "placeholderRefine": "描述如何优化当前工作流（例如：在 PR 阶段前增加 Shell 检查或调整循环重试次数）…",
+      "placeholderGenerate": "描述工作流（例如：运行测试、创建 PR）…",
+      "placeholderRefine": "描述优化方式（例如：添加 Shell 检查）…",
       "keyboardHint": "Ctrl/Cmd + Enter 生成 · Esc 折叠",
       "tryLabel": "快捷模板：",
       "starters": {

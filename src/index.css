@@ -436,6 +436,19 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
   );
 }
 
+.helix-scroll-mask-fade-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    black calc(100% - 1.75rem),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    black calc(100% - 1.75rem),
+    transparent
+  );
+}
+
 .helix-dag-border-beam {
   padding: 1.5px;
   background: conic-gradient(

@@ -574,6 +574,23 @@ describe("WorkflowLibraryView", () => {
     expect(container.querySelectorAll("select")).toHaveLength(0);
   });
 
+  it("shows a right-edge scroll fade on the category strip only when categories overflow", () => {
+    renderControlled();
+    const strip = screen.getByTestId("workflow-library-category-strip");
+    expect(strip.className).not.toContain("helix-scroll-mask-fade-right");
+
+    Object.defineProperty(strip, "scrollWidth", {
+      value: 900,
+      configurable: true,
+    });
+    Object.defineProperty(strip, "clientWidth", {
+      value: 390,
+      configurable: true,
+    });
+    fireEvent.scroll(strip);
+    expect(strip.className).toContain("helix-scroll-mask-fade-right");
+  });
+
   it("filters workflows accurately by source tab, category pill, and search query, with clear-filters recovery", () => {
     renderControlled();
 

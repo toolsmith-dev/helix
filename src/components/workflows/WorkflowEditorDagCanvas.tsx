@@ -470,7 +470,10 @@ export function WorkflowEditorDagCanvas({
 
         {/* Kind-specific Body */}
         {step.kind === "check" && step.command && (
-          <div className="font-mono text-[10px] text-success bg-success/[0.06] border border-success/25 rounded-md px-2 py-1 truncate">
+          <div
+            title={step.command}
+            className="font-mono text-[10px] text-success bg-success/[0.06] border border-success/25 rounded-md px-2 py-1 line-clamp-2 break-words"
+          >
             {step.command}
           </div>
         )}

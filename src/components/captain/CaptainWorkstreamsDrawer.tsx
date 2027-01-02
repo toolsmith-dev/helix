@@ -1575,7 +1575,7 @@ export default function CaptainWorkstreamsDrawer({
               <span
                 data-testid={`captain-workstream-watching-label-${ws.sessionId}`}
                 title={ws.nextWakeupLabel.trim()}
-                className="text-[10.5px] font-mono text-muted-foreground/85 truncate min-w-0 flex-1"
+                className="text-[10.5px] font-mono text-muted-foreground/85 truncate min-w-0 flex-1 max-md:whitespace-normal max-md:line-clamp-2 max-md:break-words"
               >
                 {ws.nextWakeupLabel.trim()}
               </span>
@@ -1588,7 +1588,7 @@ export default function CaptainWorkstreamsDrawer({
           <p
             data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
             title={ws.queueReasonDetail}
-            className="mt-1 pl-4 text-[11px] leading-snug text-indigo-600/90 dark:text-indigo-300/90 truncate"
+            className="mt-1 pl-4 text-[11px] leading-snug text-indigo-600/90 dark:text-indigo-300/90 truncate max-md:whitespace-normal max-md:line-clamp-2 max-md:break-words"
           >
             {ws.queueReasonDetail}
           </p>

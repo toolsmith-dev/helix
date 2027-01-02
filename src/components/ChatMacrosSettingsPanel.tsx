@@ -145,6 +145,15 @@ export default function ChatMacrosSettingsPanel() {
             to substitute extra text you type after the macro chip.
           </p>
         </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={openAddModal}
+          data-testid="macros-add-header-btn"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          {t("macros.addMacro")}
+        </Button>
       </div>
 
       {!isModalOpen && error && (
@@ -161,12 +170,6 @@ export default function ChatMacrosSettingsPanel() {
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             {t("macros.savedMacros", { count: macros.length })}
           </h4>
-          {macros.length > 0 && (
-            <Button type="button" size="sm" onClick={openAddModal}>
-              <Plus className="h-3.5 w-3.5" />
-              {t("macros.addMacro")}
-            </Button>
-          )}
         </div>
 
         {loading ? (

@@ -72,6 +72,8 @@ export interface WorkflowAgentModelFieldsProps {
   diagnostics?: ActorFieldDiagnostics;
   isReadOnly?: boolean;
   stacked?: boolean;
+  /** Render the AGENT & MODEL picker trigger with a bordered select affordance + chevron. */
+  selectAffordance?: boolean;
 }
 
 function trimmedValue(raw: string | null | undefined): string | null {
@@ -140,6 +142,7 @@ export function WorkflowAgentModelFields({
   diagnostics,
   isReadOnly = false,
   stacked = false,
+  selectAffordance = false,
 }: WorkflowAgentModelFieldsProps) {
   const { t } = useTranslation("workflows");
 
@@ -576,6 +579,7 @@ export function WorkflowAgentModelFields({
         className={cn("min-w-0", stacked && "w-full")}
       >
         <UnifiedModelPicker
+          selectAffordance={selectAffordance}
           agents={pickerAgents}
           selectedAgentId={agentSelectValue}
           isConnectingAgent={

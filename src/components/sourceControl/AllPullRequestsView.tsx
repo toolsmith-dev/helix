@@ -49,6 +49,7 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import PrFilterPresetsMenu from "./PrFilterPresetsMenu";
 import {
   DEFAULT_PR_FILTER_STATE,
@@ -139,6 +140,8 @@ export default function AllPullRequestsView({
 
   // Queue & filter state
   const [queue, setQueue] = useState<PrQueueId>(DEFAULT_PR_FILTER_STATE.queue);
+  const [queueStripRef, queueStripOverflow] =
+    useHorizontalScrollFade<HTMLDivElement>();
   const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">(
     DEFAULT_PR_FILTER_STATE.stateFilter,
   );
@@ -1221,7 +1224,12 @@ export default function AllPullRequestsView({
           <div
             role="tablist"
             aria-label={t("pullRequests.queues.ariaLabel")}
-            className="flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap"
+            data-testid="pr-queue-tab-strip"
+            ref={queueStripRef}
+            className={cn(
+              "flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap",
+              queueStripOverflow && "helix-scroll-mask-fade-right",
+            )}
           >
             {queueTabs.map((tab) => {
               const active = queue === tab.id;
@@ -1816,7 +1824,7 @@ export default function AllPullRequestsView({
                                         item.repoPath,
                                       )} → ${pr.baseBranch}`}
                                       className={cn(
-                                        "font-mono truncate",
+                                        "font-mono break-words",
                                         selectedItem
                                           ? "max-w-[240px]"
                                           : "max-w-[380px] md:max-w-[480px] xl:max-w-[600px]",

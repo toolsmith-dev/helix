@@ -1199,7 +1199,7 @@ export default function BackendSwitcherPanel({
               <Server className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold text-foreground truncate">
+              <h2 className="text-sm sm:text-base font-semibold text-foreground break-words">
                 {t("modals:backends.title")}
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -1355,18 +1355,17 @@ export default function BackendSwitcherPanel({
                       </div>
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={activeId === "local" ? "secondary" : "default"}
-                    onClick={() => selectBackend("local")}
-                    disabled={activeId === "local"}
-                    className="h-7 px-3 text-xs shrink-0"
-                  >
-                    {activeId === "local"
-                      ? t("modals:backends.active")
-                      : t("modals:backends.switch")}
-                  </Button>
+                  {activeId !== "local" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      onClick={() => selectBackend("local")}
+                      className="h-7 px-3 text-xs shrink-0"
+                    >
+                      {t("modals:backends.switch")}
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -1437,7 +1436,7 @@ export default function BackendSwitcherPanel({
                             </Badge>
                           )}
                         </div>
-                        <div className="text-xs text-muted-foreground font-mono truncate">
+                        <div className="text-xs text-muted-foreground font-mono break-words">
                           {r.url || "(empty URL)"}
                         </div>
                         {!urlCheck.ok && (
@@ -1448,23 +1447,23 @@ export default function BackendSwitcherPanel({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={activeId === r.id ? "secondary" : "default"}
-                        onClick={() => selectBackend(r.id)}
-                        disabled={activeId === r.id || isInvalidUrl}
-                        title={
-                          isInvalidUrl
-                            ? "Fix the server URL before switching"
-                            : undefined
-                        }
-                        className="h-7 px-3 text-xs"
-                      >
-                        {activeId === r.id
-                          ? t("modals:backends.active")
-                          : t("modals:backends.switch")}
-                      </Button>
+                      {activeId !== r.id && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          onClick={() => selectBackend(r.id)}
+                          disabled={isInvalidUrl}
+                          title={
+                            isInvalidUrl
+                              ? "Fix the server URL before switching"
+                              : undefined
+                          }
+                          className="h-7 px-3 text-xs"
+                        >
+                          {t("modals:backends.switch")}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="ghost"
@@ -1763,7 +1762,7 @@ export default function BackendSwitcherPanel({
           {activeRemote && activeRemoteValid && (
             <section className="space-y-2.5 border-t border-border pt-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground truncate">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground break-words min-w-0">
                   Devices Paired to {activeRemote.name}
                 </h3>
                 <Button

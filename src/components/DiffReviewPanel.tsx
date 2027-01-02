@@ -3009,9 +3009,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   onClick={() =>
                     setCollapsed((prev) => ({ ...prev, [entry.path]: !isCollapsed }))
                   }
-                  className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2.5 md:py-1.5 text-left"
+                  className="flex min-w-0 flex-1 flex-wrap basis-1/2 items-center justify-between gap-x-2 gap-y-1 px-2.5 py-2.5 md:py-1.5 text-left"
                 >
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="flex min-w-[10rem] flex-1 basis-1/2 items-center gap-1.5">
                     {isCollapsed ? (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     ) : (
@@ -3021,7 +3021,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     <span className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-1.5">
                       <span
                         className={cn(
-                          "truncate font-mono text-[11px] font-medium",
+                          "min-w-[8rem] truncate font-mono text-[11px] font-medium",
                           isViewed ? "text-muted-foreground line-through" : "text-foreground",
                         )}
                       >
@@ -3045,7 +3045,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       )}
                     </span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                  <span className="flex shrink-0 items-center gap-1.5 ms-auto font-mono text-[11px]">
                     {fileDraftNotes.length > 0 && (
                       <span
                         title={t("diffReview.fileRow.draftNotesTitle", {

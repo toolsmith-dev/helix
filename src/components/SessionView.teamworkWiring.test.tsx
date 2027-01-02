@@ -111,7 +111,7 @@ describe("SessionView teamwork auto-scroll wiring", () => {
         "Agent: Antigravity · Model: Gemini 4 Neon · Thinking: High",
       );
     });
-    const summarySpan = footer.querySelector("span.truncate");
+    const summarySpan = footer.querySelector("span[title]");
     expect(summarySpan).not.toBeNull();
     expect(summarySpan).toHaveAttribute(
       "title",

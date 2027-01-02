@@ -998,4 +998,40 @@ describe("TitleBar", () => {
       window.removeEventListener("keydown", parentKeydownSpy);
     }
   });
+
+  it("hides keyboard shortcut glyphs in the Helix app menu on mobile/touch viewports", async () => {
+    const user = userEvent.setup();
+    render(
+      <TitleBar
+        uiMode="simple"
+        onOpenSettings={vi.fn()}
+        onNewQuickChat={vi.fn()}
+      />,
+    );
+
+    const logoMenuBtn = screen.getByRole("button", { name: "Helix menu" });
+    vi.spyOn(logoMenuBtn, "getBoundingClientRect").mockReturnValue({
+      top: 2,
+      bottom: 42,
+      left: 6,
+      right: 46,
+      width: 40,
+      height: 40,
+      x: 6,
+      y: 2,
+      toJSON: () => ({}),
+    });
+
+    await user.click(logoMenuBtn);
+    const menu = screen.getByTestId("helix-app-menu");
+
+    for (const itemName of [/New Quick Chat/i, /^Settings/i]) {
+      const item = within(menu).getByRole("menuitem", { name: itemName });
+      const hint = item.querySelector("span.font-mono");
+      expect(hint).not.toBeNull();
+      // Responsive hiding keeps Ctrl glyphs desktop-only (hidden below md).
+      expect(hint?.className).toContain("hidden");
+      expect(hint?.className).toContain("md:inline");
+    }
+  });
 });

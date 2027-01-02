@@ -604,8 +604,8 @@
       "modeRefine": "Refining Current",
       "agentDefault": "Default Agent",
       "promptAria": "Describe the workflow to build or refine",
-      "placeholderGenerate": "Describe the workflow you want (e.g., run repo tests, pause for approval, implement in parallel, open PR)…",
-      "placeholderRefine": "Describe how to refine this workflow (e.g., add a shell check before the PR stage or adjust loop retries)…",
+      "placeholderGenerate": "Describe the workflow (e.g., run tests, open PR)…",
+      "placeholderRefine": "Describe the refinement (e.g., add a shell check)…",
       "keyboardHint": "Ctrl/Cmd + Enter to generate · Esc to collapse",
       "tryLabel": "Starters:",
       "starters": {

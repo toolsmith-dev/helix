@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import {
   AlertTriangle,
   Bug,
@@ -941,6 +942,9 @@ export function WorkflowLibraryView({
     },
   ];
 
+  const [categoryStripRef, categoryStripOverflow] =
+    useHorizontalScrollFade<HTMLDivElement>();
+
   return (
     <div
       data-testid="workflow-library-view"
@@ -1134,7 +1138,12 @@ export function WorkflowLibraryView({
         <div
           role="group"
           aria-label={tWf("library.categories.ariaLabel")}
-          className="flex items-center flex-nowrap gap-1.5 min-w-0 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          data-testid="workflow-library-category-strip"
+          ref={categoryStripRef}
+          className={cn(
+            "flex items-center flex-nowrap gap-1.5 min-w-0 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            categoryStripOverflow && "helix-scroll-mask-fade-right",
+          )}
         >
           {FIXED_CATEGORY_KEYS.map((catKey) => {
             const active = categoryFilter === catKey;
@@ -1440,7 +1449,7 @@ export function WorkflowLibraryView({
                   />
                   <div className="relative z-10 flex flex-1 flex-col gap-3 min-w-0">
                   {/* Card Header */}
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-2.5 min-w-0">
+                  <div className="flex flex-col gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
                         {getCategoryIcon(workflow.category)}
@@ -1458,7 +1467,7 @@ export function WorkflowLibraryView({
                       )}
                     </div>
 
-                    <div className="flex items-center flex-wrap gap-1.5 min-w-0 sm:justify-end sm:shrink-0">
+                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                       {cardProjectName && workflow.projectId && (
                         <span
                           data-testid={`workflow-card-project-${workflow.slug}`}

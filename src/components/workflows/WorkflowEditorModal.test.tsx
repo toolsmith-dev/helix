@@ -695,6 +695,21 @@ describe("WorkflowEditorModal", () => {
     expect(yamlArea.value).toContain("pnpm test && cargo test --workspace");
   });
 
+  it("exposes the full shell command of check nodes via a title tooltip", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+      />,
+    );
+
+    const command = "pnpm test && cargo nextest";
+    const commandNode = screen.getByText(command);
+    expect(commandNode).toHaveAttribute("title", command);
+  });
+
   it("supports + Add Stage and Remove Step mutations with live YAML sync", async () => {
     render(
       <WorkflowEditorModal

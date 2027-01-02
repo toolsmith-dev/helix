@@ -959,4 +959,44 @@ describe("BackendSwitcherPanel", () => {
       vi.useRealTimers();
     }
   });
+
+  it("omits the redundant Active action button on the active backend card", () => {
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "r-active",
+          name: "QA Mock",
+          url: "http://127.0.0.1:5599",
+          token: "t1",
+          os: "windows",
+        },
+        {
+          id: "r-idle",
+          name: "Linux Box",
+          url: "http://10.0.0.5:7878",
+          token: "t2",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "r-active");
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    // Active status pill remains; the duplicate disabled "Active" button is gone.
+    expect(screen.getByText("Active")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^Active$/i }),
+    ).not.toBeInTheDocument();
+    // Inactive remote and local cards still expose an enabled Switch action.
+    expect(
+      screen.getAllByRole("button", { name: /^Switch$/i }),
+    ).toHaveLength(2);
+  });
 });

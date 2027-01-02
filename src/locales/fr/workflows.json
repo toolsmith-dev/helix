@@ -604,8 +604,8 @@
       "modeRefine": "Affinage en cours",
       "agentDefault": "Agent par défaut",
       "promptAria": "Décrivez le workflow à créer ou affiner",
-      "placeholderGenerate": "Décrivez le workflow souhaité (ex. : exécuter les tests, pause de validation, implémentation parallèle, ouvrir une PR)…",
-      "placeholderRefine": "Décrivez comment affiner ce workflow (ex. : ajouter un contrôle Shell avant la PR ou ajuster les passes de boucle)…",
+      "placeholderGenerate": "Décrivez le workflow (ex. : exécuter les tests, ouvrir une PR)…",
+      "placeholderRefine": "Décrivez l'affinage (ex. : ajouter un contrôle Shell)…",
       "keyboardHint": "Ctrl/Cmd + Entrée pour générer · Échap pour réduire",
       "tryLabel": "Exemples :",
       "starters": {

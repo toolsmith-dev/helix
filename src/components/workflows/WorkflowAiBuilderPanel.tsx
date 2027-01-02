@@ -335,6 +335,33 @@ export function WorkflowAiBuilderPanel({
   const promptRef = useRef("");
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showThreadScrollCue, setShowThreadScrollCue] = useState(false);
+
+  useEffect(() => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      setShowThreadScrollCue(
+        el.scrollHeight - el.scrollTop - el.clientHeight > 4,
+      );
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    resizeObserver?.observe(el);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(update)
+        : null;
+    mutationObserver?.observe(el, { childList: true, subtree: true });
+    return () => {
+      el.removeEventListener("scroll", update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, []);
   const activeTurnIdRef = useRef<string | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
@@ -1682,7 +1709,9 @@ export function WorkflowAiBuilderPanel({
         </div>
       )}
 
+      <div className="relative min-h-0 flex-1 flex flex-col">
       <div
+        ref={threadScrollRef}
         data-testid="workflow-ai-chat-thread"
         role="log"
         aria-label={t("editor.aiBuilder.threadAria")}
@@ -1693,7 +1722,7 @@ export function WorkflowAiBuilderPanel({
         {!hasTurns ? (
           <div
             data-testid="workflow-ai-empty-state"
-            className="flex flex-col items-center gap-3 px-1 py-4 text-center"
+            className="flex flex-col items-center gap-2 px-1 pt-2 pb-3 text-center"
           >
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-loop/30 bg-loop/10 text-loop">
               <Sparkles className="h-5 w-5" aria-hidden="true" />
@@ -1710,7 +1739,7 @@ export function WorkflowAiBuilderPanel({
                   : t("editor.aiBuilder.emptyBodyGenerate")}
               </p>
             </div>
-            <div className="w-full space-y-1.5 text-left">
+            <div className="w-full space-y-1 text-left">
               <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                 {t("editor.aiBuilder.starterHeading")}
               </div>
@@ -1725,7 +1754,7 @@ export function WorkflowAiBuilderPanel({
                     setPromptError(null);
                     textareaRef.current?.focus();
                   }}
-                  className="flex w-full items-start gap-2 rounded-lg border border-border bg-background px-2.5 py-2 text-left transition-colors hover:border-loop/40 hover:bg-loop/10 cursor-pointer disabled:opacity-50 min-w-0"
+                  className="flex w-full items-start gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-left transition-colors hover:border-loop/40 hover:bg-loop/10 cursor-pointer disabled:opacity-50 min-w-0"
                 >
                   <Sparkles
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-loop"
@@ -1735,7 +1764,7 @@ export function WorkflowAiBuilderPanel({
                     <span className="block text-[11px] font-semibold text-foreground">
                       {chip.label}
                     </span>
-                    <span className="mt-0.5 block line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">
+                    <span className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">
                       {chip.prompt}
                     </span>
                   </span>
@@ -1747,6 +1776,14 @@ export function WorkflowAiBuilderPanel({
           turns.map(renderTurn)
         )}
         <div ref={threadEndRef} aria-hidden="true" className="h-px w-full" />
+      </div>
+      {showThreadScrollCue && (
+        <div
+          aria-hidden="true"
+          data-testid="workflow-ai-thread-scroll-fade"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 helix-scroll-fade-bottom"
+        />
+      )}
       </div>
 
       <div className="shrink-0 space-y-1.5 border-t border-border bg-background/70 px-3 py-2.5">
