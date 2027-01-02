@@ -24,6 +24,7 @@
  *     [--width 1920] [--height 1080] [--browser <path>] [--require-clips] [--keep-temp]
  */
 
+import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -63,6 +64,9 @@ const MAX_SCENES = 20;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_CLIP_EXTENSIONS = new Set([".mp4", ".mov", ".m4v", ".webm"]);
+// Normalize full-range Chrome JPEG frames into standard limited-range yuv420p
+// so the published MP4 reports pix_fmt=yuv420p (color_range=tv).
+const VIDEO_FILTER_ARGS = ["-vf", "scale=in_range=full:out_range=tv,format=yuv420p"];
 
 export const PALETTES = {
   dark: {
@@ -281,6 +285,42 @@ export function promoFilenameFromTitle(title) {
     filenameSlug = lastDash > 0 ? capped.slice(0, lastDash) : capped;
   }
   return `${filenameSlug}.mp4`;
+}
+
+/**
+ * Unique temp MP4 beside the canonical output so ffmpeg never writes directly
+ * to the published path. A partial or corrupted encode can never be exposed,
+ * and concurrent renders cannot interleave bytes into the same file.
+ */
+export function makeTempOutputPath(outPath) {
+  const resolved = path.resolve(outPath);
+  const dir = path.dirname(resolved);
+  const ext = path.extname(resolved) || ".mp4";
+  const base = path.basename(resolved, ext);
+  const token = `${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+  return path.join(dir, `.${base}.${token}.tmp${ext}`);
+}
+
+/**
+ * Atomically promote the verified temp render to the canonical output path.
+ * Retries briefly to ride out transient Windows file-sharing violations.
+ */
+export function publishRenderedFile(tempPath, outPath, { attempts = 5, delayMs = 200 } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      fs.renameSync(tempPath, outPath);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt < attempts - 1 && delayMs > 0) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+      }
+    }
+  }
+  throw new Error(
+    `Failed to publish rendered video to ${outPath}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+  );
 }
 
 function requireNonEmptyString(value, label) {
@@ -686,6 +726,21 @@ export function computeNarratedTimeline(
       tailSeconds,
     }),
   );
+  // A live clip scene can only play frames inside its trim window. If TTS
+  // stretches the scene past that window the tail would freeze on the last
+  // frame, so reject it here instead of silently rendering a static tail.
+  for (const [index, scene] of storyboard.scenes.entries()) {
+    if (!scene.clip || scene.clipEndSeconds === null || scene.clipStartSeconds === null) continue;
+    const availableSeconds = scene.clipEndSeconds - scene.clipStartSeconds;
+    const effectiveSeconds = sceneCalcs[index].effectiveDurationSeconds;
+    if (effectiveSeconds > availableSeconds + 1e-6) {
+      throw new Error(
+        `Scene "${scene.id}" narration needs ${effectiveSeconds.toFixed(3)}s but its live clip trim window ` +
+          `${scene.clipStartSeconds}s-${scene.clipEndSeconds}s is only ${availableSeconds.toFixed(3)}s; ` +
+          `shorten the narration or widen the trim window so the clip never freezes`,
+      );
+    }
+  }
   const outroCalc = computeEffectiveDuration(
     storyboard.outro.durationSeconds,
     outroClip.durationSeconds,
@@ -829,6 +884,7 @@ export function buildFfmpegArgs({
     args.push("-map", "0:v:0");
     if (musicMode !== "none") args.push("-map", "1:a:0");
     args.push(
+      ...VIDEO_FILTER_ARGS,
       "-c:v",
       "libx264",
       "-preset",
@@ -868,6 +924,7 @@ export function buildFfmpegArgs({
   // ducked under speech with sidechaincompress and restored in pauses, then
   // the mix is loudness-normalized / peak-controlled.
   const videoCodecArgs = [
+    ...VIDEO_FILTER_ARGS,
     "-c:v",
     "libx264",
     "-preset",
@@ -1026,6 +1083,36 @@ export function measureAudioLoudness(filePath, { ffmpeg = "ffmpeg" } = {}) {
     throw new Error(`ffmpeg loudness measurement failed (code ${res.status}): ${res.stderr}`);
   }
   return parseLoudnormJson(res.stderr);
+}
+
+/** Fully decode the rendered video with ffmpeg to prove every frame is intact before publishing. */
+export function verifyVideoDecodes(filePath, { ffmpeg = "ffmpeg" } = {}) {
+  const res = spawnSync(
+    ffmpeg,
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-xerror",
+      "-i",
+      filePath,
+      "-map",
+      "0:v:0",
+      "-f",
+      "null",
+      "-",
+    ],
+    { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (res.error) {
+    throw new Error(`ffmpeg decode verification failed: ${res.error.message || res.error}`);
+  }
+  const stderr = String(res.stderr ?? "").trim();
+  if (res.status !== 0 || stderr) {
+    throw new Error(
+      `Rendered video failed H.264 decode verification (code ${res.status}): ${stderr || "unknown decode error"}`,
+    );
+  }
 }
 
 function mimeForImage(filePath) {
@@ -1789,6 +1876,8 @@ async function main(argv) {
   let browser = null;
   let cdp = null;
   let ffmpeg = null;
+  let tempOutPath = null;
+  let published = false;
 
   try {
     let narrationWavPath = null;
@@ -1834,6 +1923,7 @@ async function main(argv) {
     });
 
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    tempOutPath = makeTempOutputPath(outPath);
     const htmlPath = path.join(tempDir, "render.html");
     fs.writeFileSync(
       htmlPath,
@@ -1877,7 +1967,7 @@ async function main(argv) {
 
     const ffmpegArgs = buildFfmpegArgs({
       fps,
-      outPath,
+      outPath: tempOutPath,
       musicMode: music.mode,
       musicWavPath,
       customTrackPath: music.trackPath,
@@ -1935,11 +2025,11 @@ async function main(argv) {
     if (ffmpegCode !== 0) {
       throw new Error(`ffmpeg failed (code ${ffmpegCode}):\n${stderr}`);
     }
-    if (!fs.existsSync(outPath)) {
-      throw new Error(`ffmpeg did not produce the output file: ${outPath}`);
+    if (!fs.existsSync(tempOutPath)) {
+      throw new Error(`ffmpeg did not produce the temp output file: ${tempOutPath}`);
     }
 
-    const probe = probeVideo(outPath);
+    const probe = probeVideo(tempOutPath);
     if (
       !Number.isFinite(probe.durationSeconds) ||
       Math.abs(probe.durationSeconds - videoDurationSeconds) > Math.max(0.5, 2 / fps)
@@ -1948,6 +2038,9 @@ async function main(argv) {
         `Rendered duration ${probe.durationSeconds}s does not match expected ${videoDurationSeconds}s`,
       );
     }
+    verifyVideoDecodes(tempOutPath);
+    publishRenderedFile(tempOutPath, outPath);
+    published = true;
 
     let voiceoverMetadata = null;
     if (opts.voiceover === "edge") {
@@ -2039,6 +2132,11 @@ async function main(argv) {
         ffmpeg.stdin.destroy();
       } catch {}
       killChild(ffmpeg);
+    }
+    if (tempOutPath && !published) {
+      try {
+        fs.rmSync(tempOutPath, { force: true });
+      } catch {}
     }
     if (cdp) {
       try {
