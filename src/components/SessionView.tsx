@@ -202,6 +202,10 @@ import { buildTimelineMessagesWithTeamworkPrompt } from "./teamwork/TeamworkGoal
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
 } from "./teamwork/TeamworkMissionCard";
+import {
+  resolveInlineGateTask,
+  workflowGateIdentity,
+} from "../utils/workflowGateIdentity";
 import TeamworkRunDurationBadge from "./teamwork/TeamworkRunDurationBadge";
 import TeamPresetModal from "./teamwork/TeamPresetModal";
 import { getRoleVisualMeta } from "./teamwork/roleVisualMeta";
@@ -12634,6 +12638,16 @@ export default function SessionView({
     captainNotificationsLoaded,
   });
 
+  // Only treat the inline workflow gate as rendered while its mission card is
+  // actually in the chat timeline (the DAG canvas tab replaces the stream).
+  const inlineVisibleGateIdentities = useMemo(() => {
+    if (!activeTeamworkRun || teamworkCanvasTab === "dag") return [];
+    const gateTask = resolveInlineGateTask(activeTeamworkRun, teamworkTasks);
+    return gateTask
+      ? [workflowGateIdentity(activeTeamworkRun.id, gateTask.id)]
+      : [];
+  }, [activeTeamworkRun, teamworkTasks, teamworkCanvasTab]);
+
   // Allow NeedsAttentionDrawer to route same-session Captain milestone actions
   // through handleTriggerCaptainSuggestedAction so the reply back-link pill &
   // in-thread acted state stay 100% in sync.
@@ -16487,6 +16501,7 @@ export default function SessionView({
                 totalPendingAttentionCount ??
                 captainPendingActions.allItems.length
               }
+              inlineVisibleGateIdentities={inlineVisibleGateIdentities}
               onOpenAllDrawer={onOpenNeedsAttentionDrawer}
               onJumpToMessage={(messageId, notificationId) => {
                 if (messageId) {

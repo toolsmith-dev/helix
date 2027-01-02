@@ -8949,6 +8949,9 @@ function App() {
                 onOpenIssues={() => openIssuesInboxTab()}
                 onOpenCommandPalette={() => setShowPalette(true)}
                 onOpenSettings={() => openSettings("chat")}
+                onOpenMemory={() => setShowMemory(true)}
+                onOpenMcpServers={() => setShowMcpServers(true)}
+                onOpenImportSessions={() => setShowImportSessions(true)}
                 darkMode={darkMode}
                 onToggleDarkMode={() => setDarkMode(!darkMode)}
                 prBadgeCount={prReviewBadgeCount}

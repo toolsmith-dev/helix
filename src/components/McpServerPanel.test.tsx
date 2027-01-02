@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import McpServerPanel from "./McpServerPanel";
 import * as api from "../api";
@@ -169,17 +169,36 @@ describe("McpServerPanel", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("explains why MCP servers are useful in the empty state", async () => {
+  it("explains why MCP servers are useful in the empty state with direction-neutral copy", async () => {
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     render(<McpServerPanel onClose={vi.fn()} />);
 
     expect(
       await screen.findByText("Connect external tools via MCP"),
     ).toBeInTheDocument();
+    const emptyCopy = screen.getByText(
+      /Give agents access to local files, GitHub, databases, or custom APIs/i,
+    );
+    expect(emptyCopy).toHaveTextContent("Pick a preset to get started.");
+    expect(emptyCopy.textContent).not.toMatch(/on the right/i);
+  });
+
+  it("portals above the mobile bottom navigation (z-[60]) and keeps the submit action in a sticky footer", async () => {
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    render(<McpServerPanel onClose={vi.fn()} />);
+
+    const dialog = await screen.findByRole("dialog", { name: "MCP Servers" });
+    expect(dialog.className).toContain("z-[60]");
+    expect(dialog.parentElement).toBe(document.body);
+
+    const footer = screen.getByTestId("mcp-submit-footer");
+    expect(footer.className).toContain("sticky");
+    expect(footer.className).toContain("bottom-0");
+    expect(footer.className).toContain("border-t");
+    expect(footer.className).toContain("border-border");
+    expect(footer.className).toContain("bg-card");
     expect(
-      screen.getByText(
-        /Give agents access to local files, GitHub, databases, or custom APIs/i,
-      ),
+      within(footer).getByRole("button", { name: "Add MCP Server" }),
     ).toBeInTheDocument();
   });
 

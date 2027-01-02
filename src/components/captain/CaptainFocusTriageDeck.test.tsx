@@ -714,6 +714,121 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
       "Ready to Merge PR #368?",
     );
   });
+
+  it("auto-collapses when the active card duplicates an inline workflow gate, while manual expansion and actions stay intact", async () => {
+    const user = userEvent.setup();
+    const onResolveGate = vi.fn().mockResolvedValue(undefined);
+    const gateItem = makeItem({
+      id: "workflow_gate:gate-1",
+      tier: 0,
+      kind: "workflow_gate",
+      filterBucket: "permissions",
+      title: "Ready to Merge PR #368?",
+      summary: "All stages passed.",
+      suggestedActions: [],
+      captainMessageKind: null,
+      workflowGatePayload: {
+        runId: "run-368",
+        taskId: "gate-1",
+        taskKey: "merge_gate",
+        title: "Ready to Merge PR #368?",
+        prompt: "Review before merge.",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T02:00:00Z",
+      },
+    });
+
+    render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-inline-gate"
+        items={[gateItem]}
+        inlineVisibleGateIdentities={["run-368:gate-1"]}
+        onResolveWorkflowGate={onResolveGate}
+      />,
+    );
+
+    // Same runId/taskId as the inline gate → compact chip by default.
+    expect(screen.getByTestId("focus-deck-minimized-chip")).toHaveTextContent(
+      "Ready to Merge PR #368?",
+    );
+    expect(
+      screen.queryByTestId("captain-focus-triage-deck"),
+    ).not.toBeInTheDocument();
+
+    // Manual expansion restores the full deck with actions intact.
+    await user.click(screen.getByTestId("focus-deck-expand-btn"));
+    expect(screen.getByTestId("captain-focus-triage-deck")).toBeInTheDocument();
+    expect(screen.getByTestId("focus-deck-action-0")).toHaveTextContent(
+      "Approve & Merge",
+    );
+    await user.click(screen.getByTestId("focus-deck-action-0"));
+    expect(onResolveGate).toHaveBeenCalledWith(gateItem, "approve", undefined);
+  });
+
+  it("keeps the deck expanded for non-matching gates and other pending action items", () => {
+    const gateItem = makeItem({
+      id: "workflow_gate:gate-99",
+      tier: 0,
+      kind: "workflow_gate",
+      filterBucket: "permissions",
+      title: "Ready to Merge PR #999?",
+      suggestedActions: [],
+      captainMessageKind: null,
+      workflowGatePayload: {
+        runId: "run-999",
+        taskId: "gate-99",
+        taskKey: "merge_gate",
+        title: "Ready to Merge PR #999?",
+        prompt: "Review before merge.",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [],
+        availableActions: {
+          approve: { enabled: true, label: "Approve" },
+          requestChanges: { enabled: false, label: "Request Changes" },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T02:00:00Z",
+      },
+    });
+
+    const { rerender } = render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-other-gate"
+        items={[gateItem]}
+        inlineVisibleGateIdentities={["run-368:gate-1"]}
+        onResolveWorkflowGate={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("captain-focus-triage-deck")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("focus-deck-minimized-chip"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <CaptainFocusTriageDeck
+        sessionId="cap-other-item"
+        items={[makeItem({ id: "item-other", title: "Other pending item" })]}
+        inlineVisibleGateIdentities={["run-368:gate-1"]}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("captain-focus-triage-deck")).toBeInTheDocument();
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Other pending item",
+    );
+  });
 });
 
 describe("formatTriageCardText", () => {

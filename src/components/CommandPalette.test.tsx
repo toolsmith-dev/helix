@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CommandPalette from "./CommandPalette";
 import type { Project, Session, SessionSearchHit } from "../types";
@@ -629,5 +629,148 @@ describe("CommandPalette", () => {
     await user.click(screen.getByText("Import External Sessions"));
     expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("pads the desktop list, keeps primary labels untruncated, and exposes full subtitle tooltips", () => {
+    render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenIssues={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const list = screen.getByTestId("command-palette-list");
+    expect(list.className).toContain("overflow-auto");
+    expect(list.className).toContain("pb-3");
+
+    const issuesLabel = screen.getByText("Open Issues & Work Items");
+    expect(issuesLabel.className).not.toContain("truncate");
+    expect(issuesLabel.className).toContain("break-words");
+    const rowHeader = issuesLabel.closest("button")?.firstElementChild;
+    expect(rowHeader?.className).toContain("sm:flex-row");
+    expect(rowHeader?.className).toContain("sm:justify-between");
+
+    const subtitle = screen.getByText(
+      "Browse and triage issues across all projects",
+    );
+    expect(subtitle).toHaveAttribute(
+      "title",
+      "Browse and triage issues across all projects",
+    );
+    expect(subtitle.className).toContain("truncate");
+    expect(subtitle.className).toContain("sm:max-w-[180px]");
+    expect(subtitle.className).not.toContain("max-w-[180px] shrink-0");
+
+    // Simulated overflow shows the bottom fade + scroll cue and hides it again
+    // once the list is scrolled to the end.
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 320,
+    });
+    fireEvent.scroll(list);
+    const fade = screen.getByTestId("command-palette-scroll-fade");
+    expect(fade.className).toContain("helix-scroll-fade-bottom");
+    expect(screen.getByTestId("command-palette-scroll-cue")).toHaveTextContent(
+      "More results below",
+    );
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      value: 580,
+    });
+    fireEvent.scroll(list);
+    expect(
+      screen.queryByTestId("command-palette-scroll-fade"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("uses short mobile copy, hides shortcut hints, stacks row metadata, and keeps full-width subtitles on narrow viewports", () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("max-width: 639px"),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      render(
+        <CommandPalette
+          projects={[project]}
+          sessionsByProject={{ p1: [] }}
+          standaloneSessions={[quickSession]}
+          onSelectProject={vi.fn()}
+          onSelectSession={vi.fn()}
+          onNewQuickChat={vi.fn()}
+          onOpenAgents={vi.fn()}
+          onOpenBackends={vi.fn()}
+          onOpenIssues={vi.fn()}
+          onJumpToNextAttentionTab={vi.fn()}
+          attentionTabCount={4}
+          attentionShortcutLabel="Ctrl+Shift+A"
+          onClose={vi.fn()}
+        />,
+      );
+
+      const search = screen.getByLabelText(
+        "Search commands, projects, and chats",
+      );
+      expect(search).toHaveAttribute(
+        "placeholder",
+        "Search commands or chats...",
+      );
+
+      expect(screen.getByText("4 tabs")).toBeInTheDocument();
+      expect(
+        screen.queryByText("4 tabs · Ctrl+Shift+A"),
+      ).not.toBeInTheDocument();
+      const escHint = screen.getByText("Esc");
+      expect(escHint.className).toContain("hidden");
+      expect(escHint.className).toContain("sm:inline-block");
+
+      const list = screen.getByTestId("command-palette-list");
+      expect(list.className).toContain("pb-3");
+
+      const issuesLabel = screen.getByText("Open Issues & Work Items");
+      expect(issuesLabel.className).not.toContain("truncate");
+      const rowHeader = issuesLabel.closest("button")?.firstElementChild;
+      expect(rowHeader?.className).toContain("flex-col");
+      expect(rowHeader?.className).toContain("sm:flex-row");
+
+      const subtitle = screen.getByText(
+        "Browse and triage issues across all projects",
+      );
+      expect(subtitle).toHaveAttribute(
+        "title",
+        "Browse and triage issues across all projects",
+      );
+      expect(subtitle.className.split(" ")).not.toContain("max-w-[180px]");
+      expect(subtitle.className).toContain("sm:max-w-[180px]");
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

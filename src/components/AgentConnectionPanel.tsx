@@ -2900,13 +2900,13 @@ export default function AgentConnectionPanel({
                       key={conn.id}
                       className="group rounded-xl border border-border/70 bg-card/40 hover:border-border transition-colors px-3.5 py-2.5 space-y-1.5"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex items-center gap-2 min-w-0 flex-wrap">
                           <AgentIcon
                             agent={conn}
                             className="h-4 w-4 shrink-0"
                           />
-                          <span className="font-medium text-sm truncate">
+                          <span className="font-medium text-sm min-w-0 max-w-full break-words sm:truncate">
                             {conn.name}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-mono shrink-0">
@@ -2961,7 +2961,7 @@ export default function AgentConnectionPanel({
                               </button>
                             )}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1 flex-wrap sm:flex-nowrap sm:shrink-0">
                           {conn.is_default ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 text-[10px] font-medium">
                               <Star className="h-2.5 w-2.5 fill-current" />
@@ -2972,7 +2972,7 @@ export default function AgentConnectionPanel({
                               size="xs"
                               variant="ghost"
                               onClick={() => makeDefault(conn.id)}
-                              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                              className="h-8 px-2 text-[11px] text-muted-foreground hover:text-foreground opacity-100 transition-opacity sm:h-6 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
                             >
                               Set default
                             </Button>
@@ -2996,8 +2996,8 @@ export default function AgentConnectionPanel({
                               onClick={() => setAuthenticatingAgent(conn)}
                               className={
                                 lastTest?.needsAuth || (lastTest && !lastTest.ok)
-                                  ? "h-6 px-2 text-[11px]"
-                                  : "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                                  ? "h-8 px-2 text-[11px] sm:h-6"
+                                  : "h-8 px-2 text-[11px] text-muted-foreground hover:text-foreground sm:h-6"
                               }
                             >
                               <KeyRound className="h-3 w-3" />
@@ -3014,7 +3014,7 @@ export default function AgentConnectionPanel({
                             aria-label={`Test ${conn.name}`}
                             disabled={testingAgentId === conn.id}
                             onClick={() => runAgentTest(conn.id)}
-                            className="h-6 px-2 text-[11px]"
+                            className="h-8 px-2 text-[11px] sm:h-6"
                           >
                             <FlaskConical className="h-3 w-3" />
                             {testingAgentId === conn.id ? "Testing…" : "Test"}
@@ -3025,7 +3025,7 @@ export default function AgentConnectionPanel({
                             aria-label="Edit"
                             title="Edit agent"
                             onClick={() => startEditing(conn)}
-                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                            className="h-8 w-8 text-muted-foreground hover:text-foreground sm:h-6 sm:w-6"
                           >
                             <Pencil className="h-3 w-3" />
                           </Button>
@@ -3034,7 +3034,7 @@ export default function AgentConnectionPanel({
                             variant="ghost"
                             aria-label="Delete"
                             title="Delete agent"
-                            className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive sm:h-6 sm:w-6"
                             onClick={() => remove(conn.id)}
                           >
                             <Trash2 className="h-3 w-3" />

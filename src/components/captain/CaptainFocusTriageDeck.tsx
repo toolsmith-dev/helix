@@ -30,6 +30,7 @@ import type {
   WorkflowGateDecision,
 } from "../../types";
 import type { PendingActionItem, PendingActionKind } from "../../hooks/usePendingActions";
+import { pendingItemGateIdentity } from "../../utils/workflowGateIdentity";
 
 const ALL_CAUGHT_UP_MS = 1800;
 
@@ -110,6 +111,11 @@ export interface CaptainFocusTriageDeckProps {
   sessionId: string;
   items: PendingActionItem[];
   totalPendingCount?: number;
+  /**
+   * Gate identities (runId:taskId) currently rendered inline in the chat stream.
+   * When the active card is the same gate, the deck auto-collapses to its chip.
+   */
+  inlineVisibleGateIdentities?: readonly string[];
   onOpenAllDrawer?: () => void;
   onJumpToMessage?: (
     messageId: string | null,
@@ -194,6 +200,7 @@ export default function CaptainFocusTriageDeck({
   sessionId,
   items,
   totalPendingCount,
+  inlineVisibleGateIdentities,
   onOpenAllDrawer,
   onJumpToMessage,
   onTriggerSuggestedAction,
@@ -204,8 +211,8 @@ export default function CaptainFocusTriageDeck({
 }: CaptainFocusTriageDeckProps) {
   const { t } = useTranslation(["captain", "common", "inbox"]);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [minimized, setMinimized] = useState<boolean>(
-    () => minimizedBySession.get(sessionId) ?? prefersMinimizedOnNarrowViewport(),
+  const [userMinimized, setUserMinimized] = useState<boolean | null>(
+    () => minimizedBySession.get(sessionId) ?? null,
   );
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
     prefersMinimizedOnNarrowViewport(),
@@ -259,21 +266,13 @@ export default function CaptainFocusTriageDeck({
     return undefined;
   }, []);
 
-  // Follow viewport changes unless the user already chose an explicit state for this session.
-  useEffect(() => {
-    if (minimizedBySession.has(sessionId)) return;
-    setMinimized(isNarrowViewport);
-  }, [isNarrowViewport, sessionId]);
-
   // Sync minimized state when switching sessions
   useEffect(() => {
     if (clearedTimerRef.current !== null) {
       window.clearTimeout(clearedTimerRef.current);
       clearedTimerRef.current = null;
     }
-    setMinimized(
-      minimizedBySession.get(sessionId) ?? prefersMinimizedOnNarrowViewport(),
-    );
+    setUserMinimized(minimizedBySession.get(sessionId) ?? null);
     setActiveIndex(0);
     setReplyOpen(false);
     setReplyDraft("");
@@ -325,7 +324,7 @@ export default function CaptainFocusTriageDeck({
 
     // Queue reached 0: clear persisted minimized state
     minimizedBySession.delete(sessionId);
-    setMinimized(false);
+    setUserMinimized(null);
     setReplyOpen(false);
     setReplyDraft("");
 
@@ -345,7 +344,7 @@ export default function CaptainFocusTriageDeck({
 
   const setMinimizedPersisted = useCallback(
     (next: boolean) => {
-      setMinimized(next);
+      setUserMinimized(next);
       if (visibleItems.length > 0) {
         minimizedBySession.set(sessionId, next);
       }
@@ -358,6 +357,21 @@ export default function CaptainFocusTriageDeck({
       ? Math.min(activeIndex, visibleItems.length - 1)
       : 0;
   const currentItem = visibleItems[clampedIndex] ?? null;
+
+  // Auto-collapse the docked deck when the active card duplicates a workflow
+  // gate already rendered inline in the chat stream; an explicit user toggle
+  // (expand or collapse) always wins for this session.
+  const inlineGateIdentityKey = (inlineVisibleGateIdentities ?? []).join("|");
+  const inlineGateIdentities = useMemo(
+    () => new Set(inlineGateIdentityKey ? inlineGateIdentityKey.split("|") : []),
+    [inlineGateIdentityKey],
+  );
+  const currentGateIdentity = pendingItemGateIdentity(currentItem);
+  const duplicatesInlineGate = Boolean(
+    currentGateIdentity && inlineGateIdentities.has(currentGateIdentity),
+  );
+  const minimized =
+    userMinimized ?? (isNarrowViewport || duplicatesInlineGate);
 
   // Reset inline reply draft when active card changes
   const currentItemId = currentItem?.id ?? null;

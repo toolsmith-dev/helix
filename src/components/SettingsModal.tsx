@@ -4269,7 +4269,7 @@ export default function SettingsModal({
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
           <div className="flex items-center gap-2 min-w-0">
             {scopedFooterNote ? (
-              <span className="hidden md:inline text-[11px] text-muted-foreground truncate">
+              <span className="hidden md:inline text-[11px] text-muted-foreground leading-snug">
                 {scopedFooterNote}
               </span>
             ) : null}

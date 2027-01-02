@@ -427,6 +427,15 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
   );
 }
 
+.helix-scroll-fade-bottom {
+  background-image: linear-gradient(
+    to top,
+    hsl(var(--card)) 0%,
+    hsl(var(--card) / 0.85) 45%,
+    hsl(var(--card) / 0) 100%
+  );
+}
+
 .helix-dag-border-beam {
   padding: 1.5px;
   background: conic-gradient(

@@ -5,6 +5,7 @@
     "skipSetup": "Einrichtung überspringen",
     "closeAria": "Einrichtungsassistent schließen",
     "stepsAria": "Einrichtungsschritte",
+    "scrollMore": "Weitere Optionen unten",
     "steps": {
       "connectAgents": "Agents verbinden",
       "chooseWorkspace": "Arbeitsbereich wählen",

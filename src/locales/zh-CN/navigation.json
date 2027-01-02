@@ -214,6 +214,8 @@
     "triggerTooltip": "搜索项目、对话或命令 ({{shortcut}})",
     "searchAriaLabel": "搜索命令、项目和对话",
     "searchPlaceholder": "搜索命令、对话或消息内容...",
+    "searchPlaceholderShort": "搜索命令或对话...",
+    "scrollMore": "下方还有更多结果",
     "moveSessionAriaLabel": "搜索目标项目",
     "moveSessionPlaceholder": "将“{{title}}”移动到...",
     "backToCommands": "返回命令列表",

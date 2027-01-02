@@ -446,11 +446,40 @@ describe("FirstRunWizardModal", () => {
     expect(fullAgents.className).toContain("hidden sm:inline");
     const compactAgents = within(stepper).getByText("Agents");
     expect(compactAgents.className).toContain("sm:hidden");
+    expect(compactAgents.className).not.toContain("truncate");
     expect(within(stepper).getByText("Mode")).toBeInTheDocument();
     expect(within(stepper).getByText("Project")).toBeInTheDocument();
     expect(
       screen.getByTestId("first-run-wizard-modal").className,
     ).toContain("max-h-[calc(100dvh-1.5rem)]");
+
+    // Step 1 body reserves bottom breathing room above the sticky footer, and
+    // the footer carries a theme-token top border + inset shadow scroll affordance.
+    const wizardBody = screen.getByTestId("wizard-body");
+    expect(wizardBody.className).toContain("pb-6");
+    expect(wizardBody.className).toContain("sm:pb-7");
+    const wizardFooter = screen.getByTestId("wizard-footer");
+    expect(wizardFooter.className).toContain("border-t");
+    expect(wizardFooter.className).toContain("border-border");
+    expect(wizardFooter.className).toContain("shadow-inner");
+
+    // Simulated scrollable body renders the bottom fade + "More options below"
+    // cue above the sticky footer.
+    Object.defineProperty(wizardBody, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(wizardBody, "clientHeight", {
+      configurable: true,
+      value: 500,
+    });
+    fireEvent.scroll(wizardBody);
+    expect(screen.getByTestId("wizard-scroll-fade").className).toContain(
+      "helix-scroll-fade-bottom",
+    );
+    expect(screen.getByTestId("wizard-scroll-cue")).toHaveTextContent(
+      "More options below",
+    );
 
     await user.click(screen.getByTestId("wizard-next-button"));
     await screen.findByTestId("wizard-step-2");

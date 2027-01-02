@@ -5,6 +5,7 @@
     "skipSetup": "Skip setup",
     "closeAria": "Close setup wizard",
     "stepsAria": "Setup steps",
+    "scrollMore": "More options below",
     "steps": {
       "connectAgents": "Connect agents",
       "chooseWorkspace": "Choose workspace",

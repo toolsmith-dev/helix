@@ -5,6 +5,7 @@
     "skipSetup": "跳过设置",
     "closeAria": "关闭设置向导",
     "stepsAria": "设置步骤",
+    "scrollMore": "下方还有更多选项",
     "steps": {
       "connectAgents": "连接智能体",
       "chooseWorkspace": "选择工作区",

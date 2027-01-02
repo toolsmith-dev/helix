@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   Compass,
   Download,
   FolderOpen,
@@ -754,6 +755,37 @@ export default function FirstRunWizardModal({
 }: FirstRunWizardModalProps) {
   const { t } = useTranslation("modals");
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showBodyScrollCue, setShowBodyScrollCue] = useState(false);
+
+  // Signal when the wizard body has more content below the fold so mobile users
+  // know connector cards / trailing controls continue past the viewport edge.
+  useEffect(() => {
+    const el = bodyScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      setShowBodyScrollCue(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    resizeObserver?.observe(el);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(update)
+        : null;
+    mutationObserver?.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => {
+      el.removeEventListener("scroll", update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [step]);
 
   // Step 1 state: connectors + default Captain agent & model
   const [configuredAgents, setConfiguredAgents] = useState<AgentConnection[]>(
@@ -1344,7 +1376,7 @@ export default function FirstRunWizardModal({
         {/* Stepper */}
         <div
           aria-label={t("firstRun.stepsAria")}
-          className="px-5 py-2.5 bg-muted/25 border-b border-border/60 flex items-center gap-1.5 sm:gap-2 shrink-0"
+          className="px-4 sm:px-5 py-2.5 bg-muted/25 border-b border-border/60 flex items-center gap-1 sm:gap-2 shrink-0"
         >
           {STEPS.map((s, idx) => {
             const isActive = step === s.id;
@@ -1352,7 +1384,7 @@ export default function FirstRunWizardModal({
             return (
               <div
                 key={s.id}
-                className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0"
+                className="flex items-center gap-1 sm:gap-2 flex-1 min-w-0"
               >
                 <button
                   type="button"
@@ -1361,7 +1393,7 @@ export default function FirstRunWizardModal({
                   }}
                   disabled={s.id > step}
                   className={cn(
-                    "flex items-center gap-2 text-xs font-medium transition-colors min-w-0",
+                    "flex items-center gap-1.5 sm:gap-2 text-xs font-medium transition-colors min-w-0",
                     isActive
                       ? "text-foreground"
                       : isCompleted
@@ -1402,9 +1434,14 @@ export default function FirstRunWizardModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div
+            ref={bodyScrollRef}
+            data-testid="wizard-body"
+            className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-6 sm:px-5 sm:pt-4 sm:pb-7"
+          >
           {step === 1 && (
-            <div data-testid="wizard-step-1" className="space-y-4">
+            <div data-testid="wizard-step-1" className="space-y-3 sm:space-y-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">
@@ -1444,7 +1481,7 @@ export default function FirstRunWizardModal({
                   <span>{t("firstRun.step1.scanning")}</span>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
                   {connectorCards.map((card) => {
                     const isChecked =
                       card.connectedAgent !== null
@@ -1466,7 +1503,7 @@ export default function FirstRunWizardModal({
                           }
                         }}
                         className={cn(
-                          "group rounded-lg border p-3 transition-all cursor-pointer flex flex-col gap-2 select-none",
+                          "group rounded-lg border p-2.5 sm:p-3 transition-all cursor-pointer flex flex-col gap-1.5 sm:gap-2 select-none",
                           isChecked
                             ? "border-primary/60 bg-primary/5 shadow-xs"
                             : "border-border/70 bg-background/60 hover:border-border hover:bg-muted/30",
@@ -1558,7 +1595,7 @@ export default function FirstRunWizardModal({
               )}
 
               {/* Default Captain agent & model picker */}
-              <div className="rounded-lg border border-border/70 bg-muted/20 p-3.5 space-y-3">
+              <div className="rounded-lg border border-border/70 bg-muted/20 p-3 sm:p-3.5 space-y-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <Sparkles className="h-3.5 w-3.5 text-primary" />
                   {t("firstRun.step1.defaultCaptainHeading")}
@@ -1841,7 +1878,26 @@ export default function FirstRunWizardModal({
               </p>
             </div>
           )}
+          </div>
+          {showBodyScrollCue && (
+            <div
+              aria-hidden="true"
+              data-testid="wizard-scroll-fade"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-6 helix-scroll-fade-bottom"
+            />
+          )}
         </div>
+
+        {showBodyScrollCue && (
+          <div
+            data-testid="wizard-scroll-cue"
+            aria-hidden="true"
+            className="shrink-0 flex items-center justify-center gap-1 py-0.5 bg-card text-[10px] font-medium text-muted-foreground"
+          >
+            <ChevronDown className="h-3 w-3 shrink-0" />
+            <span>{t("firstRun.scrollMore")}</span>
+          </div>
+        )}
 
         {/* Footer */}
         {step === 3 ? (
@@ -1892,7 +1948,10 @@ export default function FirstRunWizardModal({
             </Button>
           </div>
         ) : (
-          <div className="px-5 py-3.5 border-t border-border/70 bg-muted/15 flex items-center justify-between gap-2 shrink-0">
+          <div
+            data-testid="wizard-footer"
+            className="px-4 sm:px-5 py-3.5 border-t border-border bg-muted/15 shadow-inner flex items-center justify-between gap-2 shrink-0"
+          >
             <div>
               {step > 1 && (
                 <Button

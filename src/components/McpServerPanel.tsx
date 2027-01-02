@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronDown,
@@ -760,9 +761,9 @@ export default function McpServerPanel({
     }
   };
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="MCP Servers"
@@ -807,7 +808,7 @@ export default function McpServerPanel({
                 </p>
                 <p className="text-xs text-muted-foreground">
                   Give agents access to local files, GitHub, databases, or custom
-                  APIs. Pick a preset on the right to get started.
+                  APIs. Pick a preset to get started.
                 </p>
               </div>
             ) : (
@@ -993,7 +994,10 @@ export default function McpServerPanel({
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <form
+            onSubmit={handleSubmit}
+            className="p-5 pb-0 flex flex-col gap-3.5"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-medium">
                 {editingId ? "Edit MCP Server" : "Add MCP Server"}
@@ -1295,7 +1299,10 @@ export default function McpServerPanel({
 
             {error && <p className="text-xs text-destructive">{error}</p>}
 
-            <div className="flex justify-end gap-2 pt-1">
+            <div
+              data-testid="mcp-submit-footer"
+              className="sticky bottom-0 -mx-5 mt-auto flex justify-end gap-2 border-t border-border bg-card px-5 py-3 shadow-inner"
+            >
               <Button type="submit" disabled={isSaving}>
                 {isSaving
                   ? "Saving…"
@@ -1309,4 +1316,8 @@ export default function McpServerPanel({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

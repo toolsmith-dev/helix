@@ -578,6 +578,7 @@ describe("SettingsModal", () => {
     expect(agentScopedNote).toBeInTheDocument();
     expect(agentScopedNote.className).toContain("hidden");
     expect(agentScopedNote.className).toContain("md:inline");
+    expect(agentScopedNote.className.split(" ")).not.toContain("truncate");
 
     await user.click(screen.getByRole("tab", { name: "Worker Nodes" }));
     const workerScopedNote = await screen.findByText(

@@ -3,9 +3,11 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   Bot,
+  Brain,
   Check,
   CircleDot,
   Compass,
+  Download,
   FolderOpen,
   GitPullRequest,
   Inbox,
@@ -15,6 +17,7 @@ import {
   Moon,
   MoreHorizontal,
   PanelLeft,
+  Plug,
   Search,
   Settings,
   Sun,
@@ -992,6 +995,9 @@ export interface MobileAdvancedMoreSheetProps {
   onOpenIssues: () => void;
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
+  onOpenMemory?: () => void;
+  onOpenMcpServers?: () => void;
+  onOpenImportSessions?: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
   prBadgeCount?: number;
@@ -1011,6 +1017,9 @@ export function MobileAdvancedMoreSheet({
   onOpenIssues,
   onOpenCommandPalette,
   onOpenSettings,
+  onOpenMemory,
+  onOpenMcpServers,
+  onOpenImportSessions,
   darkMode,
   onToggleDarkMode,
   prBadgeCount = 0,
@@ -1138,6 +1147,43 @@ export function MobileAdvancedMoreSheet({
             >
               <CircleDot className="h-4 w-4 text-muted-foreground shrink-0" />
               <span>Issues &amp; Work Items</span>
+            </button>
+          )}
+
+          {onOpenMemory && (
+            <button
+              type="button"
+              data-testid="mobile-more-memory"
+              onClick={() => runAndClose(onOpenMemory)}
+              className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-foreground hover:bg-accent transition-colors cursor-pointer text-left"
+            >
+              <Brain className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span>{t("sidebar.memoryExplorer")}</span>
+            </button>
+          )}
+
+          {onOpenMcpServers && (
+            <button
+              type="button"
+              data-testid="mobile-more-mcp-servers"
+              onClick={() => runAndClose(onOpenMcpServers)}
+              className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-foreground hover:bg-accent transition-colors cursor-pointer text-left"
+            >
+              <Plug className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span>{t("sidebar.mcpServers")}</span>
+            </button>
+          )}
+
+          {onOpenImportSessions && (
+            <button
+              type="button"
+              data-testid="mobile-more-import-sessions"
+              title={t("sidebar.importSessionsTitle")}
+              onClick={() => runAndClose(onOpenImportSessions)}
+              className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-foreground hover:bg-accent transition-colors cursor-pointer text-left"
+            >
+              <Download className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span>{t("sidebar.importSessions")}</span>
             </button>
           )}
 

@@ -214,6 +214,8 @@
     "triggerTooltip": "Rechercher des projets, chats ou commandes ({{shortcut}})",
     "searchAriaLabel": "Rechercher des commandes, projets et chats",
     "searchPlaceholder": "Rechercher des commandes, chats ou contenus de messages...",
+    "searchPlaceholderShort": "Rechercher des commandes ou des chats...",
+    "scrollMore": "Plus de résultats ci-dessous",
     "moveSessionAriaLabel": "Rechercher un projet de destination",
     "moveSessionPlaceholder": "Déplacer « {{title}} » vers...",
     "backToCommands": "Retour aux commandes",

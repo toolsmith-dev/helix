@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   Bot,
+  ChevronDown,
   Download,
   FileSearch,
   FolderInput,
@@ -136,6 +137,32 @@ function renderHighlightedSnippet(snippet: string) {
   });
 }
 
+/** Narrow/touch viewports (mobile) get shorter copy and no keyboard-hint chrome. */
+function useIsNarrowCommandPaletteViewport(): boolean {
+  const [isNarrow, setIsNarrow] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(max-width: 639px)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 639px)");
+    const update = () => setIsNarrow(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    return undefined;
+  }, []);
+
+  return isNarrow;
+}
+
 export default function CommandPalette({
   projects,
   sessionsByProject,
@@ -183,6 +210,32 @@ export default function CommandPalette({
   const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const latestSearchSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showListScrollCue, setShowListScrollCue] = useState(false);
+  const isNarrowViewport = useIsNarrowCommandPaletteViewport();
+
+  useEffect(() => {
+    const el = listScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      setShowListScrollCue(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    resizeObserver?.observe(el);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(update)
+        : null;
+    mutationObserver?.observe(el, { childList: true, subtree: true });
+    return () => {
+      el.removeEventListener("scroll", update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [mode, query, isNarrowViewport]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -347,7 +400,7 @@ export default function CommandPalette({
                     `${attentionTabCount} ${attentionTabCount === 1 ? "tab" : "tabs"}`,
                   );
                 }
-                if (attentionShortcutLabel) {
+                if (attentionShortcutLabel && !isNarrowViewport) {
                   parts.push(attentionShortcutLabel);
                 }
                 return parts.length > 0
@@ -999,6 +1052,7 @@ export default function CommandPalette({
     onJumpToNextAttentionTab,
     attentionTabCount,
     attentionShortcutLabel,
+    isNarrowViewport,
   ]);
 
   useEffect(() => {
@@ -1081,7 +1135,9 @@ export default function CommandPalette({
                 ? t("commandPalette.moveSessionPlaceholder", {
                     title: activeSession.title,
                   })
-                : t("commandPalette.searchPlaceholder")
+                : isNarrowViewport
+                  ? t("commandPalette.searchPlaceholderShort")
+                  : t("commandPalette.searchPlaceholder")
             }
             className="border-0 shadow-none focus-visible:ring-0 h-9 sm:h-8 px-1 text-base sm:text-sm"
             value={query}
@@ -1106,7 +1162,12 @@ export default function CommandPalette({
           </button>
         </div>
 
-        <div className="max-h-[70dvh] sm:max-h-80 overflow-auto p-1.5 space-y-0.5">
+        <div className="relative">
+          <div
+            ref={listScrollRef}
+            data-testid="command-palette-list"
+            className="max-h-[70dvh] sm:max-h-80 overflow-auto p-1.5 pb-3 space-y-0.5"
+          >
           {items.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
               {mode === "move-session"
@@ -1138,7 +1199,7 @@ export default function CommandPalette({
                         : "hover:bg-accent/60",
                     )}
                   >
-                    <div className="w-full flex items-center justify-between gap-2">
+                    <div className="w-full flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                       <span className="flex items-center gap-2 min-w-0">
                         {item.icon === "new-project" ? (
                           <FolderPlus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -1165,7 +1226,9 @@ export default function CommandPalette({
                         ) : (
                           <Plus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}
-                        <span className="font-medium truncate">{item.label}</span>
+                        <span className="font-medium min-w-0 break-words">
+                          {item.label}
+                        </span>
                         {item.badge && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground shrink-0">
                             {item.badge}
@@ -1173,7 +1236,10 @@ export default function CommandPalette({
                         )}
                       </span>
                       {item.subtitle && (
-                        <span className="text-[11px] text-muted-foreground truncate max-w-[180px] shrink-0">
+                        <span
+                          title={item.subtitle}
+                          className="text-[11px] text-muted-foreground min-w-0 truncate sm:max-w-[180px] sm:shrink-0"
+                        >
                           {item.subtitle}
                         </span>
                       )}
@@ -1188,7 +1254,25 @@ export default function CommandPalette({
               );
             })
           )}
+          </div>
+          {showListScrollCue && (
+            <div
+              aria-hidden="true"
+              data-testid="command-palette-scroll-fade"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-6 helix-scroll-fade-bottom"
+            />
+          )}
         </div>
+        {showListScrollCue && (
+          <div
+            data-testid="command-palette-scroll-cue"
+            aria-hidden="true"
+            className="shrink-0 flex items-center justify-center gap-1 py-1 border-t border-border/60 bg-muted/30 text-[10px] font-medium text-muted-foreground"
+          >
+            <ChevronDown className="h-3 w-3 shrink-0" />
+            <span>{t("commandPalette.scrollMore")}</span>
+          </div>
+        )}
       </div>
     </div>
   );

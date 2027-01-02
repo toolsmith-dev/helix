@@ -5,6 +5,7 @@
     "skipSetup": "Ignorer la configuration",
     "closeAria": "Fermer l'assistant de configuration",
     "stepsAria": "Étapes de configuration",
+    "scrollMore": "Plus d'options ci-dessous",
     "steps": {
       "connectAgents": "Connecter les agents",
       "chooseWorkspace": "Choisir l'espace de travail",

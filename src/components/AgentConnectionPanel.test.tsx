@@ -231,6 +231,38 @@ describe("AgentConnectionPanel", () => {
     expect(api.deleteAgentConnection).toHaveBeenCalledWith("a1");
   });
 
+  it("stacks Saved Agent identity and actions on mobile while keeping a single-row desktop card", async () => {
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    const name = screen.getByText("Antigravity");
+    const card = name.closest("div.group") as HTMLElement | null;
+    expect(card).not.toBeNull();
+    const header = card!.firstElementChild as HTMLElement;
+    expect(header.className).toContain("flex-col");
+    expect(header.className).toContain("sm:flex-row");
+    expect(header.className).toContain("sm:items-center");
+    expect(header.className).toContain("sm:justify-between");
+
+    expect(name.className).toContain("break-words");
+    expect(name.className).toContain("sm:truncate");
+    expect(name.className.split(" ")).not.toContain("truncate");
+
+    const actions = header.children[1] as HTMLElement;
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).toContain("sm:flex-nowrap");
+    expect(actions.className).toContain("sm:shrink-0");
+
+    const editButton = screen.getAllByRole("button", { name: "Edit" })[0];
+    expect(editButton.className).toContain("h-8");
+    expect(editButton.className).toContain("w-8");
+    expect(editButton.className).toContain("sm:h-6");
+    expect(editButton.className).toContain("sm:w-6");
+  });
+
   it("displays persisted agent kind and persists an edited kind via SearchableConfigSelect", async () => {
     const user = userEvent.setup();
     const kindSaved: AgentConnection = {

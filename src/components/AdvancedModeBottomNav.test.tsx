@@ -712,4 +712,78 @@ describe("MobileAdvancedMoreSheet", () => {
     expect(screen.getByTestId("mobile-more-new-chat")).toBeDisabled();
     expect(screen.getByTestId("mobile-more-new-captain")).toBeDisabled();
   });
+
+  it("renders optional Memory Explorer, MCP Servers, and Import Sessions entries with 44px targets and closes the sheet on selection", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onOpenMemory = vi.fn();
+    const onOpenMcpServers = vi.fn();
+    const onOpenImportSessions = vi.fn();
+
+    const { unmount } = render(
+      <MobileAdvancedMoreSheet
+        open={true}
+        onClose={onClose}
+        onNewChat={vi.fn()}
+        onNewCaptain={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+        onOpenIssues={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenMemory={onOpenMemory}
+        onOpenMcpServers={onOpenMcpServers}
+        onOpenImportSessions={onOpenImportSessions}
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const entries = [
+      ["mobile-more-memory", "Memory Explorer"],
+      ["mobile-more-mcp-servers", "MCP Servers"],
+      ["mobile-more-import-sessions", "Import Sessions"],
+    ] as const;
+    for (const [testId, label] of entries) {
+      const entry = screen.getByTestId(testId);
+      expect(entry).toHaveTextContent(label);
+      expect(entry.className).toContain("min-h-[44px]");
+      expect(entry.className).toContain("text-foreground");
+    }
+
+    await user.click(screen.getByTestId("mobile-more-memory"));
+    expect(onOpenMemory).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId("mobile-more-mcp-servers"));
+    expect(onOpenMcpServers).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByTestId("mobile-more-import-sessions"));
+    expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(3);
+    unmount();
+
+    // Omitted cleanly when optional handlers are not supplied.
+    render(
+      <MobileAdvancedMoreSheet
+        open={true}
+        onClose={vi.fn()}
+        onNewChat={vi.fn()}
+        onNewCaptain={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+        onOpenIssues={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        onOpenSettings={vi.fn()}
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("mobile-more-memory")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mobile-more-mcp-servers"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mobile-more-import-sessions"),
+    ).not.toBeInTheDocument();
+  });
 });

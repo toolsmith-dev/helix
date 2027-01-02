@@ -8,7 +8,11 @@ import {
   within,
 } from "@testing-library/react";
 import SessionView from "../SessionView";
-import { listTeamworkRunsForSession } from "../../api";
+import { resetFocusTriageDeckSessionState } from "./CaptainFocusTriageDeck";
+import {
+  getTeamworkRunSnapshot,
+  listTeamworkRunsForSession,
+} from "../../api";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
 import { clearAllCachedSessionMessages } from "../../utils/sessionMessagesCache";
@@ -21,6 +25,7 @@ import {
   parseChatBadgesFromMessage,
 } from "../../utils/chatMessageBadges";
 import type {
+  ActionNeededItem,
   CaptainLiveState,
   CaptainMessageEvent,
   CaptainStatusEvent,
@@ -29,6 +34,8 @@ import type {
   Notification,
   PermissionRequestEvent,
   Session,
+  TeamworkRun,
+  TeamworkTask,
 } from "../../types";
 
 type ListenerFn = (event: { payload: unknown }) => void;
@@ -5659,4 +5666,120 @@ describe("SessionView Captain Mode integration", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it.each(["advanced", "simple"] as const)(
+    "auto-collapses the docked Focus Triage Deck when its active card duplicates the inline workflow gate (%s mode)",
+    async (uiMode) => {
+      resetFocusTriageDeckSessionState();
+      const teamworkRun: TeamworkRun = {
+        id: "run-368",
+        session_id: "cap-1",
+        preset_id: null,
+        goal_prompt: "Ship PR #368",
+        status: "awaiting_gate",
+        config_json: "{}",
+        error: null,
+        workflow_id: "repo:feature-ship",
+        workflow_slug: "feature-ship",
+        execution_mode: "strict_workflow",
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T00:00:05Z",
+      };
+      const gateTask: TeamworkTask = {
+        id: "gate-task-1",
+        run_id: "run-368",
+        task_key: "merge_gate",
+        title: "Merge PR #368",
+        description: "",
+        acceptance_criteria: "",
+        assigned_role: "reviewer",
+        depends_on_json: "[]",
+        status: "awaiting_gate",
+        use_worktree: false,
+        worktree_merged: false,
+        retry_count: 0,
+        max_retries: 0,
+        position: 0,
+        node_kind: "human_gate",
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T00:00:05Z",
+      };
+      const gateActionItem: ActionNeededItem = {
+        id: "workflow_gate:run-368:gate-task-1",
+        kind: "workflow_approval_gate",
+        projectId: "proj-1",
+        projectName: "Helix",
+        projectAccentColor: null,
+        sessionId: "cap-1",
+        sessionTitle: "Captain · Helix",
+        title: "Ready to Merge PR #368?",
+        subtitle: "All stages passed.",
+        createdAt: "2026-12-25T00:00:05Z",
+        payload: {
+          runId: "run-368",
+          taskId: "gate-task-1",
+          taskKey: "merge_gate",
+          sessionId: "cap-1",
+          workflowId: "repo:feature-ship",
+          workflowSlug: "feature-ship",
+          workflowName: "Feature Ship Pipeline",
+          stageName: "Merge PR #368",
+          title: "Ready to Merge PR #368?",
+          prompt: "Review before merge.",
+          summary: "All stages passed.",
+          previewArtifacts: [],
+          upstreamOutputs: {},
+          summaryPills: [],
+          availableActions: {
+            approve: { enabled: true, label: "Approve & Merge" },
+            requestChanges: {
+              enabled: true,
+              label: "Request Changes",
+              routeTo: "implement",
+            },
+            abort: { enabled: true, label: "Abort" },
+          },
+          createdAt: "2026-12-25T00:00:05Z",
+        },
+      };
+
+      vi.mocked(listTeamworkRunsForSession).mockResolvedValueOnce([teamworkRun]);
+      vi.mocked(getTeamworkRunSnapshot).mockResolvedValueOnce({
+        run: teamworkRun,
+        tasks: [gateTask],
+        notes: [],
+        artifacts: [],
+      });
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode }}
+          inboxActionNeededItems={[gateActionItem]}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Inline gate hero card is rendered in the chat stream.
+      const inlineGate = await screen.findByTestId(
+        "workflow-human-gate-compact-card",
+      );
+      expect(inlineGate).toHaveAttribute("data-gate-task-id", "gate-task-1");
+
+      // Docked deck collapses to the compact chip instead of duplicating the gate.
+      const chip = await screen.findByTestId("focus-deck-minimized-chip");
+      expect(chip).toHaveTextContent("Ready to Merge PR #368?");
+      expect(
+        screen.queryByTestId("captain-focus-triage-deck"),
+      ).not.toBeInTheDocument();
+
+      // Manual expansion still reveals the full docked deck with gate actions.
+      fireEvent.click(screen.getByTestId("focus-deck-expand-btn"));
+      const deck = screen.getByTestId("captain-focus-triage-deck");
+      expect(within(deck).getByTestId("focus-deck-action-0")).toHaveTextContent(
+        "Approve & Merge",
+      );
+    },
+  );
 });

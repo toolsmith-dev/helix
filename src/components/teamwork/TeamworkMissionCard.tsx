@@ -43,11 +43,11 @@ import {
   useTeamworkDurationClock,
 } from "../../utils/teamworkDuration";
 import {
-  getTaskNodeKind,
   isWorkflowRun,
   parseWorkflowInputs,
   resolveTaskTitle,
 } from "../../utils/workflowTaskMeta";
+import { resolveInlineGateTask } from "../../utils/workflowGateIdentity";
 import { buildWorkflowRunInputChips } from "../../utils/workflowComposer";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
@@ -194,12 +194,8 @@ export default function TeamworkMissionCard({
     [run.workflow_inputs_json, workflowForRun],
   );
   const awaitingGateTask = useMemo(
-    () =>
-      tasks.find((item) => item.status === "awaiting_gate") ??
-      (run.status === "awaiting_gate"
-        ? (tasks.find((item) => getTaskNodeKind(item) === "human_gate") ?? null)
-        : null),
-    [tasks, run.status],
+    () => resolveInlineGateTask(run, tasks),
+    [run, tasks],
   );
   const { isMerging, getMergeError, triggerMerge } = useWorktreeMergeState({
     onMergeWorktree,
