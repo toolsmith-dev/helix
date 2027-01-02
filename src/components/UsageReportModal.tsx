@@ -511,7 +511,23 @@ export default function UsageReportModal({
                 </div>
               </div>
             </>
-          ) : null}
+          ) : (
+            <div
+              className="py-10 text-center space-y-1.5"
+              data-testid="usage-report-unavailable"
+            >
+              <p className="text-sm font-medium">
+                {error
+                  ? "Unable to load usage report"
+                  : "No usage report data"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {error
+                  ? "The usage report could not be loaded. Try another timeframe."
+                  : "No usage statistics were returned for this timeframe."}
+              </p>
+            </div>
+          )}
 
           <section
             className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-3"
