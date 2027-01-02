@@ -8,7 +8,12 @@
     "steps": {
       "connectAgents": "连接智能体",
       "chooseWorkspace": "选择工作区",
-      "firstProject": "首个项目"
+      "firstProject": "首个项目",
+      "compact": {
+        "connectAgents": "智能体",
+        "chooseWorkspace": "模式",
+        "firstProject": "项目"
+      }
     },
     "step1": {
       "title": "连接你的智能体",
@@ -61,7 +66,8 @@
       "back": "上一步",
       "saving": "保存中...",
       "next": "下一步",
-      "skipAndStartCaptain": "跳过并进入工作区 Captain",
+      "skipForNow": "暂时跳过",
+      "skipForNowTitle": "跳过并进入工作区 Captain",
       "starting": "启动中...",
       "addProjectAndStart": "添加项目并开始",
       "launchMissionControl": "进入任务控制台"

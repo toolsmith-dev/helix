@@ -590,7 +590,10 @@
       "ariaLabel": "Éditeur source YAML du workflow",
       "placeholder": "apiVersion: helix.workflow/v1\n...",
       "lineCount_one": "{{count}} ligne",
-      "lineCount_other": "{{count}} lignes"
+      "lineCount_other": "{{count}} lignes",
+      "wordWrapAria": "Activer ou désactiver le retour à la ligne dans l'éditeur YAML",
+      "wordWrapOn": "Retour à la ligne : oui",
+      "wordWrapOff": "Retour à la ligne : non"
     },
     "aiBuilder": {
       "toggleButton": "Assistant IA",

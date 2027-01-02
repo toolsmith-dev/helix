@@ -317,6 +317,15 @@ const sampleDiff: TaskDiffDetail = {
   ],
 };
 
+async function expandNeedsYouStrip() {
+  const strip = await screen.findByTestId("mc-needs-you-strip");
+  const toggle = within(strip).getByTestId("mc-needs-you-toggle");
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  return strip;
+}
+
 describe("MissionControlView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -363,8 +372,8 @@ describe("MissionControlView", () => {
       />,
     );
 
-    // Wait for Needs You strip to render
-    const needsYou = await screen.findByTestId("mc-needs-you-strip");
+    // Wait for Needs You strip to render, then expand its cards
+    const needsYou = await expandNeedsYouStrip();
     expect(within(needsYou).getByText("run_command")).toBeInTheDocument();
     expect(within(needsYou).getByText("Add idempotency key")).toBeInTheDocument();
 
@@ -495,7 +504,7 @@ describe("MissionControlView", () => {
     expect(onOpenProjectIssues).toHaveBeenCalledWith("p-idle");
   });
 
-  it("renders initialActionNeededItems immediately before listActionNeededItems resolves", () => {
+  it("renders initialActionNeededItems immediately before listActionNeededItems resolves", async () => {
     vi.mocked(api.listActionNeededItems).mockReturnValue(new Promise(() => {}));
 
     render(
@@ -522,7 +531,7 @@ describe("MissionControlView", () => {
       />,
     );
 
-    const needsYou = screen.getByTestId("mc-needs-you-strip");
+    const needsYou = await expandNeedsYouStrip();
     expect(within(needsYou).getByText("Cached question title")).toBeInTheDocument();
   });
 
@@ -1066,9 +1075,8 @@ describe("MissionControlView", () => {
       />,
     );
 
-    expect(
-      await screen.findByTestId("mc-needs-you-review-t-rev-1"),
-    ).toBeInTheDocument();
+    await expandNeedsYouStrip();
+    expect(screen.getByTestId("mc-needs-you-review-t-rev-1")).toBeInTheDocument();
 
     // External PR merge reconciles t-rev-1 -> done and emits task-queue-updated
     vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
@@ -1268,8 +1276,9 @@ describe("MissionControlView", () => {
       />,
     );
 
+    await expandNeedsYouStrip();
     expect(
-      await screen.findByTestId("mc-needs-you-item-teamwork:t-tw-1"),
+      screen.getByTestId("mc-needs-you-item-teamwork:t-tw-1"),
     ).toBeInTheDocument();
     expect(
       within(screen.getByTestId("mc-section-needs-attention")).getByText(
@@ -1412,7 +1421,8 @@ describe("MissionControlView", () => {
     );
 
     // NEEDS YOU elevation renders the Captain milestone card with green Milestone badge
-    const needsYouCard = await screen.findByTestId(
+    await expandNeedsYouStrip();
+    const needsYouCard = screen.getByTestId(
       "mc-needs-you-item-notif:cap-ms-mc",
     );
     expect(within(needsYouCard).getByText("Milestone")).toBeInTheDocument();
@@ -1604,7 +1614,8 @@ describe("MissionControlView", () => {
       />,
     );
 
-    const card = await screen.findByTestId("mc-needs-you-perm-req-1");
+    await expandNeedsYouStrip();
+    const card = screen.getByTestId("mc-needs-you-perm-req-1");
     await user.click(within(card).getByRole("button", { name: /^Dismiss /i }));
 
     // Optimistically hidden and persisted to backend
@@ -1926,5 +1937,47 @@ describe("MissionControlView", () => {
     for (const spy of unlistenSpies) {
       expect(spy).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("collapses the Needs You strip by default, expands on demand, and re-collapses when switching tabs", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const strip = await screen.findByTestId("mc-needs-you-strip");
+    const toggle = within(strip).getByTestId("mc-needs-you-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveTextContent("Show");
+    expect(toggle).toHaveAccessibleName("Show Needs You items");
+    expect(
+      screen.queryByTestId("mc-needs-you-perm-req-1"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-needs-you-review-t-rev-1"),
+    ).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Hide");
+    expect(screen.getByTestId("mc-needs-you-perm-req-1")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("mc-needs-you-review-t-rev-1"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Task Queue/i }));
+    expect(screen.getByTestId("mc-task-queue-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("mc-needs-you-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(
+      screen.queryByTestId("mc-needs-you-perm-req-1"),
+    ).not.toBeInTheDocument();
   });
 });

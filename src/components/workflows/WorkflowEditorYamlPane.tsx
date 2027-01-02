@@ -1,13 +1,16 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Sparkles,
+  WrapText,
 } from "lucide-react";
 import type { WorkflowValidationDiagnostic } from "../../types";
 import { cn } from "../../lib/utils";
+
+const YAML_LINE_HEIGHT = 20;
 
 export interface WorkflowEditorYamlPaneProps {
   rawYaml: string;
@@ -31,11 +34,45 @@ export function WorkflowEditorYamlPane({
   const { t } = useTranslation("workflows");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const mirrorRef = useRef<HTMLDivElement | null>(null);
+  const [wrapLines, setWrapLines] = useState(true);
+  const [lineHeights, setLineHeights] = useState<number[]>([]);
 
   const lines = useMemo(() => {
     const split = rawYaml.split(/\r?\n/);
     return split.length > 0 ? split : [""];
   }, [rawYaml]);
+
+  // Wrapped YAML lines span multiple visual rows; mirror them in an invisible
+  // same-width block so the line-number gutter stays aligned with the textarea.
+  useEffect(() => {
+    if (!wrapLines) {
+      setLineHeights((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const mirror = mirrorRef.current;
+    const textarea = textareaRef.current;
+    if (!mirror || !textarea) return;
+    const measure = () => {
+      mirror.style.width = `${textarea.clientWidth}px`;
+      const rows = Array.from(mirror.children) as HTMLElement[];
+      const next = rows.map((row) =>
+        Math.max(YAML_LINE_HEIGHT, row.offsetHeight),
+      );
+      setLineHeights((prev) =>
+        prev.length === next.length && prev.every((v, i) => v === next[i])
+          ? prev
+          : next,
+      );
+    };
+    measure();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(textarea);
+    }
+    return () => observer?.disconnect();
+  }, [wrapLines, lines]);
 
   const diagByLine = useMemo(() => {
     const map = new Map<number, "error" | "warning">();
@@ -65,8 +102,13 @@ export function WorkflowEditorYamlPane({
     const lineLen = rawLines[lineNumber - 1]?.length ?? 0;
     el.focus();
     el.setSelectionRange(offset, offset + lineLen);
-    const approxLineHeight = 20;
-    el.scrollTop = Math.max(0, (lineNumber - 4) * approxLineHeight);
+    const precedingHeight =
+      wrapLines && lineHeights.length > 0
+        ? lineHeights
+            .slice(0, Math.max(0, lineNumber - 1))
+            .reduce((sum, height) => sum + height, 0)
+        : (lineNumber - 1) * YAML_LINE_HEIGHT;
+    el.scrollTop = Math.max(0, precedingHeight - 3 * YAML_LINE_HEIGHT);
   };
 
   return (
@@ -112,18 +154,38 @@ export function WorkflowEditorYamlPane({
           )}
         </div>
 
-        {!isReadOnly && (
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            data-testid="workflow-format-yaml-btn"
-            disabled={!canFormat}
-            onClick={onFormatYaml}
-            className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-semibold text-foreground disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+            data-testid="workflow-yaml-wrap-toggle"
+            aria-pressed={wrapLines}
+            aria-label={t("editor.yaml.wordWrapAria")}
+            onClick={() => setWrapLines((v) => !v)}
+            className={cn(
+              "inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer",
+              wrapLines
+                ? "border-primary/40 bg-primary/12 text-primary"
+                : "border-border bg-background hover:bg-accent text-muted-foreground",
+            )}
           >
-            <Sparkles className="h-3 w-3" />
-            {t("editor.toolbar.formatYaml")}
+            <WrapText className="h-3 w-3" />
+            {wrapLines
+              ? t("editor.yaml.wordWrapOn")
+              : t("editor.yaml.wordWrapOff")}
           </button>
-        )}
+          {!isReadOnly && (
+            <button
+              type="button"
+              data-testid="workflow-format-yaml-btn"
+              disabled={!canFormat}
+              onClick={onFormatYaml}
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-semibold text-foreground disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+            >
+              <Sparkles className="h-3 w-3" />
+              {t("editor.toolbar.formatYaml")}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Gutter + Monospace Textarea */}
@@ -139,6 +201,11 @@ export function WorkflowEditorYamlPane({
             return (
               <div
                 key={lineNum}
+                style={
+                  wrapLines
+                    ? { height: lineHeights[idx] ?? YAML_LINE_HEIGHT }
+                    : undefined
+                }
                 className={cn(
                   "px-1 rounded-r",
                   sev === "error" &&
@@ -153,22 +220,40 @@ export function WorkflowEditorYamlPane({
           })}
         </div>
 
-        <textarea
-          ref={textareaRef}
-          data-testid="workflow-yaml-textarea"
-          aria-label={t("editor.yaml.ariaLabel")}
-          placeholder={t("editor.yaml.placeholder")}
-          spellCheck={false}
-          readOnly={isReadOnly}
-          value={rawYaml}
-          onChange={(e) => onChangeYaml(e.target.value)}
-          onScroll={(e) => {
-            if (gutterRef.current) {
-              gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-            }
-          }}
-          className="flex-1 min-w-0 h-full resize-none bg-transparent py-3 px-3 font-mono text-[12px] leading-5 text-foreground focus:outline-none whitespace-pre overflow-auto"
-        />
+        <div className="relative flex-1 min-w-0 h-full min-h-0">
+          {wrapLines && (
+            <div
+              ref={mirrorRef}
+              aria-hidden="true"
+              className="pointer-events-none invisible absolute left-0 top-0 h-full overflow-hidden px-3 py-3 font-mono text-[12px] leading-5 whitespace-pre-wrap break-words"
+            >
+              {lines.map((line, idx) => (
+                <div key={idx}>{line || "\u200b"}</div>
+              ))}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            data-testid="workflow-yaml-textarea"
+            aria-label={t("editor.yaml.ariaLabel")}
+            placeholder={t("editor.yaml.placeholder")}
+            spellCheck={false}
+            readOnly={isReadOnly}
+            value={rawYaml}
+            onChange={(e) => onChangeYaml(e.target.value)}
+            onScroll={(e) => {
+              if (gutterRef.current) {
+                gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            className={cn(
+              "absolute inset-0 w-full h-full resize-none bg-transparent py-3 px-3 font-mono text-[12px] leading-5 text-foreground focus:outline-none",
+              wrapLines
+                ? "whitespace-pre-wrap break-words overflow-y-auto overflow-x-hidden"
+                : "whitespace-pre overflow-auto",
+            )}
+          />
+        </div>
       </div>
 
       {/* Inline Diagnostics Drawer */}

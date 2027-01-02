@@ -8,7 +8,12 @@
     "steps": {
       "connectAgents": "Agents verbinden",
       "chooseWorkspace": "Arbeitsbereich wählen",
-      "firstProject": "Erstes Projekt"
+      "firstProject": "Erstes Projekt",
+      "compact": {
+        "connectAgents": "Agents",
+        "chooseWorkspace": "Modus",
+        "firstProject": "Projekt"
+      }
     },
     "step1": {
       "title": "Verbinde deine Agents",
@@ -61,7 +66,8 @@
       "back": "Zurück",
       "saving": "Wird gespeichert...",
       "next": "Weiter",
-      "skipAndStartCaptain": "Überspringen und in Workspace-Captain starten",
+      "skipForNow": "Vorerst überspringen",
+      "skipForNowTitle": "Überspringen und in Workspace-Captain starten",
       "starting": "Wird gestartet...",
       "addProjectAndStart": "Projekt hinzufügen & starten",
       "launchMissionControl": "Mission Control starten"

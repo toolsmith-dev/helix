@@ -896,12 +896,47 @@ export function WorkflowEditorModal({
   const handleSwitchViewMode = useCallback(
     (nextMode: DesktopViewMode) => {
       setViewMode(nextMode);
+      if (nextMode === "yaml") {
+        setMobileTab("yaml");
+      } else if (nextMode === "visual") {
+        setMobileTab("visual");
+      } else {
+        setMobileTab((prev) => (prev === "inspector" ? "inspector" : "visual"));
+      }
       if (nextMode === "visual" || nextMode === "split") {
         flushPendingYamlSync();
       }
     },
     [flushPendingYamlSync],
   );
+
+  // Keep the mobile pane tab synchronized with the editor view mode across
+  // viewport changes so a desktop YAML/Split view never falls back to Visual.
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const syncMobileTabForViewport = (isDesktop: boolean) => {
+      if (!isDesktop) {
+        setMobileTab(viewMode === "yaml" ? "yaml" : "visual");
+      }
+    };
+    syncMobileTabForViewport(mq.matches);
+    const handleChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) {
+        setMobileTab(viewMode === "yaml" ? "yaml" : "visual");
+      }
+    };
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", handleChange);
+      return () => mq.removeEventListener("change", handleChange);
+    }
+    return undefined;
+  }, [viewMode]);
 
   const handleFormatYaml = useCallback(() => {
     if (!definition || yamlOutOfSync) {
@@ -2375,6 +2410,7 @@ export function WorkflowEditorModal({
             data-testid="workflow-mobile-tab-visual"
             onClick={() => {
               setMobileTab("visual");
+              if (viewMode === "yaml") setViewMode("visual");
               flushPendingYamlSync();
             }}
             className={cn(
@@ -2409,7 +2445,10 @@ export function WorkflowEditorModal({
             role="tab"
             aria-selected={mobileTab === "yaml"}
             data-testid="workflow-mobile-tab-yaml"
-            onClick={() => setMobileTab("yaml")}
+            onClick={() => {
+              setMobileTab("yaml");
+              setViewMode("yaml");
+            }}
             className={cn(
               "flex-1 h-7 rounded-md text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1",
               mobileTab === "yaml"

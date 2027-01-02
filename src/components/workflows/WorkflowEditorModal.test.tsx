@@ -1336,6 +1336,114 @@ describe("WorkflowEditorModal", () => {
     expect(yamlArea.value).toContain("kind: check");
   });
 
+  it("keeps the mobile YAML tab and pane synchronized with desktop mode switches and viewport resizes", () => {
+    const originalMatchMedia = window.matchMedia;
+    let listener: ((event: MediaQueryListEvent) => void) | null = null;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: (
+        _type: string,
+        cb: (event: MediaQueryListEvent) => void,
+      ) => {
+        listener = cb;
+      },
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(
+        <WorkflowEditorModal
+          open={true}
+          onClose={vi.fn()}
+          initialRecord={repoRecord}
+          hasGitProject={true}
+          workerNodes={sampleWorkers}
+        />,
+      );
+
+      const yamlTab = screen.getByTestId("workflow-mobile-tab-yaml");
+      const visualTab = screen.getByTestId("workflow-mobile-tab-visual");
+      const dagPane = screen.getByTestId("workflow-editor-dag-canvas")
+        .parentElement as HTMLElement;
+      const yamlPane = screen.getByTestId("workflow-editor-yaml-pane")
+        .parentElement as HTMLElement;
+
+      expect(visualTab).toHaveAttribute("aria-selected", "true");
+      expect(dagPane.className.split(/\s+/)).toContain("block");
+      expect(yamlPane.className.split(/\s+/)).toContain("hidden");
+
+      // Desktop Visual -> YAML switch also activates the mobile YAML pane.
+      fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+      expect(screen.getByTestId("workflow-mode-yaml-btn")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(yamlTab).toHaveAttribute("aria-selected", "true");
+      expect(visualTab).toHaveAttribute("aria-selected", "false");
+      expect(dagPane.className.split(/\s+/)).toContain("hidden");
+      expect(yamlPane.className.split(/\s+/)).toContain("block");
+      expect(yamlPane.className.split(/\s+/)).not.toContain("lg:hidden");
+
+      // Returning to Visual restores both mobile and desktop state.
+      fireEvent.click(visualTab);
+      expect(screen.getByTestId("workflow-mode-visual-btn")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(visualTab).toHaveAttribute("aria-selected", "true");
+      expect(dagPane.className.split(/\s+/)).not.toContain("hidden");
+      expect(yamlPane.className.split(/\s+/)).toContain("hidden");
+
+      // Resizing to a mobile viewport while desktop viewMode is YAML
+      // re-synchronizes the mobile tab even if another mobile tab was active.
+      fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+      fireEvent.click(screen.getByTestId("workflow-mobile-tab-inspector"));
+      expect(
+        screen.getByTestId("workflow-mobile-tab-inspector"),
+      ).toHaveAttribute("aria-selected", "true");
+      act(() => {
+        listener?.({ matches: false } as MediaQueryListEvent);
+      });
+      expect(yamlTab).toHaveAttribute("aria-selected", "true");
+      expect(visualTab).toHaveAttribute("aria-selected", "false");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("soft-wraps YAML lines by default and exposes a word-wrap toggle", () => {
+    render(
+      <WorkflowEditorModal
+        open={true}
+        onClose={vi.fn()}
+        initialRecord={repoRecord}
+        hasGitProject={true}
+        workerNodes={sampleWorkers}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("workflow-mode-yaml-btn"));
+    const toggle = screen.getByTestId("workflow-yaml-wrap-toggle");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveTextContent("Wrap: On");
+    const textarea = screen.getByTestId("workflow-yaml-textarea");
+    let classes = textarea.className.split(/\s+/);
+    expect(classes).toContain("whitespace-pre-wrap");
+    expect(classes).toContain("break-words");
+    expect(classes).not.toContain("whitespace-pre");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("Wrap: Off");
+    classes = textarea.className.split(/\s+/);
+    expect(classes).toContain("whitespace-pre");
+    expect(classes).not.toContain("whitespace-pre-wrap");
+  });
+
   it("prevents clobbering unsynced invalid YAML, flushes validation on YAML -> Split & Mobile Inspector, respects markdown format, and guards unsaved changes", async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();
@@ -2170,10 +2278,10 @@ describe("WorkflowEditorModal", () => {
 
   it("anchors split-mode bridges to the measured stage grid width", () => {
     const originalResizeObserver = window.ResizeObserver;
-    let observerCallback: ResizeObserverCallback | null = null;
+    const observerCallbacks: ResizeObserverCallback[] = [];
     class MockResizeObserver {
       constructor(callback: ResizeObserverCallback) {
-        observerCallback = callback;
+        observerCallbacks.push(callback);
       }
       observe() {}
       unobserve() {}
@@ -2192,15 +2300,13 @@ describe("WorkflowEditorModal", () => {
         />,
       );
       fireEvent.click(screen.getByTestId("workflow-mode-split-btn"));
-      expect(observerCallback).not.toBeNull();
+      expect(observerCallbacks.length).toBeGreaterThan(0);
       act(() => {
-        observerCallback?.(
-          [
-            {
-              contentRect: { width: 573.2 },
-            } as unknown as ResizeObserverEntry,
-          ],
-          {} as ResizeObserver,
+        const entry = {
+          contentRect: { width: 573.2 },
+        } as unknown as ResizeObserverEntry;
+        observerCallbacks.forEach((callback) =>
+          callback([entry], {} as ResizeObserver),
         );
       });
 

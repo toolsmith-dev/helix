@@ -1985,6 +1985,7 @@ describe("App (workspace, activity & inbox)", () => {
     expect(
       await screen.findByTestId("mission-control-view"),
     ).toBeInTheDocument();
+    await user.click(await screen.findByTestId("mc-needs-you-toggle"));
     await user.click(await screen.findByRole("button", { name: "Jump" }));
 
     // Should focus Second Chat in single view (not tiled alongside First Chat)

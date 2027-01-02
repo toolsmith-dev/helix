@@ -658,7 +658,7 @@ export default function TitleBar({
                   : ""
               })`}
               onClick={onOpenMobileTabSwitcher}
-              className="md:hidden flex-1 min-w-0 max-w-[230px] h-10 px-2 rounded-md border border-border/70 bg-muted/40 hover:bg-muted/70 text-xs text-foreground flex items-center justify-between gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="md:hidden flex-1 min-w-0 max-w-[230px] h-11 px-1.5 rounded-md border border-border/70 bg-muted/40 hover:bg-muted/70 text-xs text-foreground flex items-center justify-between gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="truncate font-medium min-w-0">
                 {mobileActiveTabLabel}

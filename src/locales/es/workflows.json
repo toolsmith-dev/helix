@@ -590,7 +590,10 @@
       "ariaLabel": "Editor de código YAML del flujo",
       "placeholder": "apiVersion: helix.workflow/v1\n...",
       "lineCount_one": "{{count}} línea",
-      "lineCount_other": "{{count}} líneas"
+      "lineCount_other": "{{count}} líneas",
+      "wordWrapAria": "Activar o desactivar el ajuste de línea en el editor YAML",
+      "wordWrapOn": "Ajuste: sí",
+      "wordWrapOff": "Ajuste: no"
     },
     "aiBuilder": {
       "toggleButton": "Constructor IA",

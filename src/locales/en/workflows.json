@@ -590,7 +590,10 @@
       "ariaLabel": "Workflow YAML source editor",
       "placeholder": "apiVersion: helix.workflow/v1\n...",
       "lineCount_one": "{{count}} line",
-      "lineCount_other": "{{count}} lines"
+      "lineCount_other": "{{count}} lines",
+      "wordWrapAria": "Toggle soft word wrap in YAML editor",
+      "wordWrapOn": "Wrap: On",
+      "wordWrapOff": "Wrap: Off"
     },
     "aiBuilder": {
       "toggleButton": "AI Builder",
