@@ -8,7 +8,12 @@
     "steps": {
       "connectAgents": "Connect agents",
       "chooseWorkspace": "Choose workspace",
-      "firstProject": "First project"
+      "firstProject": "First project",
+      "compact": {
+        "connectAgents": "Agents",
+        "chooseWorkspace": "Mode",
+        "firstProject": "Project"
+      }
     },
     "step1": {
       "title": "Connect your agents",
@@ -61,7 +66,8 @@
       "back": "Back",
       "saving": "Saving...",
       "next": "Next",
-      "skipAndStartCaptain": "Skip and start in Workspace Captain",
+      "skipForNow": "Skip for now",
+      "skipForNowTitle": "Skip and start in Workspace Captain",
       "starting": "Starting...",
       "addProjectAndStart": "Add project & start",
       "launchMissionControl": "Launch Mission Control"

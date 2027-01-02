@@ -1831,14 +1831,14 @@ export default function ActionNeededCard({
           onClick={(e) => e.stopPropagation()}
           className="flex flex-wrap items-center justify-between gap-2 pt-0.5 min-w-0"
         >
-          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial min-w-0">
+          <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:flex-1 sm:flex-initial min-w-0">
             {approveEnabled && (
               <button
                 type="button"
                 data-testid={`workflow-gate-approve-${item.id}`}
                 disabled={isBusy}
                 onClick={() => handleWorkflowGateDecision("approve")}
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-success hover:bg-success/90 text-success-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-success hover:bg-success/90 text-success-foreground text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none col-span-2 sm:col-span-1 whitespace-nowrap"
               >
                 {busyAction === "approve" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1855,7 +1855,7 @@ export default function ActionNeededCard({
                 data-testid={`workflow-gate-rework-${item.id}`}
                 disabled={isBusy}
                 onClick={() => handleWorkflowGateDecision("request_changes")}
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-warning/50 bg-warning/12 hover:bg-warning/22 text-warning text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-warning/50 bg-warning/12 hover:bg-warning/22 text-warning text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none col-span-1 whitespace-nowrap"
               >
                 {busyAction === "request_changes" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1873,7 +1873,7 @@ export default function ActionNeededCard({
                 data-workflow-gate-abort-trigger="true"
                 disabled={isBusy}
                 onClick={() => setAbortConfirming(true)}
-                className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg border border-border/80 bg-background/70 hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive text-muted-foreground text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg border border-border/80 bg-background/70 hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive text-muted-foreground text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed col-span-1 whitespace-nowrap"
               >
                 <X className="h-3.5 w-3.5 shrink-0" />
                 <span>{abortLabel}</span>
@@ -1883,7 +1883,7 @@ export default function ActionNeededCard({
             {abortEnabled && abortConfirming && (
               <div
                 data-testid={`workflow-gate-abort-confirm-bar-${item.id}`}
-                className="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0 rounded-lg border border-destructive/45 bg-destructive/10 px-2 py-1"
+                className="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0 col-span-2 sm:col-span-1 rounded-lg border border-destructive/45 bg-destructive/10 px-2 py-1 self-start"
               >
                 <button
                   type="button"
@@ -1936,10 +1936,7 @@ export default function ActionNeededCard({
       {/* Header Row */}
       <div
         data-testid={`action-needed-header-${item.id}`}
-        className={cn(
-          "flex flex-col gap-2",
-          !compact && "sm:flex-row sm:items-start sm:justify-between",
-        )}
+        className="flex flex-col gap-2 min-w-0"
       >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-start gap-1.5 min-w-0">
@@ -2036,10 +2033,7 @@ export default function ActionNeededCard({
         {/* Top-right Jump & Quick Buttons for compact / non-form kinds */}
         <div
           data-testid={`action-needed-actions-${item.id}`}
-          className={cn(
-            "flex flex-wrap items-center gap-1",
-            !compact && "sm:shrink-0 sm:justify-end",
-          )}
+          className="flex flex-wrap items-center gap-1 min-w-0"
         >
           {canJump && !isMultiQuestion && (
             <Button

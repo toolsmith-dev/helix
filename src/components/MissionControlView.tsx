@@ -8,6 +8,8 @@ import {
   BellRing,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDot,
   Clock,
   Columns3,
@@ -314,6 +316,10 @@ export default function MissionControlView({
   const [groupFilter, setGroupFilter] = useState<string>("__all__");
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [needsYouExpanded, setNeedsYouExpanded] = useState(false);
+  useEffect(() => {
+    setNeedsYouExpanded(false);
+  }, [layoutMode, activeTab]);
   const [localActivityById, setLocalActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
@@ -2783,26 +2789,48 @@ export default function MissionControlView({
           <section
             data-testid="mc-needs-you-strip"
             aria-label={t("missionControl:needsYou.ariaLabel")}
-            className="rounded-xl border border-amber-500/40 bg-amber-500/8 p-3.5 space-y-2.5"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 sm:p-3.5 space-y-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-500">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-500 truncate">
                   {t("missionControl:needsYou.title", {
                     count: needsYouItems.length,
                   })}
                 </h2>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-muted-foreground hidden sm:inline">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] text-muted-foreground hidden lg:inline">
                   {t("missionControl:needsYou.subtitle")}
                 </span>
+                <button
+                  type="button"
+                  data-testid="mc-needs-you-toggle"
+                  aria-expanded={needsYouExpanded}
+                  aria-controls="mc-needs-you-items"
+                  aria-label={
+                    needsYouExpanded
+                      ? t("missionControl:needsYou.hideAria")
+                      : t("missionControl:needsYou.showAria")
+                  }
+                  onClick={() => setNeedsYouExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-500 hover:underline cursor-pointer"
+                >
+                  {needsYouExpanded ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                  {needsYouExpanded
+                    ? t("missionControl:needsYou.hide")
+                    : t("missionControl:needsYou.show")}
+                </button>
                 {onOpenInbox && (
                   <button
                     type="button"
                     onClick={onOpenInbox}
-                    className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer"
+                    className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer whitespace-nowrap"
                   >
                     {t("missionControl:needsYou.openInbox")}
                   </button>
@@ -2810,43 +2838,47 @@ export default function MissionControlView({
               </div>
             </div>
 
-            <div
-              className={cn(
-                "grid gap-2",
-                needsYouItems.length === 1
-                  ? "grid-cols-1"
-                  : needsYouItems.length === 2
-                    ? "grid-cols-1 md:grid-cols-2"
-                    : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
-              )}
-            >
-              {needsYouItems.map((item) => {
-                const cardTestId =
-                  item.kind === "pending_permission"
-                    ? `mc-needs-you-perm-${(item.payload as PendingPermissionActionPayload).requestId}`
-                    : item.kind === "task_needs_review"
-                      ? `mc-needs-you-review-${(item.payload as TaskNeedsReviewActionPayload).taskId}`
-                      : `mc-needs-you-item-${item.id}`;
-                return (
-                  <ActionNeededCard
-                    key={item.id}
-                    item={item}
-                    compact
-                    testId={cardTestId}
-                    onOpenSession={onOpenSession}
-                    onOpenTaskReview={(_taskId, pid) => {
-                      setLayoutMode("list");
-                      setActiveTab("task_queue");
-                      setTaskStatusFilter("needs_review");
-                      if (pid) setTaskProjectFilter(pid);
-                    }}
-                    onDismissItem={handleDismissActionItem}
-                    onResolved={loadData}
-                    onError={setError}
-                  />
-                );
-              })}
-            </div>
+            {needsYouExpanded && (
+              <div
+                id="mc-needs-you-items"
+                data-testid="mc-needs-you-items"
+                className={cn(
+                  "grid gap-2",
+                  needsYouItems.length === 1
+                    ? "grid-cols-1"
+                    : needsYouItems.length === 2
+                      ? "grid-cols-1 md:grid-cols-2"
+                      : "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+                )}
+              >
+                {needsYouItems.map((item) => {
+                  const cardTestId =
+                    item.kind === "pending_permission"
+                      ? `mc-needs-you-perm-${(item.payload as PendingPermissionActionPayload).requestId}`
+                      : item.kind === "task_needs_review"
+                        ? `mc-needs-you-review-${(item.payload as TaskNeedsReviewActionPayload).taskId}`
+                        : `mc-needs-you-item-${item.id}`;
+                  return (
+                    <ActionNeededCard
+                      key={item.id}
+                      item={item}
+                      compact
+                      testId={cardTestId}
+                      onOpenSession={onOpenSession}
+                      onOpenTaskReview={(_taskId, pid) => {
+                        setLayoutMode("list");
+                        setActiveTab("task_queue");
+                        setTaskStatusFilter("needs_review");
+                        if (pid) setTaskProjectFilter(pid);
+                      }}
+                      onDismissItem={handleDismissActionItem}
+                      onResolved={loadData}
+                      onError={setError}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 

@@ -590,7 +590,10 @@
       "ariaLabel": "工作流 YAML 源码编辑器",
       "placeholder": "apiVersion: helix.workflow/v1\n...",
       "lineCount_one": "{{count}} 行",
-      "lineCount_other": "{{count}} 行"
+      "lineCount_other": "{{count}} 行",
+      "wordWrapAria": "切换 YAML 编辑器的软换行",
+      "wordWrapOn": "自动换行：开",
+      "wordWrapOff": "自动换行：关"
     },
     "aiBuilder": {
       "toggleButton": "AI 构建器",
