@@ -60,7 +60,7 @@ function saveFavoriteModels(keys: string[]) {
   }
 }
 
-function isModelOption(opt: SessionConfigOption): boolean {
+export function isModelOption(opt: SessionConfigOption): boolean {
   const cat = (opt.category ?? "").toLowerCase();
   const id = opt.id.toLowerCase();
   const name = opt.name.toLowerCase();
@@ -72,7 +72,7 @@ function isModelOption(opt: SessionConfigOption): boolean {
   );
 }
 
-function isReasoningOption(opt: SessionConfigOption): boolean {
+export function isReasoningOption(opt: SessionConfigOption): boolean {
   const cat = (opt.category ?? "").toLowerCase();
   const id = opt.id.toLowerCase();
   const name = opt.name.toLowerCase();
@@ -127,6 +127,8 @@ export interface UnifiedModelPickerProps {
   effortShortcutHint?: string | null;
   /** Optional subtle role badge rendered inside the trigger button (e.g. "Captain" when a dispatch target override is active). */
   roleBadge?: string | null;
+  /** Optional short summary appended to the trigger after model/reasoning (e.g. mode label). */
+  triggerSummary?: string | null;
   /** When true, renders the 3-pane Agent/Model/Reasoning + Session Options body inline without a trigger button or floating dialog. */
   embedded?: boolean;
   /** Optional label for the empty/default agent entry in the left rail (defaults to "Local only" or "Worker default"). */
@@ -166,6 +168,7 @@ export default function UnifiedModelPicker({
   shortcutHint = null,
   effortShortcutHint = null,
   roleBadge = null,
+  triggerSummary = null,
   embedded = false,
   emptyAgentLabel,
   emptyAgentDescription,
@@ -1169,8 +1172,9 @@ export default function UnifiedModelPicker({
               : `${workerNodeName} — Worker default`
             : activeAgent
               ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
-              : (emptyModelLabel ?? "Local only");
-          const withRole = roleBadge ? `${roleBadge}: ${base}` : base;
+              : (emptyModelLabel ?? emptyAgentFallbackLabel);
+          const withSummary = triggerSummary ? `${base} · ${triggerSummary}` : base;
+          const withRole = roleBadge ? `${roleBadge}: ${withSummary}` : withSummary;
           const withWarning = activeCaptainWarning
             ? `${withRole}\n⚠ ${activeCaptainWarning.title}`
             : withRole;
@@ -1220,6 +1224,11 @@ export default function UnifiedModelPicker({
         {!isBusy && reasoningLabel && (
           <span className="text-muted-foreground font-normal shrink-0">
             {reasoningLabel}
+          </span>
+        )}
+        {!isBusy && triggerSummary && (
+          <span className="text-muted-foreground font-normal shrink-0 truncate max-w-[140px] sm:max-w-[200px]">
+            · {triggerSummary}
           </span>
         )}
       </button>

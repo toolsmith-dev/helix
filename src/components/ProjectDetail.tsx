@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Bot,
   Columns2,
   FolderOpen,
   MessageSquarePlus,
@@ -28,6 +27,10 @@ import type {
   Skill,
 } from "../types";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import UnifiedModelPicker, {
+  isModelOption,
+  isReasoningOption,
+} from "./UnifiedModelPicker";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Input } from "./ui/input";
@@ -120,6 +123,7 @@ interface ProjectDetailProps {
     issueScope?: string,
   ) => void;
   onOpenSourceControlSettings?: () => void;
+  onManageAgents?: () => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
   onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
   onOpenWorkerSync?: (project: Project) => void;
@@ -174,6 +178,7 @@ export default function ProjectDetail({
   onOpenPullRequestTab,
   onOpenIssueTab,
   onOpenSourceControlSettings,
+  onManageAgents,
   onStartTeamwork,
   onSendToPlanner,
   onOpenWorkerSync,
@@ -281,6 +286,7 @@ export default function ProjectDetail({
   >([]);
   const [isProbingAgent, setIsProbingAgent] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [quickPickerOpen, setQuickPickerOpen] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
@@ -315,6 +321,7 @@ export default function ProjectDetail({
           : "",
     );
     setWorktreeBaseBranch(project.worktreeBaseBranch ?? "");
+    setQuickPickerOpen(false);
     setProjectError(null);
     setShowSkillForm(false);
     setEditingSkill(null);
@@ -340,6 +347,7 @@ export default function ProjectDetail({
 
     setIsProbingAgent(true);
     setProbeError(null);
+    setAgentConfigOptions([]);
     probeAgentConfigOptions(defaultAgentId, workingDir.trim() || undefined)
       .then((opts) => {
         if (active) setAgentConfigOptions(opts);
@@ -358,6 +366,40 @@ export default function ProjectDetail({
       active = false;
     };
   }, [defaultAgentId, workingDir]);
+
+  const pickerConfigOptions = useMemo<SessionConfigOption[]>(() => {
+    const modelOption = agentConfigOptions.find(isModelOption);
+    return agentConfigOptions.map((opt) => {
+      const override = defaultConfigOptions[opt.id];
+      const currentValue = override || opt.currentValue;
+      if (
+        opt === modelOption ||
+        opt.options.some((choice) => choice.value === "")
+      ) {
+        return { ...opt, currentValue };
+      }
+      return {
+        ...opt,
+        currentValue,
+        options: [{ value: "", name: "Default" }, ...opt.options],
+      };
+    });
+  }, [agentConfigOptions, defaultConfigOptions]);
+
+  const hasPickerModelOption = agentConfigOptions.some(isModelOption);
+
+  const pickerTriggerSummary = useMemo(() => {
+    const parts: string[] = [];
+    for (const opt of agentConfigOptions) {
+      if (isModelOption(opt) || isReasoningOption(opt)) continue;
+      const override = defaultConfigOptions[opt.id];
+      const currentValue = override || opt.currentValue;
+      if (!currentValue) continue;
+      const choice = opt.options.find((c) => c.value === currentValue);
+      parts.push(`${opt.name}: ${choice?.name ?? currentValue}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }, [agentConfigOptions, defaultConfigOptions]);
 
   useEffect(() => {
     if (!showOverflowMenu) return;
@@ -448,6 +490,24 @@ export default function ProjectDetail({
     } catch (err) {
       setProjectError(String(err));
     }
+  };
+
+  const handleQuickAgentChange = (agentId: string) => {
+    const nextAgentId = agentId || null;
+    setDefaultAgentId(nextAgentId);
+    setDefaultConfigOptions({});
+    void persistProjectFields({
+      defaultAgentId: nextAgentId,
+      defaultConfigOptions: {},
+    });
+  };
+
+  const handleQuickConfigOptionChange = (configId: string, value: string) => {
+    const nextOpts = { ...defaultConfigOptions };
+    if (value) nextOpts[configId] = value;
+    else delete nextOpts[configId];
+    setDefaultConfigOptions(nextOpts);
+    void persistProjectFields({ defaultConfigOptions: nextOpts });
   };
 
   const commitTitleRename = async () => {
@@ -769,78 +829,30 @@ export default function ProjectDetail({
             </div>
           </div>
 
-          {/* Live Quick-Config Pill Strip */}
+          {/* Live Quick-Config Strip */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
-              <Bot className="h-3 w-3 text-muted-foreground shrink-0" />
-              <label
-                htmlFor="project-quick-agent"
-                className="text-muted-foreground select-none"
-              >
-                Agent:
-              </label>
-              <SearchableConfigSelect
-                id="project-quick-agent"
-                ariaLabel="Default ACP agent"
-                optionName="Default ACP agent"
-                choices={agentConnections.map((conn) => ({
-                  value: conn.id,
-                  name: conn.name,
-                }))}
-                value={defaultAgentId ?? ""}
-                emptyOptionLabel="Global default"
-                variant="pill"
-                onChange={(val) => {
-                  const next = val || null;
-                  setDefaultAgentId(next);
-                  setDefaultConfigOptions({});
-                  void persistProjectFields({
-                    defaultAgentId: next,
-                    defaultConfigOptions: {},
-                  });
-                }}
+            <div
+              data-testid="project-quick-model-picker"
+              className="min-w-0 max-w-full"
+            >
+              <UnifiedModelPicker
+                agents={agentConnections}
+                selectedAgentId={defaultAgentId ?? ""}
+                isConnectingAgent={isProbingAgent && Boolean(defaultAgentId)}
+                configOptions={pickerConfigOptions}
+                open={quickPickerOpen}
+                onOpenChange={setQuickPickerOpen}
+                onSelectAgent={handleQuickAgentChange}
+                onChangeConfigOption={handleQuickConfigOptionChange}
+                onManageAgents={() => onManageAgents?.()}
+                hideManageAgents={!onManageAgents}
+                align="left"
+                emptyAgentLabel="Global default"
+                emptyAgentDescription="Uses the global default agent. Select an ACP agent to set a project default and model options."
+                emptyModelLabel={hasPickerModelOption ? "Default" : null}
+                triggerSummary={pickerTriggerSummary}
               />
             </div>
-
-            {isProbingAgent && (
-              <span className="text-[11px] text-muted-foreground px-2">
-                Loading options…
-              </span>
-            )}
-
-            {agentConfigOptions.map((opt) => (
-              <div
-                key={opt.id}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]"
-              >
-                <label
-                  htmlFor={`project-quick-opt-${opt.id}`}
-                  className="text-muted-foreground select-none"
-                >
-                  {opt.name.replace(/\s+Level$/i, "")}:
-                </label>
-                <SearchableConfigSelect
-                  id={`project-quick-opt-${opt.id}`}
-                  ariaLabel={`Default ${opt.name}`}
-                  optionName={opt.name}
-                  optionId={opt.id}
-                  optionCategory={opt.category}
-                  choices={opt.options}
-                  value={defaultConfigOptions[opt.id] ?? ""}
-                  emptyOptionLabel="Default"
-                  variant="pill"
-                  onChange={(val) => {
-                    const nextOpts = { ...defaultConfigOptions };
-                    if (val) nextOpts[opt.id] = val;
-                    else delete nextOpts[opt.id];
-                    setDefaultConfigOptions(nextOpts);
-                    void persistProjectFields({
-                      defaultConfigOptions: nextOpts,
-                    });
-                  }}
-                />
-              </div>
-            ))}
 
             <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
               <label
@@ -867,8 +879,15 @@ export default function ProjectDetail({
               />
             </div>
 
-            {probeError && (
-              <span className="text-[11px] text-amber-500">{probeError}</span>
+            {probeError && !isProbingAgent && (
+              <span
+                role="alert"
+                data-testid="project-quick-probe-error"
+                title={probeError}
+                className="min-w-0 max-w-full sm:max-w-[280px] truncate text-[11px] text-warning"
+              >
+                {probeError}
+              </span>
             )}
           </div>
         </div>

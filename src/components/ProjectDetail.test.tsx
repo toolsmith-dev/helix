@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectDetail from "./ProjectDetail";
 import * as api from "../api";
@@ -52,6 +52,11 @@ vi.mock("../backend", () => ({
   getActiveRemoteBackend: vi.fn(() => null),
 }));
 
+function lastUpdateProjectCall() {
+  const calls = vi.mocked(api.updateProject).mock.calls;
+  return calls[calls.length - 1]!;
+}
+
 const project: Project = {
   id: "p1",
   name: "Test Project",
@@ -95,6 +100,16 @@ describe("ProjectDetail", () => {
           { value: "medium", name: "Medium" },
         ],
       },
+      {
+        id: "mode",
+        name: "Mode",
+        type: "select",
+        currentValue: "ask",
+        options: [
+          { value: "ask", name: "Ask" },
+          { value: "accept_edits", name: "Accept edits" },
+        ],
+      },
     ]);
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
@@ -109,7 +124,7 @@ describe("ProjectDetail", () => {
     ]);
   });
 
-  it("displays live quick-config pills, supports inline rename, and updates working directory", async () => {
+  it("displays unified quick-config picker, supports inline rename, and updates working directory", async () => {
     const user = userEvent.setup();
     const onProjectUpdated = vi.fn();
     const updated: Project = {
@@ -133,6 +148,10 @@ describe("ProjectDetail", () => {
     });
     expect(screen.getByText("C:\\temp")).toBeInTheDocument();
 
+    const picker = screen.getByTestId("project-quick-model-picker");
+    const trigger = within(picker).getByTestId("unified-model-picker-trigger");
+    expect(trigger).toHaveTextContent("Global default");
+
     // Inline click-to-rename in the hero header
     await user.click(screen.getByRole("button", { name: "Rename project" }));
     const nameInput = screen.getByLabelText("Project name");
@@ -149,35 +168,47 @@ describe("ProjectDetail", () => {
       "ask",
     );
 
-    // Quick-config pills update live without entering a separate Edit mode
-    await user.click(screen.getByLabelText("Default ACP agent"));
-    await user.click(screen.getByRole("option", { name: "Antigravity" }));
+    // Unified picker updates live without entering a separate Edit mode
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Agent Antigravity" }));
     await waitFor(() => {
       expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("a1", "C:\\temp");
+      expect(api.updateProject).toHaveBeenCalledWith(
+        "p1",
+        "Renamed",
+        "Desc",
+        "Be helpful",
+        "C:\\temp",
+        "a1",
+        "{}",
+        "ask",
+      );
     });
 
-    await user.click(screen.getByRole("button", { name: "Default Model" }));
-    await user.type(screen.getByLabelText("Filter model options"), "sonnet");
-    await user.click(screen.getByRole("option", { name: /Sonnet 5.5/i }));
-
     await user.click(
-      screen.getByRole("button", { name: "Default Thinking Level" }),
+      await screen.findByRole("button", { name: "Claude Sonnet 5.5" }),
     );
-    await user.click(screen.getByRole("option", { name: "Medium" }));
+    await user.click(screen.getByRole("button", { name: "Accept edits" }));
+    await user.click(screen.getByRole("button", { name: "Medium" }));
 
     await user.click(screen.getByLabelText("Tool permissions"));
     await user.click(screen.getByRole("option", { name: "Allow all" }));
 
-    expect(api.updateProject).toHaveBeenLastCalledWith(
-      "p1",
-      "Renamed",
-      "Desc",
-      "Be helpful",
-      "C:\\temp",
-      "a1",
-      JSON.stringify({ model: "claude-sonnet-5-5", thought_level: "medium" }),
-      "allow_all",
-    );
+    const lastCall = lastUpdateProjectCall();
+    expect(lastCall[0]).toBe("p1");
+    expect(lastCall[1]).toBe("Renamed");
+    expect(lastCall[4]).toBe("C:\\temp");
+    expect(lastCall[5]).toBe("a1");
+    expect(JSON.parse(lastCall[6]!)).toEqual({
+      model: "claude-sonnet-5-5",
+      mode: "accept_edits",
+      thought_level: "medium",
+    });
+    expect(lastCall[7]).toBe("allow_all");
+
+    expect(trigger).toHaveTextContent("Claude Sonnet 5.5");
+    expect(trigger).toHaveTextContent("Medium");
+    expect(trigger).toHaveTextContent("Mode: Accept edits");
 
     // Configuration tab allows browsing working directory
     await user.click(screen.getByRole("tab", { name: "Configuration" }));
@@ -188,6 +219,213 @@ describe("ProjectDetail", () => {
     );
     expect(dirInput).toHaveValue("C:\\dev");
     expect(onProjectUpdated).toHaveBeenCalled();
+  });
+
+  it("persists the selected agent and resets project config options", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    vi.mocked(api.updateProject).mockResolvedValue(project);
+
+    render(
+      <ProjectDetail
+        project={{
+          ...project,
+          default_config_options: JSON.stringify({
+            model: "claude-sonnet-5-5",
+            thought_level: "medium",
+          }),
+        }}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    const trigger = await screen.findByTestId("unified-model-picker-trigger");
+    expect(trigger).toHaveTextContent("Global default");
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Agent Antigravity" }));
+
+    await waitFor(() => {
+      expect(api.updateProject).toHaveBeenCalledWith(
+        "p1",
+        "Test Project",
+        "Desc",
+        "Be helpful",
+        "C:\\temp",
+        "a1",
+        "{}",
+        "ask",
+      );
+    });
+    expect(onProjectUpdated).toHaveBeenCalledWith(project);
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Gemini 4 Neon");
+    });
+    expect(trigger).toHaveTextContent("Mode: Ask");
+    expect(trigger).not.toHaveTextContent("Claude Sonnet 5.5");
+
+    // Selecting Global default clears the agent and project model defaults.
+    await user.click(screen.getByRole("button", { name: "Global default" }));
+    await waitFor(() => {
+      expect(api.updateProject).toHaveBeenLastCalledWith(
+        "p1",
+        "Test Project",
+        "Desc",
+        "Be helpful",
+        "C:\\temp",
+        null,
+        "{}",
+        "ask",
+      );
+    });
+    expect(trigger).toHaveTextContent("Global default");
+  });
+
+  it("persists model, thinking, and mode defaults and supports clearing back to defaults", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateProject).mockResolvedValue({
+      ...project,
+      default_agent_connection_id: "a1",
+    });
+
+    render(
+      <ProjectDetail
+        project={{ ...project, default_agent_connection_id: "a1" }}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    const trigger = await screen.findByTestId("unified-model-picker-trigger");
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Gemini 4 Neon");
+    });
+    expect(trigger).toHaveTextContent("high");
+    expect(trigger).toHaveTextContent("Mode: Ask");
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Claude Sonnet 5.5" }));
+    await waitFor(() => {
+      const call = lastUpdateProjectCall();
+      expect(JSON.parse(call[6]!)).toEqual({ model: "claude-sonnet-5-5" });
+    });
+
+    await user.click(screen.getByRole("button", { name: "Accept edits" }));
+    await waitFor(() => {
+      const call = lastUpdateProjectCall();
+      expect(JSON.parse(call[6]!)).toEqual({
+        model: "claude-sonnet-5-5",
+        mode: "accept_edits",
+      });
+    });
+
+    await user.click(screen.getByRole("button", { name: "Medium" }));
+    await waitFor(() => {
+      const call = lastUpdateProjectCall();
+      expect(JSON.parse(call[6]!)).toEqual({
+        model: "claude-sonnet-5-5",
+        mode: "accept_edits",
+        thought_level: "medium",
+      });
+    });
+    expect(trigger).toHaveTextContent("Claude Sonnet 5.5");
+    expect(trigger).toHaveTextContent("Medium");
+    expect(trigger).toHaveTextContent("Mode: Accept edits");
+
+    // Clearing the model override falls back to the probed agent default.
+    await user.click(trigger);
+    const modelsList = screen.getByTestId("model-picker-models-list");
+    await user.click(within(modelsList).getByRole("button", { name: "Default" }));
+    await waitFor(() => {
+      const call = lastUpdateProjectCall();
+      expect(JSON.parse(call[6]!)).toEqual({
+        mode: "accept_edits",
+        thought_level: "medium",
+      });
+    });
+    expect(trigger).toHaveTextContent("Gemini 4 Neon");
+  });
+
+  it("keeps tool permissions editable and persisted as its own pill", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateProject).mockResolvedValue(project);
+
+    render(
+      <ProjectDetail
+        project={{ ...project, default_agent_connection_id: "a1" }}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByLabelText("Tool permissions"));
+    await user.click(screen.getByRole("option", { name: "Allow all" }));
+
+    await waitFor(() => {
+      expect(api.updateProject).toHaveBeenLastCalledWith(
+        "p1",
+        "Test Project",
+        "Desc",
+        "Be helpful",
+        "C:\\temp",
+        "a1",
+        "{}",
+        "allow_all",
+      );
+    });
+  });
+
+  it("shows a compact probe error without breaking the picker", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.probeAgentConfigOptions).mockRejectedValueOnce(
+      new Error("probe failed"),
+    );
+
+    render(
+      <ProjectDetail
+        project={{ ...project, default_agent_connection_id: "a1" }}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    const error = await screen.findByTestId("project-quick-probe-error");
+    expect(error).toHaveTextContent("probe failed");
+    expect(error).toHaveAttribute("role", "alert");
+    expect(screen.getByTestId("unified-model-picker-trigger")).toHaveTextContent(
+      "Antigravity",
+    );
+    await user.click(screen.getByTestId("unified-model-picker-trigger"));
+    expect(
+      await screen.findByText("Antigravity has no selectable models."),
+    ).toBeInTheDocument();
+  });
+
+  it("wires Manage agents from the picker when a navigation callback is provided", async () => {
+    const user = userEvent.setup();
+    const onManageAgents = vi.fn();
+
+    render(
+      <ProjectDetail
+        project={{ ...project, default_agent_connection_id: "a1" }}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+        onManageAgents={onManageAgents}
+      />,
+    );
+
+    await user.click(screen.getByTestId("unified-model-picker-trigger"));
+    await user.click(screen.getByRole("button", { name: "Manage agents" }));
+    expect(onManageAgents).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("dialog", { name: "Agent and model selector" }),
+    ).not.toBeInTheDocument();
   });
 
   it("creates skills and sessions using project default agent", async () => {

@@ -7818,6 +7818,7 @@ function App() {
                 })
               }
               onOpenSourceControlSettings={() => openSettings("source_control")}
+              onManageAgents={() => openSettings("agents")}
               onStartTeamwork={(pid, initialPrompt) =>
                 void handleStartProjectTeamwork(pid, initialPrompt)
               }
@@ -8664,6 +8665,7 @@ function App() {
                         onOpenSourceControlSettings={() =>
                           openSettings("source_control")
                         }
+                        onManageAgents={() => openSettings("agents")}
                         onStartTeamwork={(pid, initialPrompt) =>
                           void handleStartProjectTeamwork(pid, initialPrompt)
                         }
