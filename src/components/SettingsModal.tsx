@@ -149,6 +149,7 @@ import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
 import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import ModelFallbackSettingsSection from "./ModelFallbackSettingsSection";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
+import PanelErrorBoundary from "./PanelErrorBoundary";
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel, { type AutomationsLoadState } from "./AutomationsPanel";
@@ -1250,6 +1251,7 @@ export default function SettingsModal({
             ref={contentScrollRef}
             className="flex-1 overflow-auto p-3 sm:p-4 space-y-3"
           >
+            <PanelErrorBoundary key={activeTab} label={`Settings: ${activeTab}`}>
             {isSearching ? (
               groupedSearchResults.length === 0 ? (
                 <div
@@ -4260,13 +4262,14 @@ export default function SettingsModal({
             )}
               </>
             )}
+            </PanelErrorBoundary>
           </div>
         </div>
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
           <div className="flex items-center gap-2 min-w-0">
             {scopedFooterNote ? (
-              <span className="text-[11px] text-muted-foreground truncate">
+              <span className="hidden md:inline text-[11px] text-muted-foreground truncate">
                 {scopedFooterNote}
               </span>
             ) : null}

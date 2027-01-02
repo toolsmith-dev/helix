@@ -134,4 +134,56 @@ describe("WorktreeSettingsPanel", () => {
       });
     });
   });
+
+  it("skips null or malformed WorktreeConfigStatus entries and shows a friendly empty state", async () => {
+    vi.mocked(api.listProjects).mockResolvedValueOnce([
+      {
+        id: "p1",
+        name: "Helix App",
+        description: "",
+        instructions: "",
+        working_dir: "/repos/one",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "p2",
+        name: "Other App",
+        description: "",
+        instructions: "",
+        working_dir: "/repos/two",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getWorktreeConfig)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({} as never);
+
+    render(
+      <WorktreeSettingsPanel
+        settings={DEFAULT_SETTINGS}
+        onUpdateSettings={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("No Git repositories found yet"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", {
+        name: "Automatic per-turn worktree checkpoints",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Cannot read properties of null/),
+    ).not.toBeInTheDocument();
+  });
 });

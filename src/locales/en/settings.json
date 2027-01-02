@@ -537,6 +537,8 @@
   },
   "worktrees": {
     "title": "Worktrees & Checkpoints",
+    "loadError": "Some repository details could not be loaded. Refresh to try again.",
+    "inspectUnavailable": "Repository details are unavailable. Check the path and try again.",
     "autoCheckpointsLabel": "Automatic per-turn worktree checkpoints",
     "autoCheckpointsDescription": "Capture a lightweight Git snapshot before every prompt in a worktree session so you can preview and roll back working tree changes anytime.",
     "defaultWorktreeLabel": "Use Git worktree by default for new chats",

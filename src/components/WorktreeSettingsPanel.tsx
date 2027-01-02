@@ -42,6 +42,42 @@ interface WorktreeSettingsPanelProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }
 
+function normalizeWorktreeConfigStatus(
+  raw: unknown,
+): WorktreeConfigStatus | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.repoRoot !== "string" || record.repoRoot.trim().length === 0) {
+    return null;
+  }
+  const stringArray = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((entry): entry is string => typeof entry === "string")
+      : [];
+  return {
+    repoRoot: record.repoRoot,
+    worktreePath:
+      typeof record.worktreePath === "string" ? record.worktreePath : null,
+    hasWorktreeinclude: Boolean(record.hasWorktreeinclude),
+    yamlSource: typeof record.yamlSource === "string" ? record.yamlSource : null,
+    includePatterns: stringArray(record.includePatterns),
+    setupCommands: stringArray(record.setupCommands),
+    teardownCommands: stringArray(record.teardownCommands),
+    hooksHash: typeof record.hooksHash === "string" ? record.hooksHash : "",
+    trustStatus:
+      typeof record.trustStatus === "string" ? record.trustStatus : "untrusted",
+    trusted: Boolean(record.trusted),
+  };
+}
+
+function friendlyWorktreeError(err: unknown, fallback: string): string {
+  if (err instanceof TypeError) return fallback;
+  const message =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (!message || /Cannot read properties/i.test(message)) return fallback;
+  return message;
+}
+
 function TrustBadge({ status }: { status: string }) {
   if (status === "trusted") {
     return (
@@ -137,7 +173,10 @@ export default function WorktreeSettingsPanel({
       const results = await Promise.all(
         candidates.map(async (c) => {
           try {
-            const cfg = await getWorktreeConfig({ repoDir: c.dir });
+            const cfg = normalizeWorktreeConfigStatus(
+              await getWorktreeConfig({ repoDir: c.dir }),
+            );
+            if (!cfg) return null;
             return {
               projectName: c.projectName,
               repoDir: c.dir,
@@ -160,11 +199,11 @@ export default function WorktreeSettingsPanel({
       }
       setEntries(Array.from(byRoot.values()));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyWorktreeError(err, t("worktrees.loadError")));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadRepos(customRepoDirs);
@@ -216,15 +255,22 @@ export default function WorktreeSettingsPanel({
     setInspecting(true);
     setModalError(null);
     try {
-      const cfg = await getWorktreeConfig({ repoDir: trimmed });
+      const cfg = normalizeWorktreeConfigStatus(
+        await getWorktreeConfig({ repoDir: trimmed }),
+      );
       setInspectedConfig(cfg);
+      if (!cfg) {
+        setModalError(t("worktrees.inspectUnavailable"));
+      }
     } catch (err) {
       setInspectedConfig(null);
-      setModalError(err instanceof Error ? err.message : String(err));
+      setModalError(
+        friendlyWorktreeError(err, t("worktrees.inspectUnavailable")),
+      );
     } finally {
       setInspecting(false);
     }
-  }, []);
+  }, [t]);
 
   const openAddModal = () => {
     setModalError(null);
@@ -289,7 +335,7 @@ export default function WorktreeSettingsPanel({
       }
       closeModal();
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err));
+      setModalError(friendlyWorktreeError(err, t("worktrees.inspectUnavailable")));
       setSavingTrust(false);
     }
   };
@@ -306,7 +352,7 @@ export default function WorktreeSettingsPanel({
       setConfirmRevokeRepo(null);
       await loadRepos(customRepoDirs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyWorktreeError(err, t("worktrees.loadError")));
     } finally {
       setRevokingRepo(null);
     }

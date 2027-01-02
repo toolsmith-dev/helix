@@ -389,4 +389,41 @@ describe("StorageSettingsPanel", () => {
       await within(dialog).findByTestId("cleanup-preview-estimated-bytes"),
     ).toHaveTextContent("5.00 MB");
   });
+
+  it("renders safe defaults when storage stats and retention responses are null or malformed", async () => {
+    vi.mocked(api.getStorageStats)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({ breakdown: null } as never);
+    vi.mocked(api.getStorageRetentionConfig)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({ enabled: "nope", retentionDays: NaN } as never);
+
+    const first = render(<StorageSettingsPanel />);
+
+    expect(
+      await screen.findByTestId("storage-total-db-size"),
+    ).toHaveTextContent("0 B");
+    expect(
+      screen.getByRole("switch", { name: "Enable automatic cleanup" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("radio", { name: "30 days" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(document.body.textContent).not.toMatch(
+      /Cannot read properties|NaN/,
+    );
+
+    first.unmount();
+
+    render(<StorageSettingsPanel />);
+    expect(
+      await screen.findByTestId("storage-total-db-size"),
+    ).toHaveTextContent("0 B");
+    expect(
+      screen.getByRole("switch", { name: "Enable automatic cleanup" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("radio", { name: "30 days" }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
 });

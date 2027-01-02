@@ -1276,4 +1276,35 @@ describe("WorkerNodesPanel", () => {
       within(dialog).queryByText("Resource Guards (Optional)"),
     ).not.toBeInTheDocument();
   });
+
+  it("falls back to percentage-only RAM when telemetry omits byte/GB fields and never renders NaN", async () => {
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
+    vi.mocked(api.getWorkerNodesTelemetry).mockResolvedValue([
+      {
+        nodeId: "node-1",
+        online: true,
+        telemetry: {
+          cpuUsagePercent: 18,
+          ramUsedPercent: 41,
+          activeWorkstreams: 1,
+          queuedWorkstreams: 0,
+        } as never,
+        activeWorkstreams: 1,
+        queuedWorkstreams: 0,
+        error: null,
+      },
+    ]);
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    const ramPill = await screen.findByTestId("worker-telemetry-ram-node-1");
+    expect(ramPill).toHaveTextContent("RAM 41%");
+    expect(ramPill).toHaveAttribute("title", "RAM 41%");
+    expect(ramPill).not.toHaveTextContent(/NaN|Infinity/);
+    expect(ramPill.getAttribute("title")).not.toMatch(/NaN|Infinity/);
+    expect(
+      screen.getByTestId("worker-telemetry-cpu-node-1"),
+    ).toHaveTextContent("CPU 18%");
+  });
 });

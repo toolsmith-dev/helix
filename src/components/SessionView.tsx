@@ -222,8 +222,10 @@ import BrowserPanel, {
   consumePendingBrowserTransferOpen,
   markPendingBrowserAutoOpen,
   markPendingBrowserTransferOpen,
+  normalizeBrowserState,
   notifyNativeBrowserLayoutChanged,
 } from "./BrowserPanel";
+import PanelErrorBoundary from "./PanelErrorBoundary";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import RemoteWorkersBadge from "./RemoteWorkersBadge";
 import SessionWorkerPill, {
@@ -6155,7 +6157,7 @@ export default function SessionView({
     });
     browserGetState(session.id)
       .then((state) => {
-        if (active) setBrowserState(state);
+        if (active) setBrowserState(normalizeBrowserState(state));
       })
       .catch(() => {});
     screenGetStatus(session.id)
@@ -6694,12 +6696,13 @@ export default function SessionView({
         if (event.payload.sessionId !== session.id) {
           return;
         }
-        setBrowserState(event.payload);
+        const nextBrowserState = normalizeBrowserState(event.payload);
+        setBrowserState(nextBrowserState);
         if (
           autoOpenBrowserRef.current &&
-          event.payload.isOpen &&
-          event.payload.visible !== false &&
-          (event.payload.url || event.payload.screenshotBase64)
+          nextBrowserState.isOpen &&
+          nextBrowserState.visible !== false &&
+          (nextBrowserState.url || nextBrowserState.screenshotBase64)
         ) {
           if (isVisibleRef.current) {
             openSidePanelTab("browser");
@@ -9423,7 +9426,7 @@ export default function SessionView({
             : `https://${rawUrl}`;
           try {
             const next = await browserOpen(target, session.id);
-            setBrowserState(next);
+            setBrowserState(normalizeBrowserState(next));
           } catch (err) {
             setError(String(err));
             return;
@@ -19716,6 +19719,11 @@ export default function SessionView({
               </div>
             </div>
 
+            <PanelErrorBoundary
+              key={sidePanelTab}
+              label={`Side panel: ${sidePanelTab}`}
+              className="flex-1 flex flex-col min-w-0 min-h-0"
+            >
             {sidePanelTab === "launcher" && (
               <div
                 className="flex-1 overflow-y-auto p-3 space-y-4 text-xs"
@@ -20254,7 +20262,9 @@ export default function SessionView({
                   sidePanelPresence.isVisible &&
                   sidePanelTab === "browser"
                 }
-                onStateChange={setBrowserState}
+                onStateChange={(next) =>
+                  setBrowserState(normalizeBrowserState(next))
+                }
                 onAttachScreenshot={
                   isReadOnlyChildSession
                     ? undefined
@@ -20279,6 +20289,7 @@ export default function SessionView({
                 autoScroll={activeSettings.autoScrollChat}
               />
             )}
+            </PanelErrorBoundary>
           </aside>
           </>
           );

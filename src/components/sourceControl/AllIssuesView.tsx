@@ -25,6 +25,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   CrossProjectIssueError,
   CrossProjectIssueItem,
+  CrossProjectIssuePage,
   CrossProjectLinkedIssueProject,
   CrossProjectUnlinkedProject,
   IssueFilterDensity,
@@ -423,11 +424,23 @@ export default function AllIssuesView({
         const res = forceRefresh
           ? await listAllIssues(filter, true)
           : await listAllIssues(filter);
+        const page =
+          res && typeof res === "object" && !Array.isArray(res)
+            ? (res as Partial<CrossProjectIssuePage>)
+            : {};
+        const nextItems = Array.isArray(page.items) ? page.items : [];
+        const nextErrors = Array.isArray(page.errors) ? page.errors : [];
+        const nextLinkedProjects = Array.isArray(page.linkedProjects)
+          ? page.linkedProjects
+          : [];
+        const nextUnlinkedProjects = Array.isArray(page.unlinkedProjects)
+          ? page.unlinkedProjects
+          : [];
         setItems((prev) => {
-          if (!append) return res.items;
+          if (!append) return nextItems;
           const seen = new Set(prev.map(issueItemKey));
           const merged = [...prev];
-          for (const item of res.items) {
+          for (const item of nextItems) {
             const k = issueItemKey(item);
             if (!seen.has(k)) {
               seen.add(k);
@@ -436,12 +449,21 @@ export default function AllIssuesView({
           }
           return merged;
         });
-        setErrors(res.errors ?? []);
-        setConfiguredCount(res.configuredProjectCount ?? 0);
-        setLinkedProjects(res.linkedProjects ?? []);
-        setUnlinkedProjects(res.unlinkedProjects ?? []);
-        setPage(res.page ?? targetPage);
-        setHasMore(Boolean(res.hasMore));
+        setErrors(nextErrors);
+        setConfiguredCount(
+          typeof page.configuredProjectCount === "number" &&
+            Number.isFinite(page.configuredProjectCount)
+            ? page.configuredProjectCount
+            : 0,
+        );
+        setLinkedProjects(nextLinkedProjects);
+        setUnlinkedProjects(nextUnlinkedProjects);
+        setPage(
+          typeof page.page === "number" && Number.isFinite(page.page)
+            ? page.page
+            : targetPage,
+        );
+        setHasMore(Boolean(page.hasMore));
       } catch (err) {
         setFatalError(String(err));
       } finally {

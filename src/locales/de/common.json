@@ -1,4 +1,9 @@
 {
+  "errorBoundary": {
+    "title": "Bereich nicht verfügbar",
+    "description": "In diesem Bereich ist ein unerwarteter Fehler aufgetreten. Der Rest von Helix ist weiterhin verfügbar.",
+    "retry": "Erneut versuchen"
+  },
   "actions": {
     "save": "Speichern",
     "cancel": "Abbrechen",

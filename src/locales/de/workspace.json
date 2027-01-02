@@ -1,4 +1,15 @@
 {
+  "memoryExplorer": {
+    "unavailableTitle": "Memory Explorer ist nicht verfügbar",
+    "unavailableDescription": "Der Speicherkontext konnte für diesen Bereich nicht geladen werden. Prüfe die Einstellungen des Speicheranbieters und versuche es erneut.",
+    "retry": "Erneut versuchen",
+    "genericError": "Beim Memory Explorer ist ein Problem aufgetreten. Bitte versuche es erneut."
+  },
+  "terminal": {
+    "errors": {
+      "invalidSession": "Der Server hat eine ungültige Terminal-Sitzung zurückgegeben. Bitte versuche es erneut."
+    }
+  },
   "screen": {
     "status": {
       "connected": "Verbunden",

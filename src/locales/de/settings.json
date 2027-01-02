@@ -537,6 +537,8 @@
   },
   "worktrees": {
     "title": "Worktrees & Checkpoints",
+    "loadError": "Einige Repository-Details konnten nicht geladen werden. Aktualisiere, um es erneut zu versuchen.",
+    "inspectUnavailable": "Repository-Details sind nicht verfügbar. Prüfe den Pfad und versuche es erneut.",
     "autoCheckpointsLabel": "Automatische Worktree-Checkpoints pro Schritt",
     "autoCheckpointsDescription": "Erstellt vor jedem Prompt in einer Worktree-Sitzung einen leichtgewichtigen Git-Snapshot, damit du Änderungen jederzeit ansehen und zurücksetzen kannst.",
     "defaultWorktreeLabel": "Git-Worktree standardmäßig für neue Chats verwenden",

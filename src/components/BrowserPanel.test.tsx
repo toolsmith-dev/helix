@@ -8,6 +8,7 @@ import BrowserPanel, {
   closeNativeBrowserForSession,
   formatDisplayUrl,
   isOccludedByDomOverlay,
+  normalizeBrowserState,
   normalizeBrowserUrlInput,
   notifyNativeBrowserLayoutChanged,
 } from "./BrowserPanel";
@@ -881,5 +882,38 @@ describe("BrowserPanel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("treats null/undefined URL values as empty and renders a null BrowserState url without throwing", () => {
+    expect(normalizeBrowserUrlInput(null)).toBe("");
+    expect(normalizeBrowserUrlInput(undefined)).toBe("");
+    expect(formatDisplayUrl(null)).toBe("");
+    expect(formatDisplayUrl(undefined)).toBe("");
+
+    const normalizedFromNullPayload = normalizeBrowserState({
+      open: false,
+      visible: false,
+      url: null,
+    });
+    expect(normalizedFromNullPayload).toMatchObject({
+      url: "",
+      title: "",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      isOpen: false,
+      headless: true,
+    });
+
+    const nullUrlState = {
+      open: false,
+      visible: false,
+      url: null,
+    } as unknown as BrowserState;
+
+    render(<BrowserPanel state={nullUrlState} onStateChange={vi.fn()} />);
+
+    expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Go" })).toBeInTheDocument();
   });
 });

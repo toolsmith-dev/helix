@@ -132,4 +132,37 @@ describe("ImportSessionsModal", () => {
     expect(onImported).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/Imported 1 session\./i)).toBeInTheDocument();
   });
+
+  it.each([
+    ["null", null],
+    ["a non-array object", { sessions: [] }],
+  ])(
+    "renders the modal with an empty session list when discover_external_sessions resolves to %s",
+    async (_label, payload) => {
+      vi.mocked(api.discoverExternalSessions).mockResolvedValueOnce(
+        payload as never,
+      );
+
+      render(
+        <ImportSessionsModal
+          projects={MOCK_PROJECTS}
+          onClose={vi.fn()}
+          onImported={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Import Sessions" }),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByText("No local sessions found"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Close" }),
+      ).toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(
+        /Cannot read properties of null/,
+      );
+    },
+  );
 });

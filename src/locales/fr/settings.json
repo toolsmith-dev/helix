@@ -537,6 +537,8 @@
   },
   "worktrees": {
     "title": "Worktrees et points de contrôle",
+    "loadError": "Certains détails du dépôt n'ont pas pu être chargés. Actualisez pour réessayer.",
+    "inspectUnavailable": "Les détails du dépôt sont indisponibles. Vérifiez le chemin et réessayez.",
     "autoCheckpointsLabel": "Points de contrôle automatiques de worktree par tour",
     "autoCheckpointsDescription": "Capture un instantané Git léger avant chaque prompt dans une session worktree pour prévisualiser et annuler les modifications à tout moment.",
     "defaultWorktreeLabel": "Utiliser un Git worktree par défaut pour les nouveaux chats",

@@ -227,6 +227,27 @@ describe("SessionView (panels, browser & git)", () => {
     expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
   });
 
+  it("opens the Browser side panel without crashing when browser_get_state returns a null URL and minimal fields", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserGetState).mockResolvedValue({
+      open: false,
+      visible: false,
+      url: null,
+    } as never);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Toggle side panel" }),
+    );
+    const sidePanel = await screen.findByRole("complementary");
+    await user.click(within(sidePanel).getByRole("button", { name: /^Browser/ }));
+
+    expect(await screen.findByLabelText("Browser URL")).toBeInTheDocument();
+    expect(screen.queryByTestId("panel-error-fallback")).not.toBeInTheDocument();
+    expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
+  });
+
   it("allows resizing the right side panel by dragging its separator", async () => {
     const user = userEvent.setup();
     localStorage.removeItem("helix_side_panel_width");

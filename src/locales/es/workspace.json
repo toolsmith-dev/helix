@@ -1,4 +1,15 @@
 {
+  "memoryExplorer": {
+    "unavailableTitle": "El Explorador de memoria no está disponible",
+    "unavailableDescription": "No se pudo cargar el contexto de memoria para este ámbito. Revisa la configuración del proveedor de memoria e inténtalo de nuevo.",
+    "retry": "Reintentar",
+    "genericError": "El Explorador de memoria encontró un problema. Inténtalo de nuevo."
+  },
+  "terminal": {
+    "errors": {
+      "invalidSession": "El servidor devolvió una sesión de terminal no válida. Inténtalo de nuevo."
+    }
+  },
   "screen": {
     "status": {
       "connected": "Conectado",

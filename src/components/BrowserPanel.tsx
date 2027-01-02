@@ -269,8 +269,10 @@ export function isOccludedByDomOverlay(containerRect: RectLike): boolean {
   return false;
 }
 
-export function normalizeBrowserUrlInput(rawUrl: string): string {
-  let trimmed = rawUrl.trim();
+export function normalizeBrowserUrlInput(
+  rawUrl: string | null | undefined,
+): string {
+  let trimmed = (typeof rawUrl === "string" ? rawUrl : "").trim();
   if (
     trimmed.length >= 2 &&
     ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
@@ -299,8 +301,8 @@ export function normalizeBrowserUrlInput(rawUrl: string): string {
   return `https://${trimmed}`;
 }
 
-export function formatDisplayUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+export function formatDisplayUrl(rawUrl: string | null | undefined): string {
+  const trimmed = (typeof rawUrl === "string" ? rawUrl : "").trim();
   if (!trimmed || trimmed === "https://" || trimmed === "http://") return "";
   if (/^file:\/\//i.test(trimmed)) {
     return trimmed;
@@ -311,6 +313,40 @@ export function formatDisplayUrl(rawUrl: string): string {
     return withoutScheme.slice(0, -1);
   }
   return withoutScheme;
+}
+
+export function normalizeBrowserState(raw: unknown): BrowserState {
+  const record =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    sessionId: typeof record.sessionId === "string" ? record.sessionId : null,
+    url: typeof record.url === "string" ? record.url : "",
+    title: typeof record.title === "string" ? record.title : "",
+    screenshotBase64:
+      typeof record.screenshotBase64 === "string"
+        ? record.screenshotBase64
+        : null,
+    elements: Array.isArray(record.elements)
+      ? (record.elements as BrowserState["elements"])
+      : [],
+    logs: Array.isArray(record.logs)
+      ? (record.logs as BrowserState["logs"])
+      : [],
+    cursor:
+      record.cursor &&
+      typeof record.cursor === "object" &&
+      !Array.isArray(record.cursor)
+        ? (record.cursor as BrowserState["cursor"])
+        : null,
+    isOpen:
+      typeof record.isOpen === "boolean"
+        ? record.isOpen
+        : Boolean(record.open),
+    headless: typeof record.headless === "boolean" ? record.headless : true,
+    visible: typeof record.visible === "boolean" ? record.visible : undefined,
+  };
 }
 
 interface BrowserPanelProps {
@@ -335,6 +371,7 @@ export default function BrowserPanel({
   onInspectElement,
 }: BrowserPanelProps) {
   const { t } = useTranslation("workspace");
+  const actionLogs = Array.isArray(state.logs) ? state.logs : [];
   const useNativeWebview = isTauriEnv() && Boolean(sessionId);
   const cachedSession =
     useNativeWebview && sessionId ? nativeSessionCache.get(sessionId) : undefined;
@@ -794,8 +831,8 @@ export default function BrowserPanel({
   };
 
   const resolvedCurrentUrl = (() => {
-    const clean = (val: string) => {
-      const trimmed = val.trim();
+    const clean = (val: string | null | undefined) => {
+      const trimmed = (typeof val === "string" ? val : "").trim();
       return !trimmed || trimmed === "https://" || trimmed === "http://"
         ? ""
         : trimmed;
@@ -1073,7 +1110,7 @@ export default function BrowserPanel({
               title={t("browser.controls.signInTitle")}
               disabled={isBusy}
               onClick={() => {
-                const rawTarget = (state.url || urlInput).trim();
+                const rawTarget = (state.url || urlInput || "").trim();
                 const target =
                   rawTarget && rawTarget !== "https://" ? rawTarget : undefined;
                 setError(null);
@@ -1309,13 +1346,13 @@ export default function BrowserPanel({
           </div>
         )}
 
-        {state.logs.length > 0 && (
+        {actionLogs.length > 0 && (
           <details className="rounded border border-border bg-muted/30 p-2 text-[11px]">
             <summary className="cursor-pointer text-foreground/80 font-medium">
-              {t("browser.messages.actionLog", { count: state.logs.length })}
+              {t("browser.messages.actionLog", { count: actionLogs.length })}
             </summary>
             <div className="mt-1.5 space-y-1 max-h-40 overflow-auto font-mono">
-              {state.logs.map((log, idx) => (
+              {actionLogs.map((log, idx) => (
                 <div key={idx} className="text-muted-foreground truncate">
                   <span className="text-muted-foreground">{log.timestamp}</span>{" "}
                   <span className="text-sky-400">[{log.action}]</span>{" "}

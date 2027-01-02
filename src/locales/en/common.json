@@ -1,4 +1,9 @@
 {
+  "errorBoundary": {
+    "title": "Section unavailable",
+    "description": "This section hit an unexpected error. The rest of Helix is still available.",
+    "retry": "Try again"
+  },
   "actions": {
     "save": "Save",
     "cancel": "Cancel",

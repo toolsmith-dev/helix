@@ -1,4 +1,9 @@
 {
+  "errorBoundary": {
+    "title": "此区域不可用",
+    "description": "此区域遇到意外错误，Helix 的其他部分仍可正常使用。",
+    "retry": "重试"
+  },
   "actions": {
     "save": "保存",
     "cancel": "取消",

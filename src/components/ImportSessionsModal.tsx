@@ -83,10 +83,13 @@ export default function ImportSessionsModal({
     setLoading(true);
     setError(null);
     try {
-      const list = await discoverExternalSessions({
+      const rawList = await discoverExternalSessions({
         source: sourceFilter === "all" ? null : sourceFilter,
         limit: 200,
       });
+      const list: DiscoveredExternalSession[] = Array.isArray(rawList)
+        ? rawList
+        : [];
       setSessions(list);
       setActiveSession((prev) => {
         if (prev && list.some((s) => s.sourcePath === prev.sourcePath)) {

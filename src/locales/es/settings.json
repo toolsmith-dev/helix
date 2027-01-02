@@ -537,6 +537,8 @@
   },
   "worktrees": {
     "title": "Worktrees y puntos de control",
+    "loadError": "No se pudieron cargar algunos detalles del repositorio. Actualiza para intentarlo de nuevo.",
+    "inspectUnavailable": "Los detalles del repositorio no están disponibles. Comprueba la ruta e inténtalo de nuevo.",
     "autoCheckpointsLabel": "Puntos de control automáticos de worktree por turno",
     "autoCheckpointsDescription": "Captura una instantánea ligera de Git antes de cada prompt en una sesión de worktree para previsualizar y revertir cambios en cualquier momento.",
     "defaultWorktreeLabel": "Usar Git worktree por defecto para nuevos chats",

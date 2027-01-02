@@ -410,4 +410,28 @@ describe("TerminalPanel", () => {
     );
     expect(screen.queryByTestId("terminal-tab-pty-1")).not.toBeInTheDocument();
   });
+
+  it("shows an inline error and keeps the panel usable when pty_create resolves null or lacks a string id", async () => {
+    ptyListMock.mockResolvedValue([]);
+    ptyCreateMock.mockResolvedValueOnce(null);
+
+    render(<TerminalPanel sessionId="sess-1" isVisible={true} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The server returned an invalid terminal session. Please try again.",
+    );
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByText("No active terminal tabs")).toBeInTheDocument();
+
+    ptyCreateMock.mockResolvedValueOnce({ title: "Missing id" });
+    fireEvent.click(screen.getByLabelText("New terminal tab"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The server returned an invalid terminal session. Please try again.",
+      );
+    });
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByText("No active terminal tabs")).toBeInTheDocument();
+  });
 });

@@ -450,4 +450,44 @@ describe("MemoryModal", () => {
       screen.getByPlaceholderText(/Ask what Helix remembers/i),
     ).toBeInTheDocument();
   });
+
+  it("shows a friendly unavailable status for null or rejected memory context and portals above the mobile nav layer", async () => {
+    vi.mocked(api.getMemoryContext).mockResolvedValueOnce(
+      null as unknown as MemoryContext,
+    );
+    const first = render(<MemoryModal projects={[]} onClose={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Memory Explorer is unavailable"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Memory context could not be loaded for this scope. Check your memory provider settings and try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(
+      /TypeError|Cannot read properties of null/,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Memory Explorer" });
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog).toHaveClass("z-[60]");
+    expect(
+      screen.getByRole("button", { name: "Close memory explorer" }),
+    ).toBeInTheDocument();
+
+    first.unmount();
+
+    vi.mocked(api.getMemoryContext).mockRejectedValueOnce(
+      new TypeError("Cannot read properties of null (reading 'enabled')"),
+    );
+    render(<MemoryModal projects={[]} onClose={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Memory Explorer is unavailable"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(
+      /TypeError|Cannot read properties of null/,
+    );
+  });
 });

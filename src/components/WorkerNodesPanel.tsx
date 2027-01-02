@@ -127,6 +127,10 @@ const FLEET_CONCURRENCY_CHOICES: SelectChoice[] = [
   { value: "8", name: "8 nodes in parallel (Max)" },
 ];
 
+function finiteTelemetryNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 const FLEET_STAGE_META: Record<
   FleetNodeStage,
   {
@@ -1680,18 +1684,62 @@ export default function WorkerNodesPanel() {
                           status?.queuedWorkstreams ??
                           tel?.queuedWorkstreams ??
                           0;
+                        const cpuPercentValue = finiteTelemetryNumber(
+                          tel?.cpuUsagePercent,
+                        );
+                        const cpuPercent =
+                          cpuPercentValue != null
+                            ? Math.round(cpuPercentValue)
+                            : null;
+                        const cpuLabel =
+                          cpuPercent != null ? `${cpuPercent}%` : "N/A";
+                        const ramUsedPercentValue = finiteTelemetryNumber(
+                          tel?.ramUsedPercent,
+                        );
+                        const ramPercent =
+                          ramUsedPercentValue != null
+                            ? Math.round(ramUsedPercentValue)
+                            : null;
+                        const ramUsedFieldGb = finiteTelemetryNumber(
+                          tel?.ramUsedGb,
+                        );
+                        const ramTotalFieldGb = finiteTelemetryNumber(
+                          tel?.ramTotalGb,
+                        );
+                        const ramUsedBytes = finiteTelemetryNumber(
+                          tel?.ramUsedBytes,
+                        );
+                        const ramTotalBytes = finiteTelemetryNumber(
+                          tel?.ramTotalBytes,
+                        );
                         const ramUsedGb =
-                          tel != null
-                            ? tel.ramUsedGb > 0 || tel.ramUsedBytes === 0
-                              ? tel.ramUsedGb
-                              : tel.ramUsedBytes / (1024 * 1024 * 1024)
-                            : 0;
+                          ramUsedFieldGb != null && ramUsedFieldGb > 0
+                            ? ramUsedFieldGb
+                            : ramUsedBytes != null
+                              ? ramUsedBytes / (1024 * 1024 * 1024)
+                              : ramUsedFieldGb;
                         const ramTotalGb =
-                          tel != null
-                            ? tel.ramTotalGb > 0 || tel.ramTotalBytes === 0
-                              ? tel.ramTotalGb
-                              : tel.ramTotalBytes / (1024 * 1024 * 1024)
-                            : 0;
+                          ramTotalFieldGb != null && ramTotalFieldGb > 0
+                            ? ramTotalFieldGb
+                            : ramTotalBytes != null
+                              ? ramTotalBytes / (1024 * 1024 * 1024)
+                              : ramTotalFieldGb;
+                        const hasRamGb =
+                          ramUsedGb != null &&
+                          ramTotalGb != null &&
+                          Number.isFinite(ramUsedGb) &&
+                          Number.isFinite(ramTotalGb) &&
+                          ramTotalGb > 0;
+                        const ramLabel = hasRamGb
+                          ? `RAM ${ramUsedGb.toFixed(1)}/${ramTotalGb.toFixed(1)} GB${
+                              ramPercent != null ? ` (${ramPercent}%)` : ""
+                            }`
+                          : ramPercent != null
+                            ? `RAM ${ramPercent}%`
+                            : "RAM";
+                        const diskFreeGb = finiteTelemetryNumber(
+                          tel?.diskFreeGb,
+                        );
                         return (
                           <div
                             data-testid={`worker-telemetry-pills-${node.id}`}
@@ -1702,29 +1750,27 @@ export default function WorkerNodesPanel() {
                                 <span
                                   data-testid={`worker-telemetry-cpu-${node.id}`}
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums border-border/70 bg-muted/50 text-muted-foreground"
-                                  title={`CPU usage ${Math.round(tel.cpuUsagePercent)}%`}
+                                  title={`CPU usage ${cpuLabel}`}
                                 >
                                   <Cpu className="w-2.5 h-2.5 shrink-0" />
-                                  CPU {Math.round(tel.cpuUsagePercent)}%
+                                  CPU {cpuLabel}
                                 </span>
                                 <span
                                   data-testid={`worker-telemetry-ram-${node.id}`}
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums border-border/70 bg-muted/50 text-muted-foreground"
-                                  title={`RAM ${ramUsedGb.toFixed(1)}/${ramTotalGb.toFixed(1)} GB (${Math.round(tel.ramUsedPercent)}%)`}
+                                  title={ramLabel}
                                 >
                                   <MemoryStick className="w-2.5 h-2.5 shrink-0" />
-                                  RAM {ramUsedGb.toFixed(1)}/
-                                  {ramTotalGb.toFixed(1)} GB (
-                                  {Math.round(tel.ramUsedPercent)}%)
+                                  {ramLabel}
                                 </span>
-                                {tel.diskFreeGb != null && (
+                                {diskFreeGb != null && (
                                   <span
                                     data-testid={`worker-telemetry-disk-${node.id}`}
                                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums border-border/70 bg-muted/50 text-muted-foreground"
-                                    title={`Disk ${tel.diskMount ?? "/"}: ${tel.diskFreeGb.toFixed(1)} GB free`}
+                                    title={`Disk ${tel.diskMount ?? "/"}: ${diskFreeGb.toFixed(1)} GB free`}
                                   >
                                     <HardDrive className="w-2.5 h-2.5 shrink-0" />
-                                    {tel.diskFreeGb.toFixed(1)} GB free
+                                    {diskFreeGb.toFixed(1)} GB free
                                   </span>
                                 )}
                               </>

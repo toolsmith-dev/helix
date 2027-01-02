@@ -381,4 +381,26 @@ describe("AllIssuesView", () => {
       await screen.findByText("Stripe retry details"),
     ).toBeInTheDocument();
   });
+
+  it.each([
+    ["an array", []],
+    ["null", null],
+    ["an object without items", { configuredProjectCount: 2 }],
+  ])(
+    "renders an empty issues state without throwing when list_all_issues resolves to %s",
+    async (_label, payload) => {
+      vi.mocked(api.listAllIssues).mockResolvedValue(
+        payload as unknown as CrossProjectIssuePage,
+      );
+
+      render(
+        <AllIssuesView projects={PROJECTS} onOpenIssueTab={vi.fn()} />,
+      );
+
+      expect(
+        await screen.findByText("No projects linked to Source Control"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("issues-list-pane")).toBeInTheDocument();
+    },
+  );
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Terminal as XTerm, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -58,6 +59,34 @@ interface XtermInstanceEntry {
   disposables: IDisposable[];
 }
 
+function normalizeCreatedPtySession(raw: unknown): PtySessionInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.id !== "string" || record.id.trim().length === 0) {
+    return null;
+  }
+  const finite = (value: unknown, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return {
+    id: record.id,
+    sessionId: typeof record.sessionId === "string" ? record.sessionId : null,
+    title:
+      typeof record.title === "string" && record.title.trim().length > 0
+        ? record.title
+        : "Terminal",
+    shell: typeof record.shell === "string" ? record.shell : "",
+    cwd: typeof record.cwd === "string" ? record.cwd : "",
+    cols: finite(record.cols, 80),
+    rows: finite(record.rows, 24),
+    running: typeof record.running === "boolean" ? record.running : true,
+    exitCode: typeof record.exitCode === "number" ? record.exitCode : null,
+    createdAt:
+      typeof record.createdAt === "string"
+        ? record.createdAt
+        : new Date().toISOString(),
+  };
+}
+
 export default function TerminalPanel({
   sessionId,
   workingDir,
@@ -66,6 +95,7 @@ export default function TerminalPanel({
   isVisible,
   onActiveCountChange,
 }: TerminalPanelProps) {
+  const { t } = useTranslation("workspace");
   const [tabs, setTabs] = useState<PtySessionInfo[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [shells, setShells] = useState<DetectedShell[]>([]);
@@ -317,13 +347,19 @@ export default function TerminalPanel({
       try {
         const shellChoice =
           shellOverride ?? (selectedShell !== "auto" ? selectedShell : null);
-        const created = await ptyCreate({
-          sessionId,
-          cwd: cwdOverride ?? workingDir ?? null,
-          shell: shellChoice,
-          cols: 80,
-          rows: 24,
-        });
+        const created = normalizeCreatedPtySession(
+          await ptyCreate({
+            sessionId,
+            cwd: cwdOverride ?? workingDir ?? null,
+            shell: shellChoice,
+            cols: 80,
+            rows: 24,
+          }),
+        );
+        if (!created) {
+          setError(t("terminal.errors.invalidSession"));
+          return;
+        }
         setTabs((prev) => [...prev, created]);
         setActiveTabId(created.id);
         activeTabIdRef.current = created.id;
@@ -349,6 +385,7 @@ export default function TerminalPanel({
       ensureXtermInstance,
       fitAndSyncPtySize,
       hydrateScrollback,
+      t,
     ],
   );
 
@@ -427,13 +464,19 @@ export default function TerminalPanel({
       setError(null);
       try {
         const shellChoice = nextShell !== "auto" ? nextShell : null;
-        const created = await ptyCreate({
-          sessionId,
-          cwd: currentTab.cwd || workingDir || null,
-          shell: shellChoice,
-          cols: 80,
-          rows: 24,
-        });
+        const created = normalizeCreatedPtySession(
+          await ptyCreate({
+            sessionId,
+            cwd: currentTab.cwd || workingDir || null,
+            shell: shellChoice,
+            cols: 80,
+            rows: 24,
+          }),
+        );
+        if (!created) {
+          setError(t("terminal.errors.invalidSession"));
+          return;
+        }
         const oldId = currentTab.id;
         setTabs((prev) =>
           prev.map((t) => (t.id === oldId ? created : t)),
@@ -466,6 +509,7 @@ export default function TerminalPanel({
       ensureXtermInstance,
       fitAndSyncPtySize,
       hydrateScrollback,
+      t,
     ],
   );
 

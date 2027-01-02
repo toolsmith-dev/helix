@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Brain,
   ChevronDown,
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -48,11 +51,57 @@ const EMPTY_CAPABILITIES: MemoryCapabilities = {
   supportsPin: false,
 };
 
+function normalizeMemoryContext(raw: unknown): MemoryContext | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const capsRaw =
+    record.capabilities &&
+    typeof record.capabilities === "object" &&
+    !Array.isArray(record.capabilities)
+      ? (record.capabilities as Record<string, unknown>)
+      : {};
+  return {
+    provider: typeof record.provider === "string" ? record.provider : "none",
+    providerName:
+      typeof record.providerName === "string" ? record.providerName : "",
+    enabled: Boolean(record.enabled),
+    scope: typeof record.scope === "string" ? record.scope : "global",
+    projectId: typeof record.projectId === "string" ? record.projectId : null,
+    bankId: typeof record.bankId === "string" ? record.bankId : null,
+    tags: Array.isArray(record.tags)
+      ? record.tags.filter((tag): tag is string => typeof tag === "string")
+      : [],
+    tagsMatch: typeof record.tagsMatch === "string" ? record.tagsMatch : null,
+    scoping: typeof record.scoping === "string" ? record.scoping : "tagged",
+    retrievalMode:
+      typeof record.retrievalMode === "string" ? record.retrievalMode : "manual",
+    capabilities: {
+      supportsReflect: Boolean(capsRaw.supportsReflect),
+      supportsGraph: Boolean(capsRaw.supportsGraph),
+      supportsList: Boolean(capsRaw.supportsList),
+      supportsForget: Boolean(capsRaw.supportsForget),
+      supportsClear: Boolean(capsRaw.supportsClear),
+      supportsPin: Boolean(capsRaw.supportsPin),
+    },
+  };
+}
+
+function friendlyMemoryError(err: unknown, fallback: string): string {
+  if (err instanceof TypeError) return fallback;
+  const message =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (!message || /Cannot read properties|is not iterable/i.test(message)) {
+    return fallback;
+  }
+  return message;
+}
+
 export default function MemoryModal({
   projects,
   initialProjectId = null,
   onClose,
 }: MemoryModalProps) {
+  const { t } = useTranslation("workspace");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     initialProjectId ?? "",
   );
@@ -75,6 +124,7 @@ export default function MemoryModal({
   const [memoryContext, setMemoryContext] = useState<MemoryContext | null>(
     null,
   );
+  const [contextUnavailable, setContextUnavailable] = useState(false);
   const requestSeqRef = useRef(0);
 
   const buildScope = (projectId: string): MemoryScope =>
@@ -108,19 +158,22 @@ export default function MemoryModal({
     setIsLoading(true);
     setError(null);
     try {
-      const ctx = await getMemoryContext(scope);
+      const rawContext = await getMemoryContext(scope);
       if (seq !== requestSeqRef.current) return;
+      const ctx = normalizeMemoryContext(rawContext);
       setMemoryContext(ctx);
-      if (!ctx.enabled || !ctx.capabilities.supportsList) {
+      setContextUnavailable(ctx === null);
+      if (!ctx || !ctx.enabled || !ctx.capabilities.supportsList) {
         setItems([]);
         return;
       }
-      const data = await listMemories(scope, q ?? searchQuery, 50);
+      const rawItems = await listMemories(scope, q ?? searchQuery, 50);
       if (seq !== requestSeqRef.current) return;
-      setItems(data);
-    } catch (err) {
+      setItems(Array.isArray(rawItems) ? rawItems : []);
+    } catch {
       if (seq !== requestSeqRef.current) return;
-      setError(String(err));
+      setMemoryContext(null);
+      setContextUnavailable(true);
       setItems([]);
     } finally {
       if (seq === requestSeqRef.current) {
@@ -167,7 +220,7 @@ export default function MemoryModal({
       setNewPinned(false);
       await load();
     } catch (err) {
-      setError(String(err));
+      setError(friendlyMemoryError(err, t("memoryExplorer.genericError")));
     } finally {
       setIsSaving(false);
     }
@@ -183,7 +236,7 @@ export default function MemoryModal({
       );
       setItems((prev) => prev.map((m) => (m.id === item.id ? updated : m)));
     } catch (err) {
-      setError(String(err));
+      setError(friendlyMemoryError(err, t("memoryExplorer.genericError")));
     }
   };
 
@@ -195,7 +248,7 @@ export default function MemoryModal({
       await forgetMemory(scopeForItem(item), forgetId);
       setItems((prev) => prev.filter((m) => m.id !== item.id));
     } catch (err) {
-      setError(String(err));
+      setError(friendlyMemoryError(err, t("memoryExplorer.genericError")));
     }
   };
 
@@ -206,7 +259,7 @@ export default function MemoryModal({
       setReflectResult(null);
       await load();
     } catch (err) {
-      setError(String(err));
+      setError(friendlyMemoryError(err, t("memoryExplorer.genericError")));
     }
   };
 
@@ -226,7 +279,7 @@ export default function MemoryModal({
       const res = await reflectMemories(activeScope, reflectQuery.trim());
       setReflectResult(res);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyMemoryError(err, t("memoryExplorer.genericError")));
     } finally {
       setIsReflecting(false);
     }
@@ -240,9 +293,12 @@ export default function MemoryModal({
     return memoryContext?.providerName || "Memory";
   })();
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      data-testid="memory-modal"
+      className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Memory Explorer"
@@ -310,7 +366,7 @@ export default function MemoryModal({
             onChange={setSelectedProjectId}
           />
 
-          {!isDisabled && (
+          {!isDisabled && !contextUnavailable && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -381,7 +437,28 @@ export default function MemoryModal({
             </div>
           )}
 
-          {isDisabled ? (
+          {contextUnavailable ? (
+            <div
+              data-testid="memory-unavailable"
+              className="text-center py-10 space-y-2"
+            >
+              <p className="text-sm font-medium text-foreground">
+                {t("memoryExplorer.unavailableTitle")}
+              </p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                {t("memoryExplorer.unavailableDescription")}
+              </p>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void load(searchQuery)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("memoryExplorer.retry")}
+              </Button>
+            </div>
+          ) : isDisabled ? (
             <div className="text-center py-10 space-y-1.5">
               <p className="text-sm font-medium text-foreground">
                 Memory is disabled for this scope.
@@ -603,6 +680,7 @@ export default function MemoryModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

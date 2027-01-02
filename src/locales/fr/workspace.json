@@ -1,4 +1,15 @@
 {
+  "memoryExplorer": {
+    "unavailableTitle": "L'explorateur de mémoire est indisponible",
+    "unavailableDescription": "Le contexte mémoire n'a pas pu être chargé pour cette portée. Vérifiez les paramètres du fournisseur de mémoire et réessayez.",
+    "retry": "Réessayer",
+    "genericError": "L'explorateur de mémoire a rencontré un problème. Veuillez réessayer."
+  },
+  "terminal": {
+    "errors": {
+      "invalidSession": "Le serveur a renvoyé une session de terminal invalide. Veuillez réessayer."
+    }
+  },
   "screen": {
     "status": {
       "connected": "Connecté",

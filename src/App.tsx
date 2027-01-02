@@ -187,6 +187,7 @@ import DeleteRunningSessionModal, {
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
 import ImportSessionsModal from "./components/ImportSessionsModal";
+import PanelErrorBoundary from "./components/PanelErrorBoundary";
 import ProjectCreateModal, {
   type ProjectCreatePayload,
 } from "./components/ProjectCreateModal";
@@ -7598,6 +7599,10 @@ function App() {
             />
           ) : focusedIssueTab ? (
             focusedIssueTab.kind === "inbox" ? (
+              <PanelErrorBoundary
+                label="Issues & Work Items"
+                className="h-full min-h-0"
+              >
               <AllIssuesView
                 projects={projects}
                 initialProjectFilter={initialIssueProjectFilter}
@@ -7646,6 +7651,7 @@ function App() {
                   }
                 }}
               />
+              </PanelErrorBoundary>
             ) : focusedIssueTab.projectId && focusedIssueTab.issueKey ? (
               <IssueDetailView
                 fullHeight
@@ -8988,6 +8994,7 @@ function App() {
       )}
 
       {showImportSessions && (
+        <PanelErrorBoundary label="Import sessions" overlay>
         <ImportSessionsModal
           projects={projects}
           onClose={() => setShowImportSessions(false)}
@@ -9024,6 +9031,7 @@ function App() {
             }
           }}
         />
+        </PanelErrorBoundary>
       )}
 
       {showSettings && (

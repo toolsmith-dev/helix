@@ -135,6 +135,115 @@ function pluralize(count: number, singular: string, plural?: string): string {
   return `${count.toLocaleString()} ${count === 1 ? singular : (plural ?? `${singular}s`)}`;
 }
 
+function asObjectRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function finiteStorageNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function normalizeStorageStats(raw: unknown): StorageStats {
+  const emptyCategory = { rowCount: 0, totalBytes: 0, prunedCount: 0 };
+  const base: StorageStats = {
+    dbPath: "",
+    dbBytes: 0,
+    walBytes: 0,
+    shmBytes: 0,
+    totalDbBytes: 0,
+    pageSize: 0,
+    pageCount: 0,
+    freelistCount: 0,
+    freelistReclaimableBytes: 0,
+    totalSessions: 0,
+    totalMessages: 0,
+    breakdown: {
+      tool: { ...emptyCategory },
+      changes: { ...emptyCategory },
+      chat: { ...emptyCategory },
+      inlineAttachments: 0,
+      inlineAttachmentRows: 0,
+      other: { ...emptyCategory },
+    },
+    attachments: {
+      totalCount: 0,
+      uniqueBlobCount: 0,
+      totalBlobBytes: 0,
+      totalThumbBytes: 0,
+      rootDir: "",
+    },
+    totalBytes: 0,
+  };
+  const record = asObjectRecord(raw);
+  if (!record) return base;
+  const breakdown = asObjectRecord(record.breakdown);
+  const attachments = asObjectRecord(record.attachments);
+  const category = (value: unknown) => {
+    const entry = asObjectRecord(value);
+    return {
+      rowCount: finiteStorageNumber(entry?.rowCount),
+      totalBytes: finiteStorageNumber(entry?.totalBytes),
+      prunedCount: finiteStorageNumber(entry?.prunedCount),
+    };
+  };
+  return {
+    dbPath: typeof record.dbPath === "string" ? record.dbPath : base.dbPath,
+    dbBytes: finiteStorageNumber(record.dbBytes),
+    walBytes: finiteStorageNumber(record.walBytes),
+    shmBytes: finiteStorageNumber(record.shmBytes),
+    totalDbBytes: finiteStorageNumber(record.totalDbBytes),
+    pageSize: finiteStorageNumber(record.pageSize),
+    pageCount: finiteStorageNumber(record.pageCount),
+    freelistCount: finiteStorageNumber(record.freelistCount),
+    freelistReclaimableBytes: finiteStorageNumber(
+      record.freelistReclaimableBytes,
+    ),
+    totalSessions: finiteStorageNumber(record.totalSessions),
+    totalMessages: finiteStorageNumber(record.totalMessages),
+    breakdown: breakdown
+      ? {
+          tool: category(breakdown.tool),
+          changes: category(breakdown.changes),
+          chat: category(breakdown.chat),
+          inlineAttachments: finiteStorageNumber(breakdown.inlineAttachments),
+          inlineAttachmentRows: finiteStorageNumber(
+            breakdown.inlineAttachmentRows,
+          ),
+          other: category(breakdown.other),
+        }
+      : base.breakdown,
+    attachments: attachments
+      ? {
+          totalCount: finiteStorageNumber(attachments.totalCount),
+          uniqueBlobCount: finiteStorageNumber(attachments.uniqueBlobCount),
+          totalBlobBytes: finiteStorageNumber(attachments.totalBlobBytes),
+          totalThumbBytes: finiteStorageNumber(attachments.totalThumbBytes),
+          rootDir:
+            typeof attachments.rootDir === "string" ? attachments.rootDir : "",
+        }
+      : base.attachments,
+    totalBytes: finiteStorageNumber(record.totalBytes),
+  };
+}
+
+function normalizeRetentionConfig(raw: unknown): AutoRetentionConfig {
+  const record = asObjectRecord(raw);
+  if (!record) {
+    return { enabled: true, retentionDays: 30, lastRunAt: null };
+  }
+  return {
+    enabled: typeof record.enabled === "boolean" ? record.enabled : true,
+    retentionDays:
+      typeof record.retentionDays === "number" &&
+      Number.isFinite(record.retentionDays)
+        ? record.retentionDays
+        : 30,
+    lastRunAt: typeof record.lastRunAt === "string" ? record.lastRunAt : null,
+  };
+}
+
 function buildResultSummary(result: StorageCleanupResult): string {
   const parts: string[] = [];
   if (result.operation === "compact_database") {
@@ -215,8 +324,8 @@ export default function StorageSettingsPanel() {
         getStorageStats(),
         getStorageRetentionConfig(),
       ]);
-      setStats(nextStats);
-      setRetention(nextRetention);
+      setStats(normalizeStorageStats(nextStats));
+      setRetention(normalizeRetentionConfig(nextRetention));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -304,7 +413,7 @@ export default function StorageSettingsPanel() {
     setError(null);
     try {
       const saved = await updateStorageRetentionConfig(nextEnabled, nextDays);
-      setRetention(saved);
+      setRetention(normalizeRetentionConfig(saved));
     } catch (err) {
       setRetention(prev);
       setError(err instanceof Error ? err.message : String(err));
@@ -321,7 +430,7 @@ export default function StorageSettingsPanel() {
       const result = await compactDatabase();
       setBannerMessage(buildResultSummary(result));
       const updatedStats = await getStorageStats();
-      setStats(updatedStats);
+      setStats(normalizeStorageStats(updatedStats));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -346,7 +455,7 @@ export default function StorageSettingsPanel() {
       setActiveAction(null);
       setPreview(null);
       const updatedStats = await getStorageStats();
-      setStats(updatedStats);
+      setStats(normalizeStorageStats(updatedStats));
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : String(err));
     } finally {

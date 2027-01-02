@@ -1,4 +1,9 @@
 {
+  "errorBoundary": {
+    "title": "Sección no disponible",
+    "description": "Esta sección encontró un error inesperado. El resto de Helix sigue disponible.",
+    "retry": "Reintentar"
+  },
   "actions": {
     "save": "Guardar",
     "cancel": "Cancelar",

@@ -572,9 +572,21 @@ describe("SettingsModal", () => {
     expect(
       screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByText("Agent connections are saved automatically"),
-    ).toBeInTheDocument();
+    const agentScopedNote = screen.getByText(
+      "Agent connections are saved automatically",
+    );
+    expect(agentScopedNote).toBeInTheDocument();
+    expect(agentScopedNote.className).toContain("hidden");
+    expect(agentScopedNote.className).toContain("md:inline");
+
+    await user.click(screen.getByRole("tab", { name: "Worker Nodes" }));
+    const workerScopedNote = await screen.findByText(
+      "Worker nodes are saved automatically",
+    );
+    expect(workerScopedNote.className).toContain("hidden");
+    expect(workerScopedNote.className).toContain("md:inline");
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Secrets" }));
     expect(

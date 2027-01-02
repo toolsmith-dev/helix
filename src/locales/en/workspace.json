@@ -1,4 +1,15 @@
 {
+  "memoryExplorer": {
+    "unavailableTitle": "Memory Explorer is unavailable",
+    "unavailableDescription": "Memory context could not be loaded for this scope. Check your memory provider settings and try again.",
+    "retry": "Try again",
+    "genericError": "Memory Explorer encountered a problem. Please try again."
+  },
+  "terminal": {
+    "errors": {
+      "invalidSession": "The server returned an invalid terminal session. Please try again."
+    }
+  },
   "screen": {
     "status": {
       "connected": "Connected",

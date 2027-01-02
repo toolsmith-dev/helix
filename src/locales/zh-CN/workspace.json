@@ -1,4 +1,15 @@
 {
+  "memoryExplorer": {
+    "unavailableTitle": "记忆浏览器不可用",
+    "unavailableDescription": "无法加载此范围的记忆上下文。请检查记忆提供方设置后重试。",
+    "retry": "重试",
+    "genericError": "记忆浏览器遇到问题，请重试。"
+  },
+  "terminal": {
+    "errors": {
+      "invalidSession": "服务器返回了无效的终端会话，请重试。"
+    }
+  },
   "screen": {
     "status": {
       "connected": "已连接",
