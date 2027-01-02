@@ -657,6 +657,7 @@ export interface CaptainWorkstreamSummary {
   teamworkRunStatus?: string | null;
   teamworkCompletedTasks?: number | null;
   teamworkTotalTasks?: number | null;
+  teamworkWorkflowSlug?: string | null;
   isProjectCaptain?: boolean;
   nestedActiveWorkstreamCount?: number;
   nestedWorkstreamCount?: number;

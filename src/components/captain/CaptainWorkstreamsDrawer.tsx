@@ -499,74 +499,38 @@ function getTeamworkMeta(
   const progress = hasTaskCounts
     ? `${completed}/${ws.teamworkTotalTasks}`
     : null;
+  const isWorkflow = Boolean(ws.teamworkWorkflowSlug?.trim());
+  const prefix = isWorkflow ? "workstreams.workflow" : "workstreams.teamwork";
+  const statusKeys = {
+    planning: `${prefix}.planning`,
+    running: `${prefix}.running`,
+    synthesizing: `${prefix}.synthesizing`,
+    awaiting_approval: `${prefix}.awaitingApproval`,
+    awaiting_gate: `${prefix}.awaitingGate`,
+    failed: `${prefix}.failed`,
+    blocked: `${prefix}.blocked`,
+    paused: `${prefix}.paused`,
+    completed: `${prefix}.completed`,
+    cancelled: `${prefix}.cancelled`,
+  } as const;
 
   let label: string;
-  switch (normalized) {
-    case "planning":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.planning");
-      break;
-    case "running":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.running");
-      break;
-    case "synthesizing":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.synthesizing");
-      break;
-    case "awaiting_approval":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.awaitingApproval");
-      break;
-    case "awaiting_gate":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.awaitingGate");
-      break;
-    case "failed":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.failed");
-      break;
-    case "blocked":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.blocked");
-      break;
-    case "paused":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.paused");
-      break;
-    case "completed":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.completed");
-      break;
-    case "cancelled":
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.cancelled");
-      break;
-    default:
-      label = progress
-        ? t("workstreams.teamwork.progress", { progress })
-        : t("workstreams.teamwork.other", { status: normalized });
-      break;
+  if (progress) {
+    label = t(`${prefix}.progress`, { progress });
+  } else if (normalized in statusKeys) {
+    label = t(statusKeys[normalized as keyof typeof statusKeys]);
+  } else {
+    label = t(`${prefix}.other`, { status: normalized });
   }
 
   const statusText = normalized.replace(/_/g, " ");
   const title = hasTaskCounts
-    ? t("workstreams.teamwork.tooltipWithCounts", {
+    ? t(`${prefix}.tooltipWithCounts`, {
         status: statusText,
         completed,
         total: ws.teamworkTotalTasks,
       })
-    : t("workstreams.teamwork.tooltip", { status: statusText });
+    : t(`${prefix}.tooltip`, { status: statusText });
 
   return { label, title };
 }
