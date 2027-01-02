@@ -178,7 +178,7 @@ function SimpleModeWireframe({
       role="img"
       aria-label={ariaLabel}
       data-testid="wireframe-simple-mode"
-      className="w-full h-auto rounded-lg border border-border/70 bg-background/90"
+      className="w-full h-24 sm:h-auto rounded-lg border border-border/70 bg-background/90"
     >
       {/* Window chrome */}
       <rect x="0" y="0" width="280" height="20" className="fill-muted/70" />
@@ -394,7 +394,7 @@ function AdvancedModeWireframe({
       role="img"
       aria-label={ariaLabel}
       data-testid="wireframe-advanced-mode"
-      className="w-full h-auto rounded-lg border border-border/70 bg-background/90"
+      className="w-full h-24 sm:h-auto rounded-lg border border-border/70 bg-background/90"
     >
       {/* Window chrome */}
       <rect x="0" y="0" width="280" height="20" className="fill-muted/70" />
@@ -726,9 +726,21 @@ function AdvancedModeWireframe({
 }
 
 const STEPS = [
-  { id: 1 as const, labelKey: "firstRun.steps.connectAgents" as const },
-  { id: 2 as const, labelKey: "firstRun.steps.chooseWorkspace" as const },
-  { id: 3 as const, labelKey: "firstRun.steps.firstProject" as const },
+  {
+    id: 1 as const,
+    labelKey: "firstRun.steps.connectAgents" as const,
+    compactLabelKey: "firstRun.steps.compact.connectAgents" as const,
+  },
+  {
+    id: 2 as const,
+    labelKey: "firstRun.steps.chooseWorkspace" as const,
+    compactLabelKey: "firstRun.steps.compact.chooseWorkspace" as const,
+  },
+  {
+    id: 3 as const,
+    labelKey: "firstRun.steps.firstProject" as const,
+    compactLabelKey: "firstRun.steps.compact.firstProject" as const,
+  },
 ];
 
 export default function FirstRunWizardModal({
@@ -1285,11 +1297,11 @@ export default function FirstRunWizardModal({
         aria-modal="true"
         aria-labelledby="first-run-wizard-title"
         data-testid="first-run-wizard-modal"
-        className="w-full max-w-2xl max-h-[90dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[90dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 pt-4 pb-3 border-b border-border/70 flex items-start justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="h-9 w-9 rounded-lg bg-primary/12 text-primary flex items-center justify-center shrink-0">
               <Compass className="h-5 w-5" />
             </div>
@@ -1300,7 +1312,7 @@ export default function FirstRunWizardModal({
               >
                 {t("firstRun.title")}
               </h2>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground break-words">
                 {t("firstRun.subtitle")}
               </p>
             </div>
@@ -1332,7 +1344,7 @@ export default function FirstRunWizardModal({
         {/* Stepper */}
         <div
           aria-label={t("firstRun.stepsAria")}
-          className="px-5 py-2.5 bg-muted/25 border-b border-border/60 flex items-center gap-2 shrink-0"
+          className="px-5 py-2.5 bg-muted/25 border-b border-border/60 flex items-center gap-1.5 sm:gap-2 shrink-0"
         >
           {STEPS.map((s, idx) => {
             const isActive = step === s.id;
@@ -1340,7 +1352,7 @@ export default function FirstRunWizardModal({
             return (
               <div
                 key={s.id}
-                className="flex items-center gap-2 flex-1 min-w-0"
+                className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0"
               >
                 <button
                   type="button"
@@ -1369,7 +1381,12 @@ export default function FirstRunWizardModal({
                   >
                     {isCompleted ? <Check className="h-3 w-3" /> : s.id}
                   </span>
-                  <span className="truncate">{t(s.labelKey)}</span>
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    {t(s.labelKey)}
+                  </span>
+                  <span className="sm:hidden whitespace-nowrap">
+                    {t(s.compactLabelKey)}
+                  </span>
                 </button>
                 {idx < STEPS.length - 1 && (
                   <div
@@ -1816,7 +1833,10 @@ export default function FirstRunWizardModal({
                 </div>
               )}
 
-              <p className="text-xs text-muted-foreground">
+              <p
+                id="wizard-skip-hint"
+                className="text-xs text-muted-foreground"
+              >
                 {t("firstRun.step3.skipHint")}
               </p>
             </div>
@@ -1824,97 +1844,111 @@ export default function FirstRunWizardModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-border/70 bg-muted/15 flex items-center justify-between gap-2 shrink-0">
-          <div>
-            {step > 1 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="wizard-back-button"
-                disabled={isSavingStep1 || isFinishing}
-                onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-                className="h-8 px-3 text-xs"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 mr-1" />
-                {t("firstRun.footer.back")}
-              </Button>
-            )}
+        {step === 3 ? (
+          <div className="px-5 py-3.5 border-t border-border/70 bg-muted/15 flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="wizard-back-button"
+              disabled={isFinishing}
+              onClick={() => setStep(2)}
+              className="h-8 px-3 text-xs order-2 sm:order-1"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 mr-1" />
+              {t("firstRun.footer.back")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="wizard-skip-project"
+              disabled={isFinishing}
+              title={t("firstRun.footer.skipForNowTitle")}
+              aria-describedby="wizard-skip-hint"
+              onClick={() => void handleFinish({ skipProject: true })}
+              className="h-8 px-3 text-xs text-muted-foreground hover:text-foreground order-3 sm:order-2 ml-auto"
+            >
+              {t("firstRun.footer.skipForNow")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="wizard-finish-button"
+              disabled={isFinishing || (!hasProjectInput && selectedMode === "simple")}
+              onClick={() => void handleFinish({ skipProject: false })}
+              className="h-8 px-4 text-xs order-1 w-full sm:order-3 sm:w-auto"
+            >
+              {isFinishing ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  {t("firstRun.footer.starting")}
+                </>
+              ) : hasProjectInput || selectedMode === "simple" ? (
+                t("firstRun.footer.addProjectAndStart")
+              ) : (
+                t("firstRun.footer.launchMissionControl")
+              )}
+            </Button>
           </div>
-
-          <div className="flex items-center gap-2">
-            {step === 1 && (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="wizard-next-button"
-                disabled={isSavingStep1}
-                onClick={() => void handleNextFromStep1()}
-                className="h-8 px-4 text-xs"
-              >
-                {isSavingStep1 ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                    {t("firstRun.footer.saving")}
-                  </>
-                ) : (
-                  <>
-                    {t("firstRun.footer.next")}
-                    <ArrowRight className="h-3.5 w-3.5 ml-1" />
-                  </>
-                )}
-              </Button>
-            )}
-
-            {step === 2 && (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="wizard-next-button"
-                onClick={() => setStep(3)}
-                className="h-8 px-4 text-xs"
-              >
-                {t("firstRun.footer.next")}
-                <ArrowRight className="h-3.5 w-3.5 ml-1" />
-              </Button>
-            )}
-
-            {step === 3 && (
-              <>
+        ) : (
+          <div className="px-5 py-3.5 border-t border-border/70 bg-muted/15 flex items-center justify-between gap-2 shrink-0">
+            <div>
+              {step > 1 && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  data-testid="wizard-skip-project"
-                  disabled={isFinishing}
-                  onClick={() => void handleFinish({ skipProject: true })}
-                  className="h-8 px-3 text-xs text-muted-foreground hover:text-foreground"
+                  data-testid="wizard-back-button"
+                  disabled={isSavingStep1 || isFinishing}
+                  onClick={() => setStep(1)}
+                  className="h-8 px-3 text-xs"
                 >
-                  {t("firstRun.footer.skipAndStartCaptain")}
+                  <ArrowLeft className="h-3.5 w-3.5 mr-1" />
+                  {t("firstRun.footer.back")}
                 </Button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {step === 1 && (
                 <Button
                   type="button"
                   size="sm"
-                  data-testid="wizard-finish-button"
-                  disabled={isFinishing || (!hasProjectInput && selectedMode === "simple")}
-                  onClick={() => void handleFinish({ skipProject: false })}
+                  data-testid="wizard-next-button"
+                  disabled={isSavingStep1}
+                  onClick={() => void handleNextFromStep1()}
                   className="h-8 px-4 text-xs"
                 >
-                  {isFinishing ? (
+                  {isSavingStep1 ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                      {t("firstRun.footer.starting")}
+                      {t("firstRun.footer.saving")}
                     </>
-                  ) : hasProjectInput || selectedMode === "simple" ? (
-                    t("firstRun.footer.addProjectAndStart")
                   ) : (
-                    t("firstRun.footer.launchMissionControl")
+                    <>
+                      {t("firstRun.footer.next")}
+                      <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                    </>
                   )}
                 </Button>
-              </>
-            )}
+              )}
+
+              {step === 2 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="wizard-next-button"
+                  onClick={() => setStep(3)}
+                  className="h-8 px-4 text-xs"
+                >
+                  {t("firstRun.footer.next")}
+                  <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {authModalAgent && (

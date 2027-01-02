@@ -290,7 +290,7 @@ describe("FirstRunWizardModal", () => {
     });
   });
 
-  it("supports 'Skip and start in Workspace Captain' on Step 3 without creating a project", async () => {
+  it("supports 'Skip for now' on Step 3 without creating a project", async () => {
     const user = userEvent.setup();
     const onCreateProject = vi.fn();
     const onComplete = vi.fn();
@@ -314,6 +314,9 @@ describe("FirstRunWizardModal", () => {
       "Add project & start",
     );
     expect(screen.getByTestId("wizard-finish-button")).toBeDisabled();
+    expect(screen.getByTestId("wizard-skip-project")).toHaveTextContent(
+      "Skip for now",
+    );
 
     await user.click(screen.getByTestId("wizard-skip-project"));
 
@@ -424,5 +427,68 @@ describe("FirstRunWizardModal", () => {
 
     await user.click(importBtn);
     expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses compact stepper labels on narrow viewports, shorter mobile previews, and a stacked Step 3 mobile footer", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <FirstRunWizardModal
+        initialUiMode="simple"
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("wizard-connector-card-antigravity");
+    const stepper = screen.getByLabelText("Setup steps");
+    const fullAgents = within(stepper).getByText("Connect agents");
+    expect(fullAgents.className).toContain("hidden sm:inline");
+    const compactAgents = within(stepper).getByText("Agents");
+    expect(compactAgents.className).toContain("sm:hidden");
+    expect(within(stepper).getByText("Mode")).toBeInTheDocument();
+    expect(within(stepper).getByText("Project")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("first-run-wizard-modal").className,
+    ).toContain("max-h-[calc(100dvh-1.5rem)]");
+
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-2");
+    expect(
+      screen.getByTestId("wireframe-simple-mode").getAttribute("class"),
+    ).toContain("h-24 sm:h-auto");
+    expect(
+      screen.getByTestId("wireframe-advanced-mode").getAttribute("class"),
+    ).toContain("h-24 sm:h-auto");
+
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-3");
+
+    const skip = screen.getByTestId("wizard-skip-project");
+    const footer = skip.parentElement;
+    expect(footer?.className).toContain("flex-wrap");
+    expect(footer?.className).toContain("sm:flex-nowrap");
+    expect(skip.className).toContain("order-3");
+    expect(skip.className).toContain("sm:order-2");
+    expect(skip).toHaveTextContent("Skip for now");
+    expect(skip).toHaveAttribute(
+      "title",
+      "Skip and start in Workspace Captain",
+    );
+    expect(skip).toHaveAttribute("aria-describedby", "wizard-skip-hint");
+    expect(screen.getByText(/Not ready to pick a repo/)).toHaveAttribute(
+      "id",
+      "wizard-skip-hint",
+    );
+
+    const finish = screen.getByTestId("wizard-finish-button");
+    expect(finish.className).toContain("w-full");
+    expect(finish.className).toContain("order-1");
+    expect(finish.className).toContain("sm:order-3");
+    expect(finish.className).toContain("sm:w-auto");
+
+    const back = screen.getByTestId("wizard-back-button");
+    expect(back.className).toContain("order-2");
+    expect(back.className).toContain("sm:order-1");
   });
 });

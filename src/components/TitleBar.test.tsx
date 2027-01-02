@@ -831,7 +831,9 @@ describe("TitleBar", () => {
 
     const trigger = screen.getByTestId("mobile-current-tab-trigger");
     expect(trigger.className).toContain("md:hidden");
-    expect(trigger.className).toContain("h-10");
+    expect(trigger.className).toContain("h-11");
+    expect(trigger.className).toContain("px-1.5");
+    expect(trigger.className).toContain("gap-1 ");
     expect(trigger).toHaveTextContent("Workspace Captain");
     expect(screen.getByTestId("mobile-current-tab-count")).toHaveTextContent(
       "4",

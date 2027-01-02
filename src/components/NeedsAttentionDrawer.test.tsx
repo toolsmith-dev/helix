@@ -201,6 +201,58 @@ describe("NeedsAttentionDrawer (Concept B)", () => {
     expect(screen.queryByText("Allow Bash")).not.toBeInTheDocument();
   });
 
+  it("stacks permission request metadata above a wrapping action row inside the drawer", () => {
+    const rawItems: ActionNeededItem[] = [
+      {
+        id: "perm:1",
+        kind: "pending_permission",
+        projectId: "p1",
+        projectName: "P1",
+        projectAccentColor: null,
+        sessionId: "cap-1",
+        sessionTitle: "Captain",
+        title: "Allow Bash",
+        subtitle: null,
+        createdAt: "2026-12-29T01:00:00Z",
+        payload: { requestId: "1", sessionId: "cap-1", toolName: "Bash" },
+      },
+    ];
+    const pending = buildPendingActions({
+      actionNeededItems: rawItems,
+      activeSessionId: "cap-1",
+    });
+
+    render(
+      <NeedsAttentionDrawer
+        open={true}
+        onClose={vi.fn()}
+        allItems={pending.allItems}
+        sessionItems={pending.sessionItems}
+        activeSessionId="cap-1"
+        activeSessionIsCaptain={true}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("needs-attention-card-perm:1");
+    const header = within(card).getByTestId("action-needed-header-perm:1");
+    expect(header.className).toContain("flex-col");
+    expect(header.className).not.toContain("sm:flex-row");
+    const actions = within(card).getByTestId("action-needed-actions-perm:1");
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).not.toContain("sm:shrink-0");
+    expect(actions.contains(header)).toBe(false);
+    expect(
+      within(card).getByRole("button", { name: /Allow Once/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: /Allow Session/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: "Jump" }),
+    ).toBeInTheDocument();
+  });
+
   it("closes drawer and calls onOpenSession with messageId/notificationId when clicking Jump", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

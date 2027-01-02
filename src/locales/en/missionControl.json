@@ -19,7 +19,11 @@
     "title": "Needs You ({{count}})",
     "ariaLabel": "Needs You",
     "subtitle": "Permissions, questions, reviews & alerts",
-    "openInbox": "Open Inbox"
+    "openInbox": "Open Inbox",
+    "show": "Show",
+    "hide": "Hide",
+    "showAria": "Show Needs You items",
+    "hideAria": "Hide Needs You items"
   },
   "emptyState": {
     "welcomeTitle": "Welcome to Helix Mission Control",

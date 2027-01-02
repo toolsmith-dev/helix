@@ -19,7 +19,11 @@
     "title": "Te necesita ({{count}})",
     "ariaLabel": "Te necesita",
     "subtitle": "Permisos, preguntas, revisiones y alertas",
-    "openInbox": "Abrir bandeja de entrada"
+    "openInbox": "Abrir bandeja de entrada",
+    "show": "Mostrar",
+    "hide": "Ocultar",
+    "showAria": "Mostrar elementos que te necesitan",
+    "hideAria": "Ocultar elementos que te necesitan"
   },
   "emptyState": {
     "welcomeTitle": "Bienvenido al Centro de Control de Helix",

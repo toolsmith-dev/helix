@@ -8,7 +8,12 @@
     "steps": {
       "connectAgents": "Conectar agentes",
       "chooseWorkspace": "Elegir espacio de trabajo",
-      "firstProject": "Primer proyecto"
+      "firstProject": "Primer proyecto",
+      "compact": {
+        "connectAgents": "Agentes",
+        "chooseWorkspace": "Modo",
+        "firstProject": "Proyecto"
+      }
     },
     "step1": {
       "title": "Conecta tus agentes",
@@ -61,7 +66,8 @@
       "back": "Atrás",
       "saving": "Guardando...",
       "next": "Siguiente",
-      "skipAndStartCaptain": "Omitir e iniciar en Captain del espacio de trabajo",
+      "skipForNow": "Omitir por ahora",
+      "skipForNowTitle": "Omitir e iniciar en Captain del espacio de trabajo",
       "starting": "Iniciando...",
       "addProjectAndStart": "Añadir proyecto e iniciar",
       "launchMissionControl": "Abrir Centro de Control"

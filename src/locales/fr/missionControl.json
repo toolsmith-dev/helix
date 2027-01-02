@@ -19,7 +19,11 @@
     "title": "Vous attend ({{count}})",
     "ariaLabel": "Vous attend",
     "subtitle": "Autorisations, questions, revues et alertes",
-    "openInbox": "Ouvrir la boîte de réception"
+    "openInbox": "Ouvrir la boîte de réception",
+    "show": "Afficher",
+    "hide": "Masquer",
+    "showAria": "Afficher les éléments qui vous attendent",
+    "hideAria": "Masquer les éléments qui vous attendent"
   },
   "emptyState": {
     "welcomeTitle": "Bienvenue dans le Centre de contrôle Helix",

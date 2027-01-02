@@ -841,7 +841,7 @@ describe("ActionNeededCard helpers & component", () => {
     expect(api.dismissNotification).toHaveBeenCalledWith("cap-m1");
   });
 
-  it("stacks the header and wraps permission action buttons on narrow mobile viewports to prevent overlap and clipping", () => {
+  it("keeps permission card headers stacked with wrapping action buttons below so narrow drawer and mobile viewports never squish titles", () => {
     const permItem: ActionNeededItem = {
       id: "perm:mobile-layout-1",
       kind: "pending_permission",
@@ -873,15 +873,16 @@ describe("ActionNeededCard helpers & component", () => {
       "action-needed-header-perm:mobile-layout-1",
     );
     expect(header.className).toContain("flex-col");
-    expect(header.className).toContain("sm:flex-row");
-    expect(header.className).toContain("sm:items-start");
-    expect(header.className).toContain("sm:justify-between");
+    expect(header.className).toContain("min-w-0");
+    expect(header.className).not.toContain("sm:flex-row");
+    expect(header.className).not.toContain("sm:justify-between");
 
     const actions = screen.getByTestId(
       "action-needed-actions-perm:mobile-layout-1",
     );
     expect(actions.className).toContain("flex-wrap");
-    expect(actions.className).toContain("sm:shrink-0");
+    expect(actions.className).not.toContain("sm:shrink-0");
+    expect(actions.className).not.toContain("sm:justify-end");
     expect(actions.className).not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/);
 
     expect(screen.getByText("Run shell command")).toBeInTheDocument();
@@ -1183,6 +1184,25 @@ describe("ActionNeededCard helpers & component", () => {
       screen.getByTestId("workflow-gate-approve-workflow_gate:gate-task-1")
         .className,
     ).toContain("text-success-foreground");
+    // Mobile uses an intentional two-row grid: Approve & Merge full-width on
+    // row 1, Request Changes + Abort side-by-side on row 2; desktop stays inline.
+    const gateActions = screen.getByTestId(
+      "workflow-gate-approve-workflow_gate:gate-task-1",
+    ).parentElement;
+    expect(gateActions?.className).toContain("grid-cols-2");
+    expect(gateActions?.className).toContain("sm:flex");
+    expect(
+      screen.getByTestId("workflow-gate-approve-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("col-span-2 sm:col-span-1");
+    expect(
+      screen.getByTestId("workflow-gate-rework-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("col-span-1");
+    expect(
+      screen.getByTestId("workflow-gate-abort-workflow_gate:gate-task-1")
+        .className,
+    ).toContain("col-span-1");
     expect(
       screen.getByTestId("workflow-gate-stage-workflow_gate:gate-task-1"),
     ).toHaveTextContent("Feature Ship Pipeline · Merge PR #368");

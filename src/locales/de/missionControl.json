@@ -19,7 +19,11 @@
     "title": "Wartet auf dich ({{count}})",
     "ariaLabel": "Wartet auf dich",
     "subtitle": "Berechtigungen, Fragen, Reviews & Hinweise",
-    "openInbox": "Posteingang öffnen"
+    "openInbox": "Posteingang öffnen",
+    "show": "Anzeigen",
+    "hide": "Ausblenden",
+    "showAria": "„Wartet auf dich“-Elemente anzeigen",
+    "hideAria": "„Wartet auf dich“-Elemente ausblenden"
   },
   "emptyState": {
     "welcomeTitle": "Willkommen bei Helix Mission Control",
