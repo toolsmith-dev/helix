@@ -52,12 +52,6 @@ const IS_LIVE_CONTEXT_SWITCH = SCENARIO === "live-context-switch";
 const IS_LIVE_OVERVIEW = SCENARIO === "live-overview";
 let boundPort = REQUESTED_PORT;
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
-if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
-  console.error(
-    `Missing built frontend at ${DIST_DIR}. Run \`pnpm run build\` before \`pnpm run qa:serve\`.`,
-  );
-  process.exit(1);
-}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -2271,6 +2265,208 @@ let seededLiveWorkflowSnapshot = {
     },
   ],
 };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function buildMockUsageReport(timeframeRaw) {
+  const normalized = String(timeframeRaw ?? "7d").trim().toLowerCase();
+  const timeframe = ["24h", "7d", "30d"].includes(normalized)
+    ? normalized
+    : "all";
+  const dayDate = (daysAgo) =>
+    new Date(nowMs - daysAgo * DAY_MS).toISOString().slice(0, 10);
+  const daily = [
+    { daysAgo: 6, turns: 4, steps: 22, inputTokens: 1_200_000, outputTokens: 350_000, cachedReadTokens: 900_000, totalTokens: 1_550_000, cacheHitPercent: 43, llmMs: 42_000, toolMs: 11_000 },
+    { daysAgo: 5, turns: 5, steps: 28, inputTokens: 1_400_000, outputTokens: 430_000, cachedReadTokens: 1_100_000, totalTokens: 1_830_000, cacheHitPercent: 44, llmMs: 51_000, toolMs: 13_500 },
+    { daysAgo: 4, turns: 4, steps: 21, inputTokens: 1_000_000, outputTokens: 320_000, cachedReadTokens: 800_000, totalTokens: 1_320_000, cacheHitPercent: 44, llmMs: 36_000, toolMs: 9_500 },
+    { daysAgo: 3, turns: 6, steps: 33, inputTokens: 1_700_000, outputTokens: 520_000, cachedReadTokens: 1_400_000, totalTokens: 2_220_000, cacheHitPercent: 45, llmMs: 62_000, toolMs: 17_000 },
+    { daysAgo: 2, turns: 5, steps: 29, inputTokens: 1_500_000, outputTokens: 450_000, cachedReadTokens: 1_200_000, totalTokens: 1_950_000, cacheHitPercent: 44, llmMs: 54_000, toolMs: 14_000 },
+    { daysAgo: 1, turns: 5, steps: 27, inputTokens: 1_400_000, outputTokens: 440_000, cachedReadTokens: 1_200_000, totalTokens: 1_840_000, cacheHitPercent: 46, llmMs: 50_000, toolMs: 13_000 },
+    { daysAgo: 0, turns: 5, steps: 26, inputTokens: 1_400_000, outputTokens: 440_000, cachedReadTokens: 1_200_000, totalTokens: 1_840_000, cacheHitPercent: 46, llmMs: 47_000, toolMs: 13_000 },
+  ].map(({ daysAgo, ...bucket }) => ({
+    date: dayDate(daysAgo),
+    ...bucket,
+  }));
+
+  return {
+    timeframe,
+    totalSessions: 3,
+    totalTurns: 34,
+    totalSteps: 186,
+    totalLlmMs: 342_000,
+    totalToolMs: 91_500,
+    avgTtftMs: 410,
+    avgTps: 184.6,
+    inputTokens: 9_600_000,
+    outputTokens: 2_950_000,
+    cachedReadTokens: 7_800_000,
+    totalTokens: 12_550_000,
+    cacheHitPercent: 45,
+    daily,
+    byAgent: [
+      {
+        agentName: "Claude Code",
+        modelId: "claude-sonnet-4-5",
+        turns: 20,
+        steps: 123,
+        inputTokens: 4_800_000,
+        outputTokens: 1_800_000,
+        cachedReadTokens: 4_800_000,
+        totalTokens: 6_600_000,
+        cacheHitPercent: 50,
+        llmMs: 210_000,
+        avgTps: 192.3,
+      },
+      {
+        agentName: "OMP",
+        modelId: "kimi-k2.7",
+        turns: 14,
+        steps: 63,
+        inputTokens: 4_800_000,
+        outputTokens: 1_150_000,
+        cachedReadTokens: 3_000_000,
+        totalTokens: 5_950_000,
+        cacheHitPercent: 38,
+        llmMs: 132_000,
+        avgTps: 176.8,
+      },
+    ],
+    topSessions: [
+      {
+        sessionId: "cap-ws-active",
+        sessionTitle: "Workspace Captain",
+        projectName: null,
+        turns: 20,
+        steps: 123,
+        totalTokens: 6_600_000,
+        llmMs: 210_000,
+        toolMs: 52_000,
+        lastActiveAt: nowIso,
+      },
+      {
+        sessionId: "ws-2",
+        sessionTitle: "Fix dark mode contrast",
+        projectName: "helix-acp",
+        turns: 8,
+        steps: 37,
+        totalTokens: 3_400_000,
+        llmMs: 78_000,
+        toolMs: 24_500,
+        lastActiveAt: twoHoursAgoIso,
+      },
+      {
+        sessionId: "ws-4",
+        sessionTitle: "Add telemetry exporter",
+        projectName: "cloud-workers",
+        turns: 6,
+        steps: 26,
+        totalTokens: 2_550_000,
+        llmMs: 54_000,
+        toolMs: 15_000,
+        lastActiveAt: threeDaysAgoIso,
+      },
+    ],
+  };
+}
+
+function buildMockProviderQuotaReport(providerFilter) {
+  const requested =
+    typeof providerFilter === "string"
+      ? providerFilter.trim().toLowerCase()
+      : "";
+  const fiveHourResetAt = new Date(nowMs + 2 * 60 * 60 * 1000).toISOString();
+  const sevenDayResetAt = new Date(nowMs + 3 * DAY_MS).toISOString();
+  const codexResetAt = new Date(nowMs + 45 * 60 * 1000).toISOString();
+  const allProviders = [
+    {
+      provider: "claude",
+      label: "Claude",
+      status: "ok",
+      plan: "Max",
+      source: "oauth_usage",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour window",
+          usedPercent: 36,
+          remainingPercent: 64,
+          resetsAt: fiveHourResetAt,
+          resetInSeconds: 7200,
+        },
+        {
+          id: "seven_day",
+          label: "7-day window",
+          usedPercent: 58,
+          remainingPercent: 42,
+          resetsAt: sevenDayResetAt,
+          resetInSeconds: 259200,
+        },
+      ],
+      primaryUsedPercent: 36,
+      primaryRemainingPercent: 64,
+      primaryResetsAt: fiveHourResetAt,
+      fetchedAt: nowIso,
+      cached: false,
+      backoffUntil: null,
+      error: null,
+    },
+    {
+      provider: "codex",
+      label: "Codex",
+      status: "warning",
+      plan: "Plus",
+      source: "codex_usage",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour window",
+          usedPercent: 72,
+          remainingPercent: 28,
+          resetsAt: codexResetAt,
+          resetInSeconds: 2700,
+        },
+      ],
+      primaryUsedPercent: 72,
+      primaryRemainingPercent: 28,
+      primaryResetsAt: codexResetAt,
+      fetchedAt: nowIso,
+      cached: true,
+      backoffUntil: null,
+      error: null,
+    },
+    {
+      provider: "gemini",
+      label: "Gemini",
+      status: "unavailable",
+      plan: null,
+      source: "gemini_cli",
+      windows: [],
+      fetchedAt: nowIso,
+      cached: false,
+      backoffUntil: null,
+      error: "No Gemini CLI credentials found",
+    },
+    {
+      provider: "antigravity",
+      label: "Antigravity",
+      status: "unavailable",
+      plan: null,
+      source: "antigravity_cli",
+      windows: [],
+      fetchedAt: nowIso,
+      cached: false,
+      backoffUntil: null,
+      error: "No Antigravity credentials found",
+    },
+  ];
+  const providers = requested
+    ? allProviders.filter(
+        (p) =>
+          p.provider === requested || p.label.toLowerCase() === requested,
+      )
+    : allProviders;
+  return { providers, updatedAt: nowIso };
+}
 
 const seededCompletedAutoDagSnapshot = {
   run: {
@@ -6211,6 +6407,10 @@ function handleRpc(cmd, args) {
         consoleEntries: [],
         acpLogs: [],
       };
+    case "get_usage_report":
+      return buildMockUsageReport(args?.timeframe);
+    case "get_provider_quotas":
+      return buildMockProviderQuotaReport(args?.provider);
     case "get_session_stats":
       return args?.sessionId === "cap-ws-active"
         ? {
@@ -8063,16 +8263,19 @@ function handleRpc(cmd, args) {
               : decision === "approve"
                 ? "completed"
                 : "running";
+          const nowTs = new Date().toISOString();
           seededLiveWorkflowSnapshot.run.status = nextRunStatus;
-          seededLiveWorkflowSnapshot.run.updated_at = new Date().toISOString();
+          seededLiveWorkflowSnapshot.run.updated_at = nowTs;
+          seededLiveWorkflowSnapshot.run.completed_at =
+            decision === "approve" || decision === "abort" ? nowTs : null;
           const gateTask = seededLiveWorkflowSnapshot.tasks.find(
             (t) => t.id === gate.taskId,
           );
           if (gateTask) {
             gateTask.status = gate.status;
-            gateTask.updated_at = seededLiveWorkflowSnapshot.run.updated_at;
+            gateTask.updated_at = nowTs;
             if (decision === "approve") {
-              gateTask.completed_at = seededLiveWorkflowSnapshot.run.updated_at;
+              gateTask.completed_at = nowTs;
               gateTask.result_summary = note
                 ? `Approved (${note})`
                 : "Approved & merged";
@@ -8083,8 +8286,17 @@ function handleRpc(cmd, args) {
         }
       }
       const effectiveDecision = gate.resolvedDecision ?? decision;
-      const runStatus = effectiveDecision === "abort" ? "cancelled" : "running";
-      const ts = new Date().toISOString();
+      const runStatus =
+        effectiveDecision === "abort"
+          ? "cancelled"
+          : effectiveDecision === "approve"
+            ? "completed"
+            : "running";
+      const matchesSeededRun = gate.runId === seededLiveWorkflowSnapshot.run.id;
+      const ts = matchesSeededRun
+        ? seededLiveWorkflowSnapshot.run.updated_at
+        : new Date().toISOString();
+      const terminal = runStatus === "completed" || runStatus === "cancelled";
       const result = {
         runId: gate.runId,
         taskId: gate.taskId,
@@ -8109,6 +8321,11 @@ function handleRpc(cmd, args) {
           workflow_slug: gate.payload.workflowSlug,
           created_at: gate.payload.createdAt,
           updated_at: ts,
+          completed_at: matchesSeededRun
+            ? seededLiveWorkflowSnapshot.run.completed_at
+            : terminal
+              ? ts
+              : null,
         },
         task: {
           id: gate.taskId,
@@ -8128,6 +8345,7 @@ function handleRpc(cmd, args) {
           node_kind: "human_gate",
           created_at: gate.payload.createdAt,
           updated_at: ts,
+          completed_at: gate.status === "completed" ? ts : null,
         },
       };
       if (!alreadyResolved) {
@@ -8545,20 +8763,41 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", () => wsClients.delete(socket));
 });
 
-server.listen(REQUESTED_PORT, "127.0.0.1", () => {
-  const addr = server.address();
-  boundPort = typeof addr === "object" && addr ? addr.port : REQUESTED_PORT;
-  console.log(`QA_SERVER_READY http://127.0.0.1:${boundPort}`);
-});
-
-for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => {
-    for (const sock of wsClients) {
-      try {
-        sock.destroy();
-      } catch {}
-    }
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1000).unref();
-  });
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolvedEntry = path.resolve(entry);
+  const scriptPath = fileURLToPath(import.meta.url);
+  return process.platform === "win32"
+    ? resolvedEntry.toLowerCase() === scriptPath.toLowerCase()
+    : resolvedEntry === scriptPath;
 }
+
+if (isMainModule()) {
+  if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+    console.error(
+      `Missing built frontend at ${DIST_DIR}. Run \`pnpm run build\` before \`pnpm run qa:serve\`.`,
+    );
+    process.exit(1);
+  }
+
+  server.listen(REQUESTED_PORT, "127.0.0.1", () => {
+    const addr = server.address();
+    boundPort = typeof addr === "object" && addr ? addr.port : REQUESTED_PORT;
+    console.log(`QA_SERVER_READY http://127.0.0.1:${boundPort}`);
+  });
+
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      for (const sock of wsClients) {
+        try {
+          sock.destroy();
+        } catch {}
+      }
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1000).unref();
+    });
+  }
+}
+
+export { handleRpc };

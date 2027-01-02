@@ -248,6 +248,30 @@ describe("UsageReportModal", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders an explicit unavailable state when the backend returns no usage report", async () => {
+    vi.mocked(api.getUsageReport).mockResolvedValueOnce(
+      null as unknown as UsageReport,
+    );
+
+    render(<UsageReportModal onClose={vi.fn()} />);
+
+    const unavailable = await screen.findByTestId("usage-report-unavailable");
+    expect(unavailable).toHaveTextContent("No usage report data");
+    expect(unavailable).toHaveTextContent(
+      "No usage statistics were returned for this timeframe.",
+    );
+  });
+
+  it("renders an error state when the usage report fails to load", async () => {
+    vi.mocked(api.getUsageReport).mockRejectedValueOnce(new Error("boom"));
+
+    render(<UsageReportModal onClose={vi.fn()} />);
+
+    const unavailable = await screen.findByTestId("usage-report-unavailable");
+    expect(unavailable).toHaveTextContent("Unable to load usage report");
+    expect(screen.getByText("Error: boom")).toBeInTheDocument();
+  });
+
   it("renders provider rate-limit & quota breakdown and supports manual refresh", async () => {
     const user = userEvent.setup();
     render(<UsageReportModal onClose={vi.fn()} />);

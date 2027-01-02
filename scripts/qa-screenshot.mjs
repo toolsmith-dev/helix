@@ -52,10 +52,53 @@ const SCENARIO_PRELUDE = `
       }
     }
   };
+  const isVisibleInViewport = (el) => {
+    if (!el) return false;
+    if (el.closest('[aria-hidden="true"]')) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    return (
+      rect.right > 0 &&
+      rect.left < window.innerWidth &&
+      rect.bottom > 0 &&
+      rect.top < window.innerHeight
+    );
+  };
+  const sidebarProbe = () =>
+    document.querySelector('[data-testid="sidebar-workspace-nav"]') ||
+    document.querySelector('[data-session-id="cap-ws-active"]');
+  const ensureSidebarOpen = async () => {
+    if (isVisibleInViewport(sidebarProbe())) return;
+    const titlebarToggle = document.querySelector('[aria-label="Toggle sidebar"]');
+    if (isVisibleInViewport(titlebarToggle)) {
+      click(titlebarToggle);
+      await sleep(520);
+      return;
+    }
+    const mobileSessions = document.querySelector('[data-testid="advanced-bottom-sessions"]');
+    if (isVisibleInViewport(mobileSessions)) {
+      click(mobileSessions);
+      await sleep(520);
+      return;
+    }
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "b",
+        code: "KeyB",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await sleep(520);
+  };
 `;
 
 const SCENARIO_SCRIPTS = {
   "library-all": `
+    await ensureSidebarOpen();
     click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
     await waitFor('[data-testid="workflow-library-view"]');
     await waitFor('[data-testid="workflow-card-cloud-deploy"]');
@@ -63,6 +106,7 @@ const SCENARIO_SCRIPTS = {
     await sleep(400);
   `,
   "editor-new-project": `
+    await ensureSidebarOpen();
     click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
     await waitFor('[data-testid="workflow-library-view"]');
     click(await waitFor('[data-testid="workflow-library-new-btn"]'));
@@ -74,6 +118,7 @@ const SCENARIO_SCRIPTS = {
     await sleep(700);
   `,
   "editor-ai-builder": `
+    await ensureSidebarOpen();
     click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
     await waitFor('[data-testid="workflow-library-view"]');
     click(await waitFor('[data-testid="workflow-library-generate-ai-btn"]'));
@@ -90,6 +135,7 @@ const SCENARIO_SCRIPTS = {
     await sleep(600);
   `,
   "actor-picker": `
+    await ensureSidebarOpen();
     click(await waitFor('[data-testid="sidebar-nav-workflows"]'));
     await waitFor('[data-testid="workflow-library-view"]');
     click(await waitFor('[data-testid="workflow-edit-btn-feature-ship"]'));
@@ -100,17 +146,22 @@ const SCENARIO_SCRIPTS = {
     await sleep(700);
   `,
   "composer-picker": `
+    await ensureSidebarOpen();
     const sessionRow = await waitFor('[data-session-id="cap-ws-active"]');
     click(sessionRow);
     await waitFor('[data-testid="teamwork-composer-trigger"]');
     await sleep(1200);
     click(document.querySelector('[data-testid="teamwork-composer-trigger"]'));
-    await waitFor('[data-testid="orchestration-popover"]');
+    await waitFor(() =>
+      document.querySelector('[data-testid="orchestration-popover"]') ||
+      document.querySelector('[data-testid="orchestration-mobile-sheet"]'),
+    );
     const workflowsTab = document.querySelector('[data-testid="orchestration-tab-workflows"]');
     if (workflowsTab) click(workflowsTab);
     await sleep(600);
   `,
   "slash-wf": `
+    await ensureSidebarOpen();
     const sessionRow = await waitFor('[data-session-id="cap-ws-active"]');
     click(sessionRow);
     const composerTextarea = await waitFor('textarea[data-allow-native-context-menu="true"]');
