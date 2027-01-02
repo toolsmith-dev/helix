@@ -277,7 +277,7 @@ describe("SimpleModeBar", () => {
       "simple-captain-switcher-unread-dot",
     );
     expect(switcherDot).toHaveAttribute("data-unread-kind", "milestone");
-    expect(switcherDot.className).toContain("bg-emerald-500");
+    expect(switcherDot.className).toContain("bg-success");
 
     // Open switcher menu: each unread row shows its specific unread kind dot
     await user.click(screen.getByTestId("simple-captain-switcher"));
@@ -286,7 +286,7 @@ describe("SimpleModeBar", () => {
     expect(row1Dot.className).toContain("bg-primary");
     const row2Dot = screen.getByTestId("simple-captain-row-unread-dot-cap-2");
     expect(row2Dot).toHaveAttribute("data-unread-kind", "milestone");
-    expect(row2Dot.className).toContain("bg-emerald-500");
+    expect(row2Dot.className).toContain("bg-success");
 
     // Returning to Chat view hides the Chat nav pill dot; with only update on other thread, switcher shows primary dot
     rerender(

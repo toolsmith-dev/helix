@@ -3938,6 +3938,36 @@ const LIVE_CONTEXT_SWITCH_MODELS = [
   },
 ];
 
+function buildSeededAgentConfigOptions() {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "claude-sonnet-4-5",
+      options: [
+        { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+        { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
+        { value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+        { value: "gpt-5-codex", name: "GPT-5 Codex" },
+      ],
+    },
+    {
+      id: "thinking",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "medium",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ];
+}
+
 function buildLiveContextSwitchConfigOptions(currentValue = "claude-sonnet-4-5") {
   return [
     {
@@ -5407,39 +5437,22 @@ function handleRpc(cmd, args) {
       ];
     case "probe_agent_config_options":
     case "probe_worker_agent_config_options":
-      return [
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: "claude-sonnet-4-5",
-          options: [
-            { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
-            { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
-            { value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-            { value: "gpt-5-codex", name: "GPT-5 Codex" },
-          ],
-        },
-        {
-          id: "thinking",
-          name: "Thinking",
-          category: "thought_level",
-          type: "select",
-          currentValue: "medium",
-          options: [
-            { value: "low", name: "Low" },
-            { value: "medium", name: "Medium" },
-            { value: "high", name: "High" },
-          ],
-        },
-      ];
+      return buildSeededAgentConfigOptions();
     case "list_sessions_for_project":
       return sessions.filter((s) => s.project_id === args?.projectId);
     case "list_standalone_sessions":
       return sessions.filter((s) => s.project_id === null);
     case "get_session":
       return sessions.find((s) => s.id === args?.id) ?? null;
+    case "update_session_title": {
+      const session = sessions.find((s) => s.id === args?.id);
+      if (!session) return null;
+      session.title = args?.title ?? session.title;
+      session.updated_at = new Date().toISOString();
+      const updated = { ...session };
+      broadcastWsEvent("session-updated", updated);
+      return updated;
+    }
     case "create_session": {
       const s = {
         id: `sess-${Date.now()}`,
@@ -5484,19 +5497,7 @@ function handleRpc(cmd, args) {
       if (IS_LIVE_CONTEXT_SWITCH) {
         return buildLiveContextSwitchConfigOptions("claude-sonnet-4-5");
       }
-      return [
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: "claude-sonnet-4-5",
-          options: [
-            { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
-            { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
-          ],
-        },
-      ];
+      return buildSeededAgentConfigOptions();
     case "set_session_config_option": {
       if (!IS_LIVE_CONTEXT_SWITCH) return null;
       return buildLiveContextSwitchConfigOptions(args?.value || "claude-sonnet-4-5");

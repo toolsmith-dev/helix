@@ -70,7 +70,7 @@ describe("CaptainSwitcher", () => {
       "simple-captain-switcher-unread-dot",
     );
     expect(unreadDot).toHaveAttribute("data-unread-kind", "milestone");
-    expect(unreadDot.className).toContain("bg-emerald-500");
+    expect(unreadDot.className).toContain("bg-success");
 
     await user.click(trigger);
     const menu = screen.getByTestId("simple-captain-switcher-menu");
@@ -141,7 +141,7 @@ describe("CaptainSwitcher", () => {
       "simple-captain-switcher-unread-dot",
     );
     expect(dot).toHaveAttribute("data-unread-kind", "milestone");
-    expect(dot.className).toContain("bg-emerald-500");
+    expect(dot.className).toContain("bg-success");
   });
 
   it("renames only the active Captain from the switcher menu", async () => {

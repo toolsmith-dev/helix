@@ -13200,12 +13200,16 @@ export default function SessionView({
     ? getCaptainHeaderDisplay(title, session.project_id, projectName)
     : null;
   const hideCaptainInlineRename = isSimpleMode && isCaptainSession;
+  // In Simple Mode the switcher already labels default-titled Captains; keep
+  // the project chip and "/" out so it never dangles with no title after it.
+  const hideCaptainHeaderProjectChip =
+    isSimpleMode && isCaptainSession && !captainHeaderDisplay?.showTitle;
   const captainHeaderLeftHasContent = Boolean(
     !isCaptainSession ||
       isEditingTitle ||
       captainHeaderDisplay?.showTitle ||
       !isSimpleMode ||
-      projectName ||
+      (projectName && !hideCaptainHeaderProjectChip) ||
       onBack ||
       compact ||
       onTileHeaderPointerDown,
@@ -13283,7 +13287,7 @@ export default function SessionView({
               ← Back
             </Button>
           )}
-          {projectName && (
+          {projectName && !hideCaptainHeaderProjectChip && (
             <>
               <button
                 type="button"

@@ -3475,6 +3475,81 @@ describe("SessionView Captain Mode integration", () => {
     }
   });
 
+  it("omits the dangling project chip separator for a project-scoped default-titled Captain in Simple Mode on mobile and desktop", async () => {
+    const originalMatchMedia = window.matchMedia;
+    const installMatchMedia = (mobile: boolean) => {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: mobile && query === "(max-width: 767px)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    };
+    const projectCaptain: Session = {
+      id: "cap-proj-simple-header",
+      project_id: "proj-1",
+      title: "Captain · helix-acp",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    listMessagesMock.mockResolvedValue([]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+
+    try {
+      installMatchMedia(true);
+      const mobileView = render(
+        <SessionView
+          session={projectCaptain}
+          projectName="helix-acp"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      const mobileActions = await screen.findByTestId("session-header-actions");
+      expect(mobileActions.className).toContain("flex-1");
+      expect(mobileActions.className).toContain("justify-end");
+      expect(
+        screen.queryByTitle("Open helix-acp settings"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId("session-captain-badge")).not.toBeInTheDocument();
+      const mobileHeader = document.querySelector(
+        '[data-pane-header="true"]',
+      ) as HTMLElement;
+      expect(within(mobileHeader).queryByText("/")).not.toBeInTheDocument();
+      mobileView.unmount();
+
+      installMatchMedia(false);
+      render(
+        <SessionView
+          session={projectCaptain}
+          projectName="helix-acp"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+      const desktopActions = await screen.findByTestId("session-header-actions");
+      expect(desktopActions.className).not.toContain("justify-end");
+      expect(
+        screen.queryByTitle("Open helix-acp settings"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId("session-captain-badge")).not.toBeInTheDocument();
+      const desktopHeader = document.querySelector(
+        '[data-pane-header="true"]',
+      ) as HTMLElement;
+      expect(within(desktopHeader).queryByText("/")).not.toBeInTheDocument();
+      expect(within(desktopHeader).queryByText("helix-acp")).not.toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it("keeps the inline rename pencil for non-Captain sessions in Simple Mode", async () => {
     const standardSession: Session = {
       ...captainSession,

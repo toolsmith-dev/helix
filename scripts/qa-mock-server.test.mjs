@@ -111,3 +111,36 @@ describe("qa-mock-server usage & provider quota fixtures", () => {
     expect(filtered.providers.map((p) => p.provider)).toEqual(["codex"]);
   });
 });
+
+describe("qa-mock-server session fixtures", () => {
+  it("handles update_session_title by returning and persisting the renamed session", () => {
+    const updated = handleRpc("update_session_title", {
+      id: "cap-ws-empty",
+      title: "Renamed Captain",
+    });
+
+    expect(updated).not.toBeNull();
+    expect(updated.id).toBe("cap-ws-empty");
+    expect(updated.title).toBe("Renamed Captain");
+    expect(updated.updated_at).toBeTruthy();
+    expect(handleRpc("get_session", { id: "cap-ws-empty" }).title).toBe(
+      "Renamed Captain",
+    );
+  });
+
+  it("returns model and thinking options from connect_acp_session", () => {
+    const options = handleRpc("connect_acp_session", { sessionId: "ws-1" });
+
+    expect(options.map((o) => o.category)).toEqual(["model", "thought_level"]);
+    const thinking = options.find((o) => o.id === "thinking");
+    expect(thinking).toMatchObject({
+      name: "Thinking",
+      currentValue: "medium",
+    });
+    expect(thinking.options.map((o) => o.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+  });
+});
