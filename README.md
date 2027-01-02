@@ -14,7 +14,7 @@
   <a href="https://toolsmith-dev.github.io/helix/">Website &amp; Docs</a> •
   <a href="https://github.com/toolsmith-dev/helix/releases/latest">Download Latest Release</a> •
   <a href="#quick-install">Quick Install</a> •
-  <a href="docs/helix-vs-t3code.md">Helix vs. T3 Code</a> •
+  <a href="docs/helix-vs-ades.md">Helix vs. Orca, T3 Code &amp; Other ADEs</a> •
   <a href="https://github.com/toolsmith-dev/helix/discussions">Discussions</a>
 </p>
 
@@ -34,7 +34,7 @@
 | **Mobile PWA + Telegram** | Self-host `helix-server` (or toggle Remote Access inside the desktop app), pair any phone via QR code for an installable Mobile PWA, and get **Telegram** notifications & remote control with disconnect-resilient background execution. |
 | **5 Full UI Languages** | First-class localization across **English (`en`)**, **简体中文 (`zh-CN`)**, **Español (`es`)**, **Deutsch (`de`)**, and **Français (`fr`)**. |
 
-> Comparing agent workspaces? Read our honest, side-by-side breakdown: **[Helix vs. T3 Code](docs/helix-vs-t3code.md)**.
+> Comparing agent workspaces? Read our honest, side-by-side breakdown: **[Helix vs. Orca, T3 Code & Other ADEs](docs/helix-vs-ades.md)**.
 
 ## Core Features at a Glance
 
