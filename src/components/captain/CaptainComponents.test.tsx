@@ -2069,9 +2069,37 @@ describe("CaptainWorkstreamsDrawer", () => {
       expect(copyItem).toHaveTextContent("Copied!");
       expect(onOpenSession).not.toHaveBeenCalled();
 
+      // Menu item: Copy branch name + per-item feedback (reference item resets)
+      const copyBranchItem = screen.getByTestId(
+        "captain-workstream-menu-copy-branch-ws-1",
+      );
+      expect(copyBranchItem).toHaveTextContent("Copy branch name");
+      await act(async () => {
+        fireEvent.click(copyBranchItem);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(writeText).toHaveBeenLastCalledWith("feat/auth-middleware");
+      expect(copyBranchItem).toHaveTextContent("Branch copied!");
+      expect(copyItem).toHaveTextContent("Copy workstream reference");
+
+      // Menu item: Copy worktree path + per-item feedback (branch item resets)
+      const copyWorktreeItem = screen.getByTestId(
+        "captain-workstream-menu-copy-worktree-ws-1",
+      );
+      expect(copyWorktreeItem).toHaveTextContent("Copy worktree path");
+      await act(async () => {
+        fireEvent.click(copyWorktreeItem);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(writeText).toHaveBeenLastCalledWith("/tmp/wt-auth");
+      expect(copyWorktreeItem).toHaveTextContent("Path copied!");
+      expect(copyBranchItem).toHaveTextContent("Copy branch name");
+      expect(copyItem).toHaveTextContent("Copy workstream reference");
+
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1600);
       });
+      expect(copyWorktreeItem).toHaveTextContent("Copy worktree path");
       expect(copyItem).toHaveTextContent("Copy workstream reference");
 
       // Escape closes the overflow menu WITHOUT closing the drawer
@@ -2112,6 +2140,76 @@ describe("CaptainWorkstreamsDrawer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows copy branch and copy worktree path menu items only when those fields are set", () => {
+    const branchOnly: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      sessionId: "ws-branch-only",
+      title: "Branch only workstream",
+      worktreeBranch: "feat/branch-only",
+      worktreePath: null,
+    };
+    const pathOnly: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      sessionId: "ws-path-only",
+      title: "Path only workstream",
+      worktreeBranch: null,
+      worktreePath: "/tmp/wt-path-only",
+    };
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[branchOnly, pathOnly, sampleWorkstreams[2]]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-branch-only"),
+    );
+    const branchMenu = screen.getByTestId(
+      "captain-workstream-menu-ws-branch-only",
+    );
+    expect(
+      within(branchMenu).getByTestId(
+        "captain-workstream-menu-copy-branch-ws-branch-only",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(branchMenu).queryByTestId(
+        "captain-workstream-menu-copy-worktree-ws-branch-only",
+      ),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-path-only"),
+    );
+    const pathMenu = screen.getByTestId("captain-workstream-menu-ws-path-only");
+    expect(
+      within(pathMenu).queryByTestId(
+        "captain-workstream-menu-copy-branch-ws-path-only",
+      ),
+    ).toBeNull();
+    expect(
+      within(pathMenu).getByTestId(
+        "captain-workstream-menu-copy-worktree-ws-path-only",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-3"));
+    const emptyMenu = screen.getByTestId("captain-workstream-menu-ws-3");
+    expect(
+      within(emptyMenu).queryByTestId("captain-workstream-menu-copy-branch-ws-3"),
+    ).toBeNull();
+    expect(
+      within(emptyMenu).queryByTestId(
+        "captain-workstream-menu-copy-worktree-ws-3",
+      ),
+    ).toBeNull();
+    expect(
+      within(emptyMenu).getByTestId("captain-workstream-menu-copy-ws-3"),
+    ).toBeTruthy();
   });
 
   it("persists filter pill selection across close/reopen (unmount/remount) via localStorage", () => {

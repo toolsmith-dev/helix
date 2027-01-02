@@ -20,6 +20,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FolderOpen,
+  GitBranch,
   GitFork,
   GitMerge,
   MessageSquarePlus,
@@ -652,6 +654,13 @@ const MENU_WIDTH_PX = 224;
 const ESTIMATED_MENU_HEIGHT_PX = 232;
 const COMPLETED_PAGE_SIZE = 20;
 
+type WorkstreamCopyKind = "ref" | "branch" | "worktree";
+
+interface CopiedWorkstreamValue {
+  sessionId: string;
+  kind: WorkstreamCopyKind;
+}
+
 export default function CaptainWorkstreamsDrawer({
   workstreams,
   loading = false,
@@ -673,7 +682,9 @@ export default function CaptainWorkstreamsDrawer({
     COMPLETED_PAGE_SIZE,
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const [copiedValue, setCopiedValue] = useState<CopiedWorkstreamValue | null>(
+    null,
+  );
   const copyResetTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -687,24 +698,38 @@ export default function CaptainWorkstreamsDrawer({
     };
   }, []);
 
-  const handleCopyWorkstreamRef = useCallback(
-    async (ws: CaptainWorkstreamSummary) => {
-      const formatted = formatWorkstreamClipboardRef(ws);
+  const handleCopyWorkstreamValue = useCallback(
+    async (sessionId: string, kind: WorkstreamCopyKind, value: string) => {
       try {
-        await navigator.clipboard?.writeText(formatted);
+        await navigator.clipboard?.writeText(value);
       } catch {
         // Ignore clipboard permission errors in restricted environments
       }
-      setCopiedSessionId(ws.sessionId);
+      setCopiedValue({ sessionId, kind });
       if (copyResetTimerRef.current !== null) {
         window.clearTimeout(copyResetTimerRef.current);
       }
       copyResetTimerRef.current = window.setTimeout(() => {
         copyResetTimerRef.current = null;
-        setCopiedSessionId((prev) => (prev === ws.sessionId ? null : prev));
+        setCopiedValue((prev) =>
+          prev && prev.sessionId === sessionId && prev.kind === kind
+            ? null
+            : prev,
+        );
       }, 1500);
     },
     [],
+  );
+
+  const handleCopyWorkstreamRef = useCallback(
+    async (ws: CaptainWorkstreamSummary) => {
+      await handleCopyWorkstreamValue(
+        ws.sessionId,
+        "ref",
+        formatWorkstreamClipboardRef(ws),
+      );
+    },
+    [handleCopyWorkstreamValue],
   );
 
   const [enabledFilters, setEnabledFilters] = useState<
@@ -1620,7 +1645,14 @@ export default function CaptainWorkstreamsDrawer({
     const status = getWorkstreamStatusMeta(ws, t);
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isWatching = !isDismissed && isWatchingWorkstream(ws);
-    const isCopied = copiedSessionId === ws.sessionId;
+    const branch = ws.worktreeBranch?.trim() ? ws.worktreeBranch : null;
+    const worktreePath = ws.worktreePath?.trim() ? ws.worktreePath : null;
+    const isCopiedRef =
+      copiedValue?.sessionId === ws.sessionId && copiedValue.kind === "ref";
+    const isCopiedBranch =
+      copiedValue?.sessionId === ws.sessionId && copiedValue.kind === "branch";
+    const isCopiedWorktree =
+      copiedValue?.sessionId === ws.sessionId && copiedValue.kind === "worktree";
     const isMerged =
       status.state === "merged" ||
       ws.workstreamStatus?.trim().toLowerCase() === "merged";
@@ -1696,22 +1728,84 @@ export default function CaptainWorkstreamsDrawer({
           }}
           className={cn(
             "w-full flex items-center gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer",
-            isCopied
+            isCopiedRef
               ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
               : "text-foreground hover:bg-accent",
           )}
         >
-          {isCopied ? (
+          {isCopiedRef ? (
             <Check className="h-3.5 w-3.5 shrink-0" />
           ) : (
             <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
           <span className="truncate">
-            {isCopied
+            {isCopiedRef
               ? t("workstreams.actions.copiedRef")
               : t("workstreams.actions.copyWorkstreamRef")}
           </span>
         </button>
+
+        {branch && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-copy-branch-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleCopyWorkstreamValue(ws.sessionId, "branch", branch);
+            }}
+            className={cn(
+              "w-full flex items-center gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+              isCopiedBranch
+                ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+                : "text-foreground hover:bg-accent",
+            )}
+          >
+            {isCopiedBranch ? (
+              <Check className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <GitBranch className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
+            <span className="truncate">
+              {isCopiedBranch
+                ? t("workstreams.actions.copiedBranch")
+                : t("workstreams.actions.copyBranch")}
+            </span>
+          </button>
+        )}
+
+        {worktreePath && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-copy-worktree-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleCopyWorkstreamValue(
+                ws.sessionId,
+                "worktree",
+                worktreePath,
+              );
+            }}
+            className={cn(
+              "w-full flex items-center gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+              isCopiedWorktree
+                ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+                : "text-foreground hover:bg-accent",
+            )}
+          >
+            {isCopiedWorktree ? (
+              <Check className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <FolderOpen className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
+            <span className="truncate">
+              {isCopiedWorktree
+                ? t("workstreams.actions.copiedWorktreePath")
+                : t("workstreams.actions.copyWorktreePath")}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
