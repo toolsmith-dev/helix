@@ -35,6 +35,7 @@ import { generatePromoMusic, PROMO_MUSIC_SOURCE } from "./generate-promo-music.m
 import {
   DEFAULT_LEAD_IN_SECONDS,
   DEFAULT_RATE as DEFAULT_NARRATION_RATE,
+  DEFAULT_RETRIES,
   DEFAULT_TAIL_SECONDS,
   DEFAULT_VOICE as DEFAULT_NARRATION_VOICE,
   buildNarrationTimeline,
@@ -59,7 +60,7 @@ export const DEFAULT_INTRO_SECONDS = 3.5;
 export const DEFAULT_OUTRO_SECONDS = 3.5;
 export const DEFAULT_VOICEOVER = "none";
 export const DEFAULT_VOICE = DEFAULT_NARRATION_VOICE;
-export const DEFAULT_NARRATION_RETRIES = 4;
+export const DEFAULT_NARRATION_RETRIES = DEFAULT_RETRIES;
 const MAX_SCENES = 20;
 const MAX_TOTAL_SECONDS = 240;
 const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);

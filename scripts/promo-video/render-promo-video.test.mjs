@@ -78,7 +78,7 @@ describe("render-promo-video parseArgs", () => {
     expect(opts.music).toBe("auto");
     expect(opts.voiceover).toBe("none");
     expect(opts.voice).toBe("en-US-AndrewNeural");
-    expect(opts.narrationRetries).toBe(4);
+    expect(opts.narrationRetries).toBe(7);
     expect(opts.reviewDir).toBeNull();
     expect(opts.requireClips).toBe(false);
   });
@@ -97,7 +97,7 @@ describe("render-promo-video parseArgs", () => {
     expect(
       parseArgs(["--storyboard", "story.json", "--narration-retries=0"]).narrationRetries,
     ).toBe(0);
-    expect(parseArgs(["--storyboard", "story.json"]).narrationRetries).toBe(4);
+    expect(parseArgs(["--storyboard", "story.json"]).narrationRetries).toBe(7);
     expect(() =>
       parseArgs(["--storyboard", "story.json", "--narration-retries", "-1"]),
     ).toThrow(/Invalid value for --narration-retries/);

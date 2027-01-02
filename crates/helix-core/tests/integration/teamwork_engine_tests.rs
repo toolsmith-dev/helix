@@ -1426,9 +1426,13 @@ async fn retry_task_on_running_run_without_notifier_restarts_dag() {
     assert!(picked_up, "T2 should be picked up by restarted DAG loop");
 
     let run_now = get_teamwork_run(&db, &run_id).await.unwrap();
-    assert_ne!(
-        run_now.error.as_deref(),
-        Some("No runnable tasks remaining (dependency deadlock).")
+    assert!(
+        !run_now
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("dependency deadlock")),
+        "retry must not deadlock; error: {:?}",
+        run_now.error
     );
 }
 

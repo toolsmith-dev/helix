@@ -409,6 +409,20 @@ stages:
         onFail:
           action: fail
 
+      - id: check_narration_cache
+        kind: check
+        title: Ensure Cached Narration Clips
+        when: "${{ inputs.voiceover == 'edge' }}"
+        dependsOn:
+          - write_storyboard
+          - check_storyboard_text
+          - check_narration_tools
+        command: node scripts/promo-video/generate-promo-narration.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --cache-dir "${{ run.artifactsDir }}/promo-video/review/narration-cache" --voice "${{ inputs.narration_voice }}" --ensure-cache
+        expect: exit_0
+        timeoutSeconds: 1800
+        onFail:
+          action: fail
+
   - id: render
     name: Render Promo Video
     description: Deterministically render the storyboard (intro + live clip demo scenes + outro) to MP4 with headless Chrome/Edge (CDP) + ffmpeg, enforcing live clips for every demo scene, and produce review artifacts (metadata, frames, contact sheet).
@@ -419,6 +433,7 @@ stages:
         dependsOn:
           - write_storyboard
           - check_storyboard_text
+          - check_narration_cache
         command: node scripts/promo-video/render-promo-video.mjs --storyboard "${{ steps.write_storyboard.outputs.storyboard_path }}" --out "${{ run.artifactsDir }}/promo-video/${{ steps.write_storyboard.outputs.video_filename }}" --review-dir "${{ run.artifactsDir }}/promo-video/review" --music "${{ inputs.music }}" --voiceover "${{ inputs.voiceover }}" --voice "${{ inputs.narration_voice }}" --require-clips
         expect: exit_0
         timeoutSeconds: 3600

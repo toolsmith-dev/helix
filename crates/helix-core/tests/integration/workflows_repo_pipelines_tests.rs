@@ -2465,6 +2465,67 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .iter()
                     .find(|s| s.id == "storyboard")
                     .expect("promo video workflow must have a 'storyboard' stage");
+                let narration_cache_check = find_step("check_narration_cache");
+                assert_eq!(narration_cache_check.kind, WorkflowStepKind::Check);
+                assert_eq!(
+                    narration_cache_check.title,
+                    "Ensure Cached Narration Clips"
+                );
+                assert_eq!(
+                    narration_cache_check.when.as_deref(),
+                    Some("${{ inputs.voiceover == 'edge' }}"),
+                    "check_narration_cache must run only when voiceover == edge"
+                );
+                let narration_cache_command = narration_cache_check
+                    .command
+                    .as_deref()
+                    .unwrap_or("");
+                assert!(
+                    narration_cache_command
+                        .contains("node scripts/promo-video/generate-promo-narration.mjs"),
+                    "check_narration_cache must run the narration cache preflight helper"
+                );
+                assert!(
+                    narration_cache_command
+                        .contains("steps.write_storyboard.outputs.storyboard_path"),
+                    "check_narration_cache must read the storyboard path from write_storyboard"
+                );
+                assert!(
+                    narration_cache_command
+                        .contains("--cache-dir \"${{ run.artifactsDir }}/promo-video/review/narration-cache\""),
+                    "check_narration_cache must populate the render narration cache directory"
+                );
+                assert!(
+                    narration_cache_command.contains("--voice \"${{ inputs.narration_voice }}\""),
+                    "check_narration_cache must use the configured narration voice"
+                );
+                assert!(
+                    narration_cache_command.contains("--ensure-cache"),
+                    "check_narration_cache must use cache-only synthesis mode"
+                );
+                assert_eq!(narration_cache_check.expect, Some(CheckExpectation::Exit0));
+                assert_eq!(narration_cache_check.timeout_seconds, Some(1800));
+                assert_eq!(
+                    narration_cache_check
+                        .on_fail
+                        .as_ref()
+                        .and_then(|f| f.action.as_deref()),
+                    Some("fail"),
+                    "check_narration_cache must fail closed"
+                );
+                for dep in [
+                    "write_storyboard",
+                    "check_storyboard_text",
+                    "check_narration_tools",
+                ] {
+                    assert!(
+                        narration_cache_check
+                            .depends_on
+                            .iter()
+                            .any(|d| d == dep),
+                        "check_narration_cache must depend on {dep}"
+                    );
+                }
                 let storyboard_step_ids: Vec<&str> = storyboard_stage
                     .steps
                     .iter()
@@ -2478,9 +2539,17 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                     .iter()
                     .position(|id| *id == "check_storyboard_text")
                     .expect("storyboard stage must contain check_storyboard_text");
+                let check_narration_idx = storyboard_step_ids
+                    .iter()
+                    .position(|id| *id == "check_narration_cache")
+                    .expect("storyboard stage must contain check_narration_cache");
                 assert!(
                     write_storyboard_idx < check_storyboard_idx,
                     "check_storyboard_text must run after write_storyboard"
+                );
+                assert!(
+                    check_storyboard_idx < check_narration_idx,
+                    "check_narration_cache must run after check_storyboard_text"
                 );
 
                 let render_step = find_step("render_promo_video");
@@ -2526,6 +2595,13 @@ fn repo_helix_workflows_parse_and_validate_with_zero_errors() {
                         .iter()
                         .any(|dep| dep == "check_storyboard_text"),
                     "render_promo_video must depend on check_storyboard_text"
+                );
+                assert!(
+                    render_step
+                        .depends_on
+                        .iter()
+                        .any(|dep| dep == "check_narration_cache"),
+                    "render_promo_video must depend on check_narration_cache"
                 );
 
                 let loop_step = find_step("video_review_loop");

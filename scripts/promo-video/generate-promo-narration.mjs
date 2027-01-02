@@ -31,8 +31,9 @@ export const DEFAULT_CHANNELS = 2;
 export const DEFAULT_LEAD_IN_SECONDS = 0.25;
 export const DEFAULT_TAIL_SECONDS = 0.35;
 export const MAX_NARRATION_TOTAL_SECONDS = 240;
+export const DEFAULT_RETRIES = 7;
 export const RETRY_BACKOFF_BASE_MS = 1500;
-export const RETRY_BACKOFF_MAX_MS = 8000;
+export const RETRY_BACKOFF_MAX_MS = 30000;
 const RETRY_BACKOFF_JITTER = 0.2;
 
 const VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}-(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*Neural$/;
@@ -112,7 +113,7 @@ export function defaultSleep(ms) {
 
 /**
  * Delay before retrying after failed attempt `attempt` (1-based): 1.5s base,
- * doubling each attempt, with 0-20% jitter, capped at 8s.
+ * doubling each attempt, with 0-20% jitter, capped at 30s.
  */
 export function retryBackoffMs(
   attempt,
@@ -249,7 +250,7 @@ function synthesizeClipToFile({
   text,
   outputPath,
   run,
-  retries = 1,
+  retries = DEFAULT_RETRIES,
   sleep = defaultSleep,
   label = "segment",
 }) {
@@ -587,7 +588,7 @@ export function synthesizeNarration({
   python = null,
   pythonCommand = null,
   run = defaultRun,
-  retries = 1,
+  retries = DEFAULT_RETRIES,
   sleep = defaultSleep,
   log = () => {},
 }) {
@@ -710,7 +711,7 @@ export function synthesizeStoryboardNarration({
   ffmpeg = "ffmpeg",
   ffprobe = "ffprobe",
   run = defaultRun,
-  retries = 1,
+  retries = DEFAULT_RETRIES,
   sleep = defaultSleep,
   log = () => {},
 }) {
@@ -809,6 +810,8 @@ Options:
   --check                   Verify Python + edge_tts are available and exit
   --storyboard <path>       Storyboard JSON with narration on intro/scenes/outro
   --out <path>              Output timeline-aligned narration WAV (synth mode)
+  --ensure-cache            Synthesize only the cached clips for the storyboard and exit
+                            (does not require --out or assemble the narration WAV)
   --voice <id>              Edge TTS voice ID (default: ${DEFAULT_VOICE})
   --rate <+N%>              Edge TTS speaking rate (default: ${DEFAULT_RATE})
   --cache-dir <dir>         Clip cache directory (default: ${defaultNarrationCacheDir()})
@@ -821,6 +824,7 @@ export function parseCliArgs(argv) {
   const opts = {
     mode: "synth",
     check: false,
+    ensureCache: false,
     storyboard: null,
     outPath: null,
     voice: DEFAULT_VOICE,
@@ -853,6 +857,9 @@ export function parseCliArgs(argv) {
       case "--check":
         opts.check = true;
         opts.mode = "check";
+        break;
+      case "--ensure-cache":
+        opts.ensureCache = true;
         break;
       case "--storyboard": {
         const { value, nextIndex } = nextValue(argv, i, flag, eqIdx);
@@ -924,8 +931,12 @@ export function runCli(
       );
       return 0;
     }
-    if (!opts.storyboard) throw new Error("--storyboard <path> is required for synth mode (or pass --check)");
-    if (!opts.outPath) throw new Error("--out <path> is required for synth mode");
+    if (!opts.storyboard) {
+      throw new Error("--storyboard <path> is required for synth mode (or pass --check)");
+    }
+    if (!opts.ensureCache && !opts.outPath) {
+      throw new Error("--out <path> is required for synth mode (or pass --ensure-cache)");
+    }
     const storyboardPath = path.resolve(opts.storyboard);
     if (!fs.existsSync(storyboardPath)) throw new Error(`Storyboard file not found: ${storyboardPath}`);
     let storyboard;
@@ -933,6 +944,26 @@ export function runCli(
       storyboard = JSON.parse(fs.readFileSync(storyboardPath, "utf-8"));
     } catch (err) {
       throw new Error(`Invalid storyboard JSON at ${storyboardPath}: ${err.message}`);
+    }
+    if (opts.ensureCache) {
+      const collected = collectNarrationSegments(storyboard, { requireAll: true });
+      const synth = synthesizeNarration({
+        segments: collected.map((segment) => ({
+          id: segment.id,
+          kind: segment.kind,
+          text: segment.text,
+        })),
+        voice: opts.voice,
+        rate: opts.rate,
+        cacheDir: opts.cacheDir ?? defaultNarrationCacheDir(),
+        run,
+        log,
+      });
+      const cachedCount = synth.clips.filter((clip) => clip.cacheHit).length;
+      log(
+        `PROMO_NARRATION_CACHE_OK clips=${synth.clips.length} cached=${cachedCount} synthesized=${synth.clips.length - cachedCount} cache_dir=${synth.cacheDir}`,
+      );
+      return 0;
     }
     const result = synthesizeStoryboardNarration({
       storyboard,

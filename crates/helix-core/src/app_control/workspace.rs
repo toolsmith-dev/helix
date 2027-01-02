@@ -6222,17 +6222,8 @@ pub async fn handle_manage_teamwork(
                 .map_err(AppControlError::action_failed)?;
             }
 
-            if let Some(feedback) = opt_str(args, "feedback") {
-                let _ = sqlx::query(
-                    "UPDATE teamwork_tasks SET rework_feedback = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(feedback)
-                .bind(Utc::now())
-                .bind(&task.id)
-                .execute(ctx.db)
-                .await;
-            }
-
+            let feedback = opt_str(args, "feedback").map(String::from);
+            let reset_downstream = opt_bool_val(args, "resetDownstream").unwrap_or(false);
             let assigned_role = opt_str(args, "assignedRole").map(String::from);
             let agent_id = match opt_str(args, "agentId") {
                 Some(a) => Some(resolve_agent_connection(ctx.db, a).await?.id),
@@ -6244,11 +6235,13 @@ pub async fn handle_manage_teamwork(
                 map
             });
 
-            let retried = crate::teamwork::engine::retry_teamwork_task(
+            let retried = crate::teamwork::engine::orchestrator_retry_teamwork_task(
                 ctx.sink.cloned(),
                 ctx.db.clone(),
                 Arc::clone(&ctx.acp_manager),
                 task.id.clone(),
+                feedback,
+                reset_downstream,
                 assigned_role,
                 agent_id,
                 config_options,

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_LEAD_IN_SECONDS,
+  DEFAULT_RETRIES,
   DEFAULT_TAIL_SECONDS,
   buildNarrationTimeline,
   checkNarrationTools,
@@ -376,9 +377,9 @@ describe("synthesizeNarration cache and retry behavior", () => {
     expect(result.clips[0].durationSeconds).toBeCloseTo(0.5, 6);
   });
 
-  it("throws after exhausting the single retry", () => {
+  it("throws after exhausting the default retry budget", () => {
     const dir = makeTempDir();
-    const fake = makeFakeRun({ synthFailures: 2 });
+    const fake = makeFakeRun({ synthFailures: DEFAULT_RETRIES + 1 });
     const fakeSleep = makeFakeSleep();
     expect(() =>
       synthesizeNarration({
@@ -387,9 +388,10 @@ describe("synthesizeNarration cache and retry behavior", () => {
         run: fake.run,
         sleep: fakeSleep.sleep,
       }),
-    ).toThrow(/after 2 attempts/);
-    expect(fake.state.synthCalls).toBe(2);
-    expect(fakeSleep.delays).toHaveLength(1);
+    ).toThrow(new RegExp(`after ${DEFAULT_RETRIES + 1} attempts`));
+    expect(fake.state.synthCalls).toBe(DEFAULT_RETRIES + 1);
+    expect(fakeSleep.delays).toHaveLength(DEFAULT_RETRIES);
+    expect(fakeSleep.delays[fakeSleep.delays.length - 1]).toBe(30000);
   });
 
   it("waits with growing exponential backoff between attempts and succeeds on the last one", () => {
@@ -411,7 +413,8 @@ describe("synthesizeNarration cache and retry behavior", () => {
     expect(fakeSleep.delays[1]).toBeLessThanOrEqual(3600);
     expect(fakeSleep.delays[2]).toBeGreaterThanOrEqual(6000);
     expect(fakeSleep.delays[2]).toBeLessThanOrEqual(7200);
-    expect(fakeSleep.delays[3]).toBe(8000);
+    expect(fakeSleep.delays[3]).toBeGreaterThanOrEqual(12000);
+    expect(fakeSleep.delays[3]).toBeLessThanOrEqual(14400);
     for (let i = 1; i < fakeSleep.delays.length; i += 1) {
       expect(fakeSleep.delays[i]).toBeGreaterThan(fakeSleep.delays[i - 1]);
     }
@@ -460,8 +463,10 @@ describe("synthesizeNarration cache and retry behavior", () => {
     expect(retryBackoffMs(1, { jitter: () => 1 })).toBe(1800);
     expect(retryBackoffMs(2, { jitter: () => 0 })).toBe(3000);
     expect(retryBackoffMs(3, { jitter: () => 0 })).toBe(6000);
-    expect(retryBackoffMs(4, { jitter: () => 0 })).toBe(8000);
-    expect(retryBackoffMs(10, { jitter: () => 1 })).toBe(8000);
+    expect(retryBackoffMs(4, { jitter: () => 0 })).toBe(12000);
+    expect(retryBackoffMs(5, { jitter: () => 0 })).toBe(24000);
+    expect(retryBackoffMs(6, { jitter: () => 0 })).toBe(30000);
+    expect(retryBackoffMs(10, { jitter: () => 1 })).toBe(30000);
   });
 
   it("rejects malformed voices before invoking Python", () => {
@@ -589,6 +594,10 @@ describe("CLI parsing and check mode", () => {
       "0.1",
       "--tail=0.2",
     ]);
+    expect(parseCliArgs(["--storyboard", "story.json", "--ensure-cache"])).toMatchObject({
+      mode: "synth",
+      ensureCache: true,
+    });
     expect(synth).toMatchObject({
       mode: "synth",
       storyboard: "story.json",
@@ -676,6 +685,47 @@ describe("CLI parsing and check mode", () => {
     expect(wav.sampleRate).toBe(48000);
     expect(wav.channels).toBe(2);
     expect(wav.sampleCount).toBe(Math.round(8.1 * 48000));
+  });
+
+  it("--ensure-cache synthesizes and caches clips without requiring --out", () => {
+    const dir = makeTempDir();
+    const storyboardPath = path.join(dir, "storyboard.json");
+    const cacheDir = path.join(dir, "cache");
+    fs.writeFileSync(
+      storyboardPath,
+      JSON.stringify({
+        intro: { durationSeconds: 3.5, narration: "Welcome to Helix." },
+        scenes: [{ id: "short-scene", durationSeconds: 0.5, narration: "Scene line." }],
+        outro: { durationSeconds: 3.5, narration: "Try it today." },
+      }),
+    );
+    const fake = makeFakeRun({ wavSeconds: 0.5 });
+    const logs = [];
+    const args = ["--storyboard", storyboardPath, "--cache-dir", cacheDir, "--ensure-cache"];
+    const firstCode = runCli(args, {
+      run: fake.run,
+      log: (line) => logs.push(line),
+      error: (line) => logs.push(line),
+    });
+    expect(firstCode).toBe(0);
+    expect(logs.join("\n")).toContain(
+      "PROMO_NARRATION_CACHE_OK clips=3 cached=0 synthesized=3",
+    );
+    expect(fake.state.synthCalls).toBe(3);
+    expect(fake.state.conversionCalls).toBe(3);
+    expect(fs.existsSync(path.join(dir, "narration.wav"))).toBe(false);
+
+    const secondLogs = [];
+    const secondCode = runCli(args, {
+      run: fake.run,
+      log: (line) => secondLogs.push(line),
+      error: (line) => secondLogs.push(line),
+    });
+    expect(secondCode).toBe(0);
+    expect(secondLogs.join("\n")).toContain(
+      "PROMO_NARRATION_CACHE_OK clips=3 cached=3 synthesized=0",
+    );
+    expect(fake.state.synthCalls).toBe(3);
   });
 });
 

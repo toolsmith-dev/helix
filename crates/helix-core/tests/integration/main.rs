@@ -169,6 +169,7 @@ mod workflows_repo_cwd_guard_tests;
 mod workflows_repo_pipelines_tests;
 mod workflows_run_title_tests;
 mod workflows_runtime_compiler_tests;
+mod workflow_retry_deadlock_tests;
 mod workflow_step_failure_notify_tests;
 mod workflows_schema_contract_tests;
 mod workflows_schema_discovery_tests;

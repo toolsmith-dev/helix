@@ -9412,8 +9412,42 @@ async fn execute_teamwork_dag_inner_with_loop_runner(
                     .await;
                 }
             } else {
-                let deadlock_err =
-                    "No runnable tasks remaining (dependency deadlock).".to_string();
+                let blocking_tasks: Vec<String> = tasks_after
+                    .iter()
+                    .filter(|t| t.status != "completed" && t.status != "skipped")
+                    .map(|t| {
+                        let deps: Vec<String> =
+                            serde_json::from_str(&t.depends_on_json).unwrap_or_default();
+                        let dep_states: Vec<String> = deps
+                            .iter()
+                            .map(|dep_key| {
+                                let dep_status = tasks_after
+                                    .iter()
+                                    .find(|x| &x.task_key == dep_key)
+                                    .map(|x| x.status.as_str())
+                                    .unwrap_or("missing");
+                                format!("{}={}", dep_key, dep_status)
+                            })
+                            .collect();
+                        let deps_text = if dep_states.is_empty() {
+                            "none".to_string()
+                        } else {
+                            dep_states.join(", ")
+                        };
+                        format!(
+                            "{} (status={}, dependsOn=[{}])",
+                            t.task_key, t.status, deps_text
+                        )
+                    })
+                    .collect();
+                let deadlock_err = if blocking_tasks.is_empty() {
+                    "No runnable tasks remaining (dependency deadlock).".to_string()
+                } else {
+                    format!(
+                        "No runnable tasks remaining (dependency deadlock). Blocking tasks: {}",
+                        blocking_tasks.join("; ")
+                    )
+                };
                 if let Ok(failed_run) = set_terminal_run_status(
                     &db,
                     sink.as_ref(),
@@ -10135,7 +10169,7 @@ pub async fn retry_teamwork_task(
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     if existing.node_kind == "loop" {
         query(
-            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, node_config_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, result_summary = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, node_config_json = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&role)
         .bind(&agent)
@@ -10148,7 +10182,7 @@ pub async fn retry_teamwork_task(
         .map_err(|e| e.to_string())?;
     } else {
         query(
-            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, result_summary = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&role)
         .bind(&agent)
@@ -10197,25 +10231,13 @@ pub async fn retry_teamwork_task(
     let run = get_teamwork_run(&db, &updated.run_id).await?;
     if run.status == "paused" || run.status == "failed" || run.status == "completed" {
         let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
-        let run_id = run.id.clone();
-        tokio::spawn(async move {
-            execute_teamwork_dag(sink, db, acp_manager, run_id).await;
-        });
+        // Reuse the still-active DAG loop if one exists (e.g. a retry that lands while the
+        // previous loop is still settling) instead of spawning a competing loop. Two loops
+        // racing over the same run can leave one task in_progress and fail the run as a
+        // dependency deadlock while the other loop is actually executing the task.
+        resume_or_notify_workflow_dag(sink, db, acp_manager, run.id.clone()).await;
     } else if run.status == "running" {
-        let notifier = acp_manager
-            .teamwork_run_notifiers
-            .lock()
-            .await
-            .get(&run.id)
-            .cloned();
-        if let Some(notify) = notifier {
-            notify.notify_one();
-        } else {
-            let run_id = run.id.clone();
-            tokio::spawn(async move {
-                execute_teamwork_dag(sink, db, acp_manager, run_id).await;
-            });
-        }
+        resume_or_notify_workflow_dag(sink, db, acp_manager, run.id.clone()).await;
     }
 
     Ok(updated)
@@ -10361,7 +10383,7 @@ pub async fn orchestrator_retry_teamwork_task(
                         .remove(wsid);
                 }
                 query(
-                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, outputs_json = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&dt.id)
@@ -10403,7 +10425,7 @@ pub async fn orchestrator_retry_teamwork_task(
                 }
             } else if dt.status != "pending" {
                 query(
-                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, outputs_json = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&dt.id)
