@@ -9,10 +9,12 @@ import {
   buildTimeline,
   buildVoiceoverMetadata,
   computeNarratedTimeline,
+  makeTempOutputPath,
   normalizeStoryboard,
   parseArgs,
   parseLoudnormJson,
   promoFilenameFromTitle,
+  publishRenderedFile,
   resolveMusicMode,
   resolveNarrationCacheDir,
   summarizeFfprobe,
@@ -770,6 +772,43 @@ describe("computeNarratedTimeline", () => {
     });
   });
 
+  it("rejects narration that would stretch a live clip scene past its trim window", () => {
+    const dir = makeTempDir();
+    const clip = path.join(dir, "live", "demo.mp4");
+    fs.mkdirSync(path.dirname(clip), { recursive: true });
+    fs.writeFileSync(clip, Buffer.from("fake-mp4"));
+    const storyboard = normalizeStoryboard(
+      {
+        title: "T",
+        closingPhrase: "C",
+        intro: { durationSeconds: 3, narration: "Intro." },
+        scenes: [
+          {
+            view: "Clip",
+            caption: "C",
+            narration: "Too long for the clip.",
+            clip,
+            trimStartSeconds: 0,
+            trimEndSeconds: 5,
+            durationSeconds: 4,
+          },
+        ],
+        outro: { durationSeconds: 3, narration: "Outro." },
+      },
+      path.join(dir, "storyboard.json"),
+    );
+    const clips = [
+      { durationSeconds: 1.2 },
+      { durationSeconds: 4.5 }, // 0.25 + 4.5 + 0.35 = 5.1s > 5.0s trim window
+      { durationSeconds: 1.0 },
+    ];
+    expect(() => computeNarratedTimeline(storyboard, clips)).toThrow(/trim window/);
+    clips[1].durationSeconds = 4.0; // 0.25 + 4.0 + 0.35 = 4.6s fits inside 5.0s
+    const result = computeNarratedTimeline(storyboard, clips);
+    expect(result.storyboard.scenes[0].durationSeconds).toBe(4.6);
+    expect(result.segments[1].effectiveDurationSeconds).toBe(4.6);
+  });
+
   it("rejects mismatched clip counts and effective totals over the 240s cap", () => {
     const dir = makeTempDir();
     const shot = writeFakeScreenshot(dir, "a.png");
@@ -1019,6 +1058,48 @@ describe("buildFfmpegArgs", () => {
         narrationWavPath: "narration.wav",
       }),
     ).toThrow(/Invalid voiceoverMode/);
+  });
+});
+
+describe("render output publishing helpers", () => {
+  it("writes to a unique hidden temp file beside the canonical output", () => {
+    const outPath = path.resolve("out", "promo.mp4");
+    const first = makeTempOutputPath(outPath);
+    const second = makeTempOutputPath(outPath);
+    expect(first).not.toBe(outPath);
+    expect(second).not.toBe(first);
+    expect(path.dirname(first)).toBe(path.dirname(outPath));
+    expect(path.basename(first)).toMatch(/^\.promo\..+\.tmp\.mp4$/);
+    expect(path.extname(first)).toBe(".mp4");
+  });
+
+  it("atomically replaces the canonical output file", () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "promo.mp4");
+    const tempPath = makeTempOutputPath(outPath);
+    fs.writeFileSync(outPath, "old");
+    fs.writeFileSync(tempPath, "new");
+    publishRenderedFile(tempPath, outPath, { attempts: 1, delayMs: 0 });
+    expect(fs.readFileSync(outPath, "utf-8")).toBe("new");
+    expect(fs.existsSync(tempPath)).toBe(false);
+  });
+
+  it("adds the full-range to limited-range yuv420p video filter in every encode path", () => {
+    for (const voiceoverMode of ["none", "edge"]) {
+      const args = buildFfmpegArgs({
+        fps: 30,
+        outPath: "out.mp4",
+        musicMode: "auto",
+        musicWavPath: "music.wav",
+        totalDurationSeconds: 20,
+        voiceoverMode,
+        narrationWavPath: "narration.wav",
+      });
+      const vfIndex = args.indexOf("-vf");
+      expect(vfIndex).toBeGreaterThan(-1);
+      expect(args[vfIndex + 1]).toBe("scale=in_range=full:out_range=tv,format=yuv420p");
+      expect(vfIndex).toBeLessThan(args.indexOf("-c:v"));
+    }
   });
 });
 
